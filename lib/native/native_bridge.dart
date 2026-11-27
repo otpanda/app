@@ -1058,6 +1058,8 @@ class NativeSessionBridge
       bearer: token,
     );
     return valid() ? r : const SessionResponse(503, '{}');
+  }
+
   /// Enrollment only. The signed snapshot/batch adapter has its own exact wire
   /// validator and cannot widen this allowlist through a route suffix.
   Future<({int status, Map<String, dynamic>? body})> seedEnrollmentPost(

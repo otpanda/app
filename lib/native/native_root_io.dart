@@ -11,7 +11,6 @@ import '../transfer/verified_import_flow.dart';
 import 'native_rule.dart';
 
 import 'dart:convert';
-import 'dart:async';
 
 import '../offline_totp/android_seed_custody.dart';
 import '../offline_totp/seed_install_id.dart';
