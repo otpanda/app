@@ -69,9 +69,10 @@ Future<void> main() async {
       } else {
         // Fresh activity and fresh engine after the mid-prompt recreate, with the
         // permission STILL revoked (the harness grants nothing in this scenario):
-        // needsPermission must be true and this suggest must surface a FRESH
-        // system prompt, which the harness allows. Proves the flow is not wedged
-        // after destroy; does NOT prove the old pending request was answered.
+        // needsPermission must be true and this suggest must complete only when
+        // the harness allows the system dialog. Proves the flow is not wedged
+        // after destroy; does NOT prove the old pending request was answered and
+        // does NOT prove a second dialog instance was shown.
         final needed = await source.needsPermission();
         await _log('needs_permission', {'value': needed, 'recreated': true});
         final r = await source.suggest(query);

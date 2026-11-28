@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Fail-closed verifier for the contacts qualification fixture evidence.
-Usage: verify-log.py fixture.log EXPECT_API crash.log
+Usage: verify-log.py fixture.log EXPECT_API evidence_dir
 Exit 0 only when every scenario produced its asserted evidence.
 SCOPE: the real ContactSuggestionsHost as composed in the real MainActivity (registration + permission-result
 forward), driven through the real engine channel on an emulator, with fixture-seeded contacts: pre-granted
-query, system-dialog allow, system-dialog deny, and activity recreation mid-prompt followed by a FRESH prompt
-answering. The recreate case proves the flow is not wedged after destroy; it does NOT prove the old pending
-request was answered (its engine died with the activity). NOT the Dart share dialog, not a release build,
-not hardware, not a real account address book."""
-import re, sys
+query, system-dialog allow, system-dialog deny, and activity recreation mid-prompt with the permission still
+revoked, where a later suggest completes only after an allow. The recreate case proves the flow is not wedged
+after destroy; it does NOT prove the old pending request was answered (its engine died with the activity) and
+does NOT prove a second dialog instance was shown. NOT the Dart share dialog, not a release build, not
+hardware, not a real account address book."""
+import glob, os, re, sys
 LOG = re.compile(r'ev=log name=(\w+)(.*)')
 MARK = re.compile(r'ev=mark scenario=(\w+) name=(\w+) value=(\w+)')
 def kv(s): return dict(re.findall(r'(\w+)=(\S*)', s))
@@ -25,10 +26,10 @@ def parse(path):
             out['logs'].append(d)
     return out
 def main():
-    path, api, crashpath = sys.argv[1], sys.argv[2], sys.argv[3]
-    text = open(path, errors='replace').read()
+    path, api, outdir = sys.argv[1], sys.argv[2], sys.argv[3]
+    lines = open(path, errors='replace').read()
     errs = []
-    if f'API={api}' not in text: errs.append(f'emulator API not {api}')
+    if f'API={api}' not in lines: errs.append(f'emulator API not {api}')
     ev = parse(path)
     logs, marks = ev['logs'], ev['marks']
     starts = [i for i, d in enumerate(logs) if d['name'] == 'scenario_start']
@@ -64,8 +65,8 @@ def main():
     else:
         if not has(s, 'needs_permission', value='true'): errs.append('prompt_deny: needs_permission != true')
         if not has(s, 'suggest_result', count='0'): errs.append('prompt_deny: no empty suggest_result after deny (hang or wrong answer)')
-    # prompt_destroy: activity destroyed mid-prompt (native evidence), fresh instance with the permission
-    # STILL revoked (needs_permission=true) answers through a FRESH dialog allow (permission_result granted).
+    # prompt_destroy: activity destroyed mid-prompt (native evidence); the fresh instance, with the
+    # permission STILL revoked (needs_permission=true), completes only after a granted permission_result.
     first_idx, _ = seg('prompt_destroy', recreated=False)
     rec_idx, s = seg('prompt_destroy', recreated=True)
     if first_idx is None: errs.append('prompt_destroy: no initial run')
@@ -80,9 +81,17 @@ def main():
         if not pr: errs.append('prompt_destroy: no native permission_result granted=true (forward broken?)')
         elif not any('dana@example.test' in d.get('emails', '') for d in s[pr[-1]:] if d['name'] == 'second_result'):
             errs.append('prompt_destroy: no second_result containing the contact after the granted result (wedged?)')
-    crash = open(crashpath, errors='replace').read()
-    if re.search(r'ANR in|FATAL EXCEPTION|Force finishing', crash):
-        errs.append('crash/ANR markers in crash buffer')
+    # Runtime health: FATAL EXCEPTION / Fatal signal in the crash buffer; ANR in / Force finishing in the
+    # per-phase full logcat dumps (they are logged in the main/system buffers, not the crash buffer).
+    crash = ''
+    crash_path = os.path.join(outdir, 'crash.log')
+    if os.path.exists(crash_path): crash = open(crash_path, errors='replace').read()
+    if re.search(r'FATAL EXCEPTION|Fatal signal', crash): errs.append('fatal crash markers in crash buffer')
+    full = ''
+    for f in sorted(glob.glob(os.path.join(outdir, 'logcat-*.txt'))):
+        full += open(f, errors='replace').read()
+    if not full: errs.append('no per-phase full logcat collected')
+    elif re.search(r'ANR in|Force finishing', full): errs.append('ANR/force-finish markers in full logcat')
     for e in errs: print('FAIL:', e)
     if errs: sys.exit(1)
     print('PASS: all scenarios evidenced')

@@ -81,13 +81,14 @@ tap_button prompt_deny tap_deny "$DENY_IDS" "$DENY_TEXTS"
 collect prompt_deny
 
 # prompt_destroy: prompt pending, activity recreated mid-prompt with the permission STILL revoked. The
-# fresh instance must log needs_permission=true and answer through a FRESH system prompt once allowed.
-# This proves the flow is not wedged after destroy; it does NOT prove the old pending request was
-# answered (its engine died with the activity - see the native activity_destroy evidence).
+# fresh instance must log needs_permission=true and complete only after the harness allows the system
+# dialog. This proves the flow is not wedged after destroy; it does NOT prove the old pending request
+# was answered (its engine died with the activity - see the native activity_destroy evidence) and does
+# NOT prove a second dialog instance was shown.
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
 start prompt_destroy 12
 tap_button prompt_destroy tap_destroy_allow "$ALLOW_IDS" "$ALLOW_TEXTS"
 sleep 2
 collect prompt_destroy
 
-python3 "$fx/verify-log.py" "$OUT/fixture.log" "$EXPECT_API" "$OUT/crash.log" && echo PASS || { echo FAIL; exit 7; }
+python3 "$fx/verify-log.py" "$OUT/fixture.log" "$EXPECT_API" "$OUT" && echo PASS || { echo FAIL; exit 7; }
