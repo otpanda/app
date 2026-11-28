@@ -87,16 +87,17 @@ tap_button prompt_deny tap_deny "$DENY_IDS" "$DENY_TEXTS"
 collect prompt_deny
 
 # prompt_destroy: prompt pending, activity recreated mid-prompt with the permission STILL revoked. The
-# fresh instance must log needs_permission=true and complete only after the harness allows the system
-# dialog. This proves the flow is not wedged after destroy; it does NOT prove the old pending request
-# was answered (its engine died with the activity - see the native activity_destroy evidence) and does
-# NOT prove a second dialog instance was shown.
+# pre-recreate prompt can SURVIVE the destroy (PermissionController activity) and stays answerable; the
+# fresh instance's early duplicate suggest is cancelled empty by the platform (asserted answered, any
+# content). The harness allows the surviving prompt, the fixture waits for the grant to take effect and
+# a subsequent query must return the contact - the not-wedged proof. Longer post-tap window lets the
+# poll + follow-up query land before collection.
 must "${A[@]}" shell pm reset-permissions
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
 must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_destroy 12
 tap_button prompt_destroy tap_destroy_allow "$ALLOW_IDS" "$ALLOW_TEXTS"
-sleep 2
+sleep 8
 collect prompt_destroy
 
 python3 "$fx/verify-log.py" "$OUT/fixture.log" "$EXPECT_API" "$OUT" && echo PASS || { echo FAIL; exit 7; }

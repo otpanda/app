@@ -67,17 +67,35 @@ Future<void> main() async {
         await _driver.invokeMethod('recreateNow');
       } else {
         // Fresh activity and fresh engine after the mid-prompt recreate, with the
-        // permission STILL revoked (the harness grants nothing in this scenario):
-        // needsPermission must be true and this suggest must complete only when
-        // the harness allows the system dialog. Proves the flow is not wedged
-        // after destroy; does NOT prove the old pending request was answered and
-        // does NOT prove a second dialog instance was shown.
+        // permission STILL revoked (the harness grants nothing in this scenario).
+        // Observed platform behavior (API 34 google_apis): the pre-recreate
+        // permission prompt SURVIVES the destroy and stays answerable, and this
+        // early duplicate suggest is cancelled empty at once ("Can request only
+        // one set of permissions at a time") - an explicit cancellation, not a
+        // wedge. The harness allows the surviving prompt; once the grant takes
+        // effect (needsPermission flips false), a fresh query must return the
+        // contact. That subsequent query is the not-wedged proof; no claim that
+        // the interrupted suggest itself was transparently fulfilled.
         final needed = await source.needsPermission();
         await _log('needs_permission', {'value': needed, 'recreated': true});
         final r = await source.suggest(query);
         await _log('second_result', {
           'count': r.length,
           'emails': r.map((e) => e.email).join(','),
+        });
+        for (var i = 0; i < 60; i++) {
+          if (!await source.needsPermission()) break;
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+        final stillNeeded = await source.needsPermission();
+        await _log('needs_permission', {
+          'value': stillNeeded,
+          'phase': 'after_allow',
+        });
+        final r2 = await source.suggest(query);
+        await _log('third_result', {
+          'count': r2.length,
+          'emails': r2.map((e) => e.email).join(','),
         });
       }
   }
