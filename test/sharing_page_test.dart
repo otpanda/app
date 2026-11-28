@@ -126,6 +126,42 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  testWidgets(
+    'toolbar share defaults to exact owned selection, not all accounts',
+    (t) async {
+      final rec = Recording({
+        '/v1/manage/sharing/invite/create':
+            '{"token":"tok123","inviteId":"i1","expiresAt":9}',
+      });
+      t.view.physicalSize = const Size(900, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: Scaffold(
+            body: SharingPage(
+              client: SharingClient(rec),
+              entries: entries,
+              initialEntryIds: {'e1'},
+              copy: (_) async {},
+              share: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      final create = rec.calls.firstWhere(
+        (c) => c.$1.endsWith('invite/create'),
+      );
+      expect(create.$2?['mode'], 'allow');
+      expect(create.$2?['entryIds'], ['e1']);
+    },
+  );
   final boundaryPlugin = PluginShare();
   for (final mode in ['opened', 'dismissed', 'error', 'pending']) {
     testWidgets('invite Share $mode preserves one shown link', (t) async {

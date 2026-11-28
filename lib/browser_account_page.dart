@@ -149,6 +149,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
+  Set<String>? _shareSelection;
   Object? get sharingIdentity =>
       widget.sharingIdentity ??
       (
@@ -2009,8 +2010,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.about: const AboutPage(),
                     if (sharingClient != null)
                       SettingsCategory.sharing: SharingPage(
-                        key: ValueKey(sharingIdentity),
+                        key: ValueKey((
+                          sharingIdentity,
+                          _shareSelection?.toList().join(','),
+                        )),
                         client: sharingClient!,
+                        initialEntryIds: _shareSelection,
                         contacts:
                             !kIsWeb &&
                                 defaultTargetPlatform == TargetPlatform.android
@@ -2114,6 +2119,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
       return ProductShell(
+        onShareEntries: sharingClient == null
+            ? null
+            : (ids) {
+                setState(() => _shareSelection = Set.of(ids));
+                navigated(SettingsCategory.sharing.route);
+              },
         importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
