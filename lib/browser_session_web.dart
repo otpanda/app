@@ -174,6 +174,8 @@ class _Browser
         AssignmentBridge,
         RuleBridge,
         EntryManagementBridge,
+        EntryDeleteBridge,
+        EntryRemovalBridge,
         AuthEntryBridge,
         FirstPasskeyBridge,
         AdditionalPasskeyBridge,
@@ -529,6 +531,23 @@ class _Browser
   Future<void> signupEmail(String email, [String proof = '']) async {
     await _session.signupEmail(email.toJS, proof.toJS).toDart;
   }
+
+  Future<void> _removeEntry(String kind, String entryId) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(entryId)) {
+      throw ArgumentError('Invalid entry');
+    }
+    if ((await _session.entryEdit(kind.toJS, entryId.toJS, ''.toJS).toDart)
+            .toDart !=
+        'ok') {
+      throw StateError('Not confirmed');
+    }
+  }
+
+  @override
+  Future<void> deleteEntry(String entryId) => _removeEntry('delete', entryId);
+  @override
+  Future<void> removeSharedEntry(String entryId) =>
+      _removeEntry('remove', entryId);
 
   @override
   Future<void> renameEntry(String entryId, String label) async {

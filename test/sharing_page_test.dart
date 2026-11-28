@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
@@ -55,11 +58,28 @@ String contactsJson({Object? grant}) => jsonEncode({
   ],
 });
 
+class PluginShare extends SharePlatform {
+  final result = <ShareParams>[];
+  String outcome = 'dismissed';
+  @override
+  Future<ShareResult> share(ShareParams params) async {
+    result.add(params);
+    if (outcome == 'error') throw UnsupportedError('unsupported');
+    return ShareResult(
+      outcome,
+      outcome == 'dismissed'
+          ? ShareResultStatus.dismissed
+          : ShareResultStatus.unavailable,
+    );
+  }
+}
+
 Future<Recording> open(
   WidgetTester t,
   Map<String, String> replies,
-  List<String> copied,
-) async {
+  List<String> copied, {
+  Future<void> Function(String)? share,
+}) async {
   final rec = Recording(replies);
   t.view.physicalSize = const Size(900, 1600);
   t.view.devicePixelRatio = 1;
@@ -72,6 +92,7 @@ Future<Recording> open(
           client: SharingClient(rec),
           entries: entries,
           copy: (s) async => copied.add(s),
+          share: share ?? (_) async {},
         ),
       ),
     ),
@@ -105,6 +126,91 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  final boundaryPlugin = PluginShare();
+  for (final mode in ['opened', 'dismissed', 'error', 'pending']) {
+    testWidgets('invite Share $mode preserves one shown link', (t) async {
+      final copied = <String>[], shared = <String>[];
+      final pending = Completer<void>();
+      final rec = await open(
+        t,
+        {
+          '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+          '/v1/manage/sharing/invite/create':
+              '{"token":"tok123","inviteId":"i1","expiresAt":9}',
+        },
+        copied,
+        share: (text) async {
+          shared.add(text);
+          if (mode == 'error') throw UnsupportedError('unsupported');
+          if (mode == 'pending') await pending.future;
+        },
+      );
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('secret-share')));
+      await t.pumpAndSettle();
+      if (mode == 'pending') {
+        await t.tap(find.byKey(const Key('secret-share')));
+        await t.pumpAndSettle();
+        expect(shared.length, 1);
+        pending.complete();
+        await t.pumpAndSettle();
+      }
+      expect(shared.single, contains('#/invite/tok123'));
+      expect(copied.length, mode == 'error' ? 1 : 0);
+      expect(
+        find.textContaining('copied instead'),
+        mode == 'error' ? findsOneWidget : findsNothing,
+      );
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+    });
+  }
+
+  for (final outcome in ['dismissed', 'unavailable', 'error']) {
+    testWidgets('actual share plugin boundary $outcome', (t) async {
+      final plugin = boundaryPlugin..outcome = outcome;
+      plugin.result.clear();
+      final prior = SharePlatform.instance;
+      SharePlatform.instance = plugin;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() {
+        SharePlatform.instance = prior;
+        debugDefaultTargetPlatformOverride = null;
+      });
+      final copied = <String>[];
+      final rec = Recording({
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+        '/v1/manage/sharing/invite/create':
+            '{"token":"tok123","inviteId":"i1","expiresAt":9}',
+      });
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: Scaffold(
+            body: SharingPage(
+              client: SharingClient(rec),
+              entries: entries,
+              copy: (s) async => copied.add(s),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('secret-share')));
+      await t.pumpAndSettle();
+      expect(plugin.result.single.text, contains('#/invite/tok123'));
+      expect(plugin.result.single.mailToFallbackEnabled, false);
+      expect(plugin.result.single.downloadFallbackEnabled, false);
+      expect(copied.length, outcome == 'error' ? 1 : 0);
+    });
+  }
+
   shareByEmailTests();
   setUpAll(_fonts);
 

@@ -77,6 +77,12 @@ class ManagedFake extends FakeTransport
   Future<void> deleteEntry(String id) => _do('delete $id');
 }
 
+class RemovalFake extends ManagedFake implements EntryRemovalBridge {
+  RemovalFake(super.routes);
+  @override
+  Future<void> removeSharedEntry(String id) => _do('remove $id');
+}
+
 class RenameOnlyFake extends FakeTransport implements EntryManagementBridge {
   RenameOnlyFake(super.routes);
   @override
@@ -1134,6 +1140,83 @@ void main() {
     expect(find.text('me'), findsNothing);
     expect(tr.calls, 6);
   });
+
+  for (final width in [320.0, 701.0, 1100.0]) {
+    testWidgets(
+      'selection delete confirms scoped owner and receiver actions $width',
+      (t) async {
+        final tr = RemovalFake(
+          routes(
+            entries: [
+              {
+                'entry_id': 'a',
+                'service_name': 'Alpha',
+                'capabilities': {'manage': true},
+              },
+              {
+                'entry_id': 'b',
+                'service_name': 'Beta',
+                'capabilities': {'manage': false},
+              },
+            ],
+          ),
+        );
+        await pump(t, tr);
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        await t.longPress(find.text('Beta'));
+        await t.pumpAndSettle();
+        if (Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).first,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/delete-$width-toolbar.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await t.tap(find.byKey(const Key('selection-delete')));
+        await t.pumpAndSettle();
+        if (Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).last,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/delete-$width-confirm.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        expect(
+          find.textContaining('Source connections will stay connected.'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('and other recipients keep'),
+          findsOneWidget,
+        );
+        expect(tr.calls2, isEmpty);
+        await t.tap(find.text('Cancel'));
+        await t.pumpAndSettle();
+        expect(tr.calls2, isEmpty);
+        await t.tap(find.byKey(const Key('selection-delete')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('selection-delete-confirm')));
+        await t.pumpAndSettle();
+        expect(tr.calls2, ['delete a', 'remove b']);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   for (final scenario in ['single', 'same', 'mixed']) {
     testWidgets('mixed tag info only for actual mixed selection: $scenario', (

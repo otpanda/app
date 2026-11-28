@@ -81,13 +81,9 @@ Future<void> _fonts() async {
 void main() {
   setUpAll(_fonts);
 
-  testWidgets('nothing is sent before a deliberate tap', (t) async {
-    final rec = await open(t, []);
-    expect(find.byKey(const Key('accept-confirm')), findsOneWidget);
-    expect(rec.calls, isEmpty);
-  });
-
-  testWidgets('confirm accepts once and shows the granted scope', (t) async {
+  testWidgets('opening signed-in accepts once and shows the granted scope', (
+    t,
+  ) async {
     var opened = 0;
     final rec = await open(t, [
       const SessionResponse(
@@ -95,7 +91,6 @@ void main() {
         '{"ok":true,"mode":"allow","canDelegate":true}',
       ),
     ], onOpenCodes: () => opened++);
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     expect(rec.calls, hasLength(1));
     expect(rec.calls.single.$1, '/v1/manage/sharing/invite/accept');
@@ -120,7 +115,6 @@ void main() {
         '{"ok":true,"mode":"all","canDelegate":false}',
       ),
     ]);
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     final text =
         (t.widget(find.byKey(const Key('accept-success'))) as Text).data!;
@@ -140,7 +134,6 @@ void main() {
 
   testWidgets('unknown invite says invalid, expired or revoked', (t) async {
     final rec = await open(t, [const SessionResponse(404, '{}')]);
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     expect(
       find.text(
@@ -153,7 +146,6 @@ void main() {
 
   testWidgets('signed-out session asks to sign in first', (t) async {
     await open(t, [const SessionResponse(401, '{}')]);
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     expect(
       find.text('Sign in, then open the link again to accept.'),
@@ -169,7 +161,6 @@ void main() {
         '{"ok":true,"mode":"deny","canDelegate":false}',
       ),
     ]);
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('accept-retry')), findsOneWidget);
     await t.tap(find.byKey(const Key('accept-retry')));
@@ -184,7 +175,6 @@ void main() {
     t,
   ) async {
     await open(t, [const SessionResponse(503, '{}')]);
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     final error =
         (t.widget(find.byKey(const Key('accept-error'))) as Text).data!;
@@ -203,7 +193,6 @@ void main() {
       find.byType(SharingAcceptPage),
       matchesGoldenFile('goldens/sharing_accept_ready.png'),
     );
-    await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     await expectLater(
       find.byType(SharingAcceptPage),

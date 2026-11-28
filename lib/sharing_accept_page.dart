@@ -7,8 +7,8 @@ import 'sharing_contract.dart';
 /// Candidate invite-accept page for the sharing deep link (`#/invite/<token>`).
 /// Mounted by the authenticated host once its session identity is known.
 ///
-/// Acceptance requires a deliberate tap, except for the one-shot continuation
-/// after a user opens an invite and completes new-account signup. The token comes
+/// A signed-in recipient opening a valid invite accepts once automatically.
+/// Failed attempts never loop; any retry is explicit. The token comes
 /// from the URL fragment, is sent once in a POST body and is never shown,
 /// logged or put back in a URL. The API answers with the granted scope only;
 /// it never exposes the owner's identity here.
@@ -55,9 +55,9 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.autoAccept) {
+    if (tokenValid && (widget.acceptPending != null || widget.client != null)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) accept();
+        if (mounted && tokenValid) accept();
       });
     }
   }
@@ -69,7 +69,7 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
   bool get tokenValid => widget.pending ?? _tokenPattern.hasMatch(widget.token);
 
   Future<void> accept() async {
-    if (state == 'accepting' || state == 'accepted') return;
+    if (!tokenValid || state == 'accepting' || state == 'accepted') return;
     setState(() {
       state = 'accepting';
       error = '';
@@ -119,7 +119,9 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Accept shared accounts',
+                  state == 'accepted'
+                      ? 'Shared access added'
+                      : 'Accept shared accounts',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,

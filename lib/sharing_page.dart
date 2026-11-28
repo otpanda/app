@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -31,6 +33,7 @@ class SharingPage extends StatefulWidget {
   /// Entries the viewer owns. Only these can be named in a share.
   final List<ManagedEntry> entries;
   final Future<void> Function(String text) copy;
+  final Future<void> Function(String text) share;
   final DateTime Function() now;
 
   /// Android system-contact email suggestions for the typed-email share.
@@ -41,6 +44,7 @@ class SharingPage extends StatefulWidget {
     required this.client,
     required this.entries,
     this.copy = _clipboard,
+    this.share = _platformShare,
     this.now = DateTime.now,
     this.contacts = const UnavailableContactEmails(),
   });
@@ -50,6 +54,22 @@ class SharingPage extends StatefulWidget {
 
 Future<void> _clipboard(String text) =>
     Clipboard.setData(ClipboardData(text: text));
+
+Future<void> _platformShare(String text) async {
+  // Linux uses an email composer, not a share sheet. Keep the promised copy
+  // fallback instead. An unavailable result elsewhere means unreported outcome,
+  // not unsupported sharing, and dismissal must never trigger a clipboard write.
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+    throw UnsupportedError('No platform share sheet');
+  }
+  await SharePlus.instance.share(
+    ShareParams(
+      text: text,
+      mailToFallbackEnabled: false,
+      downloadFallbackEnabled: false,
+    ),
+  );
+}
 
 class _Terms {
   final AccessMode mode;
@@ -209,6 +229,7 @@ class _SharingPageState extends State<SharingPage> {
             'an account to accept. It works once and expires in 3 days. You '
             'will not see it again.',
         copy: widget.copy,
+        share: widget.share,
       ),
     );
   }
@@ -1019,6 +1040,7 @@ class _SecretDialog extends StatefulWidget {
   final String title, secret, note;
   final String? qr;
   final Future<void> Function(String) copy;
+  final Future<void> Function(String)? share;
   const _SecretDialog({
     super.key,
     required this.title,
@@ -1026,33 +1048,75 @@ class _SecretDialog extends StatefulWidget {
     required this.note,
     required this.copy,
     this.qr,
+    this.share,
   });
   @override
   State<_SecretDialog> createState() => _SecretDialogState();
 }
 
 class _SecretDialogState extends State<_SecretDialog> {
-  bool copied = false;
+  bool copied = false, sharing = false;
+  String? shareNotice;
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.title),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.note, style: const TextStyle(fontSize: 12)),
-          const SizedBox(height: 12),
-          if (widget.qr != null) ...[
-            Center(child: QrView(widget.qr!)),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.note, style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 12),
+            if (widget.qr != null) ...[
+              Center(child: QrView(widget.qr!)),
+              const SizedBox(height: 12),
+            ],
+            SelectableText(widget.secret, key: const Key('secret-text')),
+            if (shareNotice != null) ...[
+              const SizedBox(height: 8),
+              Text(shareNotice!, style: const TextStyle(fontSize: 12)),
+            ],
           ],
-          SelectableText(widget.secret, key: const Key('secret-text')),
-        ],
+        ),
       ),
     ),
     actions: [
+      if (widget.share != null)
+        TextButton(
+          key: const Key('secret-share'),
+          onPressed: sharing
+              ? null
+              : () async {
+                  setState(() {
+                    sharing = true;
+                    shareNotice = null;
+                  });
+                  try {
+                    await widget.share!(widget.secret);
+                  } catch (_) {
+                    try {
+                      await widget.copy(widget.secret);
+                      if (mounted) {
+                        setState(() {
+                          copied = true;
+                          shareNotice = 'Sharing could not open, so the link was copied instead.';
+                        });
+                      }
+                    } catch (_) {
+                      if (mounted) {
+                        setState(() {
+                          shareNotice = 'Sharing and copying failed. Select the link to copy it manually.';
+                        });
+                      }
+                    }
+                  } finally {
+                    if (mounted) setState(() => sharing = false);
+                  }
+                },
+          child: const Text('Share'),
+        ),
       TextButton(
         key: const Key('secret-copy'),
         onPressed: () async {

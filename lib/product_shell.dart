@@ -1835,6 +1835,86 @@ class _ProductShellState extends State<ProductShell>
     }
   }
 
+  bool removalBusy = false;
+  Future<void> removeSelection() async {
+    final bridge = widget.controller.bridge;
+    if (removalBusy ||
+        bridge is! EntryDeleteBridge ||
+        bridge is! EntryRemovalBridge) {
+      return;
+    }
+    final owner = widget.controller.store.ownerId;
+    final rows = widget.controller.store.entries
+        .where((e) => selectedAccounts.contains(e.id))
+        .toList();
+    if (rows.isEmpty) return;
+    final owned = rows.where((e) => e.manage).length;
+    final shared = rows.length - owned;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete selected accounts?'),
+        content: SingleChildScrollView(
+          child: Text(
+            [
+              ...rows.map(
+                (e) =>
+                    '${e.service}${e.account.isEmpty ? '' : ' (${e.account})'}: ${e.manage ? 'delete owned account' : 'remove shared access'}',
+              ),
+              if (owned > 0)
+                'Delete $owned owned ${owned == 1 ? 'account' : 'accounts'}, including ${owned == 1 ? 'its TOTP key' : 'their TOTP keys'}, saved codes and email/SMS rules. There is no Undo for this online deletion. Source connections will stay connected.',
+              if (shared > 0)
+                'Remove $shared shared ${shared == 1 ? 'account' : 'accounts'} only from your account. ${shared == 1 ? 'Its owner' : 'Their owners'} and other recipients keep ${shared == 1 ? 'it' : 'them'}. Opening a new invite can add ${shared == 1 ? 'it' : 'them'} again.',
+            ].join('\n\n'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('selection-delete-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted || owner != widget.controller.store.ownerId) {
+      return;
+    }
+    setState(() => removalBusy = true);
+    var completed = 0;
+    try {
+      for (final row in rows) {
+        if (!mounted || owner != widget.controller.store.ownerId) return;
+        if (row.manage) {
+          await (bridge as EntryDeleteBridge).deleteEntry(row.id);
+        } else {
+          await (bridge as EntryRemovalBridge).removeSharedEntry(row.id);
+        }
+        completed++;
+        if (mounted) setState(() => selectedAccounts.remove(row.id));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$completed confirmed. The next change was not confirmed. Refresh before trying again.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && owner == widget.controller.store.ownerId) {
+        await widget.controller.refresh();
+        if (mounted) setState(() => removalBusy = false);
+      }
+    }
+  }
+
   Widget searchField(bool compact) => Semantics(
     label: 'Search services or accounts',
     child: TextField(
@@ -1897,6 +1977,10 @@ class _ProductShellState extends State<ProductShell>
 
     void tags() => editAccountTags(selectedAccounts.where(known).toSet());
     final canEdit = org != null && !widget.organizationBusy;
+    final canRemove =
+        !removalBusy &&
+        widget.controller.bridge is EntryDeleteBridge &&
+        widget.controller.bridge is EntryRemovalBridge;
     final canDetails =
         selectedAccounts.length == 1 &&
         input.any((e) => selectedAccounts.contains(e.id));
@@ -1976,6 +2060,12 @@ class _ProductShellState extends State<ProductShell>
                       key: const Key('selection-manage-access'),
                     ),
                     action(
+                      'Delete',
+                      const Icon(Icons.delete_outline),
+                      canRemove ? removeSelection : null,
+                      key: const Key('selection-delete'),
+                    ),
+                    action(
                       'Details',
                       const Icon(Icons.info_outline),
                       canDetails ? details : null,
@@ -1995,6 +2085,8 @@ class _ProductShellState extends State<ProductShell>
       key: const Key('selection-toolbar'),
       children: [
         IconButton(
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
+          padding: EdgeInsets.zero,
           tooltip: 'Clear selection',
           onPressed: () => setState(() => selectedAccounts.clear()),
           icon: const Icon(Icons.close),
@@ -2002,22 +2094,38 @@ class _ProductShellState extends State<ProductShell>
         count,
         const Spacer(),
         IconButton(
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
+          padding: EdgeInsets.zero,
           tooltip: pinLabel,
           onPressed: canEdit ? pin : null,
           icon: pinIcon,
         ),
         IconButton(
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
+          padding: EdgeInsets.zero,
           tooltip: 'Tags',
           onPressed: canEdit ? tags : null,
           icon: const Icon(Icons.sell_outlined),
         ),
-        const IconButton(
-          key: Key('selection-manage-access'),
-          tooltip: 'Manage access',
-          onPressed: null,
-          icon: Icon(Icons.people_outline),
-        ),
+        if (widget.controller.bridge is EntryRemovalBridge)
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
+            padding: EdgeInsets.zero,
+            key: const Key('selection-delete'),
+            tooltip: 'Delete',
+            onPressed: canRemove ? removeSelection : null,
+            icon: const Icon(Icons.delete_outline),
+          ),
+        if (widget.controller.bridge is! EntryRemovalBridge)
+          const IconButton(
+            key: Key('selection-manage-access'),
+            tooltip: 'Manage access',
+            onPressed: null,
+            icon: Icon(Icons.people_outline),
+          ),
         IconButton(
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
+          padding: EdgeInsets.zero,
           key: selectedAccounts.length == 1
               ? Key('edit-${selectedAccounts.single}')
               : null,
