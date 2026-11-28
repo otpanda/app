@@ -5,12 +5,40 @@
 (() => {
   const READ_PATHS = ['/v1/manage/entries', '/v1/manage/active-codes', '/v1/manage/entry/domains'];
   const unsupported = async () => ({ status: 503, body: JSON.stringify({ error: 'unsupported' }) });
+  let boundVersion, invalidation = 0, userAction = 0;
+  let status = 'idle', expires = 0;
+  const identityListeners = new Set();
+  const loseIdentity = () => {
+    invalidation++; status = 'idle'; expires = 0;
+    for (const listener of [...identityListeners]) { try { listener('identity-lost'); } catch {} }
+  };
+  // Register before the first status request. Only our worker may invalidate a view.
+  const identityEvent = (message, sender) => {
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('background.js') ||
+        message?.type !== 'otpanda-identity-invalidated' || typeof message.previous !== 'string' ||
+        typeof message.current !== 'string') return;
+    if (boundVersion === message.previous || boundVersion === undefined) loseIdentity();
+  };
+  chrome.runtime.onMessage?.addListener(identityEvent);
+  globalThis.addEventListener?.('unload', () => chrome.runtime.onMessage?.removeListener(identityEvent), { once: true });
   const send = async m => {
+    const before = invalidation, boundAtStart = boundVersion;
     const r = await chrome.runtime.sendMessage(m);
+    // A late old call must not sign out a surface that has since rebound.
+    if (m.type !== 'signIn' && boundAtStart !== undefined && boundVersion !== boundAtStart) throw Error('identity-changed');
+    if (r?.identityChanged || (m.type !== 'signIn' && before !== invalidation) ||
+        (m.type !== 'signIn' && boundVersion !== undefined && r?.identityVersion !== undefined && r.identityVersion !== boundVersion)) {
+      loseIdentity(); throw Error('identity-changed');
+    }
     if (!r || r.ok !== true) throw Error('unavailable');
+    if (typeof r.identityVersion === 'string') boundVersion = r.identityVersion;
     return r.value;
   };
-  let status = 'idle', expires = 0;
+  // A frozen/hidden surface may miss a runtime event. Reconcile before reuse.
+  globalThis.addEventListener?.('focus', () => { send({ type: 'status' }).catch(() => {}); });
+  globalThis.document?.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState === 'visible') send({ type: 'status' }).catch(() => {});
+  });
   const map = s => (s === 'signed-in' ? 'restored' : s === 'signing-in' ? 'restoring' : 'idle');
   const ready = (async () => { try { status = map(await send({ type: 'status' })); } catch { status = 'idle'; } })();
   // The Flutter shell navigates through OTPandaNavigation (the web bootstrap provides it). In the popup the
@@ -33,6 +61,7 @@
       status: () => status,
       // Any sign-in entry opens the one identity window. The popup never sees what it returns.
       start: async () => {
+        ++userAction;
         status = 'restoring';
         let r;
         try { r = await send({ type: 'signIn' }); } catch { status = 'idle'; throw Error('unavailable'); }
@@ -41,11 +70,27 @@
       },
       passkey: async () => { throw Error('unsupported'); },
       clear: () => {},
-      logout: () => { status = 'idle'; send({ type: 'logout' }).catch(() => {}); },
+      logout: () => {
+        const action = ++userAction;
+        status = 'idle';
+        chrome.runtime.sendMessage({ type: 'logout' }).then(r => {
+          if (action !== userAction || status !== 'idle') return;
+          for (const listener of [...identityListeners]) {
+            try { listener(r?.ok === true ? 'logout-complete' : 'logout-failed'); } catch {}
+          }
+        }, () => {
+          if (action !== userAction || status !== 'idle') return;
+          for (const listener of [...identityListeners]) { try { listener('logout-failed'); } catch {} }
+        });
+      },
       read: async path => {
         if (!READ_PATHS.includes(path)) return { status: 503, body: JSON.stringify({ error: 'unsupported' }) };
         if (status !== 'restored') return { status: 401, body: '{}' };
-        const r = await send({ type: 'read', path });
+        let r;
+        try { r = await send({ type: 'read', path }); } catch (e) {
+          if (status === 'idle') return { status: 401, body: '{}' };
+          throw e;
+        }
         // Signed out only when the worker says its record is actually gone. A final 401 or a failure stays unavailable.
         if (r.signedOut === true) status = 'idle';
         return { status: r.status, body: r.body };
@@ -65,6 +110,7 @@
       // ticket (never the bearer). Any failure backs off 5s to 5min with jitter. A closed socket never clears the
       // record: 4401 forces one signed renew through the worker, and only a definitive renew 401 signs out.
       realtimeSubscribe: listener => {
+        identityListeners.add(listener);
         let stopped = false, ws, timer, attempt = 0, t4408 = [], lost = false, stable, resetAttempt;
         const tell = r => { try { listener(r); } catch { /* listener errors never stop the socket */ } };
         const down = () => { if (!lost) { lost = true; tell('connection-lost'); } };
@@ -106,7 +152,7 @@
           };
         };
         connect();
-        return () => { stopped = true; clearTimeout(timer); clearTimeout(stable); clearTimeout(resetAttempt); const w = ws; ws = undefined; if (w) { w.onclose = null; try { w.close(); } catch { /* already closed */ } } };
+        return () => { identityListeners.delete(listener); stopped = true; clearTimeout(timer); clearTimeout(stable); clearTimeout(resetAttempt); const w = ws; ws = undefined; if (w) { w.onclose = null; try { w.close(); } catch { /* already closed */ } } };
       },
       onProfileRevoked: () => {},
       profileRevoked: () => false,
