@@ -93,7 +93,7 @@
         }
         // Signed out only when the worker says its record is actually gone. A final 401 or a failure stays unavailable.
         if (r.signedOut === true) status = 'idle';
-        return { status: r.status, body: r.body };
+        return { status: r.status, body: r.body, ...(r.status === 429 && Number.isSafeInteger(r.retryAfter) && r.retryAfter > 0 ? { retryAfterSeconds: Math.min(r.retryAfter, 3600) } : {}) };
       },
       organize: unsupported,
       copied: unsupported,
