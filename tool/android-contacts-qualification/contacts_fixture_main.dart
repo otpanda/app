@@ -1,0 +1,84 @@
+// DEBUG-ONLY fixture entry for the contacts qualification emulator harness.
+// Drives the REAL ChannelContactEmails over the REAL engine channel
+// (app.otpanda/contacts) into the REAL ContactSuggestionsHost as registered by
+// the REAL MainActivity (extended by ContactsFixtureActivity). Reports evidence
+// through the debug-only "contactsfx/driver" channel to logcat (tag CNTFX).
+// Run by tool/android-contacts-qualification/contacts-qualification.sh.
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+import 'package:otpanda_client/native/native_contacts.dart';
+
+const _driver = MethodChannel('contactsfx/driver');
+
+Future<void> _log(String name, [Map<String, Object?> kv = const {}]) async {
+  try {
+    await _driver.invokeMethod('log', {'name': name, 'kv': kv});
+  } catch (_) {}
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const SizedBox());
+  final cfg = await _driver.invokeMethod<Map<dynamic, dynamic>>('config') ?? {};
+  final scenario = cfg['scenario'] as String? ?? 'none';
+  final query = cfg['query'] as String? ?? 'dana';
+  final recreated = cfg['recreated'] == true;
+  const source = ChannelContactEmails();
+  await _log('scenario_start', {'scenario': scenario, 'recreated': recreated});
+
+  switch (scenario) {
+    case 'seed_granted':
+      await _driver.invokeMethod('clear');
+      final needed = await source.needsPermission();
+      await _log('needs_permission', {'value': needed});
+      await _driver.invokeMethod('seed', {
+        'contacts': [
+          {'name': 'Dana Fixture', 'email': 'dana@example.test'},
+          {'name': 'Rami Fixture', 'email': 'rami@example.test'},
+        ],
+      });
+      final r = await source.suggest(query);
+      await _log('suggest_result', {
+        'count': r.length,
+        'emails': r.map((e) => e.email).join(','),
+      });
+    case 'prompt_allow' || 'prompt_deny':
+      await _driver.invokeMethod('seed', {
+        'contacts': [
+          {'name': 'Dana Fixture', 'email': 'dana@example.test'},
+        ],
+      });
+      final needed = await source.needsPermission();
+      await _log('needs_permission', {'value': needed});
+      final r = await source.suggest(query);
+      await _log('suggest_result', {
+        'count': r.length,
+        'emails': r.map((e) => e.email).join(','),
+      });
+    case 'prompt_destroy':
+      if (!recreated) {
+        // Start a suggest (the system prompt appears), then recreate the activity
+        // underneath it. The old engine dies with the activity, so the first
+        // future's completion is NOT observable here; the native
+        // activity_destroy log is the destroy evidence.
+        final f = source.suggest(query);
+        f.then((r) => _log('first_result', {'count': r.length}));
+        await Future<void>.delayed(const Duration(seconds: 1));
+        await _driver.invokeMethod('recreateNow');
+      } else {
+        // Fresh activity and fresh engine after the mid-prompt recreate, with the
+        // permission STILL revoked (the harness grants nothing in this scenario):
+        // needsPermission must be true and this suggest must surface a FRESH
+        // system prompt, which the harness allows. Proves the flow is not wedged
+        // after destroy; does NOT prove the old pending request was answered.
+        final needed = await source.needsPermission();
+        await _log('needs_permission', {'value': needed, 'recreated': true});
+        final r = await source.suggest(query);
+        await _log('second_result', {
+          'count': r.length,
+          'emails': r.map((e) => e.email).join(','),
+        });
+      }
+  }
+}
