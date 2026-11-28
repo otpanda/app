@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
@@ -262,6 +263,112 @@ void main() {
       (await run(500, classify: (s, b) => WorkspacePauseCause.schema)).pause,
       WorkspacePauseCause.schema,
     );
+  });
+
+  test('contract classifier honors only proposed status and code pairs', () {
+    String b(String c) => '{"error":"$c"}';
+    final cases = <(int, String, WorkspacePauseCause?)>[
+      (401, 'session_required', WorkspacePauseCause.session),
+      (403, 'scope_revoked', WorkspacePauseCause.authority),
+      (404, 'incarnation_changed', WorkspacePauseCause.authority),
+      (422, 'tag_missing', WorkspacePauseCause.tagMissing),
+      (400, 'invalid_edit', WorkspacePauseCause.schema),
+      (409, 'inconsistent_operation', WorkspacePauseCause.schema),
+      (403, 'session_required', null), // wrong pairing
+      (401, 'scope_revoked', null),
+      (404, 'whatever', null),
+      (503, 'session_required', null), // transient never mapped
+      (429, 'scope_revoked', null),
+    ];
+    for (final (st, code, want) in cases) {
+      expect(
+        contractRejectionClassifier(st, b(code)),
+        want,
+        reason: '$st $code',
+      );
+    }
+    for (final body in [
+      '',
+      'x',
+      '[]',
+      '{}',
+      '{"error":1}',
+      '{"error":"session_required","x":1}',
+      '{"error":"${'a' * 300}"}',
+    ]) {
+      expect(contractRejectionClassifier(401, body), isNull, reason: body);
+    }
+  });
+
+  test('malformed success pauses exact op without spinning or blocking another field', () async {
+    final db = openDb(path), s = store(db);
+    s.applyLocal(snapshot(), [
+      edit('label', 'Mine', 10),
+      edit('pinned', true, 11, op: 'pin'),
+    ]);
+    var calls = 0;
+    final transport = WorkspaceMetadataTransport(
+      expectedScope: () => s.scope,
+      canEditOwnerFields: (_) => true,
+      request: (_, body) async {
+        calls++;
+        final e = (body['edits'] as List).single as Map<String, Object?>;
+        return WorkspaceMetadataReply(
+          200,
+          e['field'] == 'label'
+              ? '{}'
+              : jsonEncode({
+                  'winners': [e],
+                }),
+        );
+      },
+    );
+    final p = WorkspaceSyncPump(
+      s,
+      transport,
+      admitted: (_) => true,
+      revisions: () => r1,
+    );
+    await p.nudge();
+    await p.nudge();
+    expect(calls, 2);
+    expect(s.pending().single.field, 'label');
+    expect(s.eligiblePending(), isEmpty);
+    db.close();
+  });
+
+  test('tagMissing parks only that membership edit and re-arms on bootstrap change only', () async {
+    final db = openDb(path);
+    final s = store(db);
+    s.applyLocal(snapshot(), [
+      edit('tag/ghost', true, 10, op: 'a'),
+      edit('pinned', true, 11, op: 'b'),
+    ]);
+    final t = WorkspaceMetadataTransport(
+      expectedScope: () => s.scope,
+      canEditOwnerFields: (_) => true,
+      classify: contractRejectionClassifier,
+      request: (p, b) async {
+        final e = WorkspaceEdit.fromJson(
+          Map<String, Object?>.from((b['edits'] as List).single as Map),
+        );
+        if (e.field == 'tag/ghost') {
+          return const WorkspaceMetadataReply(422, '{"error":"tag_missing"}');
+        }
+        return WorkspaceMetadataReply(200, '{"winners":[${_json(e)}]}');
+      },
+    );
+    await WorkspaceSyncPump(
+      s,
+      t,
+      admitted: (_) => true,
+      revisions: () => r1,
+    ).nudge();
+    expect(s.pending().single.field, 'tag/ghost');
+    expect(s.paused().values.single, WorkspacePauseCause.tagMissing);
+    expect(s.rearm(rev(s: 'x', c: 'y')), 0);
+    expect(s.rearm(rev(b: 'b2')), 1);
+    db.close();
   });
 
   test('end to end: real transport rejects one field, nudger does not spin, session renewal re-arms', () async {
