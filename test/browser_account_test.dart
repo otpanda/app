@@ -289,7 +289,7 @@ void main() {
   });
 
   testWidgets(
-    'host invite only exposes pending and consumes on deliberate acceptance',
+    'host invite consumes once automatically after session identity resolves',
     (t) async {
       final narrow = Platform.environment['NARROW_SHARING'] == '1';
       if (narrow) {
@@ -322,10 +322,6 @@ void main() {
           ),
         );
       }
-      expect(b.accepts, 0);
-      expect(find.byKey(const Key('accept-confirm')), findsOneWidget);
-      await t.tap(find.byKey(const Key('accept-confirm')));
-      await t.pumpAndSettle();
       expect(b.accepts, 1);
       expect(b.pending, false);
       expect(find.byKey(const Key('accept-success')), findsOneWidget);
