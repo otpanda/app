@@ -26,6 +26,10 @@ open class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) { LocalLockRecoveryHost.dispose(); super.cleanUpFlutterEngine(flutterEngine) }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        ContactSuggestionsHost.onPermissionResult(this,requestCode,grantResults)
+    }
     override fun onStop(){LocalLockRecoveryHost.reset();super.onStop()}
     override fun onDestroy(){LocalLockRecoveryHost.reset();AppLockHost.reset();super.onDestroy()}
 
@@ -57,6 +61,7 @@ open class MainActivity : FlutterActivity() {
                 result.error("keystore", e.javaClass.simpleName, null)
             }
         }
+        ContactSuggestionsHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         AppLockHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         LocalLockRecoveryHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         GoogleFlavor.register(this, flutterEngine.dartExecutor.binaryMessenger)

@@ -19,6 +19,7 @@ class OwnerBoundImportCoordinator
     required this.post,
     required this.passkeys,
     required this.journal,
+    this.recover,
   });
   final String deviceId;
   final Future<bool> Function() current;
@@ -26,6 +27,7 @@ class OwnerBoundImportCoordinator
   final DevicePost post;
   final PasskeyAssertionSource passkeys;
   final ImportJournal journal;
+  final ImportFencePost? recover;
   BatchImportSaver? _saver;
   String? _owner;
   bool _preparing = false;
@@ -60,6 +62,7 @@ class OwnerBoundImportCoordinator
         ownerId: owner,
         deviceId: deviceId,
         current: current,
+        recover: recover,
         fence: (body) => post('/v1/manage/totp/batch-outcome', body),
       ),
     );

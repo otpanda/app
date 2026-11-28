@@ -56,12 +56,8 @@ void main() {
       );
       await t.tap(find.text('Import 1 account'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Got it'));
-      await t.pumpAndSettle();
-      expect(
-        find.textContaining('recovery record has been kept'),
-        findsOneWidget,
-      );
+
+      expect(find.textContaining('Import saved.'), findsOneWidget);
       expect(find.byType(ImportReviewPage), findsOneWidget);
       expect(t.takeException(), null);
       expect(saver.acks, 1);
@@ -193,7 +189,7 @@ void main() {
     await t.pumpAndSettle();
     expect(result, false); // Still on the page until the outcome is seen.
     expect(find.text('Import saved.'), findsOneWidget);
-    await t.tap(find.text('Got it'));
+    await t.tap(find.text('Done'));
     await t.pumpAndSettle();
     expect(result, true);
     expect(saver.saved.single.map((a) => a.accountName), ['two']);

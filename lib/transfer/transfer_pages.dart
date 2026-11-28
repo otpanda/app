@@ -36,8 +36,13 @@ class TransferCodesPage extends StatelessWidget {
     super.key,
     required this.onScanImport,
     this.onImportFile,
+    this.onExport,
   });
   final VoidCallback onScanImport;
+
+  /// Opens the export page (ExportCodesPage). Null hides the Export card, so a
+  /// build or flag without export shows nothing dead.
+  final VoidCallback? onExport;
 
   /// Null when this platform has no file picker adapter yet.
   final VoidCallback? onImportFile;
@@ -69,6 +74,20 @@ class TransferCodesPage extends StatelessWidget {
           ),
         ],
       ]),
+      if (onExport != null) ...[
+        const SizedBox(height: 12),
+        _card(context, 'Export codes', [
+          const Text(
+            'Show your accounts as Google Authenticator export QR codes, or save a file. This needs a fresh passkey confirmation. Anyone who sees these codes or the file can generate your sign-in codes, so only open them in private.',
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: onExport,
+            icon: const Icon(Icons.upload_outlined),
+            label: const Text('Export with passkey'),
+          ),
+        ]),
+      ],
     ],
   );
 }
@@ -130,6 +149,18 @@ class _ImportReviewState extends State<ImportReviewPage> {
       busy = false;
       result = o;
     });
+    if (o == ImportSaveOutcome.saved || o == ImportSaveOutcome.notSaved) {
+      try {
+        final ack = acknowledgeResult;
+        if (ack != null && !await ack()) throw StateError('retire_failed');
+      } catch (_) {
+        if (mounted) {
+          setState(
+            () => message = 'Import result is verified. Recovery cleanup will retry when you return to Transfer codes.',
+          );
+        }
+      }
+    }
     switch (o) {
       case ImportSaveOutcome.blocked:
         setState(
@@ -168,7 +199,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
         children: [
           Text(
             result == ImportSaveOutcome.saved
-                ? '${m.selectedCount} ${m.selectedCount == 1 ? 'account was' : 'accounts were'} saved. Tap Got it to acknowledge this result.'
+                ? '${m.selectedCount} ${m.selectedCount == 1 ? 'account was' : 'accounts were'} saved.'
                 : '${m.items.length} ${m.items.length == 1 ? 'account' : 'accounts'} found'
                       '${m.duplicateCount > 0 ? ', ${m.duplicateCount} possible duplicates' : ''}. Nothing is saved until you confirm.',
           ),
@@ -240,31 +271,12 @@ class _ImportReviewState extends State<ImportReviewPage> {
               onPressed: busy
                   ? null
                   : () async {
-                      try {
-                        final s = widget.saver;
-                        final ack = acknowledgeResult;
-                        final accepted = ack != null
-                            ? await ack()
-                            : s is RecoverableImportSaver
-                            ? await s.acknowledgeShown()
-                            : true;
-                        if (!accepted) {
-                          throw StateError('acknowledgement_unavailable');
-                        }
-                      } catch (_) {
-                        if (mounted) {
-                          setState(
-                            () => message = 'Could not acknowledge the result. Your recovery record has been kept.',
-                          );
-                        }
-                        return;
-                      }
                       if (context.mounted) {
                         Navigator.of(context)
                             .pop(result == ImportSaveOutcome.saved);
                       }
                     },
-              child: const Text('Got it'),
+              child: const Text('Done'),
             )
           else
             FilledButton(

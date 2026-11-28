@@ -156,6 +156,8 @@ abstract interface class FutureTotpBatchBridge implements TotpBatchBridge {
 /// Host holds a tab-only invite secret. It never crosses this interface.
 abstract interface class SharingInviteBridge {
   bool get invitePending;
+  bool get inviteAutoAccept;
+  bool openInvite(String token);
   Future<SessionResponse> acceptPendingInvite();
   void dismissInvite();
 }
@@ -169,4 +171,16 @@ abstract interface class SharingManagementBridge {
     Map<String, Object?> body,
     int epoch,
   );
+}
+
+/// Browser transfer capability; bearer and IndexedDB remain in the JS host.
+abstract interface class BrowserImportBridge {
+  bool get importAvailable;
+  int get importEpoch;
+  Future<SessionResponse> importPost(String path, String body, int epoch);
+  Future<String?> importJournal(String action, String expected, String record);
+  Future<String> importProve(String request, int epoch);
+  Future<String?> importFile();
+  Future<SessionResponse> exportPost(String path, String body, int epoch);
+  Future<bool> exportDownload(String name, String text, int epoch);
 }

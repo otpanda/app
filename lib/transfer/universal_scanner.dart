@@ -1,3 +1,5 @@
+import '../sharing_invite_link.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../offline_totp/import_outcome.dart';
@@ -12,6 +14,13 @@ import 'qr_import_detector.dart';
 /// What the scanner hands back. Exactly one of the two.
 sealed class ScanOutcome {
   const ScanOutcome();
+}
+
+final class ScannedSharingInvite extends ScanOutcome {
+  const ScannedSharingInvite(this.token);
+  final String token;
+  @override
+  String toString() => 'ScannedSharingInvite(redacted)';
 }
 
 /// A normal single-account setup QR: continue the existing add-key form.
@@ -58,6 +67,12 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
   void onText(String text) {
     if (done) return;
     switch (detectImportQr(text)) {
+      case ImportQrKind.sharingInvite:
+        final token = parseSharingInvite(text.trim());
+        if (token != null) {
+          done = true;
+          Navigator.of(context).pop<ScanOutcome>(ScannedSharingInvite(token));
+        }
       case ImportQrKind.otpauthSingle:
         try {
           final v = parseOtpauth(text.trim());

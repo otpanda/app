@@ -176,6 +176,8 @@ double readingOrder(WidgetTester t, Finder f) {
 }
 
 class InviteHostBridge extends Bridge implements SharingInviteBridge {
+  @override bool get inviteAutoAccept=>false;
+  @override bool openInvite(String token)=>false;
   bool pending = true;
   int accepts = 0;
   @override

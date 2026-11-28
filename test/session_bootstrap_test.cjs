@@ -782,11 +782,11 @@ test('stable Details routes restore and malformed IDs normalize home',async()=>{
 });
 
 // Invite secrets stay in the host closure, never the route or storage.
-test('invite capture strips synchronously, pending is boolean, token never persisted',async()=>{
+test('invite capture strips synchronously, continuation is tab-only and cleared on dismiss',async()=>{
  const secret='A'.repeat(43),storage=new Map(),e=env({sharing:true,hash:'#/invite/'+secret,sessionValues:storage});
  assert.equal(e.context.location.hash,'#/invite');assert.equal(e.context.OTPandaNavigation.current(),'invite');
  assert.equal(e.context.OTPandaSession.invitePending(),true);assert.equal(e.calls,0);
- assert.ok(!JSON.stringify([...storage]).includes(secret));assert.equal(storage.has('otpanda.route.tab.v1'),false);
+ assert.equal(JSON.parse(storage.get('otpanda.invite.tab.v1')).token,secret);assert.equal(storage.has('otpanda.route.tab.v1'),false);
  e.context.OTPandaSession.inviteDismiss();assert.equal(e.context.OTPandaSession.invitePending(),false);
 });
 test('malformed invite stripped and disabled capability refuses without sending',async()=>{
@@ -842,4 +842,28 @@ test('actual browser host management calls opt-in identity runtime for lost invi
   assert.equal((await call('invite/revoke',{inviteId:pending[0].inviteId})).status,200);
   assert.equal(JSON.parse((await call('invite/list',{})).body).invites.length,0);
  }finally{child.stdin.end();await new Promise(r=>child.on('exit',r));}
+});
+
+test('real export filenames download with deferred revoke and no host plaintext retention',async()=>{
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await e.context.OTPandaSession.ready;
+ let made=0,clicked=0,removed=0;const timers=[],revoked=[];
+ e.context.Blob=class{constructor(parts,options){assert.equal(parts[0],'synthetic-key');assert.equal(options.type,'application/octet-stream');made++;}};
+ e.context.URL.createObjectURL=()=> 'blob:synthetic';e.context.URL.revokeObjectURL=u=>revoked.push(u);
+ e.context.document={body:{append(){}},createElement(){return{click(){clicked++;},remove(){removed++;}};}};
+ e.context.setTimeout=(fn,ms)=>{assert.equal(ms,5000);timers.push(fn);};
+ const epoch=e.context.OTPandaSession.importEpoch();
+ for(const name of ['otpanda-keys.txt','otpanda-aegis.json','otpanda-bitwarden.json','otpanda-bitwarden.csv'])assert.equal(await e.context.OTPandaSession.exportDownload(name,'synthetic-key',epoch),true);
+ assert.equal(made,4);assert.equal(clicked,4);assert.equal(removed,4);assert.equal(revoked.length,0);timers.forEach(fn=>fn());assert.equal(revoked.length,4);
+ assert.ok(!JSON.stringify(e.context.OTPandaSession).includes('synthetic-key'));assert.ok(!String(e.stored).includes('synthetic-key'));
+ await assert.rejects(e.context.OTPandaSession.exportDownload('../keys.txt','synthetic-key',epoch));
+ e.context.OTPandaSession.clear();await assert.rejects(e.context.OTPandaSession.exportDownload('otpanda-keys.txt','synthetic-key',epoch));assert.equal(made,4);
+});
+test('explicit opened invite survives signup PKCE callback and is autoaccepted once',async()=>{
+ const secret='S'.repeat(43),storage=new Map(),first=env({sharing:true,hash:'#/invite/'+secret,sessionValues:storage});
+ await first.context.OTPandaSession.start('signup');const saved=first.stored,p=JSON.parse(saved);assert.equal(p.inviteContinuation,true);assert.equal(p.inviteAuto,true);assert.ok(!saved.includes(secret));
+ const second=env({sharing:true,hash:'#code='+token+'&state='+p.state,saved,sessionValues:storage});await second.context.OTPandaSession.ready;
+ assert.equal(second.context.OTPandaSession.inviteAutoAccept(),true);assert.equal(second.context.OTPandaNavigation.current(),'invite');let calls=0;second.context.fetch=async(u,o)=>{calls++;assert.equal(JSON.parse(o.body).token,secret);return {status:200,text:async()=>'{}'};};assert.equal((await second.context.OTPandaSession.inviteAccept()).status,200);assert.equal(storage.has('otpanda.invite.tab.v1'),false);assert.equal((await second.context.OTPandaSession.inviteAccept()).status,404);assert.equal(calls,1);
+});
+test('invite continuation cannot be restored without bound PKCE state; scan uses exact token',async()=>{
+ const storage=new Map([['otpanda.invite.tab.v1',JSON.stringify({token:'T'.repeat(43),created:NOW})]]);const e=env({sharing:true,sessionValues:storage});e.context.history.pushState=e.context.history.replaceState;assert.equal(e.context.OTPandaSession.invitePending(),false);assert.equal(e.context.OTPandaSession.inviteOpen('short'),false);assert.equal(e.context.OTPandaSession.inviteOpen('U'.repeat(43)),true);assert.equal(e.context.OTPandaNavigation.current(),'invite');e.context.OTPandaSession.clear();assert.equal(e.context.OTPandaSession.invitePending(),false);assert.equal(storage.has('otpanda.invite.tab.v1'),false);
 });

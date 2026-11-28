@@ -18,6 +18,7 @@ class SharingAcceptPage extends StatefulWidget {
   final bool? pending;
   final bool consumeOnce;
   final String token;
+  final bool autoAccept;
 
   /// Optional "open codes" action for the success state; the host wires the
   /// destination when it mounts this page.
@@ -29,6 +30,7 @@ class SharingAcceptPage extends StatefulWidget {
     this.acceptPending,
     this.pending,
     this.consumeOnce = false,
+    this.autoAccept = false,
     this.onOpenCodes,
   });
   @override
@@ -50,6 +52,16 @@ String _scopeText(InviteAccepted a) {
 
 class _SharingAcceptPageState extends State<SharingAcceptPage> {
   /// ready -> accepting -> accepted | failed (failed may retry)
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoAccept) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) accept();
+      });
+    }
+  }
+
   String state = 'ready';
   InviteAccepted? accepted;
   String error = '';

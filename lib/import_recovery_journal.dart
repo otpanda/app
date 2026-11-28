@@ -92,6 +92,12 @@ abstract interface class ImportJournal {
   Future<bool> clear(ImportAttempt expected);
 }
 
+/// Optional seed-free terminal-result display, separate from the admission barrier.
+abstract interface class ImportResultNoticeJournal {
+  Future<String?> readNotice(String ownerId);
+  Future<void> dismissNotice(String ownerId, String expected);
+}
+
 class ChannelImportJournal implements ImportJournal {
   ChannelImportJournal([MethodChannel? channel])
     : channel = channel ?? const MethodChannel('app.otpanda/import-journal');
@@ -126,7 +132,7 @@ class ChannelImportJournal implements ImportJournal {
       true;
 }
 
-enum ImportRecovery { nothing, saved, fenced, unknown, foreign }
+enum ImportRecovery { nothing, saved, fenced, pending, unknown, foreign }
 
 typedef ImportFencePost =
     Future<({int status, Map<String, dynamic>? body})> Function(
@@ -142,11 +148,14 @@ class ImportRecoveryBarrier {
     required this.deviceId,
     required this.current,
     required this.fence,
+    this.recover,
   });
   final ImportJournal journal;
   final String ownerId, deviceId;
   final Future<bool> Function() current;
   final ImportFencePost fence;
+  final ImportFencePost? recover;
+  int? retryAfterMs;
   Future<bool> beforeFinish(ImportAttempt rec) async {
     if (rec.outcome != 'pending' ||
         ImportAttempt.decode(rec.encode()) == null ||
@@ -193,7 +202,7 @@ class ImportRecoveryBarrier {
   Future<bool> acknowledge(ImportAttempt shown) async {
     if (shown.outcome == 'pending' ||
         shown.ownerId != ownerId ||
-        shown.deviceId != deviceId ||
+        (shown.deviceId != deviceId && recover == null) ||
         !await current()) {
       return false;
     }
@@ -205,21 +214,33 @@ class ImportRecoveryBarrier {
       if (!await current()) return ImportRecovery.unknown;
       final rec = await journal.read();
       if (rec == null) return ImportRecovery.nothing;
-      if (rec.ownerId != ownerId || rec.deviceId != deviceId) {
+      if (rec.ownerId != ownerId ||
+          (rec.deviceId != deviceId && recover == null)) {
         return ImportRecovery.foreign;
       }
       if (rec.outcome == 'saved') return ImportRecovery.saved;
       if (rec.outcome == 'fenced') return ImportRecovery.fenced;
       // Only this verified owner/device boundary may reconcile the nonce.
       // It can never resend a finish or recover its seed-bearing payload.
-      final r = await fence({
+      final r = await (recover ?? fence)({
         'protocol': 2,
         'batchNonce': rec.nonce,
         'admissionId': rec.admissionId,
-        'fence': true,
+        if (recover == null) 'fence': true else 'recover': true,
       });
       if (!await current() || r.status != 200) return ImportRecovery.unknown;
-      final status = r.body?['status'];
+      final rawStatus = r.body?['status'];
+      if (recover != null && rawStatus == 'pending') {
+        final delay = r.body?['retryAfterMs'];
+        if (delay is! int || delay < 1 || delay > 120000) {
+          return ImportRecovery.unknown;
+        }
+        retryAfterMs = delay;
+        return ImportRecovery.pending;
+      }
+      final status = rawStatus == 'not_saved' && recover != null
+          ? 'fenced'
+          : rawStatus;
       if (status != 'saved' && status != 'fenced') {
         return ImportRecovery.unknown;
       }

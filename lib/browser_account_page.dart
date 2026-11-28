@@ -1,3 +1,18 @@
+import 'native/native_contacts.dart';
+
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+
+import 'transfer/export_catalogue.dart';
+import 'transfer/export_selection_page.dart';
+import 'transfer/export_transport.dart';
+import 'transfer/sealed_export_source.dart';
+
+import 'dart:math';
+
+import 'transfer/browser_import_adapters.dart';
+import 'transfer/owner_bound_import_coordinator.dart';
+import 'transfer/verified_import_flow.dart';
 import 'sharing_transport.dart';
 import 'management_contract.dart' show MutationUnconfirmed;
 import 'sharing_contract.dart';
@@ -144,6 +159,142 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             ? (bridge as SharingManagementBridge).sharingEpoch
             : null,
       );
+  OwnerBoundImportCoordinator? _webImporter;
+  Object? _webImportIdentity;
+  OwnerBoundImportCoordinator? get webImporter {
+    if (!const bool.fromEnvironment('TOTP_IMPORT_ENABLED') ||
+        bridge is! BrowserImportBridge ||
+        sessionOwner == null ||
+        sessionKey == null ||
+        status != 'restored') {
+      return null;
+    }
+    final host = bridge as BrowserImportBridge;
+    if (!host.importAvailable) return null;
+    final epoch = host.importEpoch, owner = sessionOwner!, key = sessionKey!;
+    final identity = (owner, key, epoch);
+    if (_webImportIdentity != identity) {
+      _webImportIdentity = identity;
+      _webImporter = OwnerBoundImportCoordinator(
+        deviceId: key,
+        current: () async =>
+            mounted &&
+            status == 'restored' &&
+            sessionOwner == owner &&
+            sessionKey == key &&
+            host.importAvailable &&
+            host.importEpoch == epoch,
+        readSession: () async {
+          final r = await bridge.read('/v1/manage/session');
+          return (status: r.status, body: r.body);
+        },
+        post: (path, body) => browserImportPost(host, epoch, path, body),
+        passkeys: BrowserImportPasskeys(host, epoch),
+        journal: BrowserImportJournal(host),
+        recover: (body) => browserImportPost(
+          host,
+          epoch,
+          '/v1/manage/totp/batch-recover',
+          body,
+        ),
+      );
+    }
+    return _webImporter;
+  }
+
+  Widget? get webExport {
+    if (!const bool.fromEnvironment('TOTP_EXPORT_ENABLED')) return null;
+    final importer = webImporter;
+    if (importer == null) return null;
+    final host = bridge as BrowserImportBridge, epoch = host.importEpoch;
+    final owner = sessionOwner, key = sessionKey;
+    final transport = PasskeyExportTransport(
+      post: (p, b) => browserExportPost(host, epoch, p, b),
+      passkeys: importer.passkeys,
+      current: importer.current,
+      identity: () async {
+        if (!await importer.current()) return null;
+        final r = await bridge.read('/v1/manage/session?view=cache-v1');
+        if (!await importer.current() || r.status != 200) return null;
+        final v = jsonDecode(r.body);
+        if (v is! Map ||
+            v['ownerId'] != owner ||
+            v['sessionId'] != key ||
+            v['sessionId'] is! String ||
+            !sessionIdPattern.hasMatch(v['sessionId']) ||
+            v['expiresAt'] is! int ||
+            v['expiresAt'] <= now()) {
+          return null;
+        }
+        return ExportIdentity.web(
+          ownerId: v['ownerId'],
+          sessionId: v['sessionId'],
+        );
+      },
+    );
+    return Scaffold(
+      body: ExportSelectionPage(
+        loadCandidates: () async {
+          return loadExportCatalogue((body) async {
+            final r = await browserExportPost(
+              host,
+              epoch,
+              '/v1/manage/totp/export-list',
+              body,
+            );
+            if (!await importer.current()) throw StateError('session');
+            if (r.status != 200 || r.body == null) {
+              throw StateError('Export list unavailable');
+            }
+            return r.body!;
+          });
+        },
+        makeSource: (ids) => SealedSeedExportSource(transport, entryIds: ids),
+        saveFile: (name, text) async {
+          if (!await importer.current()) return false;
+          return host.exportDownload(name, text, epoch);
+        },
+        newUuid: () {
+          final r = Random.secure(),
+              b = List.generate(16, (_) => r.nextInt(256));
+          b[6] = (b[6] & 15) | 64;
+          b[8] = (b[8] & 63) | 128;
+          final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+          return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+        },
+        savedText: 'Download started. Check your Downloads folder. The file contains plaintext keys. OTPanda cannot confirm whether you kept or deleted it.',
+      ),
+    );
+  }
+
+  Widget? webTransfer(
+    Set<(String?, String)> existing,
+    Future<void> Function() refresh,
+  ) {
+    final coordinator = webImporter;
+    if (coordinator == null) return null;
+    final host = bridge as BrowserImportBridge;
+    return VerifiedImportFlow(
+      key: ValueKey(_webImportIdentity),
+      deviceId: coordinator.deviceId,
+      current: coordinator.current,
+      readSession: coordinator.readSession,
+      post: coordinator.post,
+      passkeys: coordinator.passkeys,
+      journal: coordinator.journal,
+      coordinator: coordinator,
+      exportPage: webExport,
+      onInvite: bridge is SharingInviteBridge
+          ? (token) async {
+              (bridge as SharingInviteBridge).openInvite(token);
+            }
+          : null,
+      existing: existing,
+      onSaved: refresh,
+      readFile: host.importFile,
+    );
+  }
+
   bool accountOpen = false;
   SettingsCategory? settingsCategory;
   bool passkeysOpen = false;
@@ -1863,6 +2014,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       SettingsCategory.sharing: SharingPage(
                         key: ValueKey(sharingIdentity),
                         client: sharingClient!,
+                        contacts:
+                            !kIsWeb &&
+                                defaultTargetPlatform == TargetPlatform.android
+                            ? ChannelContactEmails()
+                            : const UnavailableContactEmails(),
                         entries: workspace.store.entries
                             .where((e) => e.manage)
                             .toList(),
@@ -1873,6 +2029,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                           workspace.refresh,
                         ) ??
                         widget.transferPage ??
+                        webTransfer(
+                          workspace.importDuplicateKeys,
+                          workspace.refresh,
+                        ) ??
                         const Padding(
                           padding: EdgeInsets.all(16),
                           child: Text(
@@ -1923,6 +2083,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           key: ValueKey((sessionOwner, sessionKey, 'host-invite')),
           pending: host.invitePending,
           consumeOnce: true,
+          autoAccept: host.inviteAutoAccept,
           acceptPending: () async {
             final r = await host.acceptPendingInvite();
             if ([400, 401, 403, 404, 429].contains(r.status)) {
@@ -1956,7 +2117,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
       return ProductShell(
-        importSaver: widget.importSaver,
+        importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
         organization: organizationReady ? organization : null,
