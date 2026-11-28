@@ -130,6 +130,7 @@ class FixtureJournal(private val ctx: Context, private val out: (String) -> Unit
         phase == "sj-q2" -> { val s = Stack(null, "-"); s.login("owner"); val t = s.co.reopen("owner", install)!!
             need(s.seed(s.vault, t) == seedText, "after a NEW session the same owner reads the kept seed (old logout still owed)")
             val c = s.co.begin("owner", install); val i2 = s.co.choose(c, SignOutChoice.DISCARD)
+            need(s.vault.held("owner", install)?.life == StagedLife.DISCARDED && s.vault.list("owner", install).isEmpty(), "second sign-out discard leaves no retained seeds while both revocations remain owed")
             val q = s.co.remoteOwed().map { it.id }
             need(q.size == 2 && q[1] == i2 && s.vault.owedIntents("owner", install) == q, "two owed intents queued oldest first, journal and vault agree") }
         phase == "sj-q3" -> { val s = Stack(null, "-"); val q = s.co.remoteOwed().map { it.id }; need(q.size == 2, "both intents survived the restart")
