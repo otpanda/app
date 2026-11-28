@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/native/desktop_platform.dart';
+import 'package:otpanda_client/native/native_navigation.dart';
 import 'package:otpanda_client/native/native_auth.dart';
+import 'package:otpanda_client/transfer/native_export_flow.dart';
+import 'package:otpanda_client/transfer/verified_import_flow.dart';
 import 'package:otpanda_client/native/native_desktop_root.dart';
 import 'package:otpanda_client/native/native_platform_browser.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
@@ -57,7 +60,8 @@ class _Browser implements BrowserHandoff {
   @override
   Future<Uri?> run(Uri url) async {
     urls.add(url);
-    final state = RegExp(r'state=([A-Za-z0-9_-]{43})').firstMatch(url.fragment)!
+    final state = RegExp(r'state=([A-Za-z0-9_-]{43})')
+        .firstMatch(url.fragment)!
         .group(1);
     return Uri.parse('$_api/app-return#code=CODE&state=$state');
   }
@@ -80,7 +84,94 @@ class _Platform implements DesktopPlatform {
   RecognitionStore? get recognition => null;
   @override
   Future<String?> deviceLabel() async => 'Test machine';
+  final unsup = UnsupportedDesktopPlatform(DesktopOs.linux);
+  @override
+  get passkeys => unsup.passkeys;
+  @override
+  get importJournal => unsup.importJournal;
+  @override
+  Future<String?> pickImportFile() => unsup.pickImportFile();
+  @override
+  Future<bool> saveExportFile(String n, String t) => unsup.saveExportFile(n, t);
 }
+
+Never boom(String what) => throw StateError('unexpected $what');
+
+DesktopTransport _signedInTransport(
+  int now, {
+  List<(String, Map<String, dynamic>)>? posts,
+  List<(String, String, String?)>? calls,
+}) => DesktopTransport(
+  post: (p, b) async {
+    posts?.add((p, b));
+    if (p == '/auth/native/exchange') {
+      return (
+        status: 200,
+        body: <String, dynamic>{
+          'device_id': 'DEV',
+          'access': 'tok',
+          'access_expires_at': now + 300000,
+        },
+      );
+    }
+    if (p == '/auth/native/logout') {
+      return (status: 204, body: null);
+    }
+    boom('post $p');
+  },
+  bearer: (m, p, {body, query, required bearer}) async {
+    calls?.add((m, p, body));
+    expect(bearer, 'tok');
+    return SessionResponse(
+      200,
+      jsonEncode(switch (p) {
+        '/v1/manage/session' => {
+          'ownerId': 'synthetic',
+          'expiresAt': now + 300000,
+        },
+        '/v1/manage/entries' => {
+          'entries': [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Example Mail',
+              'capabilities': {'manage': true},
+            },
+          ],
+        },
+        '/v1/manage/active-codes' => {
+          'records': [
+            {
+              'entryId': 'e1',
+              'code': '112233',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 29000,
+            },
+          ],
+        },
+        '/v1/manage/sources' => {'sources': []},
+        '/v1/manage/totp/export-list' => {
+          'nextCursor': null,
+          'entries': [
+            {'entryId': 'e1', 'label': 'Example Mail', 'account': 'a@x.test'},
+          ],
+        },
+        _ => {'records': []},
+      }),
+    );
+  },
+  header: (m, p, {body, required bearer, required headers}) async =>
+      p == '/v1/manage/totp/export-list'
+      ? SessionResponse(
+          200,
+          jsonEncode({
+            'nextCursor': null,
+            'entries': [
+              {'entryId': 'e1', 'label': 'Example Mail', 'account': 'a@x.test'},
+            ],
+          }),
+        )
+      : const SessionResponse(404, '{}'),
+);
 
 void main() {
   setUpAll(() async {
@@ -91,10 +182,9 @@ void main() {
       ('CodeMono', 'assets/fonts/CodeMono-Regular.ttf'),
     ];
     for (final f in fonts) {
-      final l = FontLoader(f.$1)
-        ..addFont(
-          File(f.$2).readAsBytes().then((b) => ByteData.sublistView(b)),
-        );
+      final l = FontLoader(
+        f.$1,
+      )..addFont(File(f.$2).readAsBytes().then((b) => ByteData.sublistView(b)));
       await l.load();
     }
     var root = File(Platform.resolvedExecutable).parent;
@@ -134,7 +224,6 @@ void main() {
   }
 
   final now = DateTime.now().millisecondsSinceEpoch;
-  Never boom(String what) => throw StateError('unexpected $what');
 
   testWidgets(
     'production default: shared sign-in shell, honest unavailable, no network and no Android client kind',
@@ -182,31 +271,34 @@ void main() {
     },
   );
 
-  test('unsupported platform: no key, no id store, no browser, nothing stored', () async {
-    final p = UnsupportedDesktopPlatform(DesktopOs.windows);
-    expect(p.authReady, isFalse);
-    expect(await p.store.readDeviceId(), isNull);
-    expect(await p.keystore.hasPendingKey(), isFalse);
-    for (final f in [
-      () => p.keystore.beginNewKey(),
-      () => p.keystore.ensureKey(),
-      () => p.keystore.commitNewKey(),
-      () => p.keystore.signDer(Uint8List(1)),
-      () => p.browser.run(Uri.parse('https://x/')),
-      () => p.store.writeDeviceId('x'),
-    ]) {
-      await expectLater(
-        f(),
-        throwsA(
-          isA<NativeAuthException>().having(
-            (e) => e.kind,
-            'kind',
-            'platform_unsupported',
+  test(
+    'unsupported platform: no key, no id store, no browser, nothing stored',
+    () async {
+      final p = UnsupportedDesktopPlatform(DesktopOs.windows);
+      expect(p.authReady, isFalse);
+      expect(await p.store.readDeviceId(), isNull);
+      expect(await p.keystore.hasPendingKey(), isFalse);
+      for (final f in [
+        () => p.keystore.beginNewKey(),
+        () => p.keystore.ensureKey(),
+        () => p.keystore.commitNewKey(),
+        () => p.keystore.signDer(Uint8List(1)),
+        () => p.browser.run(Uri.parse('https://x/')),
+        () => p.store.writeDeviceId('x'),
+      ]) {
+        await expectLater(
+          f(),
+          throwsA(
+            isA<NativeAuthException>().having(
+              (e) => e.kind,
+              'kind',
+              'platform_unsupported',
+            ),
           ),
-        ),
-      );
-    }
-  });
+        );
+      }
+    },
+  );
 
   for (final os in DesktopOs.values) {
     testWidgets(
@@ -223,61 +315,7 @@ void main() {
             child: buildDesktopRoot(
               os: os,
               platform: platform,
-              transport: DesktopTransport(
-                post: (p, b) async {
-                  posts.add((p, b));
-                  if (p == '/auth/native/exchange') {
-                    return (
-                      status: 200,
-                      body: <String, dynamic>{
-                        'device_id': 'DEV',
-                        'access': 'tok',
-                        'access_expires_at': now + 300000,
-                      },
-                    );
-                  }
-                  if (p == '/auth/native/logout') {
-                    return (status: 204, body: null);
-                  }
-                  boom('post $p');
-                },
-                bearer: (m, p, {body, query, required bearer}) async {
-                  calls.add((m, p, body));
-                  expect(bearer, 'tok');
-                  return SessionResponse(
-                    200,
-                    jsonEncode(switch (p) {
-                      '/v1/manage/session' => {
-                        'ownerId': 'synthetic',
-                        'expiresAt': now + 300000,
-                      },
-                      '/v1/manage/entries' => {
-                        'entries': [
-                          {
-                            'entry_id': 'e1',
-                            'service_name': 'Example Mail',
-                            'capabilities': {'manage': true},
-                          },
-                        ],
-                      },
-                      '/v1/manage/active-codes' => {
-                        'records': [
-                          {
-                            'entryId': 'e1',
-                            'code': '112233',
-                            'receivedAt': now - 1000,
-                            'expiresAt': now + 29000,
-                          },
-                        ],
-                      },
-                      '/v1/manage/sources' => {'sources': []},
-                      _ => {'records': []},
-                    }),
-                  );
-                },
-                header: (m, p, {body, required bearer, required headers}) async =>
-                    const SessionResponse(404, '{}'),
-              ),
+              transport: _signedInTransport(now, posts: posts, calls: calls),
             ),
           ),
         );
@@ -297,7 +335,11 @@ void main() {
         expect(platform.store.id, 'DEV');
         expect(find.textContaining('Example Mail'), findsWidgets);
         expect(find.textContaining('112 233'), findsWidgets);
-        for (var i = 0; i < 8 && !calls.any((c) => c.$2.endsWith('/describe')); i++) {
+        for (
+          var i = 0;
+          i < 8 && !calls.any((c) => c.$2.endsWith('/describe'));
+          i++
+        ) {
           await t.pump(const Duration(seconds: 30));
         }
         final describe = calls.firstWhere(
@@ -313,21 +355,86 @@ void main() {
     );
   }
 
+  testWidgets(
+    'transfer entry is the shared import flow with an honest missing picker/passkey message, never hidden',
+    (t) async {
+      desktopView(t);
+      final platform = _Platform(DesktopOs.linux);
+      final pixels = GlobalKey();
+      await t.pumpWidget(
+        RepaintBoundary(
+          key: pixels,
+          child: buildDesktopRoot(
+            os: DesktopOs.linux,
+            platform: platform,
+            transport: _signedInTransport(now),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Sign in with a passkey'));
+      await t.pumpAndSettle();
+      final nav = t.widget<NativeNavigation>(find.byType(NativeNavigation));
+      nav.history!.navigate('settings/transfer-codes');
+      for (var i = 0; i < 20; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.textContaining('not available on this client yet'),
+        findsNothing,
+      );
+      expect(find.byType(VerifiedImportFlow), findsOneWidget);
+      await shot(t, pixels, 'desktop-transfer');
+      await t.tap(find.text('Import from file'));
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.textContaining('Opening files is not available'),
+        findsOneWidget,
+      );
+      await shot(t, pixels, 'desktop-transfer-picker-missing');
+      await t.tap(find.text('Export with passkey'));
+      for (var i = 0; i < 15; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(NativeExportFlow), findsOneWidget);
+      await shot(t, pixels, 'desktop-export');
+      await t.tap(find.text('Continue with 1'));
+      for (var i = 0; i < 15; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      await shot(t, pixels, 'desktop-export-continue');
+      await t.tap(find.text('Confirm with passkey'));
+      for (var i = 0; i < 15; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.textContaining('Passkey confirmation is not available'),
+        findsOneWidget,
+      );
+      await shot(t, pixels, 'desktop-export-passkey');
+      expect(t.takeException(), isNull);
+    },
+  );
+
   test('describe names are the closed OS families the server accepts', () {
-    expect({for (final o in DesktopOs.values) o.describeName}, {
-      'linux',
-      'mac',
-      'windows',
-    });
+    expect(
+      {for (final o in DesktopOs.values) o.describeName},
+      {'linux', 'mac', 'windows'},
+    );
   });
 
-  testWidgets('buildNativeRoot on this host is the shared shell, not the browser launcher', (t) async {
-    if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
-    desktopView(t);
-    await t.pumpWidget(buildNativeRoot());
-    await t.pumpAndSettle();
-    expect(find.byType(NativePlatformBrowserApp), findsNothing);
-    expect(find.text('Sign in with a passkey'), findsOneWidget);
-    expect(find.byKey(const Key('desktop-unavailable')), findsOneWidget);
-  });
+  testWidgets(
+    'buildNativeRoot on this host is the shared shell, not the browser launcher',
+    (t) async {
+      if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
+      desktopView(t);
+      await t.pumpWidget(buildNativeRoot());
+      await t.pumpAndSettle();
+      expect(find.byType(NativePlatformBrowserApp), findsNothing);
+      expect(find.text('Sign in with a passkey'), findsOneWidget);
+      expect(find.byKey(const Key('desktop-unavailable')), findsOneWidget);
+    },
+  );
 }

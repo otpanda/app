@@ -1,6 +1,11 @@
 import 'dart:typed_data';
 
+import '../import_recovery_journal.dart';
+import '../transfer/android_import_picker.dart'
+    show ImportPickerError, ImportPickerException;
+import '../transfer/export_pages.dart' show ExportSaveUnavailable;
 import 'native_auth.dart';
+import 'native_passkey.dart';
 
 /// Desktop targets of the shared account shell.
 enum DesktopOs {
@@ -46,6 +51,24 @@ abstract interface class DesktopPlatform {
 
   /// Display-only device name for the device list. Null sends none.
   Future<String?> deviceLabel();
+
+  /// Passkey verification for import/step-up. Desktop has no OS passkey
+  /// adapter yet; an unavailable source makes the shared flows say so.
+  PasskeyAssertionSource get passkeys;
+
+  /// Durable import recovery journal. Must survive a crash between claim and
+  /// settle (no in-memory stand-in on a real platform).
+  ImportJournal get importJournal;
+
+  /// Opens the OS file picker and returns UTF-8 text, null if the user backed
+  /// out. Throws [ImportPickerException] for a failed or absent picker.
+  Future<String?> pickImportFile();
+
+  /// Saves exported text through an OS save dialog and returns true only when
+  /// the file was written and confirmed. Throws [ExportSaveUnavailable] when
+  /// there is no save adapter. Plaintext may only cross after the caller's
+  /// identity recheck (the root already rechecks before calling).
+  Future<bool> saveExportFile(String name, String text);
 }
 
 /// Production default until a real adapter and the server's desktop client kind
@@ -67,6 +90,38 @@ final class UnsupportedDesktopPlatform implements DesktopPlatform {
   RecognitionStore? get recognition => null;
   @override
   Future<String?> deviceLabel() async => null;
+  @override
+  Future<bool> saveExportFile(String name, String text) =>
+      Future.error(const ExportSaveUnavailable());
+  @override
+  PasskeyAssertionSource get passkeys => const _NoPasskeys();
+  @override
+  ImportJournal get importJournal => const _NoJournal();
+  @override
+  Future<String?> pickImportFile() =>
+      Future.error(const ImportPickerException(ImportPickerError.unavailable));
+}
+
+final class _NoPasskeys implements PasskeyAssertionSource {
+  const _NoPasskeys();
+  @override
+  bool get available => false;
+  @override
+  Future<String?> get(String requestJson) => Future.error(_unsupported);
+}
+
+/// Nothing is ever claimed, so no import can start and nothing needs recovery.
+final class _NoJournal implements ImportJournal {
+  const _NoJournal();
+  @override
+  Future<ImportAttempt?> read() async => null;
+  @override
+  Future<bool> claim(ImportAttempt value) async => false;
+  @override
+  Future<bool> replace(ImportAttempt expected, ImportAttempt terminal) async =>
+      false;
+  @override
+  Future<bool> clear(ImportAttempt expected) async => false;
 }
 
 const _unsupported = NativeAuthException('platform_unsupported');

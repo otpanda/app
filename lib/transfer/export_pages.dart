@@ -9,6 +9,12 @@ import 'sealed_export_source.dart';
 
 /// Saves text the user chose to export (a file save or share sheet owned by
 /// the shell). Must never log or copy. Returns true when the user saved it.
+/// Thrown by a saver whose platform has no file-save adapter at all, so the
+/// page can say so instead of blaming a cancelled or failed save.
+class ExportSaveUnavailable implements Exception {
+  const ExportSaveUnavailable();
+}
+
 typedef ExportFileSaver = Future<bool> Function(String fileName, String text);
 
 /// Reauth, then Google export QR codes, and optionally files in other formats.
@@ -175,9 +181,12 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     } on ExportAuthException catch (e) {
       if (mounted) {
         setState(
-          () => message = e.outcome == ExportAuthOutcome.cancelled
-              ? 'Cancelled. Nothing was shown.'
-              : 'Confirmation failed. Nothing was shown.',
+          () => message = switch (e.outcome) {
+            ExportAuthOutcome.cancelled => 'Cancelled. Nothing was shown.',
+            ExportAuthOutcome.unavailable =>
+              'Passkey confirmation is not available in this app yet. Nothing was shown.',
+            _ => 'Confirmation failed. Nothing was shown.',
+          },
         );
       }
     } on ExportTooManyException catch (e) {
@@ -252,6 +261,13 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
                 : widget.saveFailureText,
           );
         }
+      }
+    } on ExportSaveUnavailable {
+      if (mounted) {
+        setState(
+          () => message =
+              'Saving files is not available in this app yet. Nothing was saved.',
+        );
       }
     } catch (_) {
       if (mounted) setState(() => message = 'Could not save the file.');

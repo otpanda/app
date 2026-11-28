@@ -3,6 +3,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../browser_account_page.dart';
 import '../sharing_contract.dart';
+import '../transfer/owner_bound_import_coordinator.dart';
+import '../transfer/native_export_flow.dart';
+import '../transfer/verified_import_flow.dart';
 import '../sharing_transport.dart';
 import '../theme_controller.dart';
 import 'android_adapters.dart'
@@ -120,6 +123,9 @@ class _DesktopBootState extends State<_DesktopBoot>
     controller.addListener(_phase);
   }
 
+  OwnerBoundImportCoordinator? _coordinator;
+  (int, int)? _coordinatorKey;
+
   void _phase() {
     switch (controller.phase) {
       case NativeSessionPhase.signedOut:
@@ -171,8 +177,60 @@ class _DesktopBootState extends State<_DesktopBoot>
             controller.identityEpoch == epoch &&
             controller.session?.deviceId == session?.deviceId &&
             controller.phase == NativeSessionPhase.signedIn;
+        final lockless = (epoch, 0);
+        if (session != null && _coordinatorKey != lockless) {
+          _coordinatorKey = lockless;
+          _coordinator = OwnerBoundImportCoordinator(
+            deviceId: session.deviceId,
+            current: current,
+            readSession: () async {
+              final r = await bridge.read('/v1/manage/session');
+              return (status: r.status, body: r.body);
+            },
+            post: bridge.transferPost,
+            passkeys: widget.platform.passkeys,
+            journal: widget.platform.importJournal,
+          );
+        }
         return BrowserAccountPage(
           bridge: bridge,
+          importSaver: session == null ? null : _coordinator,
+          transferPageBuilder: session == null
+              ? null
+              : (existing, refresh) => VerifiedImportFlow(
+                  key: ValueKey(lockless),
+                  deviceId: session.deviceId,
+                  coordinator: _coordinator,
+                  existing: existing,
+                  onSaved: refresh,
+                  readFile: () async {
+                    if (!await current()) return null;
+                    final text = await widget.platform.pickImportFile();
+                    return await current() ? text : null;
+                  },
+                  current: current,
+                  readSession: () async {
+                    final r = await bridge.read('/v1/manage/session');
+                    return (status: r.status, body: r.body);
+                  },
+                  post: bridge.transferPost,
+                  passkeys: widget.platform.passkeys,
+                  journal: widget.platform.importJournal,
+                  exportPage: NativeExportFlow(
+                    deviceId: session.deviceId,
+                    current: current,
+                    readSession: () async {
+                      final r = await bridge.read('/v1/manage/session');
+                      return (status: r.status, body: r.body);
+                    },
+                    saveFile: (name, text) async {
+                      if (!await current()) return false;
+                      return widget.platform.saveExportFile(name, text);
+                    },
+                    post: bridge.exportPost,
+                    passkeys: widget.platform.passkeys,
+                  ),
+                ),
           // No local lock on desktop yet: generation is constant.
           sharingIdentity: (epoch, 0),
           sharingClient: session == null
