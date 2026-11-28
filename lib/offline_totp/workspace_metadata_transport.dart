@@ -43,6 +43,40 @@ typedef WorkspaceRejectionClassifier = WorkspacePauseCause? Function(
   String body,
 );
 
+/// The proposed server error envelope, exactly {"error": code}. A code is only
+/// honored with its proposed status; any other pairing, unknown code, extra key
+/// or malformed body returns null and the conservative default applies.
+///   401 session_required      -> session
+///   403 scope_revoked         -> authority
+///   404 incarnation_changed   -> authority
+///   422 tag_missing       -> tagMissing (status pairing to be confirmed)
+///   400 invalid_edit          -> schema
+///   409 inconsistent_operation-> schema
+/// Transient statuses (408/425/429/5xx) are never mapped here: they back off.
+WorkspacePauseCause? contractRejectionClassifier(int status, String body) {
+  if (body.length > 256) return null;
+  final Object? json;
+  try {
+    json = jsonDecode(body);
+  } catch (_) {
+    return null;
+  }
+  if (json is! Map<String, Object?> ||
+      json.length != 1 ||
+      json['error'] is! String) {
+    return null;
+  }
+  return switch ((status, json['error'])) {
+    (401, 'session_required') => WorkspacePauseCause.session,
+    (403, 'scope_revoked') => WorkspacePauseCause.authority,
+    (404, 'incarnation_changed') => WorkspacePauseCause.authority,
+    (422, 'tag_missing') => WorkspacePauseCause.tagMissing,
+    (400, 'invalid_edit') => WorkspacePauseCause.schema,
+    (409, 'inconsistent_operation') => WorkspacePauseCause.schema,
+    _ => null,
+  };
+}
+
 typedef WorkspaceMetadataRequest = Future<WorkspaceMetadataReply> Function(
   String path,
   Map<String, Object?> body,
@@ -130,6 +164,8 @@ final class WorkspaceMetadataTransport implements WorkspaceSyncTransport {
   List<WorkspaceEdit> _parse(String text, WorkspaceEdit sent) {
     const bad = WorkspaceTransportException(
       WorkspaceTransportFailure.malformedReply,
+      null,
+      WorkspacePauseCause.schema,
     );
     try {
       if (utf8.encode(text).length > maxReplyBytes) throw bad;
