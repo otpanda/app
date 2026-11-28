@@ -16,6 +16,7 @@ EXTRA = {"env": ["env fingerprint=generic/x"], "secure-default": ["RESULT secure
          "v3-vault": ["RESULT v3-vault-level=software"],
          "v2-keylen": [f"RESULT keylen {n}={'ok' if n <= 64 else 'INVALID_INPUT'}" for n in (10, 20, 32, 64, 65, 100, 128)],
          "seam-provision": [f"RESULT level {a}=software" for a in ("fxsha1", "fxsha256", "fxsha512")]}
+EXTRA["fa-length"] = [f"RESULT alias-len {n}=accepted" for n in (64,128,162,200,256,512)] + ["RESULT attributable-form-162=accepted"]
 def good(): return {n: phase(n, max(v.MIN_OKS[n], 1) if v.MIN_OKS[n] else 0, EXTRA.get(n, ())) for n in v.PHASES}
 def log(d): return "\n".join(d[n] for n in v.PHASES) + "\n"
 assert v.verify(log(good()), API) == [], v.verify(log(good()), API)
@@ -50,3 +51,8 @@ g = good(); g["v3-vault"] = phase("v3-vault", 10, ["RESULT v3-vault-level=null"]
 g = good(); del g["v3-pending-retry"]; expect_fail("missing v3 phase", "\n".join(g[n] for n in v.PHASES if n in g))
 g = good(); g["v3-enroll"] = phase("v3-enroll", 2); expect_fail("too few v3 oks", log(g))
 print("PASS v3 verifier negatives")
+
+for n in (64,128,162,200,256,512):
+    expect_fail("missing alias measurement", log(good()).replace(f"RESULT alias-len {n}=", "RESULT missing="))
+expect_fail("missing form measurement", log(good()).replace("RESULT attributable-form-162=", "RESULT missing="))
+print("PASS alias measurement negatives")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fail-closed verifier for the emulator fixture log. Usage: verify-log.py LOG EXPECTED_API. Exit 0 only if every check holds."""
 import re, sys
-PHASES = ["env", "secure-default", "seam-provision", "seam-restart", "seam-loss", "seam-orphan", "size", "cleanup", "v2-capability", "v2-provision", "v2-restart", "v2-rotate", "v2-pending", "v2-pending-retry", "v2-metadata", "v2-keylen", "v2-cleanup", "v3-vault", "v3-enroll", "v3-restart", "v3-status", "v3-missing", "v3-pending", "v3-pending-retry", "v3-install", "v3-cleanup"]
+PHASES = ["env", "secure-default", "seam-provision", "seam-restart", "seam-loss", "seam-orphan", "size", "cleanup", "v2-capability", "v2-provision", "v2-restart", "v2-rotate", "v2-pending", "v2-pending-retry", "v2-metadata", "v2-keylen", "v2-cleanup", "v3-vault", "v3-enroll", "v3-restart", "v3-status", "v3-missing", "v3-pending", "v3-pending-retry", "v3-install", "v3-cleanup", "v4-store", "v4-restart", "v4-faults", "v4-cleanup", "v5-typed", "sv-uninit", "sv-init", "sv-stage", "sv-restart", "sv-tamper", "sv-keyloss", "sv-cleanup", 'cr-provision', 'cr-capture', 'cr-restart', 'cr-replay', 'cr-orphan', 'cr-cleanup', 'fa-length', 'fa-enum', 'fa-restart', 'fa-floor', 'fa-cleanup']
 MIN_OKS = {"env": 0, "secure-default": 2, "seam-provision": 4, "seam-restart": 4, "seam-loss": 4, "seam-orphan": 3, "size": 0, "cleanup": 1,
-            "v2-capability": 2, "v2-provision": 5, "v2-restart": 3, "v2-rotate": 8, "v2-pending": 4, "v2-pending-retry": 5, "v2-metadata": 11, "v2-keylen": 7, "v2-cleanup": 3, "v3-vault": 10, "v3-enroll": 6, "v3-restart": 5, "v3-status": 5, "v3-missing": 3, "v3-pending": 5, "v3-pending-retry": 2, "v3-install": 7, "v3-cleanup": 3}
+            "v2-capability": 2, "v2-provision": 5, "v2-restart": 3, "v2-rotate": 8, "v2-pending": 4, "v2-pending-retry": 5, "v2-metadata": 11, "v2-keylen": 7, "v2-cleanup": 3, "v3-vault": 10, "v3-enroll": 6, "v3-restart": 5, "v3-status": 5, "v3-missing": 3, "v3-pending": 5, "v3-pending-retry": 2, "v3-install": 7, "v3-cleanup": 3, "v4-store": 8, "v4-restart": 2, "v4-faults": 8, "v4-cleanup": 1, "v5-typed": 16, "sv-uninit": 3, "sv-init": 5, "sv-stage": 2, "sv-restart": 4, "sv-tamper": 5, "sv-keyloss": 4, "sv-cleanup": 1, 'cr-provision': 2, 'cr-capture': 5, 'cr-restart': 5, 'cr-replay': 4, 'cr-orphan': 4, 'cr-cleanup': 1, 'fa-length': 4, 'fa-enum': 2, 'fa-restart': 4, 'fa-floor': 2, 'fa-cleanup': 1}
 BAD = re.compile(r"FIXTURE api=\d+ FAIL|FATAL|Aborted|INSTRUMENTATION_FAILED|Process crashed|Exception|Traceback|\bsignal \d+|Segmentation|not found|inaccessible", re.I)
 def verify(text, api):
     errs = []
@@ -38,6 +38,9 @@ def verify(text, api):
         if name == "seam-provision":
             for acct in ("fxsha1", "fxsha256", "fxsha512"):
                 if not re.search(rf"RESULT level {acct}=(secure_hardware|software)\s*$", body, flags=re.M): errs.append(f"seam-provision: missing level for {acct}")
+    for n in (64, 128, 162, 200, 256, 512):
+        if len(re.findall(rf"^FIXTURE api={api} RESULT alias-len {n}=(accepted|rejected)$", text, re.M)) != 1: errs.append(f"alias length {n}: missing or duplicate measurement")
+    if len(re.findall(rf"^FIXTURE api={api} RESULT attributable-form-162=(accepted|rejected)$", text, re.M)) != 1: errs.append("attributable form: missing or duplicate measurement")
     return errs
 if __name__ == "__main__":
     errs = verify(open(sys.argv[1], errors="replace").read(), sys.argv[2])

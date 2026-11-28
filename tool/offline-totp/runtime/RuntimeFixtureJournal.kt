@@ -11,9 +11,8 @@ import java.nio.file.StandardCopyOption
 // composed through NativeSignOutAssembly with the real RotationWal / NativeRotationCore (real Keystore EC rotation keys) and WorkspaceAdmissionCore. SYNTHETIC data only. Kill phases end their own
 // process with Process.killProcess (SIGKILL) at a named journal boundary; the next phase is a fresh process. UNRUN until a CI emulator executes it.
 // NOT COVERED: power loss (a process kill keeps the page cache), device lock/unlock, key invalidation, uninstall/backup, hardware-backed behavior, multi-process access, the HTTP owed-logout confirmation,
-// a retirement driven to RETIRED, and AtomicFile for the JOURNAL (it uses java.nio, by design). The admission ledger, canary and install id are plain files here (not the production Android stores).
+// a retirement driven to RETIRED, and AtomicFile for the JOURNAL (it uses java.nio, by design). Admission, canary, anchor, staged docs, sealer and journal are the production Android classes via nativeStagedCompositionAndroid; only the install id store is a fixture file. The anchor/ownership guarantee is doc replacement with an intact anchor, per process.
 private fun fxAtomic(f: File, text: String) { f.parentFile!!.mkdirs(); val t = File(f.parentFile, f.name + ".tmp"); t.writeText(text); Files.move(t.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-private class FxDocs(val f: File) : AdmissionDocs { override fun read() = if (f.exists()) f.readText() else null; override fun write(text: String) = fxAtomic(f, text) }
 private class FxInstall(val f: File, init: String?) : InstallIdStore {
     init { if (init != null && !f.exists()) fxAtomic(f, init) }
     override fun read() = if (f.exists()) f.readText() else null
@@ -57,11 +56,14 @@ class FixtureJournal(private val ctx: Context, private val out: (String) -> Unit
     private inner class Stack(armed: String?, label: String) {
         private var count = 0
         private val hook: (String) -> Unit = { p -> if (armed != null && p == armed.substringBefore('#') && ++count == armed.substringAfter('#', "1").toInt()) kill(label) }
+        // CANONICAL production path: the real Android admission core (AtomicFile docs, noBackup canary, strict anchor store) and nativeStagedCompositionAndroid.
+        // The only fixture stand-in is the install id store (fixed id; production uses AndroidInstallIdStore). Each Stack models a process start.
+        init { AdmissionOwnership.releaseForRestartSimulation(ctx.noBackupFilesDir) }
         val custody = NativeSeedCustodyCore(custodyVault, OwnerStateFileStore(ctx))
-        val admission = WorkspaceAdmissionCore(FxDocs(File(root, "admission")), FxInstall(File(root, "canary"), null), FxInstall(File(root, "install"), install), custody::readOwnerState, { "/fake/$it.db" }, { "C".repeat(22) })
+        val admission = androidWorkspaceAdmissionCore(ctx, FxInstall(File(root, "install"), install), custody::readOwnerState)
         val core = NativeRotationCore(RotationWal(File(root, "wal").toPath()), rotKeys)
-        val journal = SignOutChoiceFile(File(root, "journal").toPath(), hook)
-        val asm = NativeSignOutAssembly.create(core, admission, sealer, StagedDocFileStore(ctx), journal, hook = hook)
+        val comp = nativeStagedCompositionAndroid(ctx, core, admission, journalHook = hook, coordinatorHook = hook)
+        val journal = comp.journal; val asm = comp.signout
         val co = asm.coordinator; val vault = asm.vault
         fun session(owner: String) { val r = core.prepare(); val k = core.keyReady(r.id); core.bindObserved(r.id, SessionBinding(owner, "device", core.generation(), k.fingerprint!!)); core.commit(r.id) }
         fun login(owner: String) { session(owner); admission.admit(owner, 0); admission.confirm(owner, 0) }
@@ -71,7 +73,7 @@ class FixtureJournal(private val ctx: Context, private val out: (String) -> Unit
         for (a in staged()) sealer.deleteKey(a)
         rotKeys.deleteAll(); root.deleteRecursively()
         for (a in custodyVault.aliases().filter { it.startsWith("otpanda.totp.v2.") }) custodyVault.delete(a)
-        File(ctx.noBackupFilesDir, "otpanda-staged-v1").deleteRecursively(); File(ctx.noBackupFilesDir, "otpanda-custody-v2").deleteRecursively()
+        for (d in listOf("otpanda-staged-v1","otpanda-workspace-admission-v1","otpanda-workspace-admission-anchor-v1","otpanda-workspace-canary-v1","otpanda-workspace-v1","otpanda-signout-choice-v1")) File(ctx.noBackupFilesDir, d).deleteRecursively(); AdmissionOwnership.releaseForRestartSimulation(ctx.noBackupFilesDir); File(ctx.noBackupFilesDir, "otpanda-custody-v2").deleteRecursively()
     }
     private val seedText = "SEED-A-0123456789"
     private fun freshSetup(s: Stack) {

@@ -8,12 +8,11 @@ out=${1:-offline-totp-journal-out}; mkdir -p "$out"
 : "${EXPECT_API:?Set EXPECT_API to the emulator API level}"
 bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
 work=$(mktemp -d)
-java -cp "$KOTLIN_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
+java -cp "$KOTLIN_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -nowarn -no-stdlib -no-reflect \
   -classpath "$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar:$ANDROID_JAR" -d "$work/classes.jar" \
-  "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" \
-  "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt" \
-  "$root/StagedSeeds.kt" "$root/AndroidStagedSeeds.kt" "$root/StagedFakes.kt" \
-  "$root/runtime/RuntimeFixture.kt" "$root/runtime/RuntimeFixtureV2.kt" "$root/runtime/RuntimeFixtureV3.kt" "$root/runtime/RuntimeFixtureStaged.kt" "$root/runtime/RuntimeFixtureJournal.kt" "$root/runtime/native-signout/NativeRotationCore.kt" "$root/runtime/native-signout/NativeLogoutMessage.kt" "$root/runtime/native-signout/NativeStagedLifecycleAdapter.kt" "$root/runtime/native-signout/NativeSignOutCoordinator.kt" "$root/runtime/native-signout/WorkspaceAdmission.kt" "$root/runtime/FixtureRunner.kt"
+  $(ls "$root"/*.kt | grep -v -e "Test\.kt$" -e "Child\.kt$") \
+  "$root"/runtime/{RuntimeFixture,RuntimeFixtureV2,RuntimeFixtureV3,RuntimeFixtureStaged,RuntimeFixtureJournal}.kt "$root/runtime/staged/FixtureRunner.kt" \
+  "$root/../android-native/main/"{NativeRotationCore,NativeLogoutMessage,NativeOuterRetirement,NativeSignOutCoordinator,NativeStagedLifecycleAdapter,NativeSignOutRetirementBridge,NativeStagedComposition,NativeStagedCompositionAndroid}.kt
 mkdir "$work/dex"; "${bt}d8" --lib "$ANDROID_JAR" --min-api 30 --output "$work/dex" "$work/classes.jar" "$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar"
 "${bt}aapt2" link -o "$work/base.apk" -I "$ANDROID_JAR" --manifest "$root/runtime/AndroidManifest.xml" --min-sdk-version 30 --target-sdk-version 34
 (cd "$work/dex" && zip -q -j "$work/base.apk" classes*.dex)

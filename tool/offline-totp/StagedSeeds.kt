@@ -64,11 +64,30 @@ class StagedPlain(val seed: ByteArray, val algorithm: TotpCalculator.Algorithm, 
 
 /** Sign-out capture. [unsynced] counts held keys (all batch states) at [revision]. */
 data class SignOutCapture(val owner: String, val install: String, val intentId: String, val generation: Long, val revision: Long, val unsynced: Int)
+data class ReadableReport(val held: HeldSummary, val inventory: Boolean)
 data class HeldSummary(val life: StagedLife, val batches: Int, val keys: Int)
 data class DiscardOutcome(val cleanupComplete: Boolean)
 
 /** Native admission: true only while this owner+install is the signed-in, admitted session RIGHT NOW. Evaluated inside the vault lock on every authority, capture,
  * reopen and mutation. The real implementation is the native session/admission source (NOT a raw identity string supplied by Dart). No implementation exists in this slice. */
+/** Durable, external (workspace-admission ledger) record of whether this owner+install may create, has begun, or has completed creation of its staged record. Owned by the ledger, not the vault doc,
+ * so deleting the doc cannot make the vault look new. NOT_PERMITTED: the ledger never granted creation (also: no ledger). ALLOWED: granted by a fresh admission, nothing created. RESERVED: creation began.
+ * COMPLETE: the record and its authenticated inventory were created and read back; a missing record is then never recreated. */
+// StagedInitPhase lives in WorkspaceAdmission.kt: the ledger owns the phase, so the ledger compiles without the vault.
+interface StagedInitAnchor {
+    fun phase(owner: String, install: String): StagedInitPhase
+    /** ALLOWED -> RESERVED (idempotent for RESERVED). Refused for NOT_PERMITTED and COMPLETE. */
+    fun reserve(owner: String, install: String)
+    /** RESERVED -> COMPLETE (idempotent for COMPLETE). */
+    fun complete(owner: String, install: String)
+    /** (committed, pending) SHA-256 hex of the staged document as the ledger last recorded it. null/null: never recorded (pre-anchor) or no grant. Reads only. */
+    fun docState(owner: String, install: String): Pair<String?, String?>
+    /** Durably announces the digest of the document about to be written. Throws on any failure: the write must then not happen. */
+    fun prepareDoc(owner: String, install: String, digest: String)
+    /** Marks the digest written. Only the announced pending (or the already committed) digest is accepted. */
+    fun commitDoc(owner: String, install: String, digest: String)
+}
+enum class ReservedRecovery { NOT_RESERVED, COMPLETED_FROM_RECORD, CREATED_UNDER_RESERVATION }
 fun interface AdmissionCheck { fun isCurrent(owner: String, install: String): Boolean }
 
 /** Native session journal: true only when [intent] is already durably pinned there to the EXACT credential to revoke for this owner+install, and cannot be overwritten or
@@ -106,6 +125,10 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
     var captureRev = 0L
     /** Owed remote-logout intents, oldest first: an immutable queue keyed by intent id (never one overwritten slot). */
     val logouts = ArrayList<String>()
+    /** Authenticated inventory manifest (sealed under the wrapping key, bound to owner, install and key nonce). null: legacy or discarded record, proves nothing. */
+    var inv: String? = null
+    /** Set only for a record created now or restarted after a discard: the next save seals a manifest. Never set for a loaded record without a verified one. */
+    var fresh = false
     val batches = LinkedHashMap<String, Batch>()
     val alias get() = KEY_PREFIX + sha("$keyNonce\n$owner\n$install".toByteArray(Charsets.UTF_8))
     fun keys() = batches.values.sumOf { it.count }
@@ -114,6 +137,7 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
         append(DOC_HEADER).append('\n').append("owner ").append(enc(owner)).append('\n').append("install ").append(enc(install)).append('\n')
         append("keynonce ").append(keyNonce).append('\n').append("life ").append(life.name).append('\n')
         append("gen ").append(generation).append('\n').append("rev ").append(rev).append('\n').append("capture ").append(intent).append(' ').append(captureRev).append('\n').append("logout ").append(if (logouts.isEmpty()) "-" else logouts.joinToString(",")).append('\n')
+        inv?.let { append("inventory ").append(it).append('\n') }
         for (b in batches.values) {
             append("batch ").append(enc(b.id)).append(' ').append(b.epoch).append(' ').append(enc(b.nonce)).append(' ').append(b.count).append(' ')
                 .append(b.digest).append(' ').append(b.state.name).append(' ').append(b.rev).append(' ').append(if (b.verified) 1 else 0).append(' ')
@@ -139,9 +163,11 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
             val cap = field(7, "capture").split(' '); require(cap.size == 2 && (cap[0] == "-" || cap[0].matches(Regex("[0-9a-f]{32}"))))
             d.intent = cap[0]; d.captureRev = cap[1].toLong()
             field(8, "logout").let { v -> if (v != "-") { v.split(',').forEach { require(it.matches(INTENT)) }; d.logouts.addAll(v.split(',')); require(d.logouts.toSet().size == d.logouts.size) } }
+            var first = 9
+            if (lines[9].startsWith("inventory ")) { d.inv = lines[9].substring(10); require(d.inv!!.matches(Regex("[A-Za-z0-9+/=_-]{16,4096}"))); first = 10 }
             val itemsOf = HashMap<String, MutableList<Item>>()
             val order = ArrayList<List<String>>()
-            for (n in 9 until lines.size - 2) {
+            for (n in first until lines.size - 2) {
                 val p = lines[n].split(' ')
                 when (p[0]) {
                     "batch" -> { require(p.size == 10); order.add(p) }
@@ -170,19 +196,109 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
 class StagedSeedVault(
     private val sealer: StagedSealer, private val store: StagedDocStore, private val admission: AdmissionCheck, private val pins: LogoutIntentPins,
     private val hooks: StagedHooks = StagedHooks.NONE,
+    private val anchor: StagedInitAnchor? = null,
 ) {
+    /** Anchor-less construction (unit tests of the vault alone). Production builds through NativeSignOutAssembly, which always passes the ledger anchor. */
+    constructor(sealer: StagedSealer, store: StagedDocStore, admission: AdmissionCheck, pins: LogoutIntentPins, hooks: StagedHooks) : this(sealer, store, admission, pins, hooks, null)
     private val lock = Any()
     private val random = SecureRandom()
     private fun fail(e: StagedError): Nothing = throw StagedFailure(e)
     private fun ids(vararg s: String) { if (!s.all(::validCustodyId)) fail(StagedError.INVALID_INPUT) }
     private fun nonce(): String = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
-    private fun load(owner: String, install: String): Doc? = try {
-        store.read(stagedDocKey(owner, install))?.let { Doc.decode(it, owner, install) }
-    } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+    private fun phase(owner: String, install: String): StagedInitPhase? = try { anchor?.phase(owner, install) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+    /** Reads the record and cross-checks it against the EXTERNAL ledger anchor. COMPLETE and no record: TAMPER (never "new", never recreated by an ordinary session). A live record without a manifest
+     * under RESERVED/COMPLETE, or a manifest the ledger never granted, is TAMPER. A present manifest must authenticate and match the record. */
+    private fun load(owner: String, install: String): Doc? {
+        val text = try { store.read(stagedDocKey(owner, install)) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+        val ph = phase(owner, install)
+        checkDigest(owner, install, text, ph)
+        val d = try { text?.let { Doc.decode(it, owner, install) } } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+        if (d == null) { if (ph == StagedInitPhase.COMPLETE) fail(StagedError.TAMPER); return null }
+        if (ph != null) {
+            val live = d.life == StagedLife.ACTIVE || d.life == StagedLife.CAPTURED || d.life == StagedLife.KEPT
+            if (live && d.inv == null && (ph == StagedInitPhase.RESERVED || ph == StagedInitPhase.COMPLETE)) fail(StagedError.TAMPER)
+            if (d.inv != null && (ph == StagedInitPhase.NOT_PERMITTED || ph == StagedInitPhase.ALLOWED)) fail(StagedError.TAMPER)
+        }
+        verifyInv(d)
+        return d
+    }
+    private fun textDigest(t: String) = sha(t.toByteArray(Charsets.UTF_8))
+    /** The document must be the one the ledger recorded: the committed digest, or the announced pending one (crash after the write, before the commit: then the commit is completed). A copy that
+     * matches neither (rolled back to an older valid document, replaced, or resurrected after deletion) is TAMPER. A grant with no recorded digest at all is a pre-anchor grant: adopted once. */
+    private fun checkDigest(owner: String, install: String, text: String?, ph: StagedInitPhase?) {
+        if (anchor == null || ph == null || ph == StagedInitPhase.NOT_PERMITTED) return
+        val (committed, pending) = try { anchor.docState(owner, install) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+        if (text == null) { if (committed != null && committed != "absent" && pending == null) fail(StagedError.TAMPER); return } // deleted behind the vault's back (a pending digest is a crashed write that may not have landed)
+        val dg = textDigest(text)
+        try {
+            when {
+                dg == committed -> {}
+                dg == pending -> anchor.commitDoc(owner, install, dg)
+                committed == null && pending == null -> {} // pre-anchor record: the next save records it
+                else -> fail(StagedError.TAMPER)
+            }
+        } catch (e: StagedFailure) { throw e } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+    }
+    /** Only from authority/capture: a record that carries a verified manifest while the ledger still says RESERVED (crash between the doc write and the ledger mark) is completed. */
+    private fun heal(d: Doc) {
+        if (anchor != null && d.inv != null && phase(d.owner, d.install) == StagedInitPhase.RESERVED) { try { anchor.complete(d.owner, d.install) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) } }
+    }
+    private fun invPlain(d: Doc) = buildString {
+        append("life ${d.life.name} gen ${d.generation} cap ${d.intent} ${d.captureRev} logouts ${if (d.logouts.isEmpty()) "-" else d.logouts.joinToString(",")}\n")
+        for (b in d.batches.values) append("b ${b.id} ${b.epoch} ${b.count} ${b.digest} ${b.state.name} ${b.rev} ${b.verified} ${b.items.joinToString(",") { sha(it.sealed) }}\n")
+    }
+    private fun invAad(d: Doc) = "otpanda-staged-inventory-v1\u0000${d.owner}\u0000${d.install}\u0000${d.keyNonce}".toByteArray(Charsets.UTF_8)
+    /** The sealed payload is the SHA-256 of the canonical inventory (fixed 64 bytes whatever the vault size), so the stored manifest stays bounded at the maximum legal vault. */
+    private fun invDigest(d: Doc) = sha(invPlain(d).toByteArray(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+    private fun sealInv(d: Doc) {
+        try { sealer.ensureKey(d.alias); d.inv = b64e.encodeToString(sealer.seal(d.alias, invAad(d), invDigest(d))) }
+        catch (e: SealerException) { fail(if (e.kind == SealerException.Kind.LOCKED) StagedError.LOCKED else StagedError.UNAVAILABLE) }
+    }
+    /** A present manifest must authenticate under the record's own key and equal the record's current inventory. Missing key, wrong key, edited rows, edited logout queue or edited life all fail. */
+    private fun verifyInv(d: Doc) {
+        val inv = d.inv ?: return
+        try {
+            val plain = sealer.open(d.alias, invAad(d), b64d.decode(inv))
+            val same = java.security.MessageDigest.isEqual(plain, invDigest(d)); plain.fill(0)
+            if (!same) fail(StagedError.TAMPER)
+        } catch (e: StagedFailure) { throw e
+        } catch (e: SealerException) { fail(when (e.kind) { SealerException.Kind.LOCKED -> StagedError.LOCKED; SealerException.Kind.MISSING -> StagedError.TAMPER; else -> StagedError.UNAVAILABLE })
+        } catch (_: Exception) { fail(StagedError.TAMPER) }
+    }
+    /** New record: the key and the authenticated initialized-empty manifest are made together, then one atomic doc write. A crash before the write leaves a key and no record: never proof of empty. */
+    private fun create(owner: String, install: String): Doc {
+        if (anchor != null) {
+            when (phase(owner, install)) {
+                StagedInitPhase.ALLOWED -> try { anchor.reserve(owner, install) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+                StagedInitPhase.RESERVED -> {} // an earlier creation did not finish and no record exists: retry the same creation
+                StagedInitPhase.COMPLETE -> fail(StagedError.TAMPER)
+                else -> fail(StagedError.NOT_CURRENT) // the ledger never granted creation (no fresh admission): never created from an ordinary session
+            }
+        }
+        return createReserved(owner, install)
+    }
+    /** Body of creation, valid only under an existing ledger RESERVED. The first key namespace of an owner+install is a pure function of the identity, so a retry after a crash between the key and the
+     * record finds and reuses the SAME key, and never mints a second namespace (a later DISCARDED rebirth uses a random nonce, as before). */
+    private fun createReserved(owner: String, install: String): Doc {
+        val d = Doc(owner, install, sha("otpanda.staged.init-nonce.v1\n$owner\n$install".toByteArray(Charsets.UTF_8)).take(32)); d.fresh = true
+        try { sealer.ensureKey(d.alias) } catch (e: SealerException) { fail(if (e.kind == SealerException.Kind.LOCKED) StagedError.LOCKED else StagedError.UNAVAILABLE) }
+        hooks.at("init.afterKey")
+        save(d)
+        hooks.at("init.afterDoc")
+        if (anchor != null) { load(owner, install) ?: fail(StagedError.UNAVAILABLE); try { anchor.complete(owner, install) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) } } // read back, then mark
+        return d
+    }
     private fun save(d: Doc) {
+        if (d.life == StagedLife.DISCARDING || d.life == StagedLife.DISCARDED) { d.inv = null; d.fresh = false } else if (d.inv != null || d.fresh) { sealInv(d); d.fresh = false }
         d.rev++
-        try { store.write(stagedDocKey(d.owner, d.install), d.encode()) } catch (_: Exception) { d.rev--; fail(StagedError.UNAVAILABLE) }
+        val text = d.encode()
+        val anch = anchor?.takeIf { phase(d.owner, d.install).let { p -> p != null && p != StagedInitPhase.NOT_PERMITTED } }
+        try { anch?.prepareDoc(d.owner, d.install, textDigest(text)) } catch (_: Exception) { d.rev--; fail(StagedError.UNAVAILABLE) } // nothing written yet
+        hooks.at("save.afterPrepare")
+        try { store.write(stagedDocKey(d.owner, d.install), text) } catch (_: Exception) { d.rev--; fail(StagedError.UNAVAILABLE) }
+        hooks.at("save.afterWrite")
+        try { anch?.commitDoc(d.owner, d.install, textDigest(text)) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) } // unknown outcome: the doc is written, the next load commits the pending digest
     }
     private fun aad(d: Doc, b: Batch, i: Item) = listOf("otpanda-staged-seed-v1", d.owner, d.install, b.id, "${b.epoch}", "${i.idx}", i.algorithm.name, "${i.digits}", "${i.period}")
         .joinToString("\u0000").toByteArray(Charsets.UTF_8)
@@ -193,9 +309,9 @@ class StagedSeedVault(
         ids(owner, install)
         if (!admission.isCurrent(owner, install)) return null
         var d = load(owner, install)
-        if (d == null) { d = Doc(owner, install, nonce()); save(d) }
+        if (d == null) d = create(owner, install) else heal(d)
         // A new admitted session after a discard starts a fresh record with a fresh wrapping key. An owed logout intent of the OLD session is preserved untouched.
-        if (d.life == StagedLife.DISCARDED) { d.keyNonce = nonce(); d.life = StagedLife.ACTIVE; d.generation++; save(d) }
+        if (d.life == StagedLife.DISCARDED) { d.keyNonce = nonce(); d.life = StagedLife.ACTIVE; d.generation++; d.fresh = true; try { sealer.ensureKey(d.alias) } catch (e: SealerException) { fail(if (e.kind == SealerException.Kind.LOCKED) StagedError.LOCKED else StagedError.UNAVAILABLE) }; save(d) }
         if (d.life != StagedLife.ACTIVE) null else AuthToken(StagedScope(owner, install, 0), d.generation)
     }
 
@@ -236,6 +352,33 @@ class StagedSeedVault(
         ids(owner, install); val d = load(owner, install) ?: return emptyList()
         d.batches.values.map { meta(d, it) }
     }
+
+    /** Read-only integrity probe for retirement preflight. load() already authenticated a present manifest against the record. Then EVERY sealed item of every row is opened under its
+     * wrapping key and AAD and zeroed at once. [ReadableReport.inventory] is true only when an authenticated manifest is present (false: legacy or discarded record, proves nothing).
+     * null: no record. TAMPER: manifest, row or key failed. LOCKED/UNAVAILABLE: cannot tell. Never creates, repairs, deletes or changes a record or key. */
+    fun verifyReadable(owner: String, install: String): ReadableReport? = synchronized(lock) {
+        ids(owner, install); val d = load(owner, install) ?: return null
+        for (b in d.batches.values) openAll(d, b).forEach { it.seed.fill(0) }
+        ReadableReport(HeldSummary(d.life, d.batches.size, d.keys()), d.inv != null && (anchor == null || phase(owner, install) == StagedInitPhase.COMPLETE))
+    }
+
+    /** Crash recovery of a ledger RESERVED creation. Needs NO session and creates no staging, no login and no new key namespace: the exact ledger reservation is the only authority, and it is read, never
+     * asserted. COMPLETED_FROM_RECORD: a record with an authenticated manifest exists (crash after the doc, before the ledger mark): the ledger is completed. CREATED_UNDER_RESERVATION: no record
+     * (crash before the doc, with or without the key): the same deterministic key is reused and the empty record is created and read back. An empty record is true proof of none here because staging needs
+     * the record and the reservation precedes it. NOT_RESERVED: nothing to do (no ledger, never granted, only ALLOWED, or already COMPLETE). A record that cannot be trusted throws TAMPER. Idempotent. */
+    fun recoverReserved(owner: String, install: String): ReservedRecovery = synchronized(lock) {
+        ids(owner, install)
+        if (anchor == null || phase(owner, install) != StagedInitPhase.RESERVED) return ReservedRecovery.NOT_RESERVED
+        val d = load(owner, install)
+        if (d == null) { createReserved(owner, install); return ReservedRecovery.CREATED_UNDER_RESERVATION }
+        if (d.inv == null) fail(StagedError.TAMPER)
+        heal(d)
+        if (phase(owner, install) != StagedInitPhase.COMPLETE) fail(StagedError.UNAVAILABLE)
+        ReservedRecovery.COMPLETED_FROM_RECORD
+    }
+
+    /** Called after a fresh workspace admission, before any staging. With an anchor it creates the record only while the external ledger grants it (see [StagedInitAnchor]); otherwise it refuses. Idempotent. Needs the admitted session. */
+    fun initializeAtAdmission(owner: String, install: String) { authority(owner, install) }
 
     fun held(owner: String, install: String): HeldSummary? = synchronized(lock) {
         ids(owner, install); val d = load(owner, install) ?: return null
@@ -307,7 +450,7 @@ class StagedSeedVault(
         ids(owner, install)
         if (!admission.isCurrent(owner, install)) fail(StagedError.NOT_CURRENT)
         var d = load(owner, install)
-        if (d == null) { d = Doc(owner, install, nonce()); save(d) }
+        if (d == null) d = create(owner, install) else heal(d)
         when (d.life) {
             StagedLife.ACTIVE -> { d.life = StagedLife.CAPTURED; d.generation++; d.intent = nonce(); d.captureRev = d.rev + 1; save(d) }
             StagedLife.CAPTURED -> {}
@@ -388,7 +531,10 @@ class StagedSeedVault(
         ids(owner, install); val d = load(owner, install) ?: return false
         if (intent !in d.logouts) return false
         if (d.life == StagedLife.DISCARDING) fail(StagedError.CONFLICT)
-        if (d.life == StagedLife.DISCARDED && d.logouts.size == 1) { try { store.delete(stagedDocKey(owner, install)) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) } }
+        if (d.life == StagedLife.DISCARDED && d.logouts.size == 1) {
+            val anch = anchor?.takeIf { phase(owner, install).let { p -> p != null && p != StagedInitPhase.NOT_PERMITTED } }
+            try { anch?.prepareDoc(owner, install, "absent"); store.delete(stagedDocKey(owner, install)); anch?.commitDoc(owner, install, "absent") } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+        }
         else { d.logouts.remove(intent); save(d) }
         true
     }

@@ -43,28 +43,25 @@ for ctor in 'val x = core.signRawForTests(o, bytes)' 'val x = core.signBuilt(o) 
   if bash "$root/release-guard.sh" "$tmp" >/dev/null 2>&1; then echo "FAIL seed-sync guard did not trip: $ctor" >&2; exit 1; fi
 done
 rm -rf "$tmp"; echo 'PASS release guard trips on production construction of the seed-sync core and store'
+# Workspace admission (owner/install/epoch/namespace/path, create-only canary, pending/ready) against in-memory fakes (not device file-system evidence).
+compile '' "$out/admission" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/InstallId.kt" "$root/WorkspaceAdmission.kt" "$root/WorkspaceAdmissionChannel.kt" "$root/WorkspaceAdmissionTest.kt"
+java -cp "$out/admission:$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar" org.otpanda.totp.WorkspaceAdmissionTestKt
+# State-store presence/durability contract (StrictStateDir) against a JVM AtomicFile model; not Android file-system evidence.
+compile '' "$out/strictstate" "$root/SeedCustody.kt" "$root/TotpCalculator.kt" "$root/StrictStateDir.kt" "$root/StrictStateDirTest.kt"
+java -cp "$out/strictstate:$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar" org.otpanda.totp.StrictStateDirTestKt
 python3 "$root/runtime/verify-log-test.py"
-python3 "$root/runtime/verify-staged-log-test.py"
-python3 "$root/runtime/verify-journal-log-test.py"
 python3 "$root/runtime/extract-instrument-test.py"
 
 # Android adapters compile against the platform jar when one is provided; compiling is not device behavior.
 if [ -n "${ANDROID_JAR:-}" ]; then
-  compile "$ANDROID_JAR" "$out/android" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt"
+  compile "$ANDROID_JAR" "$out/android" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/StrictStateDir.kt" "$root/AndroidStateIo.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/WorkspaceAdmission.kt" "$root/WorkspaceAdmissionChannel.kt" "$root/AndroidWorkspaceAdmissionStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt"
   printf '%s\n' 'PASS inactive Android seed vault and record store compile; Keystore, hardware level, uninstall and backup behavior remain unverified'
-  compile "$ANDROID_JAR" "$out/fixture" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt" "$root/runtime/RuntimeFixture.kt" "$root/runtime/RuntimeFixtureV2.kt" "$root/runtime/RuntimeFixtureV3.kt" "$root/StagedSeeds.kt" "$root/AndroidStagedSeeds.kt" "$root/StagedFakes.kt" "$root/runtime/RuntimeFixtureStaged.kt" "$root/runtime/RuntimeFixtureJournal.kt" "$root/runtime/native-signout/NativeRotationCore.kt" "$root/runtime/native-signout/NativeLogoutMessage.kt" "$root/runtime/native-signout/NativeStagedLifecycleAdapter.kt" "$root/runtime/native-signout/NativeSignOutCoordinator.kt" "$root/runtime/native-signout/WorkspaceAdmission.kt" "$root/runtime/FixtureRunner.kt"
+  compile "$ANDROID_JAR" "$out/fixture" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" \
+  "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/StrictStateDir.kt" "$root/AndroidStateIo.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt" "$root/runtime/RuntimeFixture.kt" "$root/runtime/RuntimeFixtureV2.kt" "$root/runtime/RuntimeFixtureV3.kt" "$root/runtime/RuntimeFixtureV4.kt" "$root/runtime/FixtureRunner.kt" "$root/runtime/RuntimeFixtureV5.kt" "$root/WorkspaceAdmission.kt" "$root/WorkspaceRetirement.kt" "$root/../android-native/main/NativeStagedVault.kt" "$root/../android-native/main/NativeStagedVaultAndroid.kt" "$root/runtime/RuntimeFixtureStagedVault.kt" "$root/runtime/RuntimeFixtureCustodyRetire.kt" "$root/runtime/RuntimeFixtureAliasFeasibility.kt" "$root/../android-native/main/NativeRotationCore.kt" "$root/../android-native/main/AndroidRotationKeys.kt" "$root/../android-native/main/NativeLogoutMessage.kt" "$root/../android-native/main/NativeTypedSessionChannel.kt" "$root/../android-native/main/NativeBearerGate.kt" "$root/../android-native/main/NativeSessionBindingReader.kt" "$root/../android-native/main/StrictNativeJson.kt" "$root/../android-native/main/AndroidLifecycleSigning.kt"
   printf '%s\n' 'PASS fixture APK sources (instrumentation) compile (UNRUN: executes only in the manual emulator workflow)'
   # Also compile against API 30 (minimum supported) when provided, to catch newer-API use such as readNBytes (API 33) or KeyInfo.securityLevel (API 31).
   if [ -n "${ANDROID_JAR_API30:-}" ]; then
-    compile "$ANDROID_JAR_API30" "$out/android30" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt"
+    compile "$ANDROID_JAR_API30" "$out/android30" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/StrictStateDir.kt" "$root/AndroidStateIo.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/WorkspaceAdmission.kt" "$root/WorkspaceAdmissionChannel.kt" "$root/AndroidWorkspaceAdmissionStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt"
     printf '%s\n' 'PASS adapters compile against API 30 android.jar (compile-time API surface only, not runtime on API 30-32 devices)'
   fi
-fi
-
-# Staged-seed vault (unsynced keys at sign-out): logic plus child-process SIGKILL tests over real files and fake keyring. Not Keystore evidence.
-compile '' "$out/staged" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/StagedSeeds.kt" "$root/StagedFakes.kt" "$root/StagedChild.kt" "$root/StagedSeedsTest.kt"
-java -cp "$out/staged:$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar" org.otpanda.totp.StagedSeedsTestKt
-if [ -n "${ANDROID_JAR:-}" ]; then
-  compile "$ANDROID_JAR" "$out/staged-android" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/StagedSeeds.kt" "$root/AndroidStagedSeeds.kt"
-  printf '%s\n' 'PASS inactive Android staged sealer and doc store compile (UNRUN: Keystore AES-GCM, noBackup and lock behavior unverified on a device)'
 fi

@@ -2,7 +2,7 @@ name: Offline TOTP sign-out choice journal crash/restart emulator fixture (synth
 on:
   workflow_dispatch:
   push:
-    branches: [qualification/native-staging-journal]
+    branches: [qualification/native-anchored-journal]
 permissions:
   contents: read
 jobs:
