@@ -6,10 +6,10 @@ const API = 'https://api.example', WEB = 'https://pages.example/app/', RU = 'htt
 const mem = () => { const m = new Map(); return { get: async k => m.get(k), set: async (k, v) => { m.set(k, v); }, remove: async k => { m.delete(k); }, m }; };
 const recs = () => { let r; return { load: async () => r, save: async x => { r = x; }, clear: async () => { r = undefined; }, peek: () => r, put: x => { r = x; } }; };
 const mk = (over = {}) => {
-  const session = mem(), records = recs(), calls = [];
+  const session = over.session ?? mem(), records = over.records ?? recs(), calls = [];
   let t = 1e12; const now = () => t;
   const net = over.net ?? (async () => ({ status: 500, text: async () => '' }));
-  const auth = createExtensionAuth({ api: API, webUrl: WEB, redirectKey: 'chrome', identity: over.identity ?? { getRedirectURL: () => RU, launchWebAuthFlow: async () => { throw Error('x'); } }, fetch: async (u, o) => { calls.push({ u, o }); return net(u, o); }, records, session, now });
+  const auth = createExtensionAuth({ api: API, webUrl: WEB, redirectKey: 'chrome', identity: over.identity ?? { getRedirectURL: () => RU, launchWebAuthFlow: async () => { throw Error('x'); } }, fetch: async (u, o) => { calls.push({ u, o }); return net(u, o); }, records, session, now, onIdentityChange: over.onIdentityChange });
   return { auth, session, records, calls, tick: ms => { t += ms; } };
 };
 const R = (status, json) => ({ status, text: async () => (json === undefined ? '' : JSON.stringify(json)) });
@@ -105,13 +105,13 @@ test('read allows only fixed GET paths, retries once after 401 with a renewed be
   const r = await t.auth.read('/v1/manage/entries'); assert.equal(r.status, 200); assert.equal(reads, 2);
   const g = t.calls.filter(c => c.o.method === 'GET'); assert.ok(g.every(c => c.o.credentials === 'omit' && c.o.redirect === 'error' && c.o.headers.Authorization.startsWith('Bearer ')));
 });
-test('logout asks the server first (signed), and a server failure cannot block local cleanup', async () => {
+test('logout clears locally before signed server revoke, and server failure cannot undo cleanup', async () => {
   const order = [];
   const { t } = await signedIn(async u => { order.push(u.split('/').pop() + (t_has(t) ? '+rec' : '-rec')); if (u.endsWith('/challenge')) return R(200, { device_id: 'dev_3', nonce: 'n', expires_at: 5 }); throw Error('server down'); });
   function t_has(x) { return !!x.records.peek(); }
   await t.session.set('access', { token: 'a', expiresAt: 9e12 });
   await t.auth.logout();
-  assert.deepEqual(order, ['challenge+rec', 'logout+rec']); assert.equal(t.records.peek(), undefined); assert.equal(t.session.m.has('access'), false);
+  assert.deepEqual(order, ['challenge-rec', 'logout-rec']); assert.equal(t.records.peek(), undefined); assert.equal(t.session.m.has('access'), false);
 });
 test('transient renew failure backs off at least 10s, shared via session storage, so attempts stay under the nonce cap', async () => {
   let attempts = 0;
@@ -259,4 +259,90 @@ test('API source audit: the fourth GET is tied to the totp-read-http route and t
   const ext = edge.match(/const extRead=[^\n]*?\[([^\]]*)\]\.includes\(p\)/)[1].match(/'[^']+'/g).map(x => x.slice(1, -1));
   assert.deepEqual([...ext].sort(), [...READ_PATHS, path].sort(), 'edge extension read list = popup three + the one generated read');
   assert.match(runtime, /createTotpReadHttp\(\{[^\n]*extensionOrigins:extensionHttp\?/, 'enabled only when extension auth is');
+});
+
+test('old worker read is rejected after another surface begins replacing identity', async () => {
+  let release;const held=new Promise(r=>release=r);
+  const t=mk({identity:goodIdentity(),net:async u=>u.endsWith('/exchange')?R(200,{device_id:'new-device',access:'new-token',access_expires_at:1e12+900000}):held});
+  t.records.put({deviceId:'old-device',privateKey:{},publicKey:'p'});
+  await t.session.set('access',{token:'old-token',receivedAt:1e12});
+  const read=t.auth.read('/v1/manage/active-codes');
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(await t.auth.signIn(),{ok:true});
+  release(R(200,{records:[{code:'111111'}]}));
+  assert.deepEqual(await read,{status:401,body:'{}',signedOut:true});
+});
+
+test('old delayed renew cannot replace the new bearer or clear its new record', async () => {
+  for (const status of [200,401]) {
+    let release;const held=new Promise(r=>release=r);
+    const {t}=await signedIn(async u=>u.endsWith('/exchange')?R(200,{device_id:'new-device',access:'new-token',access_expires_at:1e12+900000}):u.endsWith('/challenge')?R(200,{nonce:'n',expires_at:1e12+60000}):held);
+    const old=t.auth.getAccess(true);await new Promise(r=>setTimeout(r,5));
+    await t.auth.signIn();release(R(status,{access:'old-renew',access_expires_at:1e12+900000}));await old;
+    assert.equal(t.records.peek().deviceId,'new-device');
+    assert.equal(t.session.m.get('access').token,'new-token');
+  }
+});
+test('old logout completion cannot erase replacement record and bearer',async()=>{
+  let release;const held=new Promise(r=>release=r);
+  const {t}=await signedIn(async u=>u.endsWith('/exchange')?R(200,{device_id:'new-device',access:'new-token',access_expires_at:1e12+900000}):held);
+  const old=t.auth.logout();await new Promise(r=>setImmediate(r));
+  await t.auth.signIn();release(R(503));await old;
+  assert.equal(t.records.peek().deviceId,'new-device');assert.equal(t.session.m.get('access').token,'new-token');
+});
+test('worker recovery retains identity version without storing it in the durable key record',async()=>{
+  const t=mk();await t.session.set('identity-version','stable-synthetic');await t.auth.recover();
+  assert.equal(t.auth.identityVersion(),'stable-synthetic');assert.equal(t.records.peek(),undefined);
+});
+test('delayed old realtime ticket is not disclosed after replacement',async()=>{
+  let release;const held=new Promise(r=>release=r);
+  const t=mk({identity:goodIdentity(),net:async u=>u.endsWith('/exchange')?R(200,{device_id:'new-device',access:'new-token',access_expires_at:1e12+900000}):held});
+  t.records.put({deviceId:'old-device',privateKey:{},publicKey:'p'});await t.session.set('access',{token:'old-token',receivedAt:1e12});
+  const old=t.auth.ticket();await new Promise(r=>setImmediate(r));await t.auth.signIn();
+  release(R(200,{ticket:'rt1.'+'a'.repeat(16)+'.'+'b'.repeat(43),closeAt:100,serverTime:0}));
+  assert.deepEqual(await old,{signedOut:true});
+});
+
+test('logout completion retires stamp seen by a surface opened while server logout waits', async () => {
+  let release;const held=new Promise(r=>release=r);const changes=[];
+  const t=mk({onIdentityChange:c=>changes.push(c),net:async()=>held});
+  t.records.put({deviceId:'old-device',privateKey:{},publicKey:'p'});
+  const logout=t.auth.logout();await new Promise(r=>setImmediate(r));
+  const during=changes[0].current;assert.equal(await t.auth.status(),'signed-out');
+  release(R(503));await logout;
+  assert.notEqual(t.auth.identityVersion(),during);assert.equal(changes.at(-1).previous,during);
+  assert.equal(await t.auth.status(),'signed-out');
+});
+
+test('explicit logout stays locally complete when overlapping replacement is cancelled', async () => {
+  let release;const held=new Promise(r=>release=r);
+  const t=mk({net:async()=>held});
+  t.records.put({deviceId:'old-device',privateKey:{},publicKey:'p'});
+  await t.session.set('access',{token:'old-token',receivedAt:1e12});
+  const logout=t.auth.logout();
+  const failed=await t.auth.signIn();
+  assert.equal(failed.ok,false);
+  release(R(503));await logout;
+  assert.equal(await t.auth.status(),'signed-out');
+  assert.equal(t.records.peek(),undefined);assert.equal(t.session.m.has('access'),false);
+});
+
+test('identity stamp storage rejection cannot poison logout clear, status or getAccess', async () => {
+  const session=mem();const original=session.set;
+  session.set=async(k,v)=>{if(k==='identity-version')throw Error('forced quota');return original(k,v);};
+  const t=mk({session});t.records.put({deviceId:'old-device',privateKey:{},publicKey:'p'});
+  await session.set('access',{token:'old-token',receivedAt:1e12});
+  await t.auth.logout();
+  assert.equal(t.records.peek(),undefined);assert.equal(await t.auth.status(),'signed-out');
+  assert.deepEqual(await t.auth.getAccess(),{state:'signed-out'});
+});
+test('failed record clear still removes bearer and attempts old-device revoke, then rejects local logout',async()=>{
+  const records=recs();records.clear=async()=>{throw Error('forced record failure');};
+  const t=mk({records,net:async()=>R(503)});
+  records.put({deviceId:'old-device',privateKey:{},publicKey:'p'});
+  await t.session.set('access',{token:'old-token',receivedAt:1e12});
+  await assert.rejects(t.auth.logout(),/forced record failure/);
+  assert.equal(t.session.m.has('access'),false);
+  assert.ok(t.calls.some(c=>c.u.endsWith('/challenge')),'captured device revoke still attempted');
+  assert.equal(await t.auth.status(),'signed-in','failed local clear is not falsely reported as complete');
 });

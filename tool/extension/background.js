@@ -10,6 +10,9 @@ import { createAutofillSource } from './autofill/src/wiring.js';
 const area = chrome.storage.session;
 const auth = createExtensionAuth({
   ...config,
+  onIdentityChange: change => {
+    chrome.runtime.sendMessage({ type: 'otpanda-identity-invalidated', ...change }).catch(() => {});
+  },
   identity: chrome.identity,
   fetch: (...a) => fetch(...a),
   records: idbRecords(indexedDB),
@@ -36,6 +39,12 @@ const handlers = {
 };
 chrome.runtime.onMessage.addListener((m, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.url !== POPUP || !m || typeof m.type !== 'string' || !Object.hasOwn(handlers, m.type)) return false;
-  ready.then(() => handlers[m.type](m)).then(v => respond({ ok: true, value: v }), () => respond({ ok: false }));
+  ready.then(async () => {
+    const version = auth.identityVersion();
+    const value = await handlers[m.type](m);
+    const current = auth.identityVersion();
+    if ((m.type !== 'signIn' && m.type !== 'logout' && current !== version) || (m.type === 'signIn' && value?.ok && value.identityVersion !== current)) return respond({ ok: false, identityChanged: true, identityVersion: current });
+    respond({ ok: true, value, identityVersion: current });
+  }).catch(() => respond({ ok: false, identityVersion: auth.identityVersion() }));
   return true;
 });

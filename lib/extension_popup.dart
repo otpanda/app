@@ -42,6 +42,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
   bool pendingRead = false, liveLost = false;
   void Function()? unsubscribe;
   String copiedFor = '';
+  int readEpoch = 0;
 
   BrowserSessionBridge get bridge => widget.bridge;
   int now() => widget.clock?.call() ?? DateTime.now().millisecondsSinceEpoch;
@@ -85,6 +86,10 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
 
   void onHint(String reason) {
     if (!mounted) return;
+    if (reason == 'identity-lost') {
+      setState(resetSessionView);
+      return;
+    }
     if (reason == 'connection-lost' || reason == 'connection-restored') {
       setState(() => liveLost = reason == 'connection-lost');
       return;
@@ -119,12 +124,14 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
 
   @override
   void dispose() {
+    ++readEpoch;
     stopListening();
     ticker?.cancel();
     super.dispose();
   }
 
   Future<void> signIn() async {
+    resetSessionView();
     setState(() {
       busy = true;
       message = '';
@@ -145,9 +152,40 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
     listen();
   }
 
-  void signOut() {
+  // Every explicit sign-in is a new view generation, even if the worker
+  // revoked the old session without the popup's Sign out action.
+  void resetSessionView() {
+    ++readEpoch;
+    loading = false;
+    entriesDirty = true;
+    lastEntries = 0;
+    lastUnknownFetch = -100000;
+    unresolved = {};
+    nextRead = 0;
+    copiedFor = '';
     stopListening();
+    loaded = false;
+    entries = const [];
+    codes = const [];
+    message = '';
+  }
+
+  void signOut() {
+    resetSessionView();
     bridge.logout();
+    if (bridge is RealtimeBridge) {
+      final epoch = readEpoch;
+      unsubscribe = (bridge as RealtimeBridge).realtimeSubscribe((reason) {
+        if (!mounted || epoch != readEpoch) return;
+        if (reason != 'logout-failed' && reason != 'logout-complete') return;
+        stopListening();
+        if (reason == 'logout-failed') {
+          setState(
+            () => message = 'Sign out did not complete on this device. Close the extension and try again.',
+          );
+        }
+      });
+    }
     setState(() {
       loaded = false;
       entries = const [];
@@ -161,10 +199,13 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
   /// code names an entry we do not know. The domains route is never read.
   Future<void> refresh() async {
     if (loading || !signedIn) return;
+    final epoch = ++readEpoch;
+    bool current() => mounted && epoch == readEpoch && signedIn;
     setState(() => loading = true);
     nextRead = now() + 2000;
     try {
       final c = await bridge.read('/v1/manage/active-codes');
+      if (!current()) return;
       if (c.status != 200) throw ClientFailure(c.status, c.retryAfterSeconds);
       final cb = jsonDecode(c.body);
       final raw = [
@@ -186,6 +227,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
       if (!loaded || unknown || due) {
         if (unknown) lastUnknownFetch = now();
         final e = await bridge.read('/v1/manage/entries');
+        if (!current()) return;
         if (e.status != 200) throw ClientFailure(e.status, e.retryAfterSeconds);
         final eb = jsonDecode(e.body);
         es = [
@@ -215,7 +257,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
       final ids = es.map((x) => x.id).toSet();
       final cs = raw.where((x) => ids.contains(x.entryId)).toList()
         ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         entries = es;
         codes = cs;
@@ -223,7 +265,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
         message = '';
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       final status = error is ClientFailure ? error.status : 0;
       final after = error is ClientFailure ? error.retryAfterSeconds : null;
       if (status == 429) {
@@ -236,7 +278,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
             : '';
       });
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && epoch == readEpoch) setState(() => loading = false);
     }
   }
 

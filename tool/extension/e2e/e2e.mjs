@@ -27,6 +27,7 @@ if (process.env.E2E_REAL_BUILD) {
   await writeFile(root + '/build/web/session-bootstrap.js', 'x'); await writeFile(root + '/build/web/realtime-client.js', 'x');
   await writeFile(root + '/build/web/flutter_bootstrap.js', 'window._flutter={loader:{load(){}}};\n_flutter.loader.load({});');
 }
+await cp(path.join(toolDir, 'extension/autofill'), root + '/tool/extension/autofill', { recursive: true });
 const env = { ...process.env, ...(process.env.E2E_MANIFEST_KEY ? { OTPANDA_EXTENSION_MANIFEST_KEY: process.env.E2E_MANIFEST_KEY } : {}), OTPANDA_EXTENSION_SIGNIN: '1', OTPANDA_EXTENSION_API: API, OTPANDA_EXTENSION_WEB: WEB };
 execFileSync(process.execPath, [root + '/tool/extension/package.mjs'], { env, stdio: 'inherit' });
 const extDir = root + '/build/extension-preview';
@@ -106,7 +107,7 @@ try {
   assert.deepEqual(rec, { keys: ['created', 'deviceId', 'privateKey', 'publicKey'], extractable: false, algo: 'ECDSA', deviceId: 'string', exported: 'refused', pub: 87 });
   ok('record: one IDB record with deviceId + non-extractable CryptoKey + public key; pkcs8 export refused', JSON.stringify(rec));
   const sessionKeys = await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).sort());
-  assert.deepEqual(sessionKeys, ['access']); ok('session storage holds only the access bearer after sign-in (PKCE pending removed)');
+  assert.deepEqual(sessionKeys, ['access', 'identity-version']); ok('session storage holds bearer plus nonsecret identity stamp after sign-in (PKCE pending removed)');
   const webPage = await ctx.newPage(); await webPage.goto(WEB);
   assert.equal(await webPage.evaluate(() => typeof chrome?.runtime?.sendMessage), 'undefined'); await webPage.close(); ok('an ordinary web page cannot message the extension');
 
@@ -121,6 +122,32 @@ try {
   console.log('INFO read request Origin header seen by server:', read.origin ?? '(absent)', 'POST exchange Origin:', ex.origin ?? '(absent)');
   const preflights = api.log.filter(l => l.method === 'OPTIONS' && l.path.startsWith('/auth/extension/') && l.path !== '/auth/extension/begin' ); assert.equal(preflights.length, 0); ok('no CORS preflight reached the token routes (host permission path)');
 
+  if (process.env.E2E_CROSS_SURFACE === '1') {
+  // Two actual trusted extension documents share one worker, not local status.
+  const second = await popup(ctx, id);
+  assert.equal(await second.evaluate(() => OTPandaSession.status()), 'restored');
+  const replace = second.evaluate(async () => { await OTPandaSession.start(); return 'ok'; });
+  const replacementWindow = await authWindow(ctx);
+  await pop.waitForFunction(() => OTPandaSession.status() === 'idle');
+  ok('second real extension surface invalidates first before identity handoff completes');
+  await replacementWindow.waitForSelector('#connect'); await replacementWindow.click('#connect');
+  assert.equal(await replace, 'ok');
+  assert.equal(await second.evaluate(() => OTPandaSession.status()), 'restored');
+  assert.equal(await pop.evaluate(() => OTPandaSession.status()), 'idle');
+  assert.equal((await second.evaluate(() => OTPandaSession.read('/v1/manage/entries'))).status, 200);
+  ok('initiating real extension surface reads new session without invalidation loop');
+  const third = await popup(ctx, id);
+  assert.equal(await third.evaluate(() => OTPandaSession.status()), 'restored');
+  await second.evaluate(() => OTPandaSession.logout());
+  await second.waitForFunction(() => OTPandaSession.status() === 'idle');
+  await third.waitForFunction(() => OTPandaSession.status() === 'idle');
+  ok('logout on second actual surface invalidates already-open third surface');
+  await third.close();
+  await second.close();
+  console.log('CROSS_SURFACE_PROOF_COMPLETE');
+  await ctx.close(); await api.close(); process.exit(0);
+  }
+
   // 6. Worker restart inside a session: access bearer survives in session storage, no renew needed.
   const cdp = await ctx.newCDPSession(pop); await cdp.send('ServiceWorker.enable');
   await cdp.send('ServiceWorker.stopAllWorkers');
@@ -131,7 +158,7 @@ try {
   // 7. Browser restart: bearer gone, key+id survive, silent signed renew with no re-login.
   await pop.close(); await ctx.close(); ctx = await launch(); sw = await getSw(ctx);
   assert.equal(extId(ctx), id);
-  assert.deepEqual(await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null))), []); ok('browser restart clears session storage');
+  assert.deepEqual(await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null))), ['identity-version']); ok('browser restart clears session storage');
   pop = await popup(ctx, id);
   assert.equal(await pop.evaluate(() => OTPandaSession.status()), 'restored');
   r = await pop.evaluate(() => OTPandaSession.read('/v1/manage/entries')); assert.equal(r.status, 200);
@@ -143,7 +170,7 @@ try {
   api.mode.challenge = '503';
   r = await pop.evaluate(() => OTPandaSession.read('/v1/manage/entries')); assert.equal(r.status, 503);
   const chal = () => api.log.filter(l => l.path === '/auth/extension/challenge').length, c0 = chal();
-  assert.deepEqual(await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).sort()), ['backoff']);
+  assert.deepEqual(await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).sort()), ['backoff', 'identity-version']);
   for (let i = 0; i < 5; i++) { r = await pop.evaluate(() => OTPandaSession.read('/v1/manage/entries')); assert.equal(r.status, 503); }
   assert.equal(chal(), c0, 'reads inside the backoff make no challenge requests');
   assert.equal(await pop.evaluate(() => OTPandaSession.status()), 'restored', 'transient failure is not signed out');
@@ -156,7 +183,7 @@ try {
   assert.equal(await sw.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('otpanda-extension-v1', 1); q.onsuccess = () => r(q.result); }); return !!(await new Promise(r => { const q = db.transaction('record').objectStore('record').get('device'); q.onsuccess = () => r(q.result); })); }), false);
   assert.equal(await pop.evaluate(() => OTPandaSession.status()), 'idle'); ok('invalid_grant (revoked) clears the record and signs out');
 
-  // 9. Sign in again, then logout: server-side first, then local cleanup.
+  // 9. Sign in again, then logout: local clear, followed by best-effort server revoke.
   const again = pop.evaluate(async () => { try { await OTPandaSession.start('login'); return 'ok'; } catch (e) { return String(e.message); } });
   const w2 = await authWindow(ctx); await w2.waitForSelector('#connect', { timeout: 20000 }); await w2.click('#connect');
   assert.equal(await again, 'ok'); assert.equal(api.exchanges, 2); ok('explicit re-sign-in after revocation works (new key, new device)');
@@ -239,7 +266,7 @@ try {
   for (let i = 0; i < 50 && !api.lastRevoked(); i++) await new Promise(r => setTimeout(r, 100));
   assert.equal(api.lastRevoked(), true);
   assert.equal(await sw.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('otpanda-extension-v1', 1); q.onsuccess = () => r(q.result); }); return !!(await new Promise(r => { const q = db.transaction('record').objectStore('record').get('device'); q.onsuccess = () => r(q.result); })); }), false);
-  assert.deepEqual(await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null))), []); ok('logout: signed server revoke, then record and bearer removed locally');
+  assert.deepEqual(await sw.evaluate(async () => Object.keys(await chrome.storage.session.get(null))), ['identity-version']); ok('logout: record and bearer removed locally, signed server revoke attempted');
   console.log('\nALL PASS', results.length);
 } catch (e) {
   console.error('FAIL', e?.message ?? e); console.error(JSON.stringify(api.log.slice(-8))); process.exitCode = 1;

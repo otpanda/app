@@ -51,9 +51,30 @@ export function parseReturn(finalUrl, redirectUri, state) {
   return seen.get('code');
 }
 
-export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch: doFetch, records, session, crypto: c = globalThis.crypto, now = Date.now }) {
+export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch: doFetch, records, session, crypto: c = globalThis.crypto, now = Date.now, onIdentityChange = () => {} }) {
   if (!/^https:\/\/[^/]+$/.test(api) || !/^[a-z]{3,12}$/.test(redirectKey)) throw new TypeError('Configured API origin and redirect key required');
   let generation = 0, renewing, active = 0;
+  let identityVersion = random(c);
+  // Serialize persistent writes, but never network work. A late old operation may
+  // not erase or overwrite state installed by a newer identity transition.
+  let writes = Promise.resolve();
+  const write = (mine, action) => {
+    const result = writes.then(async () => {
+      if (mine !== generation) return false;
+      await action(); return true;
+    });
+    writes = result.catch(() => {});
+    return result;
+  };
+  const invalidate = () => {
+    const previous = identityVersion;
+    identityVersion = random(c);
+    generation++;
+    renewing = undefined;
+    const version = identityVersion;
+    writes = writes.catch(() => {}).then(() => session.set('identity-version', version)).catch(() => {});
+    try { onIdentityChange({ previous, current: identityVersion }); } catch {}
+  };
   const opts = (extra = {}) => ({ credentials: 'omit', cache: 'no-store', redirect: 'error', ...extra });
   const post = async (path, body, headers = {}) => {
     let r;
@@ -77,7 +98,8 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
 
   async function signIn() {
     // A new sign-in cancels the previous pending flow (its window result is ignored).
-    const mine = ++generation;
+    invalidate();
+    const mine = generation;
     await session.remove('pending');
     const verifier = random(c), state = random(c), challenge = await pkceChallenge(verifier, c);
     const redirectUri = identity.getRedirectURL();
@@ -105,50 +127,73 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
     if (r.status !== 200 || !r.json || !validExchange(r.json) || typeof r.json.device_id !== 'string' || typeof r.json.access !== 'string' || !Number.isSafeInteger(r.json.access_expires_at)) return { ok: false, error: 'unavailable' };
     if (mine !== generation) return { ok: false, error: 'cancelled' };
     const old = await loadRecord();
-    await records.save({ deviceId: r.json.device_id, privateKey: pair.privateKey, publicKey, created: now() });
-    await setAccess(r.json.access);
-    await session.remove('backoff');
+    const saved = await write(mine, async () => {
+      await records.save({ deviceId: r.json.device_id, privateKey: pair.privateKey, publicKey, created: now() });
+      await setAccess(r.json.access);
+      await session.remove('backoff');
+    });
+    if (!saved || mine !== generation) return { ok: false, error: 'cancelled' };
+    // A surface opened during the handoff could have loaded the old record.
+    invalidate();
     // Best effort: do not leave the replaced device registered server-side (the API caps devices per owner).
     if (old && old.deviceId !== r.json.device_id) serverLogout(old).catch(() => {});
-    return { ok: true };
+    return Object.defineProperty({ ok: true }, 'identityVersion', { value: identityVersion });
   }
 
   const sign = async (rec, purpose, ch) => b64url(await c.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, rec.privateKey, new TextEncoder().encode(['otpanda-extension-v1', 'POST /auth/extension/' + purpose, rec.deviceId, ch.nonce, String(ch.expires_at)].join('\n'))));
-  const dropRecord = async () => { await records.clear(); await session.remove('access'); await session.remove('backoff'); };
+  const dropRecord = async () => {
+    invalidate();
+    const mine = generation;
+    await write(mine, async () => { await records.clear(); await session.remove('access'); await session.remove('backoff'); });
+    if (mine === generation) invalidate();
+  };
   const transient = () => Object.assign(Error('unavailable'), { transient: true });
 
   // The challenge route never reveals whether a device exists (it always answers 200), so a failure
   // at renew cannot be told apart from a nonce cap. Attempts are therefore spaced, shared across
   // reads and worker restarts through session storage, so retries cannot burn the nonce cap.
   async function renew() {
+    const mine = generation;
     const rec = await loadRecord();
+    if (mine !== generation) throw transient();
     if (!rec) return undefined;
     const bo = await session.get('backoff');
     if (bo && Number.isSafeInteger(bo.until) && now() < bo.until) throw transient();
     const fail = async () => {
       const step = Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, (bo?.step ?? BACKOFF_MIN_MS / 2) * 2));
-      await session.set('backoff', { until: now() + step, step });
+      await write(mine, () => session.set('backoff', { until: now() + step, step }));
       throw transient();
     };
     const ch = await post('/auth/extension/challenge', { device_id: rec.deviceId, purpose: 'renew' });
+    if (mine !== generation) throw transient();
     if (ch.status === 401) { await dropRecord(); return undefined; }
     if (ch.status !== 200 || !ch.json || typeof ch.json.nonce !== 'string') return fail();
     const r = await post('/auth/extension/renew', { device_id: rec.deviceId, expires_at: ch.json.expires_at, nonce: ch.json.nonce, signature: await sign(rec, 'renew', ch.json) });
+    if (mine !== generation) throw transient();
     if (r.status === 401) { await dropRecord(); return undefined; }
     if (r.status !== 200 || !r.json || typeof r.json.access !== 'string' || !Number.isSafeInteger(r.json.access_expires_at)) return fail();
-    await setAccess(r.json.access);
-    await session.remove('backoff');
+    const saved = await write(mine, async () => { await setAccess(r.json.access); await session.remove('backoff'); });
+    if (!saved || mine !== generation) throw transient();
     return r.json.access;
   }
 
   /** Returns {token} | {state:'signed-out'} (record absent or just cleared) | {state:'unavailable'}. One renew in flight. */
   async function getAccess(force = false) {
+    const mine = generation;
+    await writes;
+    if (mine !== generation) return { state: 'unavailable' };
     const a = await session.get('access');
+    if (mine !== generation) return { state: 'unavailable' };
     if (!force && freshAccess(a)) return { token: a.token };
     if (!(await loadRecord())) return { state: 'signed-out' };
-    renewing ??= renew().finally(() => { renewing = undefined; });
+    if (mine !== generation) return { state: 'unavailable' };
+    if (!renewing) {
+      const pending = renew().finally(() => { if (renewing === pending) renewing = undefined; });
+      renewing = pending;
+    }
     try {
       const token = await renewing;
+      if (mine !== generation) return (await loadRecord()) ? { state: 'unavailable' } : { state: 'signed-out' };
       return token ? { token } : { state: 'signed-out' };
     } catch { return { state: 'unavailable' }; }
   }
@@ -162,6 +207,7 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
   }
 
   async function status() {
+    await writes;
     if (active > 0) return 'signing-in';
     return (await loadRecord()) ? 'signed-in' : 'signed-out';
   }
@@ -172,15 +218,19 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
   const read = (path, retried = false) => doRead(path, retried, false);
   const readInternal = (path, retried = false) => doRead(path, retried, true);
   async function doRead(path, retried, internal) {
+    const mine = generation;
     if (!READ_PATHS.includes(path) && !(internal && typeof path === 'string' && TOTP_READ.test(path))) return { status: 503, body: '{}', unsupported: true };
     const t = await getAccess(retried);
+    if (mine !== generation) return { status: 401, body: '{}', signedOut: true };
     if (!t.token) return t.state === 'signed-out' ? { status: 401, body: '{}', signedOut: true } : { status: 503, body: '{}' };
     let r;
     try { r = await doFetch(api + path, opts({ method: 'GET', headers: { Authorization: 'Bearer ' + t.token } })); } catch { return { status: 503, body: '{}' }; }
+    if (mine !== generation) return { status: 401, body: '{}', signedOut: true };
     // A 401 gets one forced renew. The final 401 is never passed on as "signed out": only a cleared record is.
     if (r.status === 401) return retried ? { status: 503, body: '{}' } : doRead(path, true, internal);
     let body = '{}';
     try { body = await r.text(); if (body.length > 524288) return { status: 503, body: '{}' }; } catch { return { status: 503, body: '{}' }; }
+    if (mine !== generation) return { status: 401, body: '{}', signedOut: true };
     // A 429 hands its Retry-After (seconds) to the caller, which must not retry sooner.
     if (r.status === 429) { const ra = Number(r.headers?.get?.('retry-after')); return { status: 429, body, ...(Number.isSafeInteger(ra) && ra > 0 ? { retryAfter: Math.min(ra, 3600) } : {}) }; }
     return { status: r.status, body };
@@ -190,14 +240,18 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
   /** One-use realtime ticket for the popup's socket. Returns the ticket only, never the bearer. A 401 gets one
    * forced renew through the shared backoff; the final 401 never clears anything. */
   async function ticket(retried = false) {
+    const mine = generation;
     const t = await getAccess(retried);
+    if (mine !== generation) return { signedOut: true };
     if (!t.token) return t.state === 'signed-out' ? { signedOut: true } : { unavailable: true };
     let r;
     try { r = await doFetch(api + '/auth/extension/realtime/ticket', opts({ method: 'POST', headers: { Authorization: 'Bearer ' + t.token } })); } catch { return { unavailable: true }; }
+    if (mine !== generation) return { signedOut: true };
     if (r.status === 401) return retried ? { unavailable: true } : ticket(true);
     if (r.status !== 200) return { unavailable: true };
     let j;
     try { j = JSON.parse(await r.text()); } catch { return { unavailable: true }; }
+    if (mine !== generation) return { signedOut: true };
     if (!j || typeof j.ticket !== 'string' || !TICKET.test(j.ticket) || !Number.isSafeInteger(j.closeAt) || !Number.isSafeInteger(j.serverTime)) return { unavailable: true };
     return { ticket: j.ticket, url: api.replace(/^https:/, 'wss:') + '/auth/extension/realtime', closeAfterMs: Math.max(0, j.closeAt - j.serverTime) };
   }
@@ -209,20 +263,38 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
     }
   }
 
-  /** Server logout first (signed). Its failure never blocks local cleanup. */
+  /** Retire local identity first. A later cancelled handoff cannot cancel logout.
+   * The captured old device key is used only for best-effort server revocation. */
   async function logout() {
-    generation++;
-    const rec = await loadRecord();
-    try { if (rec) await serverLogout(rec); } catch { /* local cleanup still runs */ }
-    try { await records.clear(); } finally {
-      await session.remove('access'); await session.remove('pending'); await session.remove('backoff');
-    }
+    invalidate();
+    const mine = generation;
+    let rec;
+    // Unlike a stale renew, an explicit logout is never skipped. Queue order
+    // guarantees this clears before any later sign-in can install its record.
+    const cleared = writes.then(async () => {
+      rec = await loadRecord();
+      try { await records.clear(); } finally {
+        await session.remove('access'); await session.remove('pending'); await session.remove('backoff');
+      }
+    });
+    writes = cleared.catch(() => {});
+    let localFailure;
+    try { await cleared; } catch (error) { localFailure = error; }
+    if (mine === generation) invalidate();
+    try { if (rec) await serverLogout(rec); } catch { /* remote revoke is best effort */ }
+    // Never report local logout complete when a persistent clear failed.
+    if (localFailure) throw localFailure;
   }
 
   /** Worker start: a pending flow cannot survive a worker restart (its window promise is gone). */
-  async function recover() { await session.remove('pending'); }
+  async function recover() {
+    const saved = await session.get('identity-version');
+    if (typeof saved === 'string') identityVersion = saved;
+    else await session.set('identity-version', identityVersion);
+    await session.remove('pending');
+  }
 
-  return Object.freeze({ signIn: async () => { active++; try { return await signIn(); } finally { active--; } }, read, maintain, ticket, logout, status, recover, getAccess, readInternal });
+  return Object.freeze({ identityVersion: () => identityVersion, signIn: async () => { active++; try { return await signIn(); } finally { active--; } }, read, maintain, ticket, logout, status, recover, getAccess, readInternal });
 }
 
 /** IndexedDB record store: extension-private origin, non-extractable CryptoKey stored by structured clone. */
