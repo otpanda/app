@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
 ids = [x.split(':id/')[-1] for x in sys.argv[2].split(',') if x]
 texts = [x.lower() for x in sys.argv[3].split(',') if x] if len(sys.argv) > 3 else []
+pkgf = sys.argv[4] if len(sys.argv) > 4 else 'permissioncontroller'
 def center(n):
     m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds', ''))
     if not m: return None
@@ -21,7 +22,7 @@ def idpart(n):
     rid = n.get('resource-id', '')
     return rid.split(':id/', 1)[1] if ':id/' in rid else ''
 pc = [n for n in root.iter('node')
-      if 'permissioncontroller' in n.get('package', '') and n.get('clickable') == 'true']
+      if pkgf in n.get('package', '') and n.get('clickable') == 'true']
 for rid in ids:
     for n in pc:
         if idpart(n) == rid:
