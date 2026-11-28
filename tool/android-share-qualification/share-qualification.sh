@@ -52,8 +52,10 @@ await_log(){
 check_screen(){
   "${A[@]}" shell uiautomator dump /sdcard/sharefx-ui.xml >/dev/null 2>&1
   "${A[@]}" pull /sdcard/sharefx-ui.xml "$OUT/ui-$1.xml" >/dev/null 2>&1 || : > "$OUT/ui-$1.xml"
+  "${A[@]}" shell screencap -p /sdcard/sharefx.png; "${A[@]}" pull /sdcard/sharefx.png "$OUT/screen-$1.png"
   if grep -q 'android:id/aerr_' "$OUT/ui-$1.xml" 2>/dev/null; then
-    if grep -q 'OTPanda\|app.otpanda' "$OUT/ui-$1.xml"; then echo "FAIL: ANR dialog on the app under test at $1"; exit 12; fi
+    if grep -q 'OTPanda\|app.otpanda' "$OUT/ui-$1.xml"; then collect "anr-$1"; echo "FAIL: ANR dialog on the app under test at $1"; exit 12; fi
+    collect "env-$1"
     echo "ENV FAIL: system ANR dialog at $1 (see ui-$1.xml); no recovery attempted"; exit 13
   fi
 }

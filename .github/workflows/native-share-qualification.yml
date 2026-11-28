@@ -29,6 +29,8 @@ jobs:
           ! grep -nE 'input (tap|swipe|text|touchscreen|motionevent)' tool/android-share-qualification/share-qualification.sh
           grep -c 'KEYCODE_BACK' tool/android-share-qualification/share-qualification.sh
       - run: flutter test test/sharing_page_test.dart
+      - name: Compile fixture before emulator boot
+        run: flutter build apk --debug --flavor google -t tool/android-share-qualification/share_fixture_main.dart
       - name: Enable KVM on disposable emulator only
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -41,7 +43,8 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash tool/android-share-qualification/share-qualification.sh share-fx-out
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096 -cores 2
+          script: APK=build/app/outputs/flutter-apk/app-google-debug.apk bash tool/android-share-qualification/share-qualification.sh share-fx-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
