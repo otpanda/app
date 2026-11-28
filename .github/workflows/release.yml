@@ -67,7 +67,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          flutter build web --base-href /app/ --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version" --dart-define=TOTP_IMPORT_ENABLED=true --dart-define=TOTP_EXPORT_ENABLED=true
+          flutter build web --base-href /app/ --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
           python3 tool/check_generated_web.py
           mkdir -p dist
           (cd build/web && zip -qr "../../dist/otpanda-web-${GITHUB_REF_NAME}.zip" .)
