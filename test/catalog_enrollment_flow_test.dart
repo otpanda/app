@@ -184,6 +184,8 @@ void main() {
     // exact fetched-catalogue lookup, never a service key, sender rule,
     // assignment or grouping. Transfer DTOs carry a separate catalogId only
     // to report omitted metadata or validate an approved export snapshot.
+    // Native workspace snapshots round-trip this identity only as display
+    // metadata. They do not use it for authority, matching or grouping.
     // Any new consumer fails here and needs review.
     final users = <String>[];
     for (final f in Directory('lib').listSync(recursive: true)) {
@@ -197,6 +199,7 @@ void main() {
       'export_entry.dart',
       'export_pages.dart',
       'export_seal.dart',
+      'native_workspace_snapshot.dart',
       'product_shell.dart',
       'sealed_export_source.dart',
       'session_contract.dart',
