@@ -68,14 +68,17 @@ start seed_granted
 collect seed_granted
 dump_ui seed_granted
 
-# prompt_allow: revoked, the real system dialog appears, tap Allow, query returns the contact.
+# prompt_allow: BOTH CONTACTS-group permissions revoked (WRITE_CONTACTS held -> silent auto-grant,
+# no dialog: observed failure mode), the real system dialog appears, tap Allow, query returns the contact.
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
+must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_allow 3
 tap_button prompt_allow tap_allow "$ALLOW_IDS" "$ALLOW_TEXTS"
 collect prompt_allow
 
-# prompt_deny: revoked, tap "Don't allow", the future completes empty (no hang).
+# prompt_deny: both revoked, tap "Don't allow", the future completes empty (no hang).
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
+must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_deny 3
 tap_button prompt_deny tap_deny "$DENY_IDS" "$DENY_TEXTS"
 collect prompt_deny
@@ -86,6 +89,7 @@ collect prompt_deny
 # was answered (its engine died with the activity - see the native activity_destroy evidence) and does
 # NOT prove a second dialog instance was shown.
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
+must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_destroy 12
 tap_button prompt_destroy tap_destroy_allow "$ALLOW_IDS" "$ALLOW_TEXTS"
 sleep 2

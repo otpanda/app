@@ -44,11 +44,10 @@ Future<void> main() async {
         'emails': r.map((e) => e.email).join(','),
       });
     case 'prompt_allow' || 'prompt_deny':
-      await _driver.invokeMethod('seed', {
-        'contacts': [
-          {'name': 'Dana Fixture', 'email': 'dana@example.test'},
-        ],
-      });
+      // No re-seed here: the harness revokes WRITE_CONTACTS too (holding any CONTACTS-group
+      // permission makes the system auto-grant the request with no dialog). The fixture rows
+      // persist in the contacts provider from the seed_granted phase; revoking permissions does
+      // not remove them. If they were ever absent, the verifier fails closed on the empty result.
       final needed = await source.needsPermission();
       await _log('needs_permission', {'value': needed});
       final r = await source.suggest(query);

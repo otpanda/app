@@ -57,13 +57,17 @@ def main():
     if i is None: errs.append('prompt_allow: no start')
     else:
         if not has(s, 'needs_permission', value='true'): errs.append('prompt_allow: needs_permission != true')
-        if not has_email(s, 'suggest_result'): errs.append('prompt_allow: suggest after allow did not return the contact (permission forward broken?)')
+        pr = [j for j, d in enumerate(s) if d['name'] == 'permission_result' and d.get('granted') == 'true']
+        if not pr: errs.append('prompt_allow: no native permission_result granted=true')
+        elif not any('dana@example.test' in d.get('emails', '') for d in s[pr[-1]:] if d['name'] == 'suggest_result'):
+            errs.append('prompt_allow: suggest after the granted result did not return the contact (permission forward broken?)')
     # prompt_deny: needs_permission=true, deny tapped, the future completes EMPTY (no hang).
     i, s = seg('prompt_deny')
     if marks.get('tap_deny', (None, 'no')) != ('prompt_deny', 'yes'): errs.append('prompt_deny: deny button not found/tapped')
     if i is None: errs.append('prompt_deny: no start')
     else:
         if not has(s, 'needs_permission', value='true'): errs.append('prompt_deny: needs_permission != true')
+        if not has(s, 'permission_result', granted='false'): errs.append('prompt_deny: no native permission_result granted=false (deny not actually delivered)')
         if not has(s, 'suggest_result', count='0'): errs.append('prompt_deny: no empty suggest_result after deny (hang or wrong answer)')
     # prompt_destroy: activity destroyed mid-prompt (native evidence); the fresh instance, with the
     # permission STILL revoked (needs_permission=true), completes only after a granted permission_result.
