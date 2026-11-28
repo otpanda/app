@@ -5,10 +5,10 @@ import 'session_contract.dart';
 import 'sharing_contract.dart';
 
 /// Candidate invite-accept page for the sharing deep link (`#/invite/<token>`).
-/// Source only: not in the router or any shell; primary decides placement.
+/// Mounted by the authenticated host once its session identity is known.
 ///
-/// Accepting is a deliberate tap, never automatic on load, so a forwarded
-/// link or a link preview cannot grant access by itself. The token comes
+/// Acceptance requires a deliberate tap, except for the one-shot continuation
+/// after a user opens an invite and completes new-account signup. The token comes
 /// from the URL fragment, is sent once in a POST body and is never shown,
 /// logged or put back in a URL. The API answers with the granted scope only;
 /// it never exposes the owner's identity here.
@@ -18,6 +18,7 @@ class SharingAcceptPage extends StatefulWidget {
   final bool? pending;
   final bool consumeOnce;
   final String token;
+  final bool autoAccept;
 
   /// Optional "open codes" action for the success state; the host wires the
   /// destination when it mounts this page.
@@ -29,6 +30,7 @@ class SharingAcceptPage extends StatefulWidget {
     this.acceptPending,
     this.pending,
     this.consumeOnce = false,
+    this.autoAccept = false,
     this.onOpenCodes,
   });
   @override
@@ -50,6 +52,16 @@ String _scopeText(InviteAccepted a) {
 
 class _SharingAcceptPageState extends State<SharingAcceptPage> {
   /// ready -> accepting -> accepted | failed (failed may retry)
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoAccept) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) accept();
+      });
+    }
+  }
+
   String state = 'ready';
   InviteAccepted? accepted;
   String error = '';

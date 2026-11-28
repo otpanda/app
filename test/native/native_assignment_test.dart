@@ -460,10 +460,24 @@ void main() {
     await d.prepare(_target);
     await expectLater(d.prepare(_target), throwsStateError);
   });
-  Future<(_Server, _Src, NativeAssignmentDriver)> v4(String sender, String? address) async {
+  Future<(_Server, _Src, NativeAssignmentDriver)> v4(
+    String sender,
+    String? address,
+  ) async {
     final s = _Server(shared: true);
     final a = s.actionList()..[1] = 4;
-    a.add(jsonEncode(['save', 'email_address', sender, address, 'S', 'github', null, 'v1:${'a' * 64}']));
+    a.add(
+      jsonEncode([
+        'save',
+        'email_address',
+        sender,
+        address,
+        'S',
+        'github',
+        null,
+        'v1:${'a' * 64}',
+      ]),
+    );
     s.beginAction = jsonEncode(a);
     s.beginEdit = (r) {
       (r['summary'] as Map)['rule'] = {
@@ -480,16 +494,30 @@ void main() {
     final src = _Src();
     return (s, src, _d(s, src));
   }
-  test('disclosure carries signed connector and receiving-address scope', () async {
-    for (final addr in [null, 'me@x.io']) {
-      final (_, _, d) = await v4('sender@x.io', addr);
-      final rule = jsonDecode(await d.prepare(_target))['rule'];
-      expect(rule['connectorId'], 'S');
-      expect(rule['addressScope'], addr == null ? 'any-address-on-connector' : 'receiving-address');
-      expect(assignmentRuleDisclosure(rule), contains(addr == null ? 'All receiving addresses' : 'Only the original receiving address'));
-      expect(assignmentRuleDisclosure(rule), contains('connector S'));
-    }
-  });
+
+  test(
+    'disclosure carries signed connector and receiving-address scope',
+    () async {
+      for (final addr in [null, 'me@x.io']) {
+        final (_, _, d) = await v4('sender@x.io', addr);
+        final rule = jsonDecode(await d.prepare(_target))['rule'];
+        expect(rule['connectorId'], 'S');
+        expect(
+          rule['addressScope'],
+          addr == null ? 'any-address-on-connector' : 'receiving-address',
+        );
+        expect(
+          assignmentRuleDisclosure(rule),
+          contains(
+            addr == null
+                ? 'All receiving addresses'
+                : 'Only the original receiving address',
+          ),
+        );
+        expect(assignmentRuleDisclosure(rule), contains('connector S'));
+      }
+    },
+  );
   test('256-char signed sender exceeds the OS prompt cap and is refused before any signing', () async {
     final (s, src, d) = await v4('${'x' * 250}@x.io', null);
     await expectLater(d.prepare(_target), throwsA(anything));

@@ -23,6 +23,7 @@ import 'read_workspace_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'branding.dart';
 import 'profile_header.dart';
@@ -587,69 +588,77 @@ class _ProductShellState extends State<ProductShell>
                         ),
                       if (code != null) ...[
                         const SizedBox(width: 6),
-                        codeSlot(
-                          Stack(
-                            clipBehavior: Clip.none,
-                            alignment: Alignment.center,
-                            children: [
-                              Opacity(
-                                opacity: _copiedTile == copyId && copyId != null
-                                    ? 0
-                                    : (expired ? 0.45 : 1),
-                                child: Text(
-                                  spaced(code),
-                                  style: TextStyle(
-                                    fontFamily: 'CodeMono',
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w600,
-                                    color: expired
-                                        ? context.pal.muted
-                                        : context.pal.ink,
-                                  ),
-                                ),
-                              ),
-                              if (expired)
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: -10,
-                                  child: Align(
-                                    alignment: Alignment.bottomCenter,
-                                    child: Text(
-                                      'Updating',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        color: context.pal.muted,
-                                      ),
+                        Flexible(
+                          flex:
+                              _showCopyButton &&
+                                  MediaQuery.sizeOf(context).width < 760
+                              ? 1
+                              : 0,
+                          child: codeSlot(
+                            Stack(
+                              clipBehavior: Clip.none,
+                              alignment: Alignment.center,
+                              children: [
+                                Opacity(
+                                  opacity:
+                                      _copiedTile == copyId && copyId != null
+                                      ? 0
+                                      : (expired ? 0.45 : 1),
+                                  child: Text(
+                                    spaced(code),
+                                    style: TextStyle(
+                                      fontFamily: 'CodeMono',
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w600,
+                                      color: expired
+                                          ? context.pal.muted
+                                          : context.pal.ink,
                                     ),
                                   ),
                                 ),
-                              if (_copiedTile == copyId && copyId != null)
-                                Semantics(
-                                  liveRegion: true,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.check,
-                                        size: 16,
-                                        color: context.pal.accent,
-                                      ),
-                                      SizedBox(width: 4),
-                                      Text(
-                                        'Copied',
+                                if (expired)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: -10,
+                                    child: Align(
+                                      alignment: Alignment.bottomCenter,
+                                      child: Text(
+                                        'Updating',
                                         style: TextStyle(
-                                          fontSize: 12,
-                                          color: context.pal.accent,
+                                          fontSize: 9,
+                                          color: context.pal.muted,
                                         ),
                                       ),
-                                    ],
+                                    ),
                                   ),
-                                ),
-                            ],
+                                if (_copiedTile == copyId && copyId != null)
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.check,
+                                          size: 16,
+                                          color: context.pal.accent,
+                                        ),
+                                        SizedBox(width: 4),
+                                        Text(
+                                          'Copied',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: context.pal.accent,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       ] else if (showCodeStatus) ...[
@@ -1860,7 +1869,10 @@ class _ProductShellState extends State<ProductShell>
     ),
   );
 
-  Widget selectionToolbar() {
+  /// Selection actions. Mobile replaces the top bar with icon buttons;
+  /// desktop floats a labeled toolbar at the bottom centre and leaves the
+  /// header, search and filters in place.
+  Widget selectionToolbar({bool floating = false, double maxWidth = 600}) {
     final org = widget.organization;
     bool known(String id) {
       try {
@@ -1875,6 +1887,110 @@ class _ProductShellState extends State<ProductShell>
       (id) => known(id) && org!.preferencesFor(id).pinned,
     );
     final input = widget.controller.store.entries;
+    void pin() {
+      for (final id in selectedAccounts.where(known)) {
+        org!.setPinned(id, !allPinned);
+      }
+      widget.onOrganizationChanged?.call();
+      setState(() {});
+    }
+
+    void tags() => editAccountTags(selectedAccounts.where(known).toSet());
+    final canEdit = org != null && !widget.organizationBusy;
+    final canDetails =
+        selectedAccounts.length == 1 &&
+        input.any((e) => selectedAccounts.contains(e.id));
+    void details() =>
+        editEntry(input.firstWhere((e) => selectedAccounts.contains(e.id)));
+    final pinIcon = allPinned
+        ? const _UnpinIcon()
+        : const Icon(Icons.push_pin_outlined);
+    final pinLabel = allPinned ? 'Unpin' : 'Pin';
+    final count = Semantics(
+      label: '${selectedAccounts.length} selected',
+      child: ExcludeSemantics(
+        child: Text(
+          floating
+              ? '${selectedAccounts.length} selected'
+              : '${selectedAccounts.length}',
+          style: floating ? const TextStyle(fontWeight: FontWeight.w600) : null,
+        ),
+      ),
+    );
+    if (floating) {
+      Widget action(
+        String label,
+        Widget icon,
+        VoidCallback? onPressed, {
+        Key? key,
+      }) => Tooltip(
+        message: label,
+        child: TextButton.icon(
+          key: key,
+          onPressed: onPressed,
+          icon: icon,
+          label: Text(label),
+        ),
+      );
+      return Material(
+        key: const Key('selection-toolbar'),
+        type: MaterialType.transparency,
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: context.pal.card,
+            shape: StadiumBorder(side: BorderSide(color: context.pal.line)),
+            shadows: const [
+              BoxShadow(
+                color: Color(0x33000000),
+                blurRadius: 16,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth - 16),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Clear selection',
+                      onPressed: () => setState(() => selectedAccounts.clear()),
+                      icon: const Icon(Icons.close),
+                    ),
+                    count,
+                    const SizedBox(width: 12),
+                    action(pinLabel, pinIcon, canEdit ? pin : null),
+                    action(
+                      'Tags',
+                      const Icon(Icons.sell_outlined),
+                      canEdit ? tags : null,
+                    ),
+                    action(
+                      'Manage access',
+                      const Icon(Icons.people_outline),
+                      null,
+                      key: const Key('selection-manage-access'),
+                    ),
+                    action(
+                      'Details',
+                      const Icon(Icons.info_outline),
+                      canDetails ? details : null,
+                      key: selectedAccounts.length == 1
+                          ? Key('edit-${selectedAccounts.single}')
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Row(
       key: const Key('selection-toolbar'),
       children: [
@@ -1883,31 +1999,16 @@ class _ProductShellState extends State<ProductShell>
           onPressed: () => setState(() => selectedAccounts.clear()),
           icon: const Icon(Icons.close),
         ),
-        Semantics(
-          label: '${selectedAccounts.length} selected',
-          child: ExcludeSemantics(child: Text('${selectedAccounts.length}')),
-        ),
+        count,
         const Spacer(),
         IconButton(
-          tooltip: allPinned ? 'Unpin' : 'Pin',
-          onPressed: org != null && !widget.organizationBusy
-              ? () {
-                  for (final id in selectedAccounts.where(known)) {
-                    org.setPinned(id, !allPinned);
-                  }
-                  widget.onOrganizationChanged?.call();
-                  setState(() {});
-                }
-              : null,
-          icon: allPinned
-              ? const _UnpinIcon()
-              : const Icon(Icons.push_pin_outlined),
+          tooltip: pinLabel,
+          onPressed: canEdit ? pin : null,
+          icon: pinIcon,
         ),
         IconButton(
           tooltip: 'Tags',
-          onPressed: org != null && !widget.organizationBusy
-              ? () => editAccountTags(selectedAccounts.where(known).toSet())
-              : null,
+          onPressed: canEdit ? tags : null,
           icon: const Icon(Icons.sell_outlined),
         ),
         const IconButton(
@@ -1921,13 +2022,7 @@ class _ProductShellState extends State<ProductShell>
               ? Key('edit-${selectedAccounts.single}')
               : null,
           tooltip: 'Details',
-          onPressed:
-              selectedAccounts.length == 1 &&
-                  input.any((e) => selectedAccounts.contains(e.id))
-              ? () => editEntry(
-                  input.firstWhere((e) => selectedAccounts.contains(e.id)),
-                )
-              : null,
+          onPressed: canDetails ? details : null,
           icon: const Icon(Icons.info_outline),
         ),
       ],
@@ -1975,6 +2070,9 @@ class _ProductShellState extends State<ProductShell>
               ),
           ],
           if (_canAddTotp) const SizedBox(height: 80),
+          // Room under the last card for the floating desktop toolbar.
+          if (desktop && selectedAccounts.isNotEmpty)
+            const SizedBox(height: 72),
         ],
       );
       final org = widget.organization;
@@ -2043,7 +2141,8 @@ class _ProductShellState extends State<ProductShell>
               ),
       );
       final workspacePage = Scaffold(
-        floatingActionButton: _canAddTotp
+        floatingActionButton:
+            _canAddTotp && !(desktop && selectedAccounts.isNotEmpty)
             ? FloatingActionButton.extended(
                 tooltip: 'Add authenticator',
                 backgroundColor: context.pal.brand,
@@ -2054,107 +2153,147 @@ class _ProductShellState extends State<ProductShell>
               )
             : null,
         body: SafeArea(
-          child: Column(
-            children: [
-              Container(
-                key: const Key('product-top-bar'),
-                height: desktop ? 76 : 64,
-                padding: desktop
-                    ? EdgeInsets.zero
-                    : const EdgeInsets.symmetric(horizontal: 16),
-                decoration: BoxDecoration(
-                  color: context.pal.card,
-                  border: Border(bottom: BorderSide(color: context.pal.line)),
-                ),
-                // Desktop mirrors the content grid below: the brand sits over
-                // the 232-wide nav column, the search fills the content
-                // column, and the account button ends at the content column's
-                // right edge.
-                child: selectedAccounts.isNotEmpty
-                    ? selectionToolbar()
-                    : desktop
-                    ? Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1100),
-                          child: Row(
-                            children: [
-                              if (widget.showHeaderBrand)
-                                SizedBox(
-                                  width: 180,
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(left: 24),
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      alignment: Alignment.centerLeft,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Image.memory(
-                                            ottyImage,
-                                            key: const Key('web-header-brand'),
-                                            width: 42,
-                                            height: 42,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            'OTPanda',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w800,
-                                              fontFamily: 'BricolageGrotesque',
-                                              fontSize: 23,
-                                              letterSpacing: -1,
-                                              color: context.pal.ink,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              if (!widget.showHeaderBrand)
-                                const SizedBox(width: 24),
-                              Expanded(
-                                child: phase == _Phase.loaded && searchable
-                                    ? searchField(false)
-                                    : const SizedBox.shrink(),
-                              ),
-                              const SizedBox(width: 8),
-                              accountButton,
-                              const SizedBox(width: 24),
-                            ],
+          child: CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.escape): () {
+                if (selectedAccounts.isNotEmpty) {
+                  setState(() => selectedAccounts.clear());
+                }
+              },
+            },
+            child: Focus(
+              autofocus: true,
+              skipTraversal: true,
+              child: Stack(
+                children: [
+                  Column(
+                    children: [
+                      Container(
+                        key: const Key('product-top-bar'),
+                        height: desktop ? 76 : 64,
+                        padding: desktop
+                            ? EdgeInsets.zero
+                            : const EdgeInsets.symmetric(horizontal: 16),
+                        decoration: BoxDecoration(
+                          color: context.pal.card,
+                          border: Border(
+                            bottom: BorderSide(color: context.pal.line),
                           ),
                         ),
-                      )
-                    : Row(
-                        children: [
-                          if (widget.showHeaderBrand) ...[
-                            Image.memory(
-                              ottyImage,
-                              key: const Key('web-header-brand'),
-                              width: 42,
-                              height: 42,
-                            ),
-                            const SizedBox(width: 10),
-                          ],
-                          Expanded(
-                            child: phase == _Phase.loaded && searchable
-                                ? searchField(true)
-                                : const SizedBox.shrink(),
-                          ),
-                          const SizedBox(width: 6),
-                          accountButton,
-                        ],
+                        // Desktop mirrors the content grid below: the brand sits over
+                        // the 232-wide nav column, the search fills the content
+                        // column, and the account button ends at the content column's
+                        // right edge.
+                        child: selectedAccounts.isNotEmpty && !desktop
+                            ? selectionToolbar()
+                            : desktop
+                            ? Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 1100,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      if (widget.showHeaderBrand)
+                                        SizedBox(
+                                          width: 180,
+                                          child: Padding(
+                                            padding: const EdgeInsets.only(
+                                              left: 24,
+                                            ),
+                                            child: FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              alignment: Alignment.centerLeft,
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Image.memory(
+                                                    ottyImage,
+                                                    key: const Key(
+                                                      'web-header-brand',
+                                                    ),
+                                                    width: 42,
+                                                    height: 42,
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Text(
+                                                    'OTPanda',
+                                                    style: TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      fontFamily:
+                                                          'BricolageGrotesque',
+                                                      fontSize: 23,
+                                                      letterSpacing: -1,
+                                                      color: context.pal.ink,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      if (!widget.showHeaderBrand)
+                                        const SizedBox(width: 24),
+                                      Expanded(
+                                        child:
+                                            phase == _Phase.loaded && searchable
+                                            ? searchField(false)
+                                            : const SizedBox.shrink(),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      accountButton,
+                                      const SizedBox(width: 24),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : Row(
+                                children: [
+                                  if (widget.showHeaderBrand) ...[
+                                    Image.memory(
+                                      ottyImage,
+                                      key: const Key('web-header-brand'),
+                                      width: 42,
+                                      height: 42,
+                                    ),
+                                    const SizedBox(width: 10),
+                                  ],
+                                  Expanded(
+                                    child: phase == _Phase.loaded && searchable
+                                        ? searchField(true)
+                                        : const SizedBox.shrink(),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  accountButton,
+                                ],
+                              ),
                       ),
-              ),
-              Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1100),
-                    child: content,
+                      Expanded(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1100),
+                            child: content,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
+                  if (desktop && selectedAccounts.isNotEmpty)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 16,
+                      child: Center(
+                        child: selectionToolbar(
+                          floating: true,
+                          maxWidth: size.maxWidth - 32,
+                        ),
+                      ),
+                    ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       );

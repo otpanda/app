@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'owner_bound_import_coordinator.dart';
 
 import 'dart:convert';
@@ -26,8 +28,12 @@ class VerifiedImportFlow extends StatefulWidget {
     this.onSaved,
     this.onSaver,
     this.coordinator,
+    this.exportPage,
+    this.onInvite,
   });
   final String deviceId;
+  final Future<void> Function(String)? onInvite;
+  final Widget? exportPage;
   final OwnerBoundImportCoordinator? coordinator;
   final Set<(String?, String)> existing;
   final Future<bool> Function() current;
@@ -48,6 +54,21 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   bool checking = false, terminal = false;
   ImportAttempt? shown;
   ImportRecoveryBarrier? barrier;
+  Timer? retry;
+  String notice = '';
+  String? noticeOwner, noticeRecord;
+  Future<void> dismissNotice() async {
+    final j = widget.journal, o = noticeOwner, r = noticeRecord;
+    if (j is ImportResultNoticeJournal && o != null && r != null) {
+      try {
+        await (j as ImportResultNoticeJournal).dismissNotice(o, r);
+      } catch (_) {
+        return;
+      }
+    }
+    if (mounted) setState(() => notice = '');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -56,6 +77,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
 
   @override
   void dispose() {
+    retry?.cancel();
     widget.onSaver?.call(null);
     super.dispose();
   }
@@ -81,11 +103,30 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
           !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(owner)) {
         throw const FormatException();
       }
+      final j = widget.journal;
+      if (j is ImportResultNoticeJournal) {
+        final raw = await (j as ImportResultNoticeJournal).readNotice(owner);
+        if (!mounted || !await widget.current()) return;
+        if (raw != null) {
+          final n = jsonDecode(raw);
+          if (n is Map &&
+              n['ownerId'] == owner &&
+              n['v'] == 1 &&
+              ['saved', 'fenced'].contains(n['outcome'])) {
+            noticeOwner = owner;
+            noticeRecord = raw;
+            notice = n['outcome'] == 'saved'
+                ? 'Your previous import was saved.'
+                : 'That import attempt was not saved.';
+          }
+        }
+      }
       final recovery = ImportRecoveryBarrier(
         journal: widget.journal,
         ownerId: owner,
         deviceId: widget.deviceId,
         current: widget.current,
+        recover: widget.coordinator?.recover,
         fence: (b) => widget.post('/v1/manage/totp/batch-outcome', b),
       );
       barrier = recovery;
@@ -130,6 +171,14 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
             terminal = true;
             saver = null;
           });
+        case ImportRecovery.pending:
+          setState(() {
+            message = 'Finishing import recovery automatically...';
+            saver = null;
+            terminal = false;
+          });
+          retry?.cancel();
+          retry = Timer(Duration(milliseconds: recovery.retryAfterMs!), _check);
         case ImportRecovery.foreign:
           setState(() {
             message = 'Import recovery belongs to a different signed-in account or device. Return to that account to continue. Nothing has been removed.';
@@ -142,6 +191,15 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
             terminal = false;
             saver = null;
           });
+      }
+      if (terminal) {
+        final rec = shown;
+        if (rec == null || !await recovery.acknowledge(rec)) {
+          throw StateError('retire_failed');
+        }
+        notice = message;
+        retry?.cancel();
+        retry = Timer(Duration.zero, _check);
       }
     } catch (_) {
       if (mounted) {
@@ -156,48 +214,42 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
     }
   }
 
-  Future<void> _acknowledge() async {
-    try {
-      final rec = shown;
-      if (rec == null ||
-          rec.deviceId != widget.deviceId ||
-          rec.outcome == 'pending' ||
-          !await widget.current()) {
-        return;
-      }
-      // Only a terminal record already presented by _check is acknowledged.
-      if (!terminal) return;
-      if (!await barrier!.acknowledge(rec)) throw StateError('unavailable');
-      if (mounted) {
-        setState(() {
-          terminal = false;
-          message = 'Checking import recovery...';
-        });
-        await _check();
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => message = 'Could not acknowledge the result. Your recovery record has been kept.',
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = saver;
     if (s != null) {
-      return TransferFlow(
-        saver: s,
-        existing: widget.existing,
-        readFile: widget.readFile,
-        onSaved: widget.onSaved,
-        onReviewClosed: () async {
-          widget.onSaver?.call(null);
-          if (mounted) setState(() => saver = null);
-          await _check();
-        },
+      return Column(
+        children: [
+          if (notice.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Expanded(child: Text(notice)),
+                  IconButton(
+                    tooltip: 'Dismiss import result',
+                    onPressed: dismissNotice,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: TransferFlow(
+              saver: s,
+              onInvite: widget.onInvite,
+              exportPage: widget.exportPage,
+              existing: widget.existing,
+              readFile: widget.readFile,
+              onSaved: widget.onSaved,
+              onReviewClosed: () async {
+                widget.onSaver?.call(null);
+                if (mounted) setState(() => saver = null);
+                await _check();
+              },
+            ),
+          ),
+        ],
       );
     }
     return Center(
@@ -209,8 +261,8 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
             Text(message),
             const SizedBox(height: 16),
             FilledButton(
-              onPressed: checking ? null : (terminal ? _acknowledge : _check),
-              child: Text(terminal ? 'Got it' : 'Check again'),
+              onPressed: checking ? null : _check,
+              child: const Text('Check again'),
             ),
           ],
         ),

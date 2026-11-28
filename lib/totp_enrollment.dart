@@ -1,3 +1,5 @@
+import 'sharing_invite_link.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -307,6 +309,14 @@ class _AddTotpState extends State<_AddTotp> {
   bool collectingReview = false;
   void onScan(String text) {
     if (found != null || collectingReview) return;
+    final invite = parseSharingInvite(text.trim());
+    if (invite != null && widget.bridge is SharingInviteBridge) {
+      final accepted = (widget.bridge as SharingInviteBridge).openInvite(
+        invite,
+      );
+      if (accepted && mounted) Navigator.of(context).pop();
+      return;
+    }
     if (migration.collected > 0 &&
         detectImportQr(text) != ImportQrKind.googleMigration) {
       setState(

@@ -1,0 +1,263 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/app_theme.dart';
+import 'package:otpanda_client/transfer/export_routes.dart';
+import 'package:otpanda_client/transfer/export_selection_page.dart';
+import 'package:otpanda_client/transfer/export_seal.dart';
+import 'package:otpanda_client/transfer/sealed_export_source.dart';
+
+final _s = jsonDecode(
+  File('test/transfer/fixtures/export-scenario.json').readAsStringSync(),
+) as Map<String, dynamic>;
+
+final class _Tr implements ExportTransport {
+  List<String>? asked;
+  @override
+  Future<ExportBegin> begin({
+    required String ephemeralKey,
+    List<String>? entryIds,
+  }) async {
+    asked = entryIds;
+    return ExportBegin(
+      ownerId: _s['owner'] as String,
+      deviceId: _s['device'] as String,
+      generation: _s['generation'] as int,
+      entries: [
+        for (final e in (_s['begin'] as List).cast<Map>())
+          ApprovedExportEntry(
+            entryId: e['entryId'] as String,
+            version: e['version'] as String,
+            label: e['label'] as String?,
+            account: e['account'] as String?,
+            issuer: e['issuer'] as String?,
+            catalogId: e['catalogId'] as String?,
+          ),
+      ],
+      unavailable: const [],
+      handle: Object(),
+    );
+  }
+
+  @override
+  Future<Map<String, Object?>> finish({
+    required ExportBegin begin,
+    required String ephemeralKey,
+  }) async => jsonDecode(jsonEncode(_s['response'])) as Map<String, Object?>;
+}
+
+Widget _app(Widget child) => MaterialApp(
+  theme: buildOtpandaTheme(Brightness.light),
+  home: Scaffold(body: child),
+);
+
+List<ExportCandidate> _many(int n, {int idLen = 36}) => [
+  for (var i = 0; i < n; i++)
+    ExportCandidate(
+      entryId: i.toString().padLeft(idLen, 'e'),
+      title: 'Service $i',
+      subtitle: 'user$i@example.test',
+    ),
+];
+
+Widget _page(List<ExportCandidate> c, List<List<String>> made, {_Tr? tr}) =>
+    _app(
+      ExportSelectionPage(
+        loadCandidates: () async => c,
+        makeSource: (ids) {
+          made.add(ids);
+          final t = tr ?? _Tr();
+          return SealedSeedExportSource(
+            t,
+            entryIds: ids,
+            newKey: () => ExportEphemeralKey.fromScalarForTest(
+              BigInt.parse(
+                hex(unb64u(_s['clientScalar'] as String)),
+                radix: 16,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+void main() {
+  group('capacity from real shapes', () {
+    final assertion = {
+      'id': 'i' * 86,
+      'rawId': 'i' * 86,
+      'type': 'public-key',
+      'response': {
+        'clientDataJSON': 'a' * 300,
+        'authenticatorData': 'b' * 100,
+        'signature': 'c' * 200,
+        'userHandle': 'u' * 86,
+      },
+    };
+    Map<String, dynamic> fin(List<String> ids) => {
+      'ephemeralKey': 'A' * 87,
+      'entries': [
+        for (final i in ids..sort()) {'entryId': i, 'version': 'a' * 64},
+      ],
+      'token': 'otpda_${'A' * 55}',
+      'response': assertion,
+    };
+    test('200 ids of 36 chars fit and the allow-list agrees', () {
+      final ids = [for (final c in _many(200)) c.entryId];
+      expect(exportSelectionCapacity(ids), 200);
+      expect(
+        exportRequestAllowed('/v1/manage/totp/export-finish', fin(ids)),
+        isTrue,
+      );
+      expect(
+        exportRequestAllowed('/v1/manage/totp/export-begin', {
+          'ephemeralKey': 'A' * 87,
+          'entryIds': ids,
+        }),
+        isTrue,
+      );
+      expect(exportSelectionCapacity([...ids, 'z' * 36]), 200);
+    });
+    test('64 char ids: capacity is the largest count the real body allows', () {
+      final ids = [for (final c in _many(250, idLen: 64)) c.entryId];
+      final cap = exportSelectionCapacity(ids);
+      expect(cap, lessThan(200));
+      expect(cap, greaterThan(150));
+      expect(
+        exportRequestAllowed(
+          '/v1/manage/totp/export-finish',
+          fin(ids.take(cap).toList()),
+        ),
+        isTrue,
+      );
+    });
+    test(
+      'very long ids shrink the capacity, never to a body the API refuses',
+      () {
+        final ids = [
+          for (var i = 0; i < 200; i++)
+            '${i.toString().padLeft(4, '0')}${'x' * 252}',
+        ];
+        final cap = exportSelectionCapacity(ids);
+        expect(cap, lessThan(100));
+        expect(
+          exportRequestAllowed(
+            '/v1/manage/totp/export-finish',
+            fin(ids.take(cap).toList()),
+          ),
+          isTrue,
+        );
+      },
+    );
+  });
+
+  testWidgets(
+    'a list that fits starts selected; continue exports exactly those ids and shows the QR',
+    (t) async {
+      final ids = [
+        for (final e in (_s['begin'] as List).cast<Map>())
+          e['entryId'] as String,
+      ];
+      final cands = [
+        for (final i in ids) ExportCandidate(entryId: i, title: 'T $i'),
+      ];
+      final made = <List<String>>[];
+      final tr = _Tr();
+      await t.pumpWidget(_page(cands, made, tr: tr));
+      await t.pumpAndSettle();
+      expect(find.text('${ids.length} selected'), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-continue')));
+      await t.pumpAndSettle();
+      expect(made.single, ([...ids]..sort()));
+      await t.tap(find.text('Confirm with passkey'));
+      await t.pumpAndSettle();
+      expect(tr.asked, ([...ids]..sort()));
+      expect(find.textContaining('QR code 1 of 1'), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-change-selection')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('export-continue')), findsOneWidget);
+      expect(
+        find.textContaining('QR code 1'),
+        findsNothing,
+        reason: 'secrets dropped on leaving the export view',
+      );
+    },
+  );
+
+  testWidgets(
+    'over the limit: nothing preselected, select-all caps at 200, rest are disabled, continue sends 200',
+    (t) async {
+      final made = <List<String>>[];
+      await t.pumpWidget(_page(_many(250), made));
+      await t.pumpAndSettle();
+      expect(
+        find.textContaining(
+          'You have 250 accounts. One export holds up to 200',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('0 selected'), findsOneWidget);
+      expect(
+        t
+            .widget<FilledButton>(find.byKey(const Key('export-continue')))
+            .onPressed,
+        isNull,
+      );
+      await t.tap(find.byKey(const Key('export-select-shown')));
+      await t.pumpAndSettle();
+      expect(find.text('200 selected'), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-continue')));
+      await t.pumpAndSettle();
+      expect(made.single.length, 200);
+      expect(made.single.toSet().length, 200);
+    },
+  );
+
+  testWidgets(
+    'search narrows the list and Select shown picks only those; unchecking frees room',
+    (t) async {
+      final made = <List<String>>[];
+      await t.pumpWidget(_page(_many(250), made));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('export-search')), 'Service 24');
+      await t.pumpAndSettle();
+      expect(find.text('Select shown'), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-select-shown')));
+      await t.pumpAndSettle();
+      // Service 24, 240..249 = 11
+      expect(find.text('11 selected'), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-clear')));
+      await t.pumpAndSettle();
+      expect(find.text('0 selected'), findsOneWidget);
+    },
+  );
+
+  testWidgets('empty list and load failure are plain and recoverable', (
+    t,
+  ) async {
+    await t.pumpWidget(_page(const [], []));
+    await t.pumpAndSettle();
+    expect(find.text('There are no accounts to export.'), findsOneWidget);
+    var fail = true;
+    await t.pumpWidget(
+      _app(
+        ExportSelectionPage(
+          key: const ValueKey('second'),
+          loadCandidates: () async {
+            if (fail) throw StateError('x');
+            return _many(2);
+          },
+          makeSource: (_) => throw StateError('unused'),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Could not load your accounts.'), findsOneWidget);
+    fail = false;
+    await t.tap(find.text('Try again'));
+    await t.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+  });
+}

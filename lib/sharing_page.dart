@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
 import 'management_contract.dart';
+import 'transfer/qr_view.dart';
 import 'profile_header.dart';
 import 'session_contract.dart';
+import 'native/native_contacts.dart';
 import 'sharing_contract.dart';
 
 /// Sharing and machine-access page, mounted only by an explicit sharing client.
@@ -28,12 +32,17 @@ class SharingPage extends StatefulWidget {
   final List<ManagedEntry> entries;
   final Future<void> Function(String text) copy;
   final DateTime Function() now;
+
+  /// Android system-contact email suggestions for the typed-email share.
+  /// Unavailable (web, desktop) means manual entry only.
+  final ContactEmailSource contacts;
   const SharingPage({
     super.key,
     required this.client,
     required this.entries,
     this.copy = _clipboard,
     this.now = DateTime.now,
+    this.contacts = const UnavailableContactEmails(),
   });
   @override
   State<SharingPage> createState() => _SharingPageState();
@@ -184,7 +193,7 @@ class _SharingPageState extends State<SharingPage> {
         mode: terms.mode,
         entryIds: terms.entryIds,
         canDelegate: terms.canDelegate,
-        ttlSeconds: const Duration(days: 1).inSeconds,
+        ttlSeconds: const Duration(days: 3).inSeconds,
       ),
     );
     if (created == null || !mounted) return;
@@ -194,10 +203,54 @@ class _SharingPageState extends State<SharingPage> {
         key: const Key('invite-link'),
         title: 'Invite link',
         secret: created.link().toString(),
+        qr: created.link().toString(),
         note:
-            'Send this to one person. They open it while signed in to OTPanda. '
-            'It works once and expires in a day. You will not see it again.',
+            'Send this to one person. They open the link and sign in or create '
+            'an account to accept. It works once and expires in 3 days. You '
+            'will not see it again.',
         copy: widget.copy,
+      ),
+    );
+  }
+
+  /// Typed-email share (user decision): one address, then the usual terms.
+  /// The response is identical whether the share landed immediately or went
+  /// out as an invite mail, so the confirmation says only what is known.
+  Future<void> shareByEmail() async {
+    final email = await showDialog<String>(
+      context: context,
+      builder: (_) => _EmailShareDialog(source: widget.contacts),
+    );
+    if (email == null || !mounted) return;
+    final terms = await _askTerms('Share by email', 'Share');
+    if (terms == null || !mounted) return;
+    final done = await _run(
+      () => widget.client
+          .shareByEmail(
+            email: email,
+            mode: terms.mode,
+            entryIds: terms.entryIds,
+            canDelegate: terms.canDelegate,
+          )
+          .then((_) => true),
+    );
+    if (done != true || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AlertDialog(
+        key: const Key('share-email-sent'),
+        title: const Text('Share requested'),
+        content: Text(
+          'If $email already has an OTPanda account, it can see the share '
+          'now. Otherwise we will try to email a single-use invite, valid for 3 days. '
+          'Email delivery is not guaranteed.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Done'),
+          ),
+        ],
       ),
     );
   }
@@ -484,6 +537,13 @@ class _SharingPageState extends State<SharingPage> {
           icon: const Icon(Icons.link),
           label: const Text('Invite someone with a link'),
         ),
+        const SizedBox(height: 8),
+        FilledButton.tonalIcon(
+          key: const Key('share-email-button'),
+          onPressed: busy ? null : shareByEmail,
+          icon: const Icon(Icons.alternate_email),
+          label: const Text('Share with an email address'),
+        ),
         const SizedBox(height: 12),
         if (invites.isNotEmpty) ...[
           Text(
@@ -672,6 +732,132 @@ class _SharingPageState extends State<SharingPage> {
   }
 }
 
+/// Typed-email field with Android system-contact suggestions. The contact
+/// permission prompt only appears when the owner asks for suggestions (just
+/// in time); a denial simply leaves manual entry.
+class _EmailShareDialog extends StatefulWidget {
+  const _EmailShareDialog({required this.source});
+  final ContactEmailSource source;
+  @override
+  State<_EmailShareDialog> createState() => _EmailShareDialogState();
+}
+
+class _EmailShareDialogState extends State<_EmailShareDialog> {
+  final controller = TextEditingController();
+  List<ContactEmailSuggestion> suggestions = const [];
+  bool offer = false;
+  Timer? debounce;
+  int request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_probe());
+  }
+
+  @override
+  void dispose() {
+    debounce?.cancel();
+    controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _probe() async {
+    // A bridge failure (host not registered yet) means no suggestions at all.
+    bool needed;
+    try {
+      needed = await widget.source.needsPermission();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    if (needed) {
+      setState(() => offer = true);
+    } else {
+      unawaited(_suggest(''));
+    }
+  }
+
+  void _queryChanged(String value) {
+    if (offer) return;
+    debounce?.cancel();
+    debounce = Timer(const Duration(milliseconds: 250), () => _suggest(value));
+  }
+
+  Future<void> _suggest(String query) async {
+    final seq = ++request;
+    List<ContactEmailSuggestion> r;
+    try {
+      r = await widget.source.suggest(query);
+    } catch (_) {
+      r = const [];
+    }
+    if (mounted && seq == request) {
+      setState(() {
+        suggestions = r;
+        offer = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    key: const Key('share-email-dialog'),
+    title: const Text('Share by email'),
+    content: SizedBox(
+      width: 360,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const Key('share-email-field'),
+            controller: controller,
+            autofocus: true,
+            keyboardType: TextInputType.emailAddress,
+            decoration: const InputDecoration(
+              labelText: 'Email address',
+              hintText: 'name@example.com',
+            ),
+            onChanged: _queryChanged,
+          ),
+          if (offer)
+            TextButton.icon(
+              key: const Key('share-email-suggest'),
+              onPressed: () => _suggest(controller.text),
+              icon: const Icon(Icons.contacts_outlined),
+              label: const Text('Suggest from my contacts'),
+            ),
+          for (final s in suggestions.take(6))
+            ListTile(
+              key: Key('suggestion-${s.email}'),
+              dense: true,
+              title: Text(s.name ?? s.email),
+              subtitle: s.name == null ? null : Text(s.email),
+              onTap: () {
+                controller.text = s.email;
+                setState(() => suggestions = const []);
+              },
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        key: const Key('share-email-next'),
+        onPressed: () {
+          final v = controller.text.trim();
+          if (v.isNotEmpty) Navigator.pop(context, v);
+        },
+        child: const Text('Next'),
+      ),
+    ],
+  );
+}
+
 class _TermsDialog extends StatefulWidget {
   final String title, confirm;
   final List<ManagedEntry> entries;
@@ -831,6 +1017,7 @@ class _ExpiryDialog extends StatelessWidget {
 
 class _SecretDialog extends StatefulWidget {
   final String title, secret, note;
+  final String? qr;
   final Future<void> Function(String) copy;
   const _SecretDialog({
     super.key,
@@ -838,6 +1025,7 @@ class _SecretDialog extends StatefulWidget {
     required this.secret,
     required this.note,
     required this.copy,
+    this.qr,
   });
   @override
   State<_SecretDialog> createState() => _SecretDialogState();
@@ -856,6 +1044,10 @@ class _SecretDialogState extends State<_SecretDialog> {
         children: [
           Text(widget.note, style: const TextStyle(fontSize: 12)),
           const SizedBox(height: 12),
+          if (widget.qr != null) ...[
+            Center(child: QrView(widget.qr!)),
+            const SizedBox(height: 12),
+          ],
           SelectableText(widget.secret, key: const Key('secret-text')),
         ],
       ),

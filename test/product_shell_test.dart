@@ -164,7 +164,7 @@ Future<void> pump(
 
 void main() {
   setUpAll(() async {
-    if (Platform.isLinux) {
+    if (Platform.isLinux && Platform.environment['TEST_NO_FONTS'] != '1') {
       for (final family in ['Figtree', 'BricolageGrotesque']) {
         final loader = FontLoader(family);
         for (final weight
@@ -554,7 +554,7 @@ void main() {
     },
   );
 
-  for (final width in [320.0, 390.0, 1100.0, 391.0]) {
+  for (final width in [320.0, 390.0, 701.0, 800.0, 1100.0, 1600.0, 391.0]) {
     testWidgets('selection header preserves code position at $width', (
       t,
     ) async {
@@ -595,6 +595,8 @@ void main() {
       await pump(t, tr, organization: org, dark: width == 391);
       t.view.physicalSize = Size(width, 800);
       await t.pumpAndSettle();
+      final initialError = t.takeException();
+      if (initialError != null) throw initialError;
       final before = t.getTopLeft(find.text('Alpha'));
       final codeBefore = t.getTopLeft(find.text('123 456'));
       final headerBefore = t.getSize(find.byKey(const Key('product-top-bar')));
@@ -619,14 +621,40 @@ void main() {
       expect(t.getTopLeft(find.text('Alpha')), before);
       expect(t.getTopLeft(find.text('123 456')), codeBefore);
       expect(t.getSize(find.byKey(const Key('product-top-bar'))), headerBefore);
-      expect(find.byTooltip('Unpin'), findsOneWidget);
-      expect(find.text('Tags'), findsNothing);
-      expect(find.byType(TextButton), findsNothing);
+      final desktop = width > 700;
+      if (desktop) {
+        // Floating labeled toolbar at the bottom centre. Header, search and
+        // filters stay where they were.
+        expect(find.byType(TextField), findsOneWidget);
+        expect(find.byTooltip('Account & security'), findsOneWidget);
+        expect(find.byTooltip(RegExp('Sort accounts')), findsOneWidget);
+        final bar = t.getRect(find.byKey(const Key('selection-toolbar')));
+        final screen = t.view.physicalSize / t.view.devicePixelRatio;
+        expect((bar.center.dx - screen.width / 2).abs() < 1, true);
+        expect(bar.bottom <= screen.height - 8, true);
+        expect(bar.bottom > screen.height - 40, true);
+        expect(bar.width <= screen.width - 32 + 0.5, true);
+        expect(bar.top > t.getRect(find.text('Alpha')).bottom, true);
+        expect(find.text('Unpin'), findsOneWidget);
+        expect(find.text('Tags'), findsOneWidget);
+        expect(find.text('Manage access'), findsOneWidget);
+        expect(find.text('Details'), findsOneWidget);
+        expect(find.text('2 selected'), findsNothing);
+        expect(find.text('1 selected'), findsOneWidget);
+        expect(find.byType(FloatingActionButton), findsNothing);
+      } else {
+        expect(find.byTooltip('Unpin'), findsOneWidget);
+        expect(find.text('Tags'), findsNothing);
+        expect(find.byType(TextButton), findsNothing);
+      }
       await capture('selected');
-      await t.tap(find.byTooltip('Unpin'));
+      await t.tap(desktop ? find.text('Unpin') : find.byTooltip('Unpin'));
       await t.pumpAndSettle();
       expect(org.preferencesFor('a').pinned, false);
-      expect(find.byTooltip('Pin'), findsOneWidget);
+      expect(
+        desktop ? find.text('Pin') : find.byTooltip('Pin'),
+        findsOneWidget,
+      );
       await capture('unpinned');
       await t.tap(find.byTooltip('Clear selection'));
       await t.pumpAndSettle();
@@ -635,6 +663,65 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets(
+    'desktop floating selection toolbar never covers the last card; Escape and Clear dismiss it',
+    (t) async {
+      final org = OrganizationStore()
+        ..reconcileEntries([for (var i = 0; i < 30; i++) 'e$i']);
+      final tr = ManagedFake(
+        routes(
+          entries: [
+            for (var i = 0; i < 30; i++)
+              {
+                'entry_id': 'e$i',
+                'service_name': 'Svc${i.toString().padLeft(2, '0')}',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+          ],
+          codes: [
+            for (var i = 0; i < 30; i++)
+              {
+                'entryId': 'e$i',
+                'code': '123456',
+                'receivedAt': now - 180000,
+                'expiresAt': now + 60000,
+              },
+          ],
+        ),
+      );
+      await pump(t, tr, organization: org);
+      t.view.physicalSize = const Size(701, 700);
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Svc00'));
+      await t.pumpAndSettle();
+      final bar = find.byKey(const Key('selection-toolbar'));
+      expect(bar, findsOneWidget);
+      expect(find.text('Unpin'), findsNothing);
+      expect(find.text('Pin'), findsOneWidget);
+      await t.drag(
+        find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .first,
+        const Offset(0, -20000),
+      );
+      await t.pumpAndSettle();
+      expect(t.getRect(find.text('Svc29')).bottom <= t.getRect(bar).top, true);
+      expect(t.takeException(), isNull);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(bar, findsNothing);
+      await t.longPress(find.text('Svc29'));
+      await t.pumpAndSettle();
+      expect(bar, findsOneWidget);
+      await t.tap(find.byTooltip('Clear selection'));
+      await t.pumpAndSettle();
+      expect(bar, findsNothing);
+    },
+  );
 
   testWidgets(
     'actual mobile hold selects, toolbar tags creates inline, timer remains bottom',
@@ -1093,19 +1180,19 @@ void main() {
         find.byKey(const Key('mixed-tags-info')),
         scenario == 'mixed' ? findsOneWidget : findsNothing,
       );
-        if (Platform.environment['SCREENSHOT_DIR'] != null) {
-          await t.runAsync(() async {
-            final view = t.binding.renderViews.first;
-            final image = await (view.debugLayer! as OffsetLayer).toImage(
-              Offset.zero & view.size,
-            );
-            final data = await image.toByteData(format: ui.ImageByteFormat.png);
-            await File(
-              '${Platform.environment['SCREENSHOT_DIR']}/tags-$scenario-info.png',
-            ).writeAsBytes(data!.buffer.asUint8List());
-            image.dispose();
-          });
-        }
+      if (Platform.environment['SCREENSHOT_DIR'] != null) {
+        await t.runAsync(() async {
+          final view = t.binding.renderViews.first;
+          final image = await (view.debugLayer! as OffsetLayer).toImage(
+            Offset.zero & view.size,
+          );
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            '${Platform.environment['SCREENSHOT_DIR']}/tags-$scenario-info.png',
+          ).writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
       if (scenario == 'mixed') {
         expect(
           find.descendant(

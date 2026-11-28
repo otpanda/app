@@ -62,6 +62,8 @@ s=p.read_text()
 if 'xmlns:tools' not in s:
     s=s.replace('<manifest ','<manifest xmlns:tools="http://schemas.android.com/tools" ',1)
 add=''
+if 'android.permission.READ_CONTACTS' not in s:
+    add+='    <uses-permission android:name="android.permission.READ_CONTACTS"/>\n'
 if 'android.permission.CAMERA' not in s:
     add+='    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
 if 'android.permission.INTERNET' not in s:

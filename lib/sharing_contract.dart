@@ -174,6 +174,22 @@ class SharingClient {
   Future<void> revokeInvite(String inviteId) =>
       _ok('/v1/manage/sharing/invite/revoke', {'inviteId': _id(inviteId)});
 
+  /// Typed-email share (user decision): an existing account gets an immediate
+  /// grant, any other address a single-use invite mail bound to that mailbox.
+  /// The success response is identical either way, so the UI cannot tell
+  /// which happened.
+  Future<void> shareByEmail({
+    required String email,
+    required AccessMode mode,
+    required List<String> entryIds,
+    required bool canDelegate,
+  }) => _ok('/v1/manage/sharing/share-by-email', {
+    'email': _text(email, 320),
+    'mode': mode.name,
+    'entryIds': _ids(entryIds, mode),
+    'canDelegate': canDelegate,
+  });
+
   Future<InviteAccepted> acceptInvite(String token) async {
     final r = await _post('/v1/manage/sharing/invite/accept', {
       'token': _str(token, 512),

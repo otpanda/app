@@ -150,7 +150,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Import 1 account'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Got it'));
+      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(saver.calls, 1);
       expect(bridge.adds, 0);

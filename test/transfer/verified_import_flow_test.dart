@@ -86,12 +86,9 @@ void main() {
           .writeAsBytes(bytes!.buffer.asUint8List());
       image.dispose();
     });
-    expect(j.value?.outcome, 'fenced');
-    expect(find.text('Scan import'), findsNothing);
-    await t.tap(find.text('Got it'));
-    await t.pumpAndSettle();
     expect(j.value, null);
-    expect(find.text('That import attempt was not saved.'), findsNothing);
+    expect(find.text('Done'), findsNothing);
+    expect(find.text('Import from file'), findsNothing);
   });
   testWidgets('saved recovery remains acknowledgeable if refresh fails', (
     t,
@@ -120,11 +117,9 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.textContaining('was saved, but'), findsOneWidget);
-    expect(find.text('Got it'), findsOneWidget);
-    expect(j.value?.outcome, 'saved');
+    expect(find.text('Done'), findsNothing);
+    expect(j.value, isNull);
     expect(refreshed, 1);
-    await t.tap(find.text('Got it'));
-    await t.pumpAndSettle();
     expect(j.value, null);
     expect(t.takeException(), null);
   });
@@ -154,7 +149,7 @@ void main() {
       find.textContaining('different signed-in account or device'),
       findsOneWidget,
     );
-    expect(find.text('Got it'), findsNothing);
+    expect(find.text('Done'), findsNothing);
     expect(j.value, rec);
     expect(posts, 0);
   });
@@ -226,19 +221,16 @@ void main() {
     await t.tap(find.text('Import 1 account'));
     await t.pumpAndSettle();
     expect(find.text('Import saved.'), findsOneWidget);
-    expect(j.value?.outcome, 'saved');
+    expect(j.value, isNull);
     expect(find.text('Cancel'), findsNothing);
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(find.textContaining('Nothing is saved until'), findsNothing);
     await t.pageBack();
     await t.pumpAndSettle();
-    expect(exposed, isNull);
-    expect(find.text('Your previous import was saved.'), findsOneWidget);
-    expect(find.text('Import from file'), findsNothing);
+    expect(exposed, isNotNull);
+    expect(find.text('Import from file'), findsOneWidget);
     expect(begins, 1);
     expect(finishes, 1);
-    await t.tap(find.text('Got it'));
-    await t.pumpAndSettle();
     expect(j.value, null);
     expect(exposed, isNotNull);
     expect(find.text('Import from file'), findsOneWidget);
@@ -267,7 +259,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Import 1 account'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Got it'));
+      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(closed, 1);
       expect(t.takeException(), null);

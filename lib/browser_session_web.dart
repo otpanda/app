@@ -30,6 +30,30 @@ extension type _Recovery(JSObject _) implements JSObject {
 
 extension type _Session(JSObject _) implements JSObject {
   external _Recovery? get recovery;
+  external JSPromise<JSString?> importFile();
+  external JSPromise<_ReadResponse> exportPost(
+    JSString path,
+    JSString body,
+    JSNumber epoch,
+  );
+  external JSPromise<JSBoolean> exportDownload(
+    JSString name,
+    JSString text,
+    JSNumber epoch,
+  );
+  external JSBoolean importAvailable();
+  external JSNumber importEpoch();
+  external JSPromise<_ReadResponse> importPost(
+    JSString path,
+    JSString body,
+    JSNumber epoch,
+  );
+  external JSPromise<JSAny?> importJournal(
+    JSString action,
+    JSString expected,
+    JSString record,
+  );
+  external JSPromise<JSString> importProve(JSString request, JSNumber epoch);
   external JSPromise<JSString> entryEdit(
     JSString kind,
     JSString entryId,
@@ -59,6 +83,8 @@ extension type _Session(JSObject _) implements JSObject {
     JSNumber epoch,
   );
   external JSBoolean invitePending();
+  external JSBoolean inviteAutoAccept();
+  external JSBoolean inviteOpen(JSString token);
   external JSPromise<_ReadResponse> inviteAccept();
   external void inviteDismiss();
   external JSNumber view();
@@ -140,6 +166,7 @@ BrowserSessionBridge createBrowserSession() => _Browser();
 class _Browser
     implements
         BrowserSessionBridge,
+        BrowserImportBridge,
         SessionViewBridge,
         SessionContinuityBridge,
         RealtimeBridge,
@@ -163,6 +190,58 @@ class _Browser
         SharingInviteBridge,
         SharingManagementBridge {
   @override
+  Future<SessionResponse> exportPost(
+    String path,
+    String body,
+    int epoch,
+  ) async {
+    final r = await _session
+        .exportPost(path.toJS, body.toJS, epoch.toJS)
+        .toDart;
+    return SessionResponse(r.status.toDartInt, r.body.toDart);
+  }
+
+  @override
+  Future<bool> exportDownload(String name, String text, int epoch) async =>
+      (await _session.exportDownload(name.toJS, text.toJS, epoch.toJS).toDart)
+          .toDart;
+  @override
+  Future<String?> importFile() async =>
+      (await _session.importFile().toDart)?.toDart;
+  @override
+  bool get importAvailable => _session.importAvailable().toDart;
+  @override
+  int get importEpoch => _session.importEpoch().toDartInt;
+  @override
+  Future<SessionResponse> importPost(
+    String path,
+    String body,
+    int epoch,
+  ) async {
+    final r = await _session
+        .importPost(path.toJS, body.toJS, epoch.toJS)
+        .toDart;
+    return SessionResponse(r.status.toDartInt, r.body.toDart);
+  }
+
+  @override
+  Future<String?> importJournal(
+    String action,
+    String expected,
+    String record,
+  ) async {
+    final r = await _session
+        .importJournal(action.toJS, expected.toJS, record.toJS)
+        .toDart;
+    if (r == null) return null;
+    final value = r.dartify();
+    return value is String ? value : jsonEncode(value);
+  }
+
+  @override
+  Future<String> importProve(String request, int epoch) async =>
+      (await _session.importProve(request.toJS, epoch.toJS).toDart).toDart;
+  @override
   bool get sharingAvailable => _session.sharingAvailable().toDart;
   @override
   int get sharingEpoch => _session.sharingEpoch().toDartInt;
@@ -180,6 +259,10 @@ class _Browser
 
   @override
   bool get invitePending => _session.invitePending().toDart;
+  @override
+  bool get inviteAutoAccept => _session.inviteAutoAccept().toDart;
+  @override
+  bool openInvite(String token) => _session.inviteOpen(token.toJS).toDart;
   @override
   void dismissInvite() => _session.inviteDismiss();
   @override

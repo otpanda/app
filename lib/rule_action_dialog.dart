@@ -161,8 +161,7 @@ class _RuleActionDialogState extends State<RuleActionDialog> {
                       ? 'Complete the passkey prompt. Do not submit again.'
                       : 'Saving the rule. Do not submit again.',
                 'applied' => 'Rule confirmed for future matching codes.',
-                'applied-unavailable' =>
-                  'Rule change was applied. Its details could not be loaded right now. Reopen the account Details to see the current rule.',
+                'applied-unavailable' => 'Rule change was applied. Its details could not be loaded right now. Reopen the account Details to see the current rule.',
                 'not-applied' => 'Server confirmed the rule was not changed.',
                 'pending' =>
                   'Rule confirmation is pending. No new request has been sent.',

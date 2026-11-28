@@ -18,8 +18,12 @@ class TransferFlow extends StatefulWidget {
     this.readFile,
     this.onSaved,
     this.onReviewClosed,
+    this.exportPage,
+    this.onInvite,
   });
   final ImportSaver saver;
+  final Future<void> Function(String)? onInvite;
+  final Widget? exportPage;
   final Set<(String?, String)> existing;
   final Future<String?> Function()? readFile;
   final Future<void> Function()? onSaved;
@@ -64,6 +68,14 @@ class _TransferFlowState extends State<TransferFlow> {
     );
     if (!mounted || result == null) return;
     switch (result) {
+      case ScannedSharingInvite(:final token):
+        if (widget.onInvite != null) {
+          await widget.onInvite!(token);
+        } else if (mounted) {
+          setState(
+            () => message = 'Open this sharing link in OTPanda to accept it.',
+          );
+        }
       case ScannedMigration(:final outcome):
         await review(outcome);
       case ScannedSingle(:final value):
@@ -108,6 +120,11 @@ class _TransferFlowState extends State<TransferFlow> {
       Expanded(
         child: TransferCodesPage(
           onScanImport: scan,
+          onExport: widget.exportPage == null
+              ? null
+              : () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => widget.exportPage!),
+                ),
           onImportFile: widget.readFile == null ? null : file,
         ),
       ),

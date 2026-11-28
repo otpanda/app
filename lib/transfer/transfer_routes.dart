@@ -17,6 +17,9 @@ bool transferRequestAllowed(String path, Map<String, dynamic> body) {
       'token',
       'response',
     }),
+    '/v1/manage/totp/batch-recover' =>
+      exact({'protocol', 'admissionId', 'batchNonce', 'recover'}) &&
+          body['recover'] == true,
     '/v1/manage/totp/batch-outcome' =>
       exact({'protocol', 'admissionId', 'batchNonce', 'fence'}) &&
           body['fence'] == true,

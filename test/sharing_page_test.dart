@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/native/native_contacts.dart';
 import 'package:otpanda_client/management_contract.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/sharing_contract.dart';
 import 'package:otpanda_client/sharing_page.dart';
+import 'package:otpanda_client/transfer/qr_view.dart';
 
 class Recording implements ManagementTransport {
   final calls = <(String, Map<String, Object?>?)>[];
@@ -61,6 +66,7 @@ Future<Recording> open(
   addTearDown(t.view.reset);
   await t.pumpWidget(
     MaterialApp(
+      theme: otpandaTheme(),
       home: Scaffold(
         body: SharingPage(
           client: SharingClient(rec),
@@ -74,7 +80,34 @@ Future<Recording> open(
   return rec;
 }
 
+// Pixel captures need local fonts and are only taken on request:
+// GOLDENS=1 flutter test --update-goldens test/sharing_page_test.dart
+final _shots = Platform.environment['GOLDENS'] == '1';
+
+Future<void> _fonts() async {
+  if (!_shots || !Platform.isLinux) return;
+  for (final family in ['Figtree', 'BricolageGrotesque', 'MaterialIcons']) {
+    final loader = FontLoader(family);
+    final files = family == 'MaterialIcons'
+        ? [
+            '${Platform.environment['FLUTTER_ROOT'] ?? '/tmp/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+          ]
+        : (family == 'Figtree' ? [400, 500, 600, 700] : [700, 800])
+              .map((w) => 'assets/fonts/$family-$w.ttf')
+              .toList();
+    for (final file in files) {
+      loader.addFont(
+        Future.value(ByteData.sublistView(File(file).readAsBytesSync())),
+      );
+    }
+    await loader.load();
+  }
+}
+
 void main() {
+  shareByEmailTests();
+  setUpAll(_fonts);
+
   testWidgets(
     'pending invitation from lost link remains visible and revocable',
     (t) async {
@@ -110,7 +143,7 @@ void main() {
       'mode': 'all',
       'entryIds': <String>[],
       'canDelegate': false,
-      'ttlSeconds': 86400,
+      'ttlSeconds': 259200,
     });
     expect(find.byKey(const Key('invite-link')), findsOneWidget);
     expect(
@@ -262,4 +295,148 @@ void main() {
       });
     },
   );
+
+  testWidgets('invite dialog shows QR and 3-day copy', (t) async {
+    await open(t, {
+      '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      '/v1/manage/sharing/invite/create': '{"token":"tok1234567890abcdefABCDEF1234567890","inviteId":"i1","expiresAt":9}',
+    }, []);
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('terms-confirm')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('invite-link')), findsOneWidget);
+    expect(find.byType(QrView), findsOneWidget);
+    expect(find.textContaining('expires in 3 days'), findsOneWidget);
+    if (!_shots) return;
+    await expectLater(
+      find.byKey(const Key('invite-link')),
+      matchesGoldenFile('goldens/sharing_invite_qr.png'),
+    );
+  });
+}
+
+class FakeContacts implements ContactEmailSource {
+  FakeContacts({this.permission = false, this.results = const []});
+  final bool permission;
+  final List<ContactEmailSuggestion> results;
+  final queries = <String>[];
+  @override
+  Future<bool> needsPermission() async => permission;
+  @override
+  Future<List<ContactEmailSuggestion>> suggest(String query) async {
+    queries.add(query);
+    return results;
+  }
+}
+
+class _ThrowingContacts implements ContactEmailSource {
+  @override
+  Future<bool> needsPermission() => throw MissingPluginException('no host');
+  @override
+  Future<List<ContactEmailSuggestion>> suggest(String query) =>
+      throw MissingPluginException('no host');
+}
+
+void shareByEmailTests() {
+  group('share by email', () {
+    Future<(Recording, ContactEmailSource)> openEmail(
+      WidgetTester t,
+      ContactEmailSource source,
+    ) async {
+      final rec = Recording({});
+      t.view.physicalSize = const Size(900, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: Scaffold(
+            body: SharingPage(
+              client: SharingClient(rec),
+              entries: entries,
+              copy: (s) async {},
+              contacts: source,
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      return (rec, source);
+    }
+
+    testWidgets('typed email shares with generic confirmation', (t) async {
+      final (rec, _) = await openEmail(t, FakeContacts());
+      await t.tap(find.byKey(const Key('share-email-button')));
+      await t.pumpAndSettle();
+      await t.enterText(
+        find.byKey(const Key('share-email-field')),
+        'person@example.test',
+      );
+      await t.tap(find.byKey(const Key('share-email-next')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Share'));
+      await t.pumpAndSettle();
+      final call = rec.calls.firstWhere(
+        (c) => c.$1 == '/v1/manage/sharing/share-by-email',
+      );
+      expect(call.$2, {
+        'email': 'person@example.test',
+        'mode': 'all',
+        'entryIds': <String>[],
+        'canDelegate': false,
+      });
+      expect(find.byKey(const Key('share-email-sent')), findsOneWidget);
+      expect(find.textContaining('single-use invite'), findsOneWidget);
+    });
+
+    testWidgets('contact suggestions fill the field', (t) async {
+      final source = FakeContacts(
+        results: const [ContactEmailSuggestion('dana@example.test', 'Dana')],
+      );
+      await openEmail(t, source);
+      await t.tap(find.byKey(const Key('share-email-button')));
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const Key('suggestion-dana@example.test')),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const Key('suggestion-dana@example.test')));
+      await t.pumpAndSettle();
+      expect(find.text('dana@example.test'), findsWidgets);
+      expect(
+        find.byKey(const Key('suggestion-dana@example.test')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('bridge failure leaves manual entry without suggestions', (
+      t,
+    ) async {
+      final source = _ThrowingContacts();
+      await openEmail(t, source);
+      await t.tap(find.byKey(const Key('share-email-button')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('share-email-suggest')), findsNothing);
+      await t.enterText(find.byKey(const Key('share-email-field')), 'a@b.co');
+      await t.pump(const Duration(milliseconds: 300));
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const Key('share-email-next')), findsOneWidget);
+    });
+
+    testWidgets('permission needed shows an explicit affordance first', (
+      t,
+    ) async {
+      final source = FakeContacts(permission: true);
+      await openEmail(t, source);
+      await t.tap(find.byKey(const Key('share-email-button')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('share-email-suggest')), findsOneWidget);
+      expect(source.queries, isEmpty, reason: 'no contact read before the ask');
+      await t.tap(find.byKey(const Key('share-email-suggest')));
+      await t.pumpAndSettle();
+      expect(source.queries, isNotEmpty);
+      expect(find.byKey(const Key('share-email-suggest')), findsNothing);
+    });
+  });
 }

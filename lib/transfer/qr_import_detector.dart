@@ -1,8 +1,12 @@
+import '../sharing_invite_link.dart';
+
 /// What a scanned QR text is, decided from its scheme only. No secret is
 /// parsed here and nothing is logged. The caller parses with the strict parser
 /// for the kind. Formats register in [importQrDetectors]; file formats can join
 /// later without touching the scanner.
 enum ImportQrKind {
+  sharingInvite,
+
   /// otpauth://totp/... one account (also accepts HOTP so the existing parser
   /// can explain why it is refused).
   otpauthSingle,
@@ -25,6 +29,7 @@ ImportQrKind? _scheme(String text, String prefix, ImportQrKind kind) =>
 /// Order matters: the longer scheme is tested first because
 /// "otpauth-migration://" does not start with "otpauth://", but keep it explicit.
 final List<ImportQrDetector> importQrDetectors = [
+  (t) => parseSharingInvite(t) != null ? ImportQrKind.sharingInvite : null,
   (t) => _scheme(t, 'otpauth-migration://', ImportQrKind.googleMigration),
   (t) => _scheme(t, 'otpauth://', ImportQrKind.otpauthSingle),
 ];
