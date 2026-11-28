@@ -4,7 +4,7 @@ Unified Flutter client for Android, web, Linux, Windows, macOS and the browser e
 
 Canonical web app: https://otpanda.github.io/app/
 
-The web app supports real account sign-in, codes and entry management. Native Android qualification is in progress. Do not treat build success as provider sign-in, App Link or native feature-parity proof. The extension packaging and browser integration are under tool/extension; autofill integration is not yet enabled.
+The web app supports real account sign-in, codes and entry management. Native Android qualification is in progress. Do not treat build success as provider sign-in, App Link or native feature-parity proof. The restricted extension popup, separate sign-in session and optional exact-site autofill are implemented under [tool/extension](tool/extension/README.md). Ordinary extension CI still packages a permission-free fictional preview; production installed-owner sign-in/autofill acceptance remains open.
 
 Legacy web and extension repository histories and issue records are preserved under archive/legacy-clients. They are historical inputs, not alternate clients to develop or deploy.
 
