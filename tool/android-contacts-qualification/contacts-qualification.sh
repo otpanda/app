@@ -58,7 +58,7 @@ tap_button(){
 }
 ALLOW_IDS='com.android.permissioncontroller:id/permission_allow_button,com.android.permissioncontroller:id/permission_allow_one_time_button'
 ALLOW_TEXTS='While using the app,Only this time'
-DENY_IDS='com.android.permissioncontroller:id/permission_deny_button'
+DENY_IDS='com.android.permissioncontroller:id/permission_deny_button,com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button'
 DENY_TEXTS="Don't allow,Don’t allow"
 
 # seed_granted: permission pre-granted, real query path returns the seeded contact.
@@ -70,13 +70,16 @@ dump_ui seed_granted
 
 # prompt_allow: BOTH CONTACTS-group permissions revoked (WRITE_CONTACTS held -> silent auto-grant,
 # no dialog: observed failure mode), the real system dialog appears, tap Allow, query returns the contact.
+must "${A[@]}" shell pm reset-permissions
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
 must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_allow 3
 tap_button prompt_allow tap_allow "$ALLOW_IDS" "$ALLOW_TEXTS"
 collect prompt_allow
 
-# prompt_deny: both revoked, tap "Don't allow", the future completes empty (no hang).
+# prompt_deny: flags reset + both revoked, tap the deny button (this image offers only
+# deny-and-don't-ask-again; the next phase resets the user-fixed flag), future completes empty.
+must "${A[@]}" shell pm reset-permissions
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
 must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_deny 3
@@ -88,6 +91,7 @@ collect prompt_deny
 # dialog. This proves the flow is not wedged after destroy; it does NOT prove the old pending request
 # was answered (its engine died with the activity - see the native activity_destroy evidence) and does
 # NOT prove a second dialog instance was shown.
+must "${A[@]}" shell pm reset-permissions
 must "${A[@]}" shell pm revoke "$PKG" android.permission.READ_CONTACTS
 must "${A[@]}" shell pm revoke "$PKG" android.permission.WRITE_CONTACTS
 start prompt_destroy 12
