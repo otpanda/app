@@ -122,6 +122,7 @@ class _State extends State<NativeSessionPage> {
     'continue_required' => null,
     'google_link_unconfirmed' =>
       'Google may now be connected. Sign in with your passkey.',
+    'platform_unsupported' => 'Signing in is not available in the OTPanda desktop app yet. Use the web app or the Android app.',
     'browser_required' => 'This account needs sign-in in the browser.',
     _ => 'Sign-in did not complete. Try again.',
   };

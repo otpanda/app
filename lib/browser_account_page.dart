@@ -132,8 +132,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   late final ReadWorkspaceController workspace;
   SharingClient? get sharingClient {
     if (widget.sharingClient != null) return widget.sharingClient;
-    if (!const bool.fromEnvironment('SHARING_ENABLED') ||
-        bridge is! SharingManagementBridge) {
+    if (bridge is! SharingManagementBridge) {
       return null;
     }
     final host = bridge as SharingManagementBridge;
@@ -162,8 +161,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   OwnerBoundImportCoordinator? _webImporter;
   Object? _webImportIdentity;
   OwnerBoundImportCoordinator? get webImporter {
-    if (!const bool.fromEnvironment('TOTP_IMPORT_ENABLED') ||
-        bridge is! BrowserImportBridge ||
+    if (bridge is! BrowserImportBridge ||
         sessionOwner == null ||
         sessionKey == null ||
         status != 'restored') {
@@ -203,7 +201,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   Widget? get webExport {
-    if (!const bool.fromEnvironment('TOTP_EXPORT_ENABLED')) return null;
     final importer = webImporter;
     if (importer == null) return null;
     final host = bridge as BrowserImportBridge, epoch = host.importEpoch;
@@ -2073,8 +2070,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         onExit: widget.onNavigate == null ? null : () => navigated('codes'),
       );
     }
-    if (const bool.fromEnvironment('SHARING_ENABLED') &&
-        widget.navigation == 'invite' &&
+    if (widget.navigation == 'invite' &&
         bridge is SharingInviteBridge &&
         status == 'restored' &&
         sessionOwner != null) {

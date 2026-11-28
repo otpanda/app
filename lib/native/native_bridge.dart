@@ -79,6 +79,9 @@ class NativeSessionBridge
         GoogleLinkBridge,
         RealtimeBridge {
   /// Set once after construction (the driver needs this bridge's transport).
+  /// Closed OS family sent in the display-only session description.
+  final String deviceOs;
+
   NativeAssignmentDriver? assignment;
   NativeRuleDriver? rules;
 
@@ -93,6 +96,7 @@ class NativeSessionBridge
     this.creation,
     this.headerRequest,
     this.settingsEnabled = false,
+    this.deviceOs = 'android',
     RealtimeConnector? realtimeConnector,
     int Function()? now,
   }) : _googleAvailability = googleAvailability ?? (() => googleAvailable),
@@ -274,7 +278,7 @@ class NativeSessionBridge
     final r = await _call(
       'POST',
       '/v1/manage/session/describe',
-      body: jsonEncode({'browser': null, 'os': 'android', 'name': name}),
+      body: jsonEncode({'browser': null, 'os': deviceOs, 'name': name}),
     );
     if (r.status == 200) {
       _describedKey = key;

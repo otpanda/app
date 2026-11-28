@@ -44,9 +44,6 @@ class _Google implements GoogleIdTokenSource {
 }
 
 void main() {
-  const enabled =
-      bool.fromEnvironment('TOTP_IMPORT_ENABLED') &&
-      bool.fromEnvironment('TOTP_EXPORT_ENABLED');
   setUpAll(() async {
     final loader = FontLoader('Figtree')
       ..addFont(
@@ -226,7 +223,7 @@ void main() {
       t.view.resetPhysicalSize();
       t.view.resetDevicePixelRatio();
     },
-    skip: !enabled,
+    skip: false,
   );
 }
 

@@ -9,9 +9,9 @@ import 'native_device_routes.dart';
 import 'native_enroll_recovery.dart';
 import 'native_auth.dart' show NativeSession;
 
-/// Build-time switch for every enrolled-device startup step. Off by default:
-/// with it off nothing here runs, no request is made, no state is read.
-const bool nativeAuthEnabled = bool.fromEnvironment('NATIVE_AUTH_ENABLED');
+/// Planned native device features are enabled. Runtime key/session checks
+/// still control whether an authenticated operation is possible.
+const bool nativeAuthEnabled = true;
 
 /// Device-key routes over the bearer client (the signed-in owner session).
 /// The request goes out as JSON with exactly application/json (see the

@@ -11,6 +11,8 @@ import 'native_rule.dart';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'desktop_platform.dart';
+import 'native_desktop_root.dart';
 import 'native_platform_browser.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -54,7 +56,19 @@ Future<String?> guardedImportFile({
 }
 
 Widget buildNativeRoot() {
-  if (!Platform.isAndroid) return const NativePlatformBrowserApp();
+  if (!Platform.isAndroid) {
+    final os = Platform.isLinux
+        ? DesktopOs.linux
+        : Platform.isMacOS
+        ? DesktopOs.macos
+        : Platform.isWindows
+        ? DesktopOs.windows
+        : null;
+    // iOS and Fuchsia have no shared shell target: keep the browser launcher.
+    return os == null
+        ? const NativePlatformBrowserApp()
+        : buildDesktopRoot(os: os);
+  }
   final google = AndroidGoogleSource();
   return _Boot(google: google);
 }
@@ -94,10 +108,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final _exportSaver = AndroidExportSaver();
   OwnerBoundImportCoordinator? _importCoordinator;
   (int, String)? _importCoordinatorKey;
-  static const _importEnabled = bool.fromEnvironment(
-    'TOTP_IMPORT_ENABLED',
-    defaultValue: false,
-  );
   final localLock = LocalLockController(ChannelLocalLock());
   late final lockNavigation = LockNavigationObserver(localLock);
   void _lockChanged() {
@@ -209,7 +219,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     });
   }
 
-  // Off unless NATIVE_AUTH_ENABLED. Per session (see NativeStartupRecovery):
+  // Per session (see NativeStartupRecovery):
   // sign-out or another session clears and discards; offline changes nothing.
   final _lockSession = NativeLocalLockSessionBoundary();
   void _maybeRecover() {
@@ -290,9 +300,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   !localLock.locked &&
                   localLock.lockGeneration == lockGeneration;
               final coordinatorKey = (identityEpoch, lockGeneration);
-              if (_importEnabled &&
-                  session != null &&
-                  _importCoordinatorKey != coordinatorKey) {
+              if (session != null && _importCoordinatorKey != coordinatorKey) {
                 _importCoordinatorKey = coordinatorKey;
                 _importCoordinator = OwnerBoundImportCoordinator(
                   deviceId: session.deviceId,
@@ -309,12 +317,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               final page = BrowserAccountPage(
                 bridge: bridge,
                 sharingIdentity: (identityEpoch, lockGeneration),
-                sharingClient:
-                    !const bool.fromEnvironment(
-                          'SHARING_ENABLED',
-                          defaultValue: false,
-                        ) ||
-                        session == null
+                sharingClient: session == null
                     ? null
                     : SharingClient(
                         BoundSharingTransport(
@@ -322,8 +325,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           send: bridge.sharingPost,
                         ),
                       ),
-                importSaver: _importEnabled ? _importCoordinator : null,
-                transferPageBuilder: !_importEnabled || session == null
+                importSaver: _importCoordinator,
+                transferPageBuilder: session == null
                     ? null
                     : (existing, refresh) => VerifiedImportFlow(
                         key: ValueKey((identityEpoch, lockGeneration)),
@@ -343,26 +346,18 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         post: bridge.transferPost,
                         passkeys: passkeys,
                         journal: ChannelImportJournal(),
-                        exportPage:
-                            !const bool.fromEnvironment('TOTP_EXPORT_ENABLED')
-                            ? null
-                            : NativeExportFlow(
-                                deviceId: session.deviceId,
-                                current: importCurrent,
-                                readSession: () async {
-                                  final r = await bridge.read(
-                                    '/v1/manage/session',
-                                  );
-                                  return (status: r.status, body: r.body);
-                                },
-                                saveFile: (name, text) => _exportSaver.save(
-                                  name,
-                                  text,
-                                  importCurrent,
-                                ),
-                                post: bridge.exportPost,
-                                passkeys: passkeys,
-                              ),
+                        exportPage: NativeExportFlow(
+                          deviceId: session.deviceId,
+                          current: importCurrent,
+                          readSession: () async {
+                            final r = await bridge.read('/v1/manage/session');
+                            return (status: r.status, body: r.body);
+                          },
+                          saveFile: (name, text) =>
+                              _exportSaver.save(name, text, importCurrent),
+                          post: bridge.exportPost,
+                          passkeys: passkeys,
+                        ),
                       ),
                 localSecuritySetting: LocalLockSetting(controller: localLock),
                 navigation: route,
@@ -370,14 +365,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 accountOnly: true,
                 signOutEnabled: true,
                 workspaceEnabled: true,
-                // Off with NATIVE_AUTH_ENABLED: needs the enrolled device key.
+                // Runtime enrolled-device proof is still required.
                 assignmentEnabled: nativeAuthEnabled,
                 // Own switch: needs the server's native entry routes.
                 entryEditEnabled: true,
                 entryDomainsEnabled: true,
               );
-              // Only with NATIVE_AUTH_ENABLED: the way into phone sign-in.
-              if (!nativeAuthEnabled) return page;
+              // Planned phone sign-in is visible; missing adapters fail honestly.
               return Stack(
                 children: [
                   page,

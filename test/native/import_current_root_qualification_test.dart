@@ -44,7 +44,6 @@ class _Google implements GoogleIdTokenSource {
 }
 
 void main() {
-  const enabled = bool.fromEnvironment('TOTP_IMPORT_ENABLED');
   setUpAll(() async {
     final loader = FontLoader('Figtree')
       ..addFont(
@@ -90,6 +89,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     String? journal;
+    final cleared = <String>[];
     var begins = 0, finishes = 0;
     for (final name in [
       'app.otpanda/google',
@@ -120,6 +120,8 @@ void main() {
           return true;
         }
         if (c.method == 'clear') {
+          expect(a['record'], journal);
+          cleared.add(a['record'] as String);
           journal = null;
           return true;
         }
@@ -216,14 +218,16 @@ void main() {
     expect(find.textContaining('Nothing is saved until'), findsNothing);
     expect(begins, 1);
     expect(finishes, 1);
-    expect(journal, contains('saved'));
+    expect(journal, isNull);
+    expect(cleared, hasLength(1));
+    expect(cleared.single, contains('"outcome":"saved"'));
     await capture(t, key, 'saved');
     await t.pumpWidget(const SizedBox.shrink());
     await t.pump();
     controller.dispose();
     t.view.resetPhysicalSize();
     t.view.resetDevicePixelRatio();
-  }, skip: !enabled);
+  }, skip: false);
 }
 
 Future<void> capture(WidgetTester t, GlobalKey k, String name) async {
