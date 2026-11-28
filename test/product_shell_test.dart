@@ -122,6 +122,7 @@ Future<void> pump(
   WidgetTester t,
   FakeTransport tr, {
   bool out = false,
+  bool dark = false,
   bool assignmentEnabled = false,
   bool entryEditEnabled = true,
   CopyHintStore? copyHintStore,
@@ -139,9 +140,10 @@ Future<void> pump(
   await controller.refresh();
   await t.pumpWidget(
     MaterialApp(
-      theme: otpandaTheme(),
+      theme: dark ? otpandaDarkTheme() : otpandaTheme(),
       home: ProductShell(
-        showHeaderBrand: true, // Existing shell layout/goldens exercise web chrome.
+        showHeaderBrand:
+            true, // Existing shell layout/goldens exercise web chrome.
         controller: controller,
         navigation: navigation,
         onNavigate: onNavigate,
@@ -552,6 +554,88 @@ void main() {
     },
   );
 
+  for (final width in [320.0, 390.0, 1100.0, 391.0]) {
+    testWidgets('selection header preserves code position at $width', (
+      t,
+    ) async {
+      final org = OrganizationStore()..reconcileEntries(['a', 'b']);
+      org.setPinned('a', true);
+      final tr = ManagedFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+            {
+              'entry_id': 'b',
+              'service_name': 'Beta',
+              'account_name': 'other',
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'a',
+              'code': '123456',
+              'receivedAt': now - 180000,
+              'expiresAt': now + 60000,
+            },
+            {
+              'entryId': 'b',
+              'code': '654321',
+              'receivedAt': now - 180000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      );
+      await pump(t, tr, organization: org, dark: width == 391);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      final before = t.getTopLeft(find.text('Alpha'));
+      final codeBefore = t.getTopLeft(find.text('123 456'));
+      final headerBefore = t.getSize(find.byKey(const Key('product-top-bar')));
+      Future<void> capture(String state) async {
+        if (Platform.environment['SCREENSHOT_DIR'] == null) return;
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            '${Platform.environment['SCREENSHOT_DIR']}/toolbar-$width-$state.png',
+          ).writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+
+      await capture('before');
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(find.text('Alpha')), before);
+      expect(t.getTopLeft(find.text('123 456')), codeBefore);
+      expect(t.getSize(find.byKey(const Key('product-top-bar'))), headerBefore);
+      expect(find.byTooltip('Unpin'), findsOneWidget);
+      expect(find.text('Tags'), findsNothing);
+      expect(find.byType(TextButton), findsNothing);
+      await capture('selected');
+      await t.tap(find.byTooltip('Unpin'));
+      await t.pumpAndSettle();
+      expect(org.preferencesFor('a').pinned, false);
+      expect(find.byTooltip('Pin'), findsOneWidget);
+      await capture('unpinned');
+      await t.tap(find.byTooltip('Clear selection'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('selection-toolbar')), findsNothing);
+      expect(t.getTopLeft(find.text('Alpha')), before);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'actual mobile hold selects, toolbar tags creates inline, timer remains bottom',
     (t) async {
@@ -579,21 +663,36 @@ void main() {
       await pump(t, tr, organization: org, showTags: true);
       expect(find.byType(PopupMenuButton<String>), findsNothing);
       expect(find.byTooltip('Copy code'), findsNothing);
+      final beforeSelection = t.getTopLeft(find.text('Alpha'));
       await t.longPress(find.text('Alpha'));
       await t.pumpAndSettle();
-      expect(find.text('1 selected'), findsOneWidget);
+      expect(t.getTopLeft(find.text('Alpha')), beforeSelection);
+      expect(find.bySemanticsLabel('1 selected'), findsOneWidget);
       expect(find.byType(Checkbox), findsNothing);
       expect(
-        t.widget<TextButton>(find.byKey(const Key('edit-a'))).onPressed,
+        t.widget<IconButton>(find.byKey(const Key('edit-a'))).onPressed,
         isNotNull,
       );
       expect(
         t
-            .widget<TextButton>(find.widgetWithText(TextButton, 'Share'))
+            .widget<IconButton>(
+              find.byKey(const Key('selection-manage-access')),
+            )
             .onPressed,
         isNull,
       );
-      await t.tap(find.text('Tags'));
+      expect(find.byIcon(Icons.people_outline), findsOneWidget);
+      expect(find.byIcon(Icons.share_outlined), findsNothing);
+      expect(find.byTooltip('Pin'), findsOneWidget);
+      await t.tap(find.byTooltip('Pin'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Unpin'), findsOneWidget);
+      expect(find.byKey(const Key('unpin-icon')), findsOneWidget);
+      expect(t.getTopLeft(find.text('Alpha')), beforeSelection);
+      await t.tap(find.byTooltip('Unpin'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Pin'), findsOneWidget);
+      await t.tap(find.byTooltip('Tags'));
       await t.pumpAndSettle();
       await t.enterText(find.widgetWithText(TextField, 'New tag'), 'Work');
       await t.pump();
@@ -970,6 +1069,8 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Gamma'), findsOneWidget);
       expect(find.text('Alpha'), findsNothing);
+      await t.tap(find.byTooltip('Clear selection'));
+      await t.pumpAndSettle();
       final field = find.descendant(
         of: find.byKey(const Key('product-top-bar')),
         matching: find.byType(TextField),
