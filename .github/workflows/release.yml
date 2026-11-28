@@ -1,10 +1,14 @@
 name: Release clients
-# Runs when a version tag is pushed. It rebuilds every client from the tagged
-# commit, publishes them on the GitHub release page, and attaches checksums.
-# Tags containing a hyphen (for example v0.0.2-rc.1) become prereleases.
+# Runs when a GitHub release is published (including a prerelease, or a draft
+# that is later published). Creating or pushing a tag alone does nothing, and
+# editing a release does not re-run it. It rebuilds every client from the
+# release's tag commit, attaches them and checksums to that existing release,
+# then deploys the web app. The workflow never creates the release: a release
+# made with the workflow's own GITHUB_TOKEN would not trigger it, so a person
+# or the dedicated actor token creates it.
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  release:
+    types: [published]
 permissions:
   contents: read
 concurrency:
@@ -17,7 +21,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Require a version tag release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF_NAME" = "$TAG" ] || { echo "::error::Ref $GITHUB_REF_NAME does not match release tag $TAG."; exit 1; }
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::Release tag $TAG is not a version tag."; exit 1; }
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -36,6 +49,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -52,11 +67,11 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          flutter build web --base-href /app/ --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER"
+          flutter build web --base-href /app/ --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
           python3 tool/check_generated_web.py
           mkdir -p dist
           (cd build/web && zip -qr "../../dist/otpanda-web-${GITHUB_REF_NAME}.zip" .)
-          flutter build web --csp --no-web-resources-cdn --base-href / --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER"
+          flutter build web --csp --no-web-resources-cdn --base-href / --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
           python3 tool/check_generated_web.py
           node tool/extension/package.mjs
           (cd build/extension-preview && zip -qr "../../dist/otpanda-extension-${GITHUB_REF_NAME}.zip" .)
@@ -76,6 +91,8 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -143,6 +160,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -181,6 +200,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -243,17 +264,42 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Create GitHub release
+      - name: Attach assets to the existing release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          flags=(--verify-tag --generate-notes --title "OTPanda ${GITHUB_REF_NAME}")
-          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo '::error::Release already exists. Use a new version; assets are immutable.'
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          # No --clobber: assets are immutable, a repeated run fails instead of overwriting.
+          gh release upload "$GITHUB_REF_NAME" dist/*
+  deploy-web:
+    # Reuses the web build already qualified in this run. Runs only after assets are attached.
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: app-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-web
+          path: dist
+      - name: Unpack the /app/ web build
+        run: |
+          set -euo pipefail
+          mkdir site
+          unzip -q "dist/otpanda-web-${GITHUB_REF_NAME}.zip" -d site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

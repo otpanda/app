@@ -49,10 +49,6 @@ jobs:
         with:
           name: fictional-web-preview
           path: build/web
-      - uses: actions/upload-pages-artifact@v3
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        with:
-          path: build/web
   android-debug:
     runs-on: ubuntu-latest
     steps:
@@ -120,20 +116,3 @@ jobs:
           export EXPECTED_CERT_SHA256
           bash .github/scripts/verify-apk-signature.sh build/app/outputs/flutter-apk/app-fdroid-release.apk
           bash .github/scripts/verify-apk-signature.sh build/app/outputs/flutter-apk/app-google-release.apk
-  deploy-preview:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [web, android-debug]
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    concurrency:
-      group: app-pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy fictional-data app preview
-        id: deployment
-        uses: actions/deploy-pages@v4
