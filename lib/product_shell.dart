@@ -1895,7 +1895,10 @@ class _ProductShellState extends State<ProductShell>
           await (bridge as EntryRemovalBridge).removeSharedEntry(row.id);
         }
         completed++;
-        if (mounted) setState(() => selectedAccounts.remove(row.id));
+        if (mounted && owner == widget.controller.store.ownerId) {
+          widget.controller.applyEntryRemoval(row.id);
+          setState(() => selectedAccounts.remove(row.id));
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -1909,7 +1912,7 @@ class _ProductShellState extends State<ProductShell>
       }
     } finally {
       if (mounted && owner == widget.controller.store.ownerId) {
-        await widget.controller.refresh();
+        widget.controller.refreshAfterMutation();
         if (mounted) setState(() => removalBusy = false);
       }
     }

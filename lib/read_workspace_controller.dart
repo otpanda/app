@@ -279,6 +279,7 @@ class ReadWorkspaceController extends ChangeNotifier {
   // A read already in flight can still return the old label; the edit is laid
   // over it so the list never goes back.
   final Map<String, ({String? service, String? account})> _confirmed = {};
+  final Set<String> _confirmedRemovals = {};
   int _confirmedCount = 0;
 
   /// The server confirmed this rename and/or account change: show it now.
@@ -292,6 +293,17 @@ class ReadWorkspaceController extends ChangeNotifier {
     );
     _confirmedCount++;
     store.replaceEntry(id, service: service, account: account);
+    publishedRevision++;
+    _notify();
+  }
+
+  /// Show a confirmed removal now, even while reads are throttled or in flight.
+  void applyEntryRemoval(String id) {
+    if (_disposed || !hasLoaded) return;
+    _confirmed.remove(id);
+    _confirmedRemovals.add(id);
+    _confirmedCount++;
+    store.removeEntry(id);
     publishedRevision++;
     _notify();
   }
@@ -363,11 +375,15 @@ class ReadWorkspaceController extends ChangeNotifier {
         // An older one may predate it, so the edits are laid over it.
         if (confirmedAtStart == _confirmedCount) {
           _confirmed.clear();
+          _confirmedRemovals.clear();
         } else {
           _confirmed.forEach(
             (id, v) =>
                 staged.replaceEntry(id, service: v.service, account: v.account),
           );
+        }
+        for (final id in _confirmedRemovals) {
+          staged.removeEntry(id);
         }
         contexts = List.unmodifiable(reviews);
         store = staged;
@@ -439,6 +455,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     hasLoaded = false;
     _transportLost = false;
     _confirmed.clear();
+    _confirmedRemovals.clear();
     _cancelReadRetry();
     store.clear();
     contexts = const [];
