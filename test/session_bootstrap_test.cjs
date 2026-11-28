@@ -862,8 +862,13 @@ test('explicit opened invite survives signup PKCE callback and is autoaccepted o
  const secret='S'.repeat(43),storage=new Map(),first=env({sharing:true,hash:'#/invite/'+secret,sessionValues:storage});
  await first.context.OTPandaSession.start('signup');const saved=first.stored,p=JSON.parse(saved);assert.equal(p.inviteContinuation,true);assert.equal(p.inviteAuto,true);assert.ok(!saved.includes(secret));
  const second=env({sharing:true,hash:'#code='+token+'&state='+p.state,saved,sessionValues:storage});await second.context.OTPandaSession.ready;
- assert.equal(second.context.OTPandaSession.inviteAutoAccept(),true);assert.equal(second.context.OTPandaNavigation.current(),'invite');let calls=0;second.context.fetch=async(u,o)=>{calls++;assert.equal(JSON.parse(o.body).token,secret);return {status:200,text:async()=>'{}'};};assert.equal((await second.context.OTPandaSession.inviteAccept()).status,200);assert.equal(storage.has('otpanda.invite.tab.v1'),false);assert.equal((await second.context.OTPandaSession.inviteAccept()).status,404);assert.equal(calls,1);
+ assert.equal(second.context.OTPandaSession.inviteAutoAccept(),true);assert.equal(second.context.OTPandaSession.inviteAutoAccept(),false);assert.equal(second.context.OTPandaNavigation.current(),'invite');let calls=0;second.context.fetch=async(u,o)=>{calls++;assert.equal(JSON.parse(o.body).token,secret);return {status:200,text:async()=>'{}'};};assert.equal((await second.context.OTPandaSession.inviteAccept()).status,200);assert.equal(storage.has('otpanda.invite.tab.v1'),false);assert.equal((await second.context.OTPandaSession.inviteAccept()).status,404);assert.equal(calls,1);
 });
 test('invite continuation cannot be restored without bound PKCE state; scan uses exact token',async()=>{
  const storage=new Map([['otpanda.invite.tab.v1',JSON.stringify({token:'T'.repeat(43),created:NOW})]]);const e=env({sharing:true,sessionValues:storage});e.context.history.pushState=e.context.history.replaceState;assert.equal(e.context.OTPandaSession.invitePending(),false);assert.equal(e.context.OTPandaSession.inviteOpen('short'),false);assert.equal(e.context.OTPandaSession.inviteOpen('U'.repeat(43)),true);assert.equal(e.context.OTPandaNavigation.current(),'invite');e.context.OTPandaSession.clear();assert.equal(e.context.OTPandaSession.invitePending(),false);assert.equal(storage.has('otpanda.invite.tab.v1'),false);
+});
+
+test('existing-account signup outcome clears signup-only autoaccept flag',async()=>{
+ const storage=new Map([['otpanda.invite.tab.v1',JSON.stringify({token:'W'.repeat(43),created:NOW})]]);
+ const e=env({sharing:true,hash:'#auth=existing-account&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,inviteContinuation:true,inviteAuto:true}),sessionValues:storage});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'existing-account');assert.equal(e.context.OTPandaSession.inviteAutoAccept(),false);
 });

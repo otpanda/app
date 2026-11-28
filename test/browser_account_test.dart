@@ -176,7 +176,8 @@ double readingOrder(WidgetTester t, Finder f) {
 }
 
 class InviteHostBridge extends Bridge implements SharingInviteBridge {
-  @override bool get inviteAutoAccept=>false;
+  bool automatic = false;
+  @override bool get inviteAutoAccept { final yes=automatic; automatic=false; return yes; }
   @override bool openInvite(String token)=>false;
   bool pending = true;
   int accepts = 0;
@@ -327,6 +328,16 @@ void main() {
     },
     skip: !const bool.fromEnvironment('SHARING_ENABLED'),
   );
+
+  testWidgets('signup invite waits for restored owner metadata and keeps acceptance success', (t) async {
+    final b=InviteHostBridge()..status='restored'..automatic=true..pendingSession=Completer<SessionResponse>();
+    await t.pumpWidget(MaterialApp(theme:otpandaTheme(),home:BrowserAccountPage(bridge:b,workspaceEnabled:true,accountOnly:true,navigation:'invite')));
+    await t.pump(const Duration(milliseconds:500));
+    expect(b.accepts,0);expect(b.automatic,true);
+    b.pendingSession!.complete(SessionResponse(200,jsonEncode({'ownerId':'new-synthetic','expiresAt':DateTime.now().millisecondsSinceEpoch+60000})));
+    await t.pumpAndSettle();expect(b.accepts,1);expect(find.byKey(const Key('accept-success')),findsOneWidget);
+    await t.pump(const Duration(seconds:2));expect(b.accepts,1);expect(find.byKey(const Key('accept-success')),findsOneWidget);
+  },skip:!const bool.fromEnvironment('SHARING_ENABLED'));
 
   testWidgets(
     'browser owner Settings obtains explicit host capability without injected client',

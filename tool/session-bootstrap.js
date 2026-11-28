@@ -222,6 +222,7 @@
           inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));return;
         }
         if(['restart','retry','sign-in'].includes(value)){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}}
+        if(['existing-account','sign-in','legacy-account'].includes(value)){inviteAutomatic=false;p.inviteAuto=false;}
         status=value==='email-sent'?'email-code':value==='sign-in'?'sign-in-required':value;
         // A remembered restore that found no session: the native app asked for Google, so try it once.
         if(['sign-in','restart'].includes(value)&&attempt===generation&&await nativeGoogleAutostart())return;
@@ -553,7 +554,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       return {status:result.response.status,body:result.body};
     },
     inviteOpen:token=>{if(!sharingEnabled||typeof token!=='string'||!/^[A-Za-z0-9_-]{32,512}$/.test(token))return false;dropInvite();inviteToken=token;stashInvite(token);if(access)inviteBound=generation;showRoute('invite');return true;},
-    inviteAutoAccept:()=>Boolean(inviteAutomatic&&inviteToken&&status==='restored'),
+    inviteAutoAccept:()=>{const yes=Boolean(inviteAutomatic&&inviteToken&&status==='restored');if(yes)inviteAutomatic=false;return yes;},
     invitePending:()=>{
       if(!sharingEnabled)return false;
       if(status==='sign-in-required'||status==='session-paused'){dropInvite();return false;}

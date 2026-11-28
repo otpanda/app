@@ -2076,7 +2076,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (const bool.fromEnvironment('SHARING_ENABLED') &&
         widget.navigation == 'invite' &&
         bridge is SharingInviteBridge &&
-        status == 'restored') {
+        status == 'restored' &&
+        sessionOwner != null) {
       final host = bridge as SharingInviteBridge;
       return Scaffold(
         body: SharingAcceptPage(
