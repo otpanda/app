@@ -36,6 +36,20 @@ Future<WorkspaceTransportFailure> _kind(Future<Object?> f) async {
 }
 
 void main() {
+  test('canonical metadata text, empty account and safe stamp boundaries', () {
+    expect(_e('account', '').value, '');
+    for (final value in ['', ' spaced', 'line\nfeed', 'x' * 121]) {
+      expect(() => _e('label', value), throwsFormatException);
+    }
+    expect(() => EditStamp(9007199254740992, 'd', 'o'), throwsFormatException);
+    expect(() => EditStamp(1, 'd' * 65, 'o'), throwsFormatException);
+    expect(() => EditStamp(1, 'd', 'o' * 65), throwsFormatException);
+    expect(
+      () => EditStamp(9007199254740991, 'd' * 64, 'o' * 64),
+      returnsNormally,
+    );
+  });
+
   group('request', () {
     test(
       'sends exactly one edit with its original stamp and fixed path',
