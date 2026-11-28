@@ -1220,6 +1220,41 @@ void main() {
     );
   }
 
+  testWidgets('partial selection failure hides only confirmed removals', (
+    t,
+  ) async {
+    final tr = RemovalFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+          {
+            'entry_id': 'b',
+            'service_name': 'Beta',
+            'capabilities': {'manage': false},
+          },
+        ],
+      ),
+    )..failAfter = 1;
+    await pump(t, tr);
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.longPress(find.text('Beta'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('selection-delete')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('selection-delete-confirm')));
+    await t.pumpAndSettle();
+    expect(tr.calls2, ['delete a', 'remove b']);
+    expect(find.text('Alpha'), findsNothing);
+    expect(find.text('Beta'), findsOneWidget);
+    expect(find.textContaining('1 confirmed.'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   for (final scenario in ['single', 'same', 'mixed']) {
     testWidgets('mixed tag info only for actual mixed selection: $scenario', (
       t,
