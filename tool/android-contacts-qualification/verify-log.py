@@ -5,10 +5,10 @@ Exit 0 only when every scenario produced its asserted evidence.
 SCOPE: the real ContactSuggestionsHost as composed in the real MainActivity (registration + permission-result
 forward), driven through the real engine channel on an emulator, with fixture-seeded contacts: pre-granted
 query, system-dialog allow, system-dialog deny, and activity recreation mid-prompt with the permission still
-revoked, where a later suggest completes only after an allow. The recreate case proves the flow is not wedged
-after destroy; it does NOT prove the old pending request was answered (its engine died with the activity) and
-does NOT prove a second dialog instance was shown. NOT the Dart share dialog, not a release build, not
-hardware, not a real account address book."""
+revoked. The recreate case asserts: the surviving prompt is answerable, an early duplicate suggest may answer
+empty (platform cancellation), the allow takes effect, and a subsequent query returns the contact. It does NOT
+claim the interrupted suggest itself is transparently fulfilled. NOT the Dart share dialog, not a release
+build, not hardware, not a real account address book."""
 import glob, os, re, sys
 LOG = re.compile(r'ev=log name=(\w+)(.*)')
 MARK = re.compile(r'ev=mark scenario=(\w+) name=(\w+) value=(\w+)')
@@ -69,8 +69,12 @@ def main():
         if not has(s, 'needs_permission', value='true'): errs.append('prompt_deny: needs_permission != true')
         if not has(s, 'permission_result', granted='false'): errs.append('prompt_deny: no native permission_result granted=false (deny not actually delivered)')
         if not has(s, 'suggest_result', count='0'): errs.append('prompt_deny: no empty suggest_result after deny (hang or wrong answer)')
-    # prompt_destroy: activity destroyed mid-prompt (native evidence); the fresh instance, with the
-    # permission STILL revoked (needs_permission=true), completes only after a granted permission_result.
+    # prompt_destroy: activity destroyed mid-prompt (native evidence). The fresh instance, with the
+    # permission STILL revoked (needs_permission=true), issues a suggest that may be cancelled empty at
+    # once while the ORIGINAL prompt survives (platform duplicate-request cancellation - acceptable,
+    # asserted only as answered). The harness allows the surviving prompt: a granted permission_result
+    # must arrive, the grant must take effect (needs_permission=false after it) and a subsequent query
+    # must return the contact. That subsequent query is the not-wedged proof.
     first_idx, _ = seg('prompt_destroy', recreated=False)
     rec_idx, s = seg('prompt_destroy', recreated=True)
     if first_idx is None: errs.append('prompt_destroy: no initial run')
@@ -81,10 +85,14 @@ def main():
     if marks.get('tap_destroy_allow', (None, 'no')) != ('prompt_destroy', 'yes'): errs.append('prompt_destroy: allow button not found/tapped after recreate')
     if rec_idx is not None:
         if not has(s, 'needs_permission', value='true'): errs.append('prompt_destroy: needs_permission != true after recreate (grant arrived before the suggest - destroy path unproven)')
+        if not has(s, 'second_result'): errs.append('prompt_destroy: recreated suggest never answered (hung future)')
         pr = [j for j, d in enumerate(s) if d['name'] == 'permission_result' and d.get('granted') == 'true']
         if not pr: errs.append('prompt_destroy: no native permission_result granted=true (forward broken?)')
-        elif not any('dana@example.test' in d.get('emails', '') for d in s[pr[-1]:] if d['name'] == 'second_result'):
-            errs.append('prompt_destroy: no second_result containing the contact after the granted result (wedged?)')
+        else:
+            if not any(d['name'] == 'needs_permission' and d.get('value') == 'false' for d in s[pr[-1]:]):
+                errs.append('prompt_destroy: grant did not take effect (needs_permission never false after allow)')
+            if not any('dana@example.test' in d.get('emails', '') for d in s[pr[-1]:] if d['name'] == 'third_result'):
+                errs.append('prompt_destroy: no third_result containing the contact after the grant (wedged?)')
     # Runtime health: FATAL EXCEPTION / Fatal signal in the crash buffer; ANR in / Force finishing in the
     # per-phase full logcat dumps (they are logged in the main/system buffers, not the crash buffer).
     crash = ''
