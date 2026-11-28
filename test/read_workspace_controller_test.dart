@@ -79,6 +79,45 @@ void main() {
     expect(bridge.paths.length, 12);
     c.dispose();
   });
+  test('confirmed removal survives a stale in-flight read, then permits a new grant', () async {
+    var now = 100;
+    final bridge = Bridge();
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
+    await c.refresh();
+    now += 15000;
+    final pending = Completer<SessionResponse>();
+    bridge.handler = (path) async {
+      if (path.endsWith('/entries')) return pending.future;
+      return SessionResponse(
+        200,
+        jsonEncode(
+          path.endsWith('/session')
+              ? {'ownerId': 'owner', 'expiresAt': 1000000}
+              : path.endsWith('/sources')
+              ? {'sources': []}
+              : {'records': []},
+        ),
+      );
+    };
+    final loading = c.refresh();
+    await Future<void>.delayed(Duration.zero);
+    c.applyEntryRemoval('entry');
+    expect(c.store.entries, isEmpty);
+    pending.complete(
+      const SessionResponse(
+        200,
+        '{"entries":[{"entry_id":"entry","service_name":"Fictional","capabilities":{"manage":true}}]}',
+      ),
+    );
+    await loading;
+    expect(c.store.entries, isEmpty);
+    // A fresh post-confirmation read is authoritative, including a new grant.
+    now += 15000;
+    bridge.handler = null;
+    await c.refresh();
+    expect(c.store.entries.single.id, 'entry');
+    c.dispose();
+  });
   test(
     'background clears populated data and suppresses late response',
     () async {

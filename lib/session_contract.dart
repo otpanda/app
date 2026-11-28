@@ -224,6 +224,12 @@ class CodeStore {
     ];
   }
 
+  /// Removes only a server-confirmed owned entry or recipient access.
+  void removeEntry(String id) {
+    _entries = _entries.where((entry) => entry.id != id).toList();
+    _codes = _codes.where((code) => code.entryId != id).toList();
+  }
+
   void clear() {
     _generation++;
     _sessionExpiresAt = null;

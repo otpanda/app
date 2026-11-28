@@ -1213,6 +1213,8 @@ void main() {
         await t.tap(find.byKey(const Key('selection-delete-confirm')));
         await t.pumpAndSettle();
         expect(tr.calls2, ['delete a', 'remove b']);
+        expect(find.text('Alpha'), findsNothing);
+        expect(find.text('Beta'), findsNothing);
         expect(t.takeException(), isNull);
       },
     );
