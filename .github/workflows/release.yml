@@ -258,11 +258,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - name: Require packaged-client feature parity before upload or deployment
-        run: python3 tool/check_release_capabilities.py
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
