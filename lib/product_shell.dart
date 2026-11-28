@@ -1862,9 +1862,9 @@ class _ProductShellState extends State<ProductShell>
                     '${e.service}${e.account.isEmpty ? '' : ' (${e.account})'}: ${e.manage ? 'delete owned account' : 'remove shared access'}',
               ),
               if (owned > 0)
-                'Delete $owned owned account(s), including their TOTP keys, saved codes and email/SMS rules. This cannot be undone. Source connections will stay connected.',
+                'Delete $owned owned ${owned == 1 ? 'account' : 'accounts'}, including ${owned == 1 ? 'its TOTP key' : 'their TOTP keys'}, saved codes and email/SMS rules. There is no Undo for this online deletion. Source connections will stay connected.',
               if (shared > 0)
-                'Remove $shared shared account(s) only from your account. Their owners and other recipients keep them. Opening a new invite can add them again.',
+                'Remove $shared shared ${shared == 1 ? 'account' : 'accounts'} only from your account. ${shared == 1 ? 'Its owner' : 'Their owners'} and other recipients keep ${shared == 1 ? 'it' : 'them'}. Opening a new invite can add ${shared == 1 ? 'it' : 'them'} again.',
             ].join('\n\n'),
           ),
         ),

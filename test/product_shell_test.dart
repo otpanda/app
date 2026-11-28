@@ -1201,7 +1201,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.textContaining('owners and other recipients keep them'),
+          find.textContaining('and other recipients keep'),
           findsOneWidget,
         );
         expect(tr.calls2, isEmpty);
