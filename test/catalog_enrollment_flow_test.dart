@@ -182,7 +182,9 @@ void main() {
   test('ManagedEntry.catalogId is consumed only for logo identity', () {
     // The id is owner-asserted and untrusted. It may feed display and the
     // exact fetched-catalogue lookup, never a service key, sender rule,
-    // assignment or grouping. Any new consumer fails here and needs review.
+    // assignment or grouping. Transfer DTOs carry a separate catalogId only
+    // to report omitted metadata or validate an approved export snapshot.
+    // Any new consumer fails here and needs review.
     final users = <String>[];
     for (final f in Directory('lib').listSync(recursive: true)) {
       if (f is! File || !f.path.endsWith('.dart')) continue;
@@ -190,6 +192,14 @@ void main() {
       if (RegExp(r'\.catalogId\b').hasMatch(f.readAsStringSync())) users.add(n);
     }
     users.sort();
-    expect(users, ['product_shell.dart', 'session_contract.dart']);
+    expect(users, [
+      'export_encoders.dart',
+      'export_entry.dart',
+      'export_pages.dart',
+      'export_seal.dart',
+      'product_shell.dart',
+      'sealed_export_source.dart',
+      'session_contract.dart',
+    ]);
   });
 }
