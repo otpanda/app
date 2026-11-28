@@ -255,8 +255,11 @@ void main() {
           Offset.zero & view.size,
         );
         final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        Directory('/downloads/import-root-pixels').createSync(recursive: true);
-        await File('/downloads/import-root-pixels/saved.png')
+        final folder = Directory.systemTemp.createTempSync(
+          'import-root-pixels-',
+        );
+        addTearDown(() => folder.deleteSync(recursive: true));
+        await File('${folder.path}/saved.png')
             .writeAsBytes(data!.buffer.asUint8List());
         image.dispose();
       });

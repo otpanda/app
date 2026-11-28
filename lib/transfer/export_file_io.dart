@@ -73,6 +73,15 @@ Future<ExportFileResult> writeNewFileExclusive(
   if (!await Directory(directoryPath).exists()) return ExportFileResult.failed;
 
   // 1. Reserve.
+  // Dart on Windows can report a dangling link as notFound. Probe the link
+  // itself before exclusive create; this is classification only, not the race
+  // safety boundary (exclusive create below remains authoritative).
+  try {
+    await Link(target).target();
+    return ExportFileResult.alreadyExists;
+  } on FileSystemException {
+    // Not a link, proceed to the exclusive reservation.
+  }
   final placeholder = File(target);
   try {
     await placeholder.create(exclusive: true);

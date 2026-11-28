@@ -595,6 +595,8 @@ void main() {
       await pump(t, tr, organization: org, dark: width == 391);
       t.view.physicalSize = Size(width, 800);
       await t.pumpAndSettle();
+      final initialError = t.takeException();
+      if (initialError != null) throw initialError;
       final before = t.getTopLeft(find.text('Alpha'));
       final codeBefore = t.getTopLeft(find.text('123 456'));
       final headerBefore = t.getSize(find.byKey(const Key('product-top-bar')));

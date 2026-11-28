@@ -588,69 +588,72 @@ class _ProductShellState extends State<ProductShell>
                         ),
                       if (code != null) ...[
                         const SizedBox(width: 6),
-                        codeSlot(
-                          Stack(
-                            clipBehavior: Clip.none,
-                            alignment: Alignment.center,
-                            children: [
-                              Opacity(
-                                opacity: _copiedTile == copyId && copyId != null
-                                    ? 0
-                                    : (expired ? 0.45 : 1),
-                                child: Text(
-                                  spaced(code),
-                                  style: TextStyle(
-                                    fontFamily: 'CodeMono',
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w600,
-                                    color: expired
-                                        ? context.pal.muted
-                                        : context.pal.ink,
-                                  ),
-                                ),
-                              ),
-                              if (expired)
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: -10,
-                                  child: Align(
-                                    alignment: Alignment.bottomCenter,
-                                    child: Text(
-                                      'Updating',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        color: context.pal.muted,
-                                      ),
+                        Flexible(
+                          child: codeSlot(
+                            Stack(
+                              clipBehavior: Clip.none,
+                              alignment: Alignment.center,
+                              children: [
+                                Opacity(
+                                  opacity:
+                                      _copiedTile == copyId && copyId != null
+                                      ? 0
+                                      : (expired ? 0.45 : 1),
+                                  child: Text(
+                                    spaced(code),
+                                    style: TextStyle(
+                                      fontFamily: 'CodeMono',
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w600,
+                                      color: expired
+                                          ? context.pal.muted
+                                          : context.pal.ink,
                                     ),
                                   ),
                                 ),
-                              if (_copiedTile == copyId && copyId != null)
-                                Semantics(
-                                  liveRegion: true,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.check,
-                                        size: 16,
-                                        color: context.pal.accent,
-                                      ),
-                                      SizedBox(width: 4),
-                                      Text(
-                                        'Copied',
+                                if (expired)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: -10,
+                                    child: Align(
+                                      alignment: Alignment.bottomCenter,
+                                      child: Text(
+                                        'Updating',
                                         style: TextStyle(
-                                          fontSize: 12,
-                                          color: context.pal.accent,
+                                          fontSize: 9,
+                                          color: context.pal.muted,
                                         ),
                                       ),
-                                    ],
+                                    ),
                                   ),
-                                ),
-                            ],
+                                if (_copiedTile == copyId && copyId != null)
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.check,
+                                          size: 16,
+                                          color: context.pal.accent,
+                                        ),
+                                        SizedBox(width: 4),
+                                        Text(
+                                          'Copied',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: context.pal.accent,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       ] else if (showCodeStatus) ...[
