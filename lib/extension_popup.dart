@@ -269,7 +269,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
       final status = error is ClientFailure ? error.status : 0;
       final after = error is ClientFailure ? error.retryAfterSeconds : null;
       if (status == 429) {
-        nextRead = now() + ((after ?? 60).clamp(1, 300)) * 1000;
+        nextRead = now() + ((after ?? 60).clamp(1, 3600)) * 1000;
       }
       if (status == 503 || status == 0) nextRead = now() + 10000;
       setState(() {
