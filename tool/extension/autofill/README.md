@@ -1,6 +1,6 @@
 # Extension autofill
 
-Packaged only when extension sign-in is explicitly enabled. The default fictional preview has no sign-in or website permissions. Production extension access remains separately gated by the API.
+Packaged only when extension sign-in is explicitly enabled. The default fictional preview has no sign-in or website permissions. Production extension access is controlled separately by the API configuration, recorded as enabled for the pinned Chromium origin in the [28 November checkpoint](https://github.com/otpanda/app/issues/88). Configured routes do not prove installed-owner sign-in or autofill acceptance.
 
 - Exact catalogue primary `catalogId` lookup supplies listed primary and additional domains, unioned with the viewer's own associations. Names, issuers and logos never determine a match.
 - Optional HTTPS access is requested from the popup's Allow action for prepared exact candidate hosts only. Chrome asks before adding access. Scripts register only for granted candidate hosts.
