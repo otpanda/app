@@ -47,6 +47,7 @@ import 'app_theme.dart';
 import 'browser_session.dart';
 import 'browser_session_contract.dart';
 import 'extension_connect.dart';
+import 'desktop_connect.dart';
 import 'extension_popup.dart';
 import 'google_link.dart';
 import 'lost_access_page.dart';
@@ -555,6 +556,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (mounted) setState(showGoogleLinkResult);
         // A browser extension waiting for approval gets one explicit
         // confirmation. The bridge sends nothing until the user presses Connect.
+        if (mounted && bridge is DesktopConnectBridge) {
+          unawaited(
+            showDesktopConnectDialog(context, bridge as DesktopConnectBridge),
+          );
+        }
         if (mounted && bridge is ExtensionConnectBridge) {
           unawaited(
             showExtensionConnectDialog(

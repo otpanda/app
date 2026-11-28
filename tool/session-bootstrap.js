@@ -96,7 +96,7 @@
   // approve page, which shows its own explicit Continue. A malformed intent is dropped.
   const NATIVE_KEY='otpanda.native.intent.v1',nativeLaunch=!routeHash&&location.hash.startsWith('#native=');
   if(nativeLaunch){
-    try{sessionStorage.removeItem('otpanda.extension.intent.v1');}catch{}
+    try{sessionStorage.removeItem('otpanda.extension.intent.v1');sessionStorage.removeItem('otpanda.desktop.intent.v1');}catch{}
     const intent=location.origin+location.pathname===REDIRECT&&!location.search?globalThis.OTPandaNativeIntent?.parseNativeIntent(location.hash):null;
     try{if(intent)sessionStorage.setItem(NATIVE_KEY,JSON.stringify({challenge:intent.challenge,state:intent.state,...(intent.provider?{provider:intent.provider}:{}),...(intent.remember!==undefined?{remember:intent.remember}:{}),created:Date.now()}));else sessionStorage.removeItem(NATIVE_KEY);}catch{}
   }
@@ -134,7 +134,7 @@
   // (10 minutes). Nothing happens until the signed-in user clicks Connect: only that click calls begin.
   const EXT_KEY='otpanda.extension.intent.v1',extensionLaunch=!routeHash&&location.hash.startsWith('#extension=');
   if(extensionLaunch){
-    try{sessionStorage.removeItem(NATIVE_KEY);}catch{}
+    try{sessionStorage.removeItem(NATIVE_KEY);sessionStorage.removeItem('otpanda.desktop.intent.v1');}catch{}
     const intent=location.origin+location.pathname===REDIRECT&&!location.search?globalThis.OTPandaExtensionIntent?.parseExtensionIntent(location.hash):null;
     try{if(intent)sessionStorage.setItem(EXT_KEY,JSON.stringify({challenge:intent.challenge,state:intent.state,redirect:intent.redirect,created:Date.now()}));else sessionStorage.removeItem(EXT_KEY);}catch{}
   }
@@ -146,9 +146,23 @@
     return lib.parseExtensionIntent('#extension=1&challenge='+m.challenge+'&state='+m.state+'&redirect='+m.redirect);
   };
   const dropExtIntent=()=>{try{sessionStorage.removeItem(EXT_KEY);}catch{}};
-  const dropHandoffIntents=()=>{dropExtIntent();try{sessionStorage.removeItem(NATIVE_KEY);}catch{}};
-  const pending = (routeHash||nativeLaunch||extensionLaunch)?'':location.hash;
-  if(pending||nativeLaunch||extensionLaunch) history.replaceState(null, '', location.pathname + location.search);
+  const DESK_KEY='otpanda.desktop.intent.v1',desktopLaunch=!routeHash&&location.hash.startsWith('#desktop=');
+  if(desktopLaunch){
+    dropExtIntent();try{sessionStorage.removeItem(NATIVE_KEY);}catch{}
+    const intent=location.origin+location.pathname===REDIRECT&&!location.search?globalThis.OTPandaDesktopIntent?.parseDesktopIntent(location.hash):null;
+    try{if(intent)sessionStorage.setItem(DESK_KEY,JSON.stringify({...intent,created:Date.now()}));else sessionStorage.removeItem(DESK_KEY);}catch{}
+  }
+  const readDesktopIntent=()=>{
+    let m;try{m=JSON.parse(sessionStorage.getItem(DESK_KEY)??'null');}catch{return null;}
+    const now=Date.now(),lib=globalThis.OTPandaDesktopIntent;
+    if(!lib||!m||typeof m!=='object'||Array.isArray(m)||Object.keys(m).sort().join(',')!=='challenge,created,redirect_uri,state'||!Number.isSafeInteger(m.created)||now<m.created||now-m.created>600000)return null;
+    return lib.parseDesktopIntent('#'+new URLSearchParams({desktop:'1',challenge:m.challenge,state:m.state,redirect_uri:m.redirect_uri}));
+  };
+  const dropDesktopIntent=()=>{try{sessionStorage.removeItem(DESK_KEY);}catch{}};
+  let desktopConnecting=false;
+  const dropHandoffIntents=()=>{dropExtIntent();dropDesktopIntent();try{sessionStorage.removeItem(NATIVE_KEY);}catch{}};
+  const pending = (routeHash||nativeLaunch||extensionLaunch||desktopLaunch)?'':location.hash;
+  if(pending||nativeLaunch||extensionLaunch||desktopLaunch) history.replaceState(null, '', location.pathname + location.search);
   let saved;
   if (pending) { try { saved = sessionStorage.getItem(KEY); sessionStorage.removeItem(KEY); } catch {} }
   // First-party restore, optionally carrying a one-time link result to show once.
@@ -477,6 +491,25 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       location.assign(API+'/auth/google/link/start?'+new URLSearchParams({ticket:v.ticket}));return '';
     },
     googleLinkResult:()=>{const r=linkResult;linkResult=undefined;return r??'';},
+    desktopIntent:()=>readDesktopIntent()?'desktop':'',
+    desktopCancel:()=>{dropDesktopIntent();},
+    desktopConnect:async()=>{
+      if(desktopConnecting)return 'retry';
+      const intent=readDesktopIntent();if(!intent)return 'expired';
+      desktopConnecting=true;
+      try{
+        const attempt=generation;
+        if(!await maintainSession(true)||attempt!==generation)return 'signin';
+        const token=serverNow()<expires?access:undefined;if(!token)return 'signin';
+        let r;try{r=await fetch(API+'/auth/desktop/begin',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({...intent,confirm:true})});}catch{return 'unavailable';}
+        let v;try{v=JSON.parse(await readBounded(r,4096));}catch{return 'unavailable';}
+        if(attempt!==generation||JSON.stringify(readDesktopIntent())!==JSON.stringify(intent))return 'unavailable';
+        if(!r.ok){if([401,403,409].includes(r.status)){dropDesktopIntent();return r.status===409?'restart':'signin';}return r.status===429?'retry':'unavailable';}
+        const target=globalThis.OTPandaDesktopIntent.validReturn(v?.redirect,intent.state,intent.redirect_uri);
+        if(!target){dropDesktopIntent();return 'unavailable';}
+        dropDesktopIntent();location.assign(target);return '';
+      }finally{desktopConnecting=false;}
+    },
     // Extension handoff, confirmation side. extensionIntent is '' or the redirect key. Only extensionConnect (the
     // Connect click) calls begin. Returns '' once it navigates, otherwise a reason code.
     extensionIntent:()=>readExtIntent()?.redirect??'',
