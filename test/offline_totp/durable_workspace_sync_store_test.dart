@@ -205,12 +205,20 @@ void main() {
   );
 
   test('dart executable selection is deliberate and fails loudly', () {
+    final bundled = [
+      '/f',
+      'bin',
+      'cache',
+      'dart-sdk',
+      'bin',
+      Platform.isWindows ? 'dart.exe' : 'dart',
+    ].join(Platform.pathSeparator);
     expect(
       resolveDartExecutable(
         env: {'OTPANDA_DART': '/x/dart', 'FLUTTER_ROOT': '/f'},
-        probe: (c) => c == '/f/bin/cache/dart-sdk/bin/dart',
+        probe: (c) => c == bundled,
       ),
-      '/f/bin/cache/dart-sdk/bin/dart',
+      bundled,
     );
     expect(
       resolveDartExecutable(
