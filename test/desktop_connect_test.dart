@@ -28,7 +28,7 @@ void main() {
     t,
   ) async {
     await t.binding.setSurfaceSize(const Size(420, 720));
-    addTearDown(() => t.view.resetPhysicalSize());
+    addTearDown(() => t.binding.setSurfaceSize(null));
     await t.runAsync(() async {
       final loader = FontLoader('Roboto')
         ..addFont(
@@ -62,16 +62,18 @@ void main() {
     await t.pumpAndSettle();
     expect(b.sends, 0);
     expect(find.text('Connect desktop app?'), findsOneWidget);
-    await t.runAsync(() async {
-      final image =
-          await (key.currentContext!.findRenderObject()
-                  as RenderRepaintBoundary)
-              .toImage();
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      await Directory('/downloads/desktop-pages-proof').create(recursive: true);
-      await File('/downloads/desktop-pages-proof/confirm.png')
-          .writeAsBytes(data!.buffer.asUint8List());
-    });
+    final out = Platform.environment['DESKTOP_CONNECT_SHOTS'];
+    if (out != null) {
+      await t.runAsync(() async {
+        final image =
+            await (key.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary)
+                .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(out).create(recursive: true);
+        await File('$out/confirm.png').writeAsBytes(data!.buffer.asUint8List());
+      });
+    }
     await t.tap(find.byKey(const Key('desktop-connect-confirm')));
     await t.pumpAndSettle();
     expect(b.sends, 1);
