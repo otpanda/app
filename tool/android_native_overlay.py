@@ -32,6 +32,7 @@ document = root / 'main' / 'kotlin' / 'org' / 'otpanda' / 'documentimport'
 document.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(picker / 'DocumentImport.kt', document / 'DocumentImport.kt')
 shutil.copyfile(picker / 'host' / 'ImportPickerHost.kt', root / 'main' / 'kotlin' / 'app' / 'otpanda' / 'ImportPickerHost.kt')
+shutil.copyfile(picker / 'host' / 'ExportFileHost.kt', root / 'main' / 'kotlin' / 'app' / 'otpanda' / 'ExportFileHost.kt')
 g = Path('android/app/build.gradle.kts'); s = g.read_text()
 if 'androidx.credentials:credentials:' not in s:
     s = s.rstrip('\n') + '''

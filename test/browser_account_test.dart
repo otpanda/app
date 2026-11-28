@@ -329,7 +329,6 @@ void main() {
       await t.pumpAndSettle();
       expect(route, 'codes');
     },
-    skip: !const bool.fromEnvironment('SHARING_ENABLED'),
   );
 
   testWidgets(
@@ -369,7 +368,6 @@ void main() {
       expect(b.accepts, 1);
       expect(find.byKey(const Key('accept-success')), findsOneWidget);
     },
-    skip: !const bool.fromEnvironment('SHARING_ENABLED'),
   );
 
   testWidgets(
@@ -391,7 +389,6 @@ void main() {
       expect(b.transport.paths, contains('/v1/manage/sharing/invite/list'));
       expect(find.byKey(const Key('invite-button')), findsOneWidget);
     },
-    skip: !const bool.fromEnvironment('SHARING_ENABLED'),
   );
   for (final fails in [false, true]) {
     testWidgets(

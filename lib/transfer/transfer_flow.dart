@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../offline_totp/import_outcome.dart';
 import '../offline_totp/otp_account.dart';
 import '../offline_totp/otpauth_uri.dart';
+import 'android_import_picker.dart'
+    show ImportPickerError, ImportPickerException;
 import 'import_formats.dart';
 import 'import_review.dart';
 import 'transfer_pages.dart';
@@ -102,6 +104,14 @@ class _TransferFlowState extends State<TransferFlow> {
               ? 'Password-protected files are not supported yet.'
               : 'That file could not be imported. Nothing was saved.',
         );
+      }
+    } on ImportPickerException catch (e) {
+      if (mounted && e.error == ImportPickerError.unavailable) {
+        setState(
+          () => message = 'Opening files is not available in this app yet. Nothing was saved.',
+        );
+      } else if (mounted) {
+        setState(() => message = 'Could not open the file. Nothing was saved.');
       }
     } catch (_) {
       if (mounted) {

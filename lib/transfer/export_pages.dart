@@ -9,6 +9,12 @@ import 'sealed_export_source.dart';
 
 /// Saves text the user chose to export (a file save or share sheet owned by
 /// the shell). Must never log or copy. Returns true when the user saved it.
+/// Thrown by a saver whose platform has no file-save adapter at all, so the
+/// page can say so instead of blaming a cancelled or failed save.
+class ExportSaveUnavailable implements Exception {
+  const ExportSaveUnavailable();
+}
+
 typedef ExportFileSaver = Future<bool> Function(String fileName, String text);
 
 /// Reauth, then Google export QR codes, and optionally files in other formats.
@@ -23,6 +29,7 @@ class ExportCodesPage extends StatefulWidget {
     this.saveFile,
     this.newUuid,
     this.savedText = 'File saved.',
+    this.saveFailureText = 'Not saved.',
   }) : assert((source == null) != (entries == null));
 
   /// Exactly one of [source] (accounts, older shape) and [entries] (raw entries
@@ -34,6 +41,7 @@ class ExportCodesPage extends StatefulWidget {
   /// What to say after the saver returns true. A browser download cannot tell
   /// whether the person finished saving, so the web host passes its own text.
   final String savedText;
+  final String saveFailureText;
 
   /// When null the file formats are not offered (no save adapter on this
   /// platform yet).
@@ -173,9 +181,12 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     } on ExportAuthException catch (e) {
       if (mounted) {
         setState(
-          () => message = e.outcome == ExportAuthOutcome.cancelled
-              ? 'Cancelled. Nothing was shown.'
-              : 'Confirmation failed. Nothing was shown.',
+          () => message = switch (e.outcome) {
+            ExportAuthOutcome.cancelled => 'Cancelled. Nothing was shown.',
+            ExportAuthOutcome.unavailable =>
+              'Passkey confirmation is not available in this app yet. Nothing was shown.',
+            _ => 'Confirmation failed. Nothing was shown.',
+          },
         );
       }
     } on ExportTooManyException catch (e) {
@@ -247,9 +258,16 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
                 ? (extra.isEmpty
                       ? widget.savedText
                       : '${widget.savedText} $extra')
-                : 'Not saved.',
+                : widget.saveFailureText,
           );
         }
+      }
+    } on ExportSaveUnavailable {
+      if (mounted) {
+        setState(
+          () => message =
+              'Saving files is not available in this app yet. Nothing was saved.',
+        );
       }
     } catch (_) {
       if (mounted) setState(() => message = 'Could not save the file.');

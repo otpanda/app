@@ -83,7 +83,7 @@ List<String>? googleExportUris(
   throw const OtpFormatException(OtpFormatError.tooLarge);
 }
 
-enum ExportAuthOutcome { granted, cancelled, failed }
+enum ExportAuthOutcome { granted, cancelled, failed, unavailable }
 
 /// Holds the secrets for export only after a fresh strong reauth (passkey step-up
 /// bound to the export action) and, for sealed server export, after decrypting

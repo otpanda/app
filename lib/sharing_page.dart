@@ -14,7 +14,7 @@ import 'native/native_contacts.dart';
 import 'sharing_contract.dart';
 
 /// Sharing and machine-access page, mounted only by an explicit sharing client.
-/// Default-off composition is not production activation.
+/// Runtime identity and owner checks protect each action.
 ///
 /// - Share with a person: owner-made invite link, accepted while signed in.
 /// - Remembered recipients: people who already accepted a share. Shown to the
@@ -29,6 +29,7 @@ import 'sharing_contract.dart';
 /// per source; that is enforced by the API and is not configured here.
 class SharingPage extends StatefulWidget {
   final SharingClient client;
+  final Set<String>? initialEntryIds;
 
   /// Entries the viewer owns. Only these can be named in a share.
   final List<ManagedEntry> entries;
@@ -42,6 +43,7 @@ class SharingPage extends StatefulWidget {
   const SharingPage({
     super.key,
     required this.client,
+    this.initialEntryIds,
     required this.entries,
     this.copy = _clipboard,
     this.share = _platformShare,
@@ -201,7 +203,17 @@ class _SharingPageState extends State<SharingPage> {
       confirm: confirm,
       entries: widget.entries,
       delegation: delegation,
-      initial: initial,
+      initial:
+          initial ??
+          (widget.initialEntryIds == null
+              ? null
+              : _Terms(
+                  AccessMode.allow,
+                  widget.initialEntryIds!
+                      .where((id) => widget.entries.any((e) => e.id == id))
+                      .toList(),
+                  false,
+                )),
     ),
   );
 
@@ -900,7 +912,7 @@ class _TermsDialog extends StatefulWidget {
 class _TermsDialogState extends State<_TermsDialog> {
   late AccessMode mode = widget.initial?.mode ?? AccessMode.all;
   late bool delegate = widget.initial?.canDelegate ?? false;
-  final picked = <String>{};
+  late final picked = <String>{...?widget.initial?.entryIds};
   final name = TextEditingController();
   String error = '';
 

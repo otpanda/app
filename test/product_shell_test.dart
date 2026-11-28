@@ -136,6 +136,7 @@ Future<void> pump(
   bool showTags = false,
   String? navigation,
   ValueChanged<String>? onNavigate,
+  ValueChanged<Set<String>>? onShareEntries,
 }) async {
   t.view.physicalSize = const Size(360, 800);
   t.view.devicePixelRatio = 1;
@@ -151,6 +152,7 @@ Future<void> pump(
         showHeaderBrand:
             true, // Existing shell layout/goldens exercise web chrome.
         controller: controller,
+        onShareEntries: onShareEntries,
         navigation: navigation,
         onNavigate: onNavigate,
         organization: organization,
@@ -169,6 +171,60 @@ Future<void> pump(
 }
 
 void main() {
+  for (final width in [390.0, 1100.0]) {
+    testWidgets(
+      'Share remains beside Delete at $width and preserves exact selection',
+      (t) async {
+        final selected = <Set<String>>[];
+        final tr = RemovalFake(
+          routes(
+            entries: [
+              {
+                'entry_id': 'a',
+                'service_name': 'Alpha',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+              {
+                'entry_id': 'b',
+                'service_name': 'Beta',
+                'account_name': 'other',
+                'capabilities': {'manage': true},
+              },
+            ],
+          ),
+        );
+        await pump(t, tr, onShareEntries: selected.add);
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        expect(find.byKey(const Key('selection-share')), findsOneWidget);
+        expect(find.byKey(const Key('selection-delete')), findsOneWidget);
+        expect(find.byIcon(Icons.share_outlined), findsOneWidget);
+        if (Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).first,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/share-toolbar-$width.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await t.tap(find.byKey(const Key('selection-share')));
+        await t.pumpAndSettle();
+        expect(selected, [
+          {'a'},
+        ]);
+        expect(tr.calls2, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
   setUpAll(() async {
     if (Platform.isLinux && Platform.environment['TEST_NO_FONTS'] != '1') {
       for (final family in ['Figtree', 'BricolageGrotesque']) {
@@ -643,7 +699,7 @@ void main() {
         expect(bar.top > t.getRect(find.text('Alpha')).bottom, true);
         expect(find.text('Unpin'), findsOneWidget);
         expect(find.text('Tags'), findsOneWidget);
-        expect(find.text('Manage access'), findsOneWidget);
+        expect(find.text('Share'), findsOneWidget);
         expect(find.text('Details'), findsOneWidget);
         expect(find.text('2 selected'), findsNothing);
         expect(find.text('1 selected'), findsOneWidget);
@@ -768,14 +824,12 @@ void main() {
       );
       expect(
         t
-            .widget<IconButton>(
-              find.byKey(const Key('selection-manage-access')),
-            )
+            .widget<IconButton>(find.byKey(const Key('selection-share')))
             .onPressed,
         isNull,
       );
-      expect(find.byIcon(Icons.people_outline), findsOneWidget);
-      expect(find.byIcon(Icons.share_outlined), findsNothing);
+      expect(find.byIcon(Icons.people_outline), findsNothing);
+      expect(find.byIcon(Icons.share_outlined), findsOneWidget);
       expect(find.byTooltip('Pin'), findsOneWidget);
       await t.tap(find.byTooltip('Pin'));
       await t.pumpAndSettle();

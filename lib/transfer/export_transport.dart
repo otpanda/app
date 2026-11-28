@@ -100,7 +100,7 @@ final class PasskeyExportTransport implements ExportTransport {
     List<String>? entryIds,
   }) async {
     if (!passkeys.available) {
-      throw const ExportAuthException(ExportAuthOutcome.failed);
+      throw const ExportAuthException(ExportAuthOutcome.unavailable);
     }
     final body = <String, dynamic>{
       'ephemeralKey': ephemeralKey,

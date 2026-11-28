@@ -38,7 +38,7 @@
   const INVITE_KEY='otpanda.invite.tab.v1';
   const storedInvite=()=>{try{const v=JSON.parse(sessionStorage.getItem(INVITE_KEY));return v&&/^[A-Za-z0-9_-]{32,512}$/.test(v.token)&&Number.isSafeInteger(v.created)&&Date.now()>=v.created&&Date.now()-v.created<900000?v:null;}catch{return null;}};
   const stashInvite=t=>{try{sessionStorage.setItem(INVITE_KEY,JSON.stringify({token:t,created:Date.now()}));}catch{}};
-  const sharingEnabled=globalThis.OTPandaSharingEnabled===true;
+  const sharingEnabled=true;
   const dropInvite=()=>{inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;try{sessionStorage.removeItem(INVITE_KEY);}catch{}};
   const captureInvite=()=>{
     if(!location.hash.startsWith('#/invite/'))return false;

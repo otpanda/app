@@ -10,3 +10,13 @@ source=Path('lib/native/native_root_io.dart').read_text()
 assert 'NativeBrowserFallback' not in source
 assert 'settingsEnabled: true' in source and 'entryEditEnabled: true' in source and 'entryDomainsEnabled: true' in source
 print('Supported native features have no opt-in build switches')
+
+# Planned features have no per-platform remember-to-enable step. Permanent
+# exclusions (for example web seed storage) and runtime auth checks are distinct.
+readiness = ['SHARING_'+'ENABLED', 'TOTP_IMPORT_'+'ENABLED', 'TOTP_EXPORT_'+'ENABLED', 'NATIVE_AUTH_'+'ENABLED', 'OTPANDA_BATCH_'+'ENABLED']
+for root in ['lib', '.github/workflows']:
+ for p in Path(root).rglob('*'):
+  if p.is_file() and p.suffix in {'.dart', '.yml', '.yaml'}:
+   assert not any(n in p.read_text() for n in readiness), f'planned feature readiness switch: {p}'
+assert 'const sharingEnabled=true;' in Path('tool/session-bootstrap.js').read_text()
+print('Planned features need no readiness switch or separate activation list')

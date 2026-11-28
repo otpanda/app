@@ -1,3 +1,4 @@
+import '../transfer/export_routes.dart';
 import '../sharing_transport.dart';
 import '../transfer/transfer_routes.dart';
 import 'native_rule.dart';
@@ -52,10 +53,8 @@ typedef HeaderRequest = Future<SessionResponse> Function(
 /// The shared account UI talks to this exactly as it talks to the web bridge.
 /// Same allow-listed paths and bodies as tool/session-bootstrap.js; the only
 /// difference is where the bearer comes from (NativeSessionController).
-/// Read-only plus organization and copy receipts and code reads. Passkey,
-/// TOTP creation, Google link and recovery steps need step-up and have no
-/// native-safe API route yet. They are unsupported now (not a permanent
-/// policy) and the shared UI hides them via TotpCreationUnavailable.
+/// Runtime passkey, key and session adapters determine whether a protected
+/// action can run. Planned native features are not build-time opt-ins.
 class NativeSessionBridge
     implements
         BrowserSessionBridge,
@@ -78,6 +77,9 @@ class NativeSessionBridge
         GoogleLinkBridge,
         RealtimeBridge {
   /// Set once after construction (the driver needs this bridge's transport).
+  /// Closed OS family sent in the display-only session description.
+  final String deviceOs;
+
   NativeAssignmentDriver? assignment;
   NativeRuleDriver? rules;
 
@@ -92,6 +94,7 @@ class NativeSessionBridge
     this.creation,
     this.headerRequest,
     this.settingsEnabled = false,
+    this.deviceOs = 'android',
     RealtimeConnector? realtimeConnector,
     int Function()? now,
   }) : _googleAvailability = googleAvailability ?? (() => googleAvailable),
@@ -273,7 +276,7 @@ class NativeSessionBridge
     final r = await _call(
       'POST',
       '/v1/manage/session/describe',
-      body: jsonEncode({'browser': null, 'os': 'android', 'name': name}),
+      body: jsonEncode({'browser': null, 'os': deviceOs, 'name': name}),
     );
     if (r.status == 200) {
       _describedKey = key;
@@ -296,8 +299,8 @@ class NativeSessionBridge
   String get pendingLabel => '';
 
   // ---- Recovery, security settings, passkey rename, Google link. Contract:
-  // native-settings-parity-CONTRACT-ef156abe. OFF unless [settingsEnabled]
-  // (activation is primary's, after deployment and qualification). Approval
+  // native-settings-parity-CONTRACT-ef156abe. Hosts provide the actual
+  // runtime adapter through [settingsEnabled]. Approval
   // of new-device sign-ins is never offered: it answers 503
   // local_verification_unavailable. Deny works.
   final bool settingsEnabled;
@@ -775,6 +778,25 @@ class NativeSessionBridge
     if (!transferRequestAllowed(path, body)) {
       throw StateError('Transfer request required');
     }
+    return _nonReplayTransferPost(path, body);
+  }
+
+  /// Export has a distinct exact-shape allowlist. No automatic refresh/replay:
+  /// a lost finish response always requires a new user-verifying ceremony.
+  Future<({int status, Map<String, dynamic>? body})> exportPost(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    if (!exportRequestAllowed(path, body)) {
+      throw StateError('Export request required');
+    }
+    return _nonReplayTransferPost(path, body);
+  }
+
+  Future<({int status, Map<String, dynamic>? body})> _nonReplayTransferPost(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     final identityEpoch = controller.identityEpoch;
     final deviceId = controller.session?.deviceId;
     final token = await controller.accessToken();

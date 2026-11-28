@@ -31,12 +31,14 @@ class ExportSelectionPage extends StatefulWidget {
     this.saveFile,
     this.newUuid,
     this.savedText = 'File saved.',
+    this.saveFailureText = 'Not saved.',
   });
   final Future<List<ExportCandidate>> Function() loadCandidates;
   final ExportSourceFactory makeSource;
   final ExportFileSaver? saveFile;
   final String Function()? newUuid;
   final String savedText;
+  final String saveFailureText;
   @override
   State<ExportSelectionPage> createState() => _ExportSelectionState();
 }
@@ -143,6 +145,7 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
               saveFile: widget.saveFile,
               newUuid: widget.newUuid,
               savedText: widget.savedText,
+              saveFailureText: widget.saveFailureText,
             ),
           ),
         ],

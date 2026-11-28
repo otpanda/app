@@ -7,15 +7,32 @@ import 'package:otpanda_client/native/native_root_io.dart';
 
 void main() {
   testWidgets(
-    'non-Android native route loads its real asset and browser action without Android channels',
+    'Linux, macOS and Windows hosts get the shared shell, never the browser launcher',
     (t) async {
-      if (Platform.isAndroid) return;
+      if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
+      await t.pumpWidget(buildNativeRoot());
+      await t.pumpAndSettle();
+      expect(find.byType(NativePlatformBrowserApp), findsNothing);
+      expect(find.text('Open browser app'), findsNothing);
+      expect(find.text('Sign in with a passkey'), findsOneWidget);
+      expect(t.takeException(), null);
+    },
+  );
+
+  testWidgets(
+    'other non-Android hosts keep the browser launcher with its real asset',
+    (t) async {
+      if (Platform.isAndroid ||
+          Platform.isLinux ||
+          Platform.isMacOS ||
+          Platform.isWindows) {
+        return;
+      }
       await t.pumpWidget(buildNativeRoot());
       await t.pumpAndSettle();
       expect(find.byType(NativePlatformBrowserApp), findsOneWidget);
       expect(find.text('Open browser app'), findsOneWidget);
       expect(find.byType(Image), findsOneWidget);
-      expect(t.takeException(), null);
     },
   );
 }

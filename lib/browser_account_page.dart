@@ -132,8 +132,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   late final ReadWorkspaceController workspace;
   SharingClient? get sharingClient {
     if (widget.sharingClient != null) return widget.sharingClient;
-    if (!const bool.fromEnvironment('SHARING_ENABLED') ||
-        bridge is! SharingManagementBridge) {
+    if (bridge is! SharingManagementBridge) {
       return null;
     }
     final host = bridge as SharingManagementBridge;
@@ -150,6 +149,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
+  Set<String>? _shareSelection;
   Object? get sharingIdentity =>
       widget.sharingIdentity ??
       (
@@ -162,8 +162,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   OwnerBoundImportCoordinator? _webImporter;
   Object? _webImportIdentity;
   OwnerBoundImportCoordinator? get webImporter {
-    if (!const bool.fromEnvironment('TOTP_IMPORT_ENABLED') ||
-        bridge is! BrowserImportBridge ||
+    if (bridge is! BrowserImportBridge ||
         sessionOwner == null ||
         sessionKey == null ||
         status != 'restored') {
@@ -203,7 +202,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   Widget? get webExport {
-    if (!const bool.fromEnvironment('TOTP_EXPORT_ENABLED')) return null;
     final importer = webImporter;
     if (importer == null) return null;
     final host = bridge as BrowserImportBridge, epoch = host.importEpoch;
@@ -2012,8 +2010,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.about: const AboutPage(),
                     if (sharingClient != null)
                       SettingsCategory.sharing: SharingPage(
-                        key: ValueKey(sharingIdentity),
+                        key: ValueKey((
+                          sharingIdentity,
+                          _shareSelection?.toList().join(','),
+                        )),
                         client: sharingClient!,
+                        initialEntryIds: _shareSelection,
                         contacts:
                             !kIsWeb &&
                                 defaultTargetPlatform == TargetPlatform.android
@@ -2073,8 +2075,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         onExit: widget.onNavigate == null ? null : () => navigated('codes'),
       );
     }
-    if (const bool.fromEnvironment('SHARING_ENABLED') &&
-        widget.navigation == 'invite' &&
+    if (widget.navigation == 'invite' &&
         bridge is SharingInviteBridge &&
         status == 'restored' &&
         sessionOwner != null) {
@@ -2118,6 +2119,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
       return ProductShell(
+        onShareEntries: sharingClient == null
+            ? null
+            : (ids) {
+                setState(() => _shareSelection = Set.of(ids));
+                navigated(SettingsCategory.sharing.route);
+              },
         importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
@@ -2139,29 +2146,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         entryEditEnabled: widget.entryEditEnabled,
         entryDomainsEnabled: widget.entryDomainsEnabled,
         controller: workspace,
-        batchPolicy:
-            const bool.fromEnvironment(
-              'OTPANDA_BATCH_ENABLED',
-              defaultValue: true,
-            )
-            ? const BatchPolicy(
-                maxEntries: int.fromEnvironment(
-                  'OTPANDA_BATCH_ENTRY_CAP',
-                  defaultValue: 3,
-                ),
-                maxTotalCodes: int.fromEnvironment(
-                  'OTPANDA_BATCH_CODE_BUDGET',
-                  defaultValue: 100,
-                ),
-                minPeriodSeconds: int.fromEnvironment(
-                  'OTPANDA_BATCH_MIN_PERIOD',
-                  defaultValue: 20,
-                ),
-                maxPeriodSeconds: 86400,
-                maxWindowSeconds: 600,
-                minRemainingMs: 1,
-              )
-            : null,
+        batchPolicy: const BatchPolicy(
+          maxEntries: int.fromEnvironment(
+            'OTPANDA_BATCH_ENTRY_CAP',
+            defaultValue: 3,
+          ),
+          maxTotalCodes: int.fromEnvironment(
+            'OTPANDA_BATCH_CODE_BUDGET',
+            defaultValue: 100,
+          ),
+          minPeriodSeconds: int.fromEnvironment(
+            'OTPANDA_BATCH_MIN_PERIOD',
+            defaultValue: 20,
+          ),
+          maxPeriodSeconds: 86400,
+          maxWindowSeconds: 600,
+          minRemainingMs: 1,
+        ),
         clock: now,
         onSignedOut: () {
           bridge.clear();

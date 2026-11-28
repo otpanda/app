@@ -3,9 +3,9 @@ import 'package:otpanda_client/native/native_device_startup.dart';
 
 void main() {
   test(
-    'unqualified enrolled-device step-up stays off independently of sign-in',
+    'planned native device features are visible while runtime proof remains required',
     () {
-      expect(nativeAuthEnabled, isFalse);
+      expect(nativeAuthEnabled, isTrue);
     },
   );
 }

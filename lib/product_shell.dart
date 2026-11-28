@@ -41,6 +41,7 @@ import 'session_contract.dart';
 /// until their endpoints exist.
 class ProductShell extends StatefulWidget {
   final ImportSaver? importSaver;
+  final ValueChanged<Set<String>>? onShareEntries;
   final String? navigation;
   final ValueChanged<String>? onNavigate;
   final ReadWorkspaceController controller;
@@ -82,6 +83,7 @@ class ProductShell extends StatefulWidget {
     super.key,
     required this.controller,
     this.importSaver,
+    this.onShareEntries,
     this.navigation,
     this.onNavigate,
     this.organization,
@@ -1984,6 +1986,15 @@ class _ProductShellState extends State<ProductShell>
         !removalBusy &&
         widget.controller.bridge is EntryDeleteBridge &&
         widget.controller.bridge is EntryRemovalBridge;
+    final shareIds = input
+        .where((e) => selectedAccounts.contains(e.id) && e.manage)
+        .map((e) => e.id)
+        .toSet();
+    final canShare =
+        widget.onShareEntries != null &&
+        shareIds.isNotEmpty &&
+        shareIds.length == selectedAccounts.length;
+    void share() => widget.onShareEntries?.call(Set.unmodifiable(shareIds));
     final canDetails =
         selectedAccounts.length == 1 &&
         input.any((e) => selectedAccounts.contains(e.id));
@@ -2057,10 +2068,10 @@ class _ProductShellState extends State<ProductShell>
                       canEdit ? tags : null,
                     ),
                     action(
-                      'Manage access',
-                      const Icon(Icons.people_outline),
-                      null,
-                      key: const Key('selection-manage-access'),
+                      'Share',
+                      const Icon(Icons.share_outlined),
+                      canShare ? share : null,
+                      key: const Key('selection-share'),
                     ),
                     action(
                       'Delete',
@@ -2084,59 +2095,69 @@ class _ProductShellState extends State<ProductShell>
         ),
       );
     }
-    return Row(
-      key: const Key('selection-toolbar'),
-      children: [
-        IconButton(
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
-          padding: EdgeInsets.zero,
-          tooltip: 'Clear selection',
-          onPressed: () => setState(() => selectedAccounts.clear()),
-          icon: const Icon(Icons.close),
+    return SizedBox(
+      width: double.infinity,
+      height: 48,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          key: const Key('selection-toolbar'),
+          children: [
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
+              padding: EdgeInsets.zero,
+              tooltip: 'Clear selection',
+              onPressed: () => setState(() => selectedAccounts.clear()),
+              icon: const Icon(Icons.close),
+            ),
+            count,
+            const SizedBox(width: 8),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
+              padding: EdgeInsets.zero,
+              tooltip: pinLabel,
+              onPressed: canEdit ? pin : null,
+              icon: pinIcon,
+            ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
+              padding: EdgeInsets.zero,
+              tooltip: 'Tags',
+              onPressed: canEdit ? tags : null,
+              icon: const Icon(Icons.sell_outlined),
+            ),
+            if (widget.controller.bridge is EntryRemovalBridge)
+              IconButton(
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
+                padding: EdgeInsets.zero,
+                key: const Key('selection-delete'),
+                tooltip: 'Delete',
+                onPressed: canRemove ? removeSelection : null,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
+              padding: EdgeInsets.zero,
+              key: const Key('selection-share'),
+              tooltip: 'Share',
+              onPressed: canShare ? share : null,
+              icon: const Icon(Icons.share_outlined),
+            ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
+              padding: EdgeInsets.zero,
+              key: selectedAccounts.length == 1
+                  ? Key('edit-${selectedAccounts.single}')
+                  : null,
+              tooltip: 'Details',
+              onPressed: canDetails ? details : null,
+              icon: const Icon(Icons.info_outline),
+            ),
+          ],
         ),
-        count,
-        const Spacer(),
-        IconButton(
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
-          padding: EdgeInsets.zero,
-          tooltip: pinLabel,
-          onPressed: canEdit ? pin : null,
-          icon: pinIcon,
-        ),
-        IconButton(
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
-          padding: EdgeInsets.zero,
-          tooltip: 'Tags',
-          onPressed: canEdit ? tags : null,
-          icon: const Icon(Icons.sell_outlined),
-        ),
-        if (widget.controller.bridge is EntryRemovalBridge)
-          IconButton(
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
-            padding: EdgeInsets.zero,
-            key: const Key('selection-delete'),
-            tooltip: 'Delete',
-            onPressed: canRemove ? removeSelection : null,
-            icon: const Icon(Icons.delete_outline),
-          ),
-        if (widget.controller.bridge is! EntryRemovalBridge)
-          const IconButton(
-            key: Key('selection-manage-access'),
-            tooltip: 'Manage access',
-            onPressed: null,
-            icon: Icon(Icons.people_outline),
-          ),
-        IconButton(
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
-          padding: EdgeInsets.zero,
-          key: selectedAccounts.length == 1
-              ? Key('edit-${selectedAccounts.single}')
-              : null,
-          tooltip: 'Details',
-          onPressed: canDetails ? details : null,
-          icon: const Icon(Icons.info_outline),
-        ),
-      ],
+      ),
     );
   }
 

@@ -789,9 +789,9 @@ test('invite capture strips synchronously, continuation is tab-only and cleared 
  assert.equal(JSON.parse(storage.get('otpanda.invite.tab.v1')).token,secret);assert.equal(storage.has('otpanda.route.tab.v1'),false);
  e.context.OTPandaSession.inviteDismiss();assert.equal(e.context.OTPandaSession.invitePending(),false);
 });
-test('malformed invite stripped and disabled capability refuses without sending',async()=>{
+test('malformed invite stripped and unsigned acceptance refuses without sending',async()=>{
  for(const secret of ['short','A'.repeat(513),'A'.repeat(32)+'?x=1']){const e=env({sharing:true,hash:'#/invite/'+secret});assert.equal(e.context.location.hash,'#/invite');assert.equal(e.context.OTPandaSession.invitePending(),false);assert.equal((await e.context.OTPandaSession.inviteAccept()).status,404);assert.equal(e.calls,0);}
- const e=env({hash:'#/invite/'+'A'.repeat(43)});assert.equal(e.context.OTPandaSession.invitePending(),false);assert.equal((await e.context.OTPandaSession.inviteAccept()).status,404);
+ const e=env({hash:'#/invite/'+'A'.repeat(43)});assert.equal(e.context.OTPandaSession.invitePending(),true);assert.equal((await e.context.OTPandaSession.inviteAccept()).status,404);
 });
 test('authenticated invite accepts once, clears before send, drops late response on logout',async()=>{
  const events={},e=env({sharing:true,events,hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await e.context.OTPandaSession.ready;
@@ -827,8 +827,8 @@ test('browser owner management uses bounded host bearer and epoch, never accept 
  let release;e.context.fetch=()=>new Promise(r=>release=()=>r({status:200,text:async()=>' {"token":"synthetic"}'}));
  const result=host.sharingPost('/v1/manage/sharing/invite/create','{}',epoch);while(!release)await new Promise(r=>setImmediate(r));host.clear();release();assert.equal((await result).body,'{}');
 });
-test('browser owner sharing is unavailable when host flag disabled',async()=>{
- const e=env();assert.equal(e.context.OTPandaSession.sharingAvailable(),false);await assert.rejects(e.context.OTPandaSession.sharingPost('/v1/manage/sharing/invite/list','{}',0));assert.equal(e.calls,0);
+test('planned browser sharing is available without an opt-in host flag',async()=>{
+ const e=env();assert.equal(e.context.OTPandaSession.sharingAvailable(),true);
 });
 test('actual browser host management calls opt-in identity runtime for lost invite recovery', {skip:!process.env.SHARING_RUNTIME_FIXTURE},async()=>{
  const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');

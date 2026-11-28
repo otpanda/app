@@ -199,21 +199,6 @@ class Host extends Bridge implements BrowserImportBridge, ProfileCacheBridge {
 }
 
 void main() {
-  if (!const bool.fromEnvironment('TOTP_IMPORT_ENABLED') ||
-      !const bool.fromEnvironment('TOTP_EXPORT_ENABLED')) {
-    test(
-      'mounted transfer scenarios require explicit release feature flags',
-      () {
-        expect(
-          const bool.fromEnvironment('TOTP_IMPORT_ENABLED') &&
-              const bool.fromEnvironment('TOTP_EXPORT_ENABLED'),
-          false,
-        );
-      },
-    );
-    return;
-  }
-
   testWidgets(
     'actual browser root file review save refresh and restart no second submission',
     (t) async {

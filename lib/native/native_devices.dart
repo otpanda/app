@@ -17,7 +17,7 @@ import 'native_enroll_recovery.dart';
 
 /// Everything the "Phone sign-in" page does, behind one object so the page is
 /// only display. Nothing here runs unless the page is opened, and the page is
-/// only reachable when NATIVE_AUTH_ENABLED is on. Step-up signing stays
+/// reachable when the session and enrolled key allow it. Step-up signing stays
 /// refused by the host until that flag is released.
 class NativeDevicesService extends ChangeNotifier {
   NativeDevicesService({

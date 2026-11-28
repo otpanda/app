@@ -51,24 +51,27 @@ class _Store implements PendingEnrollStore {
 const _session = NativeSession('DEV', 'tok-access', 99999999);
 
 void main() {
-  test('disabled (default): no request, no read, nothing changes', () async {
-    expect(nativeAuthEnabled, isFalse);
-    var calls = 0;
-    final s = _Src();
-    final r = await runNativeStartupRecovery(
-      session: _session,
-      source: s,
-      store: _Store(),
-      enabled: false,
-      request: (m, p, {body, query, required bearer}) async {
-        calls++;
-        return const SessionResponse(200, '{}');
-      },
-    );
-    expect(r, isNull);
-    expect(calls, 0);
-    expect(s.signs + s.creates, 0);
-  });
+  test(
+    'explicit disabled test seam makes no request and changes nothing',
+    () async {
+      expect(nativeAuthEnabled, isTrue);
+      var calls = 0;
+      final s = _Src();
+      final r = await runNativeStartupRecovery(
+        session: _session,
+        source: s,
+        store: _Store(),
+        enabled: false,
+        request: (m, p, {body, query, required bearer}) async {
+          calls++;
+          return const SessionResponse(200, '{}');
+        },
+      );
+      expect(r, isNull);
+      expect(calls, 0);
+      expect(s.signs + s.creates, 0);
+    },
+  );
 
   test('signed out, or owner unreadable: null and nothing touched', () async {
     final st = _Store();

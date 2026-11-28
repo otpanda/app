@@ -69,6 +69,7 @@ open class MainActivity : FlutterActivity() {
         DeviceProofHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         ImportJournalHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         ImportPickerHost.register(flutterEngine)
+        ExportFileHost.register(flutterEngine)
         captureLink(intent)
     }
 

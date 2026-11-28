@@ -360,6 +360,59 @@ void main() {
     expect(c.identityEpoch, greaterThan(epoch));
   });
 
+  test('export has separate shape gate and never replays a 401', () async {
+    final c = await signedIn();
+    final bridge = bridgeFor(c);
+    await expectLater(
+      bridge.exportPost('/v1/manage/totp/batch-outcome', {'protocol': 2}),
+      throwsStateError,
+    );
+    await expectLater(
+      bridge.transferPost('/v1/manage/totp/export-list', {}),
+      throwsStateError,
+    );
+    expect(seenBearers, isEmpty);
+    apiStatuses = [401, 200];
+    final before = renews;
+    final response = await bridge.exportPost('/v1/manage/totp/export-list', {});
+    expect(response.status, 401);
+    expect(seenBearers, hasLength(1));
+    expect(renews, before);
+    expect(apiStatuses, [200]);
+    c.dispose();
+  });
+
+  test(
+    'export drops retired identity response rather than revealing catalogue',
+    () async {
+      final c = await signedIn();
+      var calls = 0;
+      final bridge = NativeSessionBridge(c, (
+        m,
+        p, {
+        body,
+        query,
+        required bearer,
+      }) async {
+        calls++;
+        renewStatus = 401;
+        await c.forceRenew();
+        return const SessionResponse(
+          200,
+          '{"entries":[{"entryId":"private"}]}',
+        );
+      });
+      final response = await bridge.exportPost(
+        '/v1/manage/totp/export-list',
+        {},
+      );
+      expect(response.status, 503);
+      expect(response.body, isNull);
+      expect(calls, 1);
+      c.dispose();
+    },
+  );
+
   test('entry edit: exact bodies, typed ok only, no repeat on failure', () async {
     final c = await signedIn();
     final sent = <String>[];
