@@ -88,6 +88,12 @@ private fun enc(s: String) = b64e.encodeToString(s.toByteArray(Charsets.UTF_8))
 private fun dec(s: String) = String(b64d.decode(s), Charsets.UTF_8)
 
 internal class Rec(val entry: String, val version: Long, val epoch: Long, val algorithm: TotpCalculator.Algorithm, val digits: Int, val period: Int, val level: String, val alias: String)
+/** Durable import-receipt marker: written in the SAME owner-state document write as the live record it names, so a record created by a receipt import always has its marker
+ * and a marker never outlives its record (retire() drops it). It binds install+batch+item+receipt to entry and alias (alias already binds owner, entry, version, algorithm,
+ * digits, period and epoch). It holds no seed, no hash of the seed and no code. */
+internal data class Rcpt(val install: String, val batch: String, val idx: Int, val receipt: String, val entry: String, val alias: String) {
+    val key get() = "$install\u0000$batch\u0000$idx"
+}
 internal data class Pend(val entry: String, val alias: String)
 internal class Marks(var floor: Long = 0, var denyUp: Long = 0, var minAccept: Long = 0)
 
@@ -100,6 +106,7 @@ internal class OwnerState(val owner: String) {
     val records = LinkedHashMap<String, Rec>()
     val marks = HashMap<String, Marks>()
     val pending = ArrayList<Pend>()
+    val receipts = LinkedHashMap<String, Rcpt>()
 
     fun marksOf(entry: String) = marks.getOrPut(entry) { Marks() }
     fun deny(entry: String, version: Long) {
@@ -107,7 +114,7 @@ internal class OwnerState(val owner: String) {
         if (version > m.denyUp) m.denyUp = version
         if (version > m.floor) m.floor = version
     }
-    fun retire(rec: Rec) { records.remove(rec.entry); pending.add(Pend(rec.entry, rec.alias)) }
+    fun retire(rec: Rec) { records.remove(rec.entry); pending.add(Pend(rec.entry, rec.alias)); receipts.values.removeAll { it.alias == rec.alias } }
     /** A local epoch rise: epoch-scoped marks start over and every record from an older epoch is denied. */
     fun advance(to: Long) {
         if (to <= epoch) return
@@ -123,6 +130,7 @@ internal class OwnerState(val owner: String) {
         for ((e, m) in marks.toSortedMap()) if (m.floor > 0 || m.denyUp > 0 || m.minAccept > 0)
             append("mark ${enc(e)} ${m.floor} ${m.denyUp} ${m.minAccept}\n")
         for ((e, r) in records.toSortedMap()) append("rec ${enc(e)} ${r.version} ${r.epoch} ${r.algorithm.name} ${r.digits} ${r.period} ${r.level} ${r.alias}\n")
+        for (r in receipts.values.sortedWith(compareBy({ it.install }, { it.batch }, { it.idx }))) append("rcpt ${enc(r.install)} ${enc(r.batch)} ${r.idx} ${enc(r.receipt)} ${enc(r.entry)} ${r.alias}\n")
         for (p in pending.sortedWith(compareBy({ it.entry }, { it.alias }))) append("pend ${enc(p.entry)} ${p.alias}\n")
         append("end\n")
     }
@@ -156,6 +164,10 @@ internal class OwnerState(val owner: String) {
                         require(validCustodyId(e) && r.version in 1..CUSTODY_MAX_SAFE_INT && r.epoch in 0 until CUSTODY_MAX_SAFE_INT)
                         require(r.digits in 6..8 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
                         require(s.records.put(e, r) == null) }
+                    "rcpt" -> { require(p.size == 7); val r = Rcpt(dec(p[1]), dec(p[2]), p[3].toInt(), dec(p[4]), dec(p[5]), p[6])
+                        require(validCustodyId(r.install) && validCustodyId(r.batch) && validCustodyId(r.receipt) && validCustodyId(r.entry) && r.idx in 0..9999 && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
+                        require(s.records[r.entry]?.alias == r.alias) // a marker only ever names a live record (records precede markers in the grammar)
+                        require(s.receipts.put(r.key, r) == null) }
                     "pend" -> { require(p.size == 3); val e = dec(p[1]); require(validCustodyId(e) && p[2].matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}"))); s.pending.add(Pend(e, p[2])) }
                     else -> throw IllegalArgumentException("line")
                 }
@@ -208,6 +220,9 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
     } catch (e: VaultException) { Capability(Protection.UNAVAILABLE, "vault_" + e.kind.name.lowercase()) }
 
     fun provision(owner: String, entry: String, seedVersion: Long, algorithm: TotpCalculator.Algorithm, digits: Int, period: Int, seed: ByteArray, epoch: Long) =
+        provisionImpl(owner, entry, seedVersion, algorithm, digits, period, seed, epoch, null)
+
+    private fun provisionImpl(owner: String, entry: String, seedVersion: Long, algorithm: TotpCalculator.Algorithm, digits: Int, period: Int, seed: ByteArray, epoch: Long, marker: ((String) -> Rcpt)?) =
         synchronized(lock) {
             try {
                 checkIds(owner, entry); checkVersion(seedVersion); checkEpoch(epoch)
@@ -229,10 +244,63 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
                 if (old != null) state.retire(old)
                 state.records[entry] = Rec(entry, seedVersion, epoch, algorithm, digits, period, report.level, alias)
                 state.marksOf(entry).floor = seedVersion
+                if (marker != null) { val r = marker(alias); state.receipts[r.key] = r }
                 try { save(state) } catch (e: CustodyFailure) { runCatching { vault.delete(alias) }; throw e }
                 purge(state)
                 Unit
             } finally { seed.fill(0) }
+        }
+
+    /** Result of an exact import-receipt check or import. Anything but CREATED/CONFIRMED (or ABSENT for a check) means: do not treat the staged seed as safely in custody. */
+    enum class ReceiptState { ABSENT, CREATED, CONFIRMED, MISMATCH }
+
+    private val challengeRandom = java.security.SecureRandom()
+    /** Nonexporting keyed commitment check: the vault key MACs a fresh random challenge and so does a software HMAC keyed by the supplied seed; equal MACs mean the same key
+     * bytes (a full-width HMAC match, not a truncated OTP). The challenge is random per call, the MACs never leave this function, and no seed or hash is stored or returned. */
+    private fun sameSeed(rec: Rec, seed: ByteArray): Boolean {
+        val key = try { vault.key(rec.alias) } catch (e: VaultException) {
+            fail(when (e.kind) { VaultException.Kind.LOCKED -> CustodyError.LOCKED; VaultException.Kind.INVALIDATED -> CustodyError.MISSING_KEY; else -> CustodyError.UNAVAILABLE })
+        } ?: fail(CustodyError.MISSING_KEY)
+        if (key.algorithm != rec.algorithm.jcaName) return false
+        val challenge = ByteArray(32).also { challengeRandom.nextBytes(it) }
+        val msg = "otpanda-receipt-commit-v1".toByteArray() + challenge
+        val theirs = try { javax.crypto.Mac.getInstance(rec.algorithm.jcaName).run { init(key); doFinal(msg) } } catch (e: Exception) { fail(CustodyError.UNAVAILABLE) }
+        val mine = javax.crypto.Mac.getInstance(rec.algorithm.jcaName).run { init(javax.crypto.spec.SecretKeySpec(seed, rec.algorithm.jcaName)); doFinal(msg) }
+        return MessageDigest.isEqual(mine, theirs)
+    }
+
+    private fun checkLocked(state: OwnerState, install: String, batch: String, idx: Int, receipt: String, entry: String, version: Long, algorithm: TotpCalculator.Algorithm, digits: Int, period: Int, seed: ByteArray, epoch: Long): ReceiptState {
+        val m = state.receipts["$install\u0000$batch\u0000$idx"]
+        val rec = state.records[entry]
+        if (m == null) return if (rec != null && rec.alias == custodyAlias(state.owner, entry, version, algorithm, digits, period, epoch)) ReceiptState.MISMATCH else ReceiptState.ABSENT
+        val alias = custodyAlias(state.owner, entry, version, algorithm, digits, period, epoch)
+        if (state.disabled || epoch != state.epoch || m.receipt != receipt || m.entry != entry || rec == null || rec.alias != m.alias || m.alias != alias ||
+            rec.version != version || rec.epoch != epoch || rec.algorithm != algorithm || rec.digits != digits || rec.period != period) return ReceiptState.MISMATCH
+        return if (sameSeed(rec, seed)) ReceiptState.CONFIRMED else ReceiptState.MISMATCH
+    }
+
+    /** Read-only exact check against the durable marker. ABSENT means no marker and no record for this version (safe to import). MISMATCH covers a record without a marker, a marker
+     * for different scope/receipt/parameters, a retired record and a different seed: all mean unknown, so the caller must keep the staged seed. Never writes. */
+    fun checkReceipt(owner: String, install: String, batch: String, idx: Int, receipt: String, entry: String, version: Long, algorithm: TotpCalculator.Algorithm, digits: Int, period: Int, seed: ByteArray, epoch: Long): ReceiptState =
+        synchronized(lock) {
+            try {
+                checkIds(owner, install, batch, receipt, entry); checkVersion(version); checkEpoch(epoch)
+                if (idx !in 0..9999 || digits !in 6..8 || period !in 1..86400) fail(CustodyError.INVALID_INPUT)
+                checkLocked(load(owner), install, batch, idx, receipt, entry, version, algorithm, digits, period, seed, epoch)
+            } finally { seed.fill(0) }
+        }
+
+    /** Idempotent import for one receipt item: the live record and its marker are written in ONE owner-state document write (the vault key is created first and removed if that write
+     * fails; a crash in between leaves an unreferenced key that the retry replaces). A retry finds the marker and confirms the exact seed. Never replaces an existing record. */
+    fun importReceipt(owner: String, install: String, batch: String, idx: Int, receipt: String, entry: String, version: Long, algorithm: TotpCalculator.Algorithm, digits: Int, period: Int, seed: ByteArray, epoch: Long): ReceiptState =
+        synchronized(lock) {
+            val copy = seed.copyOf()
+            try {
+                val have = checkReceipt(owner, install, batch, idx, receipt, entry, version, algorithm, digits, period, seed.copyOf(), epoch)
+                if (have != ReceiptState.ABSENT) return@synchronized have
+                provisionImpl(owner, entry, version, algorithm, digits, period, copy.copyOf(), epoch) { alias -> Rcpt(install, batch, idx, receipt, entry, alias) }
+                ReceiptState.CREATED
+            } finally { copy.fill(0); seed.fill(0) }
         }
 
     fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String = synchronized(lock) {

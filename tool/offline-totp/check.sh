@@ -44,6 +44,7 @@ for ctor in 'val x = core.signRawForTests(o, bytes)' 'val x = core.signBuilt(o) 
 done
 rm -rf "$tmp"; echo 'PASS release guard trips on production construction of the seed-sync core and store'
 python3 "$root/runtime/verify-log-test.py"
+python3 "$root/runtime/verify-staged-log-test.py"
 python3 "$root/runtime/extract-instrument-test.py"
 
 # Android adapters compile against the platform jar when one is provided; compiling is not device behavior.
@@ -57,4 +58,12 @@ if [ -n "${ANDROID_JAR:-}" ]; then
     compile "$ANDROID_JAR_API30" "$out/android30" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/AndroidSeedVault.kt" "$root/NoBackupSeedRecordStore.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/OwnerStateFileStore.kt" "$root/SeedSyncKey.kt" "$root/SeedSyncWire.kt" "$root/SeedSyncHandle.kt" "$root/SeedSyncChannel.kt" "$root/InstallId.kt" "$root/AndroidInstallIdStore.kt" "$root/AndroidSyncKeyVault.kt" "$root/SeedSyncStateFileStore.kt"
     printf '%s\n' 'PASS adapters compile against API 30 android.jar (compile-time API surface only, not runtime on API 30-32 devices)'
   fi
+fi
+
+# Staged-seed vault (unsynced keys at sign-out): logic plus child-process SIGKILL tests over real files and fake keyring. Not Keystore evidence.
+compile '' "$out/staged" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/StagedSeeds.kt" "$root/StagedFakes.kt" "$root/StagedChild.kt" "$root/StagedSeedsTest.kt"
+java -cp "$out/staged:$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar" org.otpanda.totp.StagedSeedsTestKt
+if [ -n "${ANDROID_JAR:-}" ]; then
+  compile "$ANDROID_JAR" "$out/staged-android" "$root/TotpCalculator.kt" "$root/SeedCustody.kt" "$root/NativeCustody.kt" "$root/NativeCustodyChannel.kt" "$root/StagedSeeds.kt" "$root/AndroidStagedSeeds.kt"
+  printf '%s\n' 'PASS inactive Android staged sealer and doc store compile (UNRUN: Keystore AES-GCM, noBackup and lock behavior unverified on a device)'
 fi
