@@ -14,6 +14,8 @@ data class ChoiceEntry(
     val id: String, val owner: String, val install: String, val oldRowId: String, val oldGeneration: Long,
     val stagingCaptureId: String, val stagingGeneration: Long, val stagingRevision: Long, val unsynced: Int,
     val choice: SignOutChoice, val state: ChoiceState,
+    /** Journal-owned remote-logout challenge for THIS old credential. Written once (both or neither), only for a COMMITTED entry; retained across restarts so a lost 204 can be retried with the exact same request. */
+    val logoutNonce: String? = null, val logoutExpiresAt: Long? = null,
 )
 
 interface SignOutChoiceJournal {
@@ -33,12 +35,13 @@ class SignOutChoiceFile(private val root: Path, private val hook: (String) -> Un
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 1_000_000) throw RotationUnavailable()
         try {
             DataInputStream(ByteArrayInputStream(Files.readAllBytes(file))).use { d ->
-                require(d.readUTF() == "otpanda.signout-choice.v1")
+                val ver = d.readUTF(); require(ver == "otpanda.signout-choice.v1" || ver == "otpanda.signout-choice.v2")
                 val n = d.readInt(); require(n in 0..MAX)
                 val out = ArrayList<ChoiceEntry>()
                 repeat(n) {
-                    val e = ChoiceEntry(d.readUTF(), d.readUTF(), d.readUTF(), d.readUTF(), d.readLong(), d.readUTF(), d.readLong(), d.readLong(), d.readInt(),
+                    val b = ChoiceEntry(d.readUTF(), d.readUTF(), d.readUTF(), d.readUTF(), d.readLong(), d.readUTF(), d.readLong(), d.readLong(), d.readInt(),
                         SignOutChoice.valueOf(d.readUTF()), ChoiceState.valueOf(d.readUTF()))
+                    val e = if (ver == "otpanda.signout-choice.v1") b else { val nn = d.readUTF().ifEmpty { null }; val x = d.readLong(); b.copy(logoutNonce = nn, logoutExpiresAt = if (nn == null) null else x) }
                     validate(e); out.add(e)
                 }
                 require(d.read() == -1 && out.map { it.id }.toSet().size == out.size)
@@ -53,9 +56,9 @@ class SignOutChoiceFile(private val root: Path, private val hook: (String) -> Un
         val tmp = Files.createTempFile(root, "signout-", ".part")
         try {
             DataOutputStream(Files.newOutputStream(tmp)).use { d ->
-                d.writeUTF("otpanda.signout-choice.v1"); d.writeInt(entries.size)
+                d.writeUTF("otpanda.signout-choice.v2"); d.writeInt(entries.size)
                 for (e in entries) { d.writeUTF(e.id); d.writeUTF(e.owner); d.writeUTF(e.install); d.writeUTF(e.oldRowId); d.writeLong(e.oldGeneration); d.writeUTF(e.stagingCaptureId)
-                    d.writeLong(e.stagingGeneration); d.writeLong(e.stagingRevision); d.writeInt(e.unsynced); d.writeUTF(e.choice.name); d.writeUTF(e.state.name) }
+                    d.writeLong(e.stagingGeneration); d.writeLong(e.stagingRevision); d.writeInt(e.unsynced); d.writeUTF(e.choice.name); d.writeUTF(e.state.name); d.writeUTF(e.logoutNonce ?: ""); d.writeLong(e.logoutExpiresAt ?: 0L) }
             }
             FileChannel.open(tmp, StandardOpenOption.WRITE).use { it.force(true) }
             hook("journal.afterTemp") // crash tests only
@@ -68,6 +71,8 @@ class SignOutChoiceFile(private val root: Path, private val hook: (String) -> Un
     private fun validate(e: ChoiceEntry) {
         require(e.id == retireCaptureId(e.oldRowId, e.oldGeneration))
         require(validCustodyId(e.owner) && validCustodyId(e.install) && e.stagingCaptureId.matches(Regex("[A-Za-z0-9_-]{1,256}")))
+        require((e.logoutNonce == null) == (e.logoutExpiresAt == null))
+        if (e.logoutNonce != null) require(e.state == ChoiceState.COMMITTED && Regex("otpda_[A-Za-z0-9_-]{55}").matches(e.logoutNonce) && e.logoutExpiresAt!! in 0..9007199254740991L)
         require(e.oldGeneration >= 0 && e.stagingGeneration >= 0 && e.stagingRevision >= 0 && e.unsynced >= 0)
     }
     private companion object { const val MAX = 64 }
@@ -200,6 +205,17 @@ class NativeSignOutCoordinator internal constructor(
 
     /** Entries whose local sign-out is fully committed: the only ones a remote logout may run for. */
     fun remoteOwed(): List<ChoiceEntry> = synchronized(lock) { journal.read().filter { it.state == ChoiceState.COMMITTED } }
+
+    /** Persists the remote-logout challenge for exactly this COMMITTED entry (journal-owned, no second queue). Write-once: the same value is idempotent, a different one is CONFLICT.
+     * Read back after the write; a lost reply is never evidence of non-commit. */
+    fun recordChallenge(intent: String, nonce: String, expiresAt: Long): ChoiceEntry = synchronized(lock) {
+        val list = journal.read(); val i = list.indexOfFirst { it.id == intent }; if (i < 0) fail(StagedError.NOT_CURRENT)
+        val cur = list[i]; if (cur.state != ChoiceState.COMMITTED) fail(StagedError.NOT_CURRENT)
+        if (cur.logoutNonce != null) { if (cur.logoutNonce != nonce || cur.logoutExpiresAt != expiresAt) fail(StagedError.CONFLICT); return@synchronized cur }
+        val next = cur.copy(logoutNonce = nonce, logoutExpiresAt = expiresAt)
+        try { journal.write(list.toMutableList().also { it[i] = next }) } catch (x: Exception) { if (journal.read().none { it == next }) throw x }
+        next
+    }
 
     /** After the server confirmed exactly this old-credential revocation. Refused for an unfinished entry. Idempotent. */
     fun confirmRemote(intent: String) = synchronized(lock) {

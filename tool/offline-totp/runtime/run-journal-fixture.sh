@@ -12,7 +12,7 @@ java -cp "$KOTLIN_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -nowarn -no-
   -classpath "$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar:$ANDROID_JAR" -d "$work/classes.jar" \
   $(ls "$root"/*.kt | grep -v -e "Test\.kt$" -e "Child\.kt$") \
   "$root"/runtime/{RuntimeFixture,RuntimeFixtureV2,RuntimeFixtureV3,RuntimeFixtureStaged,RuntimeFixtureJournal}.kt "$root/runtime/staged/FixtureRunner.kt" \
-  "$root/../android-native/main/"{NativeRotationCore,NativeLogoutMessage,NativeOuterRetirement,NativeSignOutCoordinator,NativeStagedLifecycleAdapter,NativeSignOutRetirementBridge,NativeStagedComposition,NativeStagedCompositionAndroid}.kt
+  "$root/../android-native/main/"{NativeRotationCore,NativeLogoutMessage,NativeOuterRetirement,NativeSignOutCoordinator,NativeStagedLifecycleAdapter,NativeSignOutRetirementBridge,NativeStagedComposition,NativeStagedCompositionAndroid,NativeOwedLogoutDrain}.kt
 mkdir "$work/dex"; "${bt}d8" --lib "$ANDROID_JAR" --min-api 30 --output "$work/dex" "$work/classes.jar" "$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar"
 "${bt}aapt2" link -o "$work/base.apk" -I "$ANDROID_JAR" --manifest "$root/runtime/AndroidManifest.xml" --min-sdk-version 30 --target-sdk-version 34
 (cd "$work/dex" && zip -q -j "$work/base.apk" classes*.dex)

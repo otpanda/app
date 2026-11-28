@@ -34,7 +34,7 @@ class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
     private fun Map<*, *>.idLongs(k: String): Map<String, Long> =
         map(k).entries.associate { (key, v) -> (key as? String ?: throw Bad()) to (when (v) { is Long -> v; is Int -> v.toLong(); else -> throw Bad() }) }
 
-    private val known = setOf("readOwnerState", "capability", "provision", "generate", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
+    val known = setOf("readOwnerState", "capability", "provision", "generate", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) { ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0); return ChannelReply.NotImplemented }
         val seed = (arguments as? Map<*, *>)?.get("seed") as? ByteArray

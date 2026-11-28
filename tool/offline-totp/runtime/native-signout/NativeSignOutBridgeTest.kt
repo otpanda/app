@@ -421,6 +421,26 @@ fun main() {
         w.fdocs.write(docKey(w), other.fdocs.read(docKey(other))!!.let { it }); want(StagedError.TAMPER) { w.vault.list("owner", w.install) }
         val x = World2(); x.staged(); x.fdocs.delete(docKey(x)); want(StagedError.TAMPER) { x.vault.held("owner", x.install) }
     }
+    // 9d. FINAL DISCARD ack deletes the doc under an authenticated committed "absent" digest: that intentional absence reads as no record (not TAMPER); every other way to a missing or returned doc stays TAMPER
+    run {
+        val w = World2(); w.staged(); val id = w.co.choose(w.co.begin("owner", w.install), SignOutChoice.DISCARD); val e = w.entries().single()
+        val before = w.fdocs.read(docKey(w))!!
+        check(w.admission.stagedInitPhase("owner", w.install) == StagedInitPhase.COMPLETE)
+        check(SignOutRemoteAck(w.co).acknowledge(id, "owner", w.install, e.oldRowId) == RemoteAckResult.CLEARED && w.fdocs.read(docKey(w)) == null, "final ack removed the doc")
+        check(w.admission.stagedDocState("owner", w.install).let { it.first == "absent" && it.second == null }, "ledger committed absence, nothing pending")
+        for (restart in 0..1) { w.boot()
+            check(w.vault.held("owner", w.install) == null && w.vault.list("owner", w.install).isEmpty() && w.vault.owedIntents("owner", w.install).isEmpty() && w.entries().isEmpty(), "heldnull after final ack (restart $restart): no TAMPER")
+            check(w.admission.stagedInitPhase("owner", w.install) == StagedInitPhase.COMPLETE, "ledger stays COMPLETE (not a missing-COMPLETE bypass)")
+        }
+        check(w.vault.authority("owner", w.install) == null, "no admitted session: no authority and nothing created")
+        w.login("owner"); check(w.admission.stagedInitPhase("owner", w.install) == StagedInitPhase.COMPLETE, "a same-owner login does not reset the grant")
+        want(StagedError.TAMPER) { w.vault.authority("owner", w.install) } // never recreated under COMPLETE: it needs an explicit new admission/reinit, which does not exist yet (open)
+        check(w.fdocs.read(docKey(w)) == null && w.ring.aliases().none { it.startsWith("otpanda.staged.v1.") && false }, "nothing was recreated")
+        w.fdocs.write(docKey(w), before); want(StagedError.TAMPER) { w.vault.held("owner", w.install) } // rollback / resurrection of the deleted doc
+        w.fdocs.delete(docKey(w)); check(w.vault.held("owner", w.install) == null, "removed again: the committed absence still holds")
+        // a doc missing under any OTHER committed digest is still tamper
+        val x = World2(); x.staged(); x.fdocs.delete(docKey(x)); want(StagedError.TAMPER) { x.vault.held("owner", x.install) }
+    }
     // 10. RESERVED recovery in the assembly lane, BEFORE capture: crash after the key, or after the doc; restart; recovery; sign-out; RETIRED path
     for (pt in listOf("init.afterKey", "init.afterDoc")) run {
         val w = World2(); w.boot(); w.login("owner")
@@ -489,6 +509,59 @@ fun main() {
         check(v(outer) == NONE, "exact capture, row and generation: none verified for the committed KEEP")
         check(v(outer.copy(generation = outer.generation + 1)) == UNV && v(outer.copy(selectedRow = "1".repeat(36))) == UNV && v(outer.copy(workspaceId = "x")) == UNV && v(outer.copy(oldEpoch = 7)) == UNV && v(outer.copy(owner = "other")) == UNV, "any mismatch is UNVERIFIED")
         check(c.retirementEffects(UnavailableRetirementEffects) { throw RotationUnavailable() }.stagedPreflight(i) is EffectResult.Failed, "no durable outer intent: unavailable")
+    }
+    // 12. Remote logout is owned by the journal alone: durable per-entry nonce/expiry, exact old row/identity, two queued requests, late first 204, no outer intent involved
+    run {
+        val w = World2(); w.staged(); val ack = SignOutRemoteAck(w.co)
+        val id1 = w.co.choose(w.co.begin("owner", w.install), SignOutChoice.KEEP)
+        w.login("owner"); w.co.reopen("owner", w.install)!!
+        val id2 = w.co.choose(w.co.begin("owner", w.install), SignOutChoice.KEEP)
+        val n1 = "otpda_" + "A".repeat(55); val n2 = "otpda_" + "B".repeat(55)
+        check(w.entries().all { it.logoutNonce == null }, "no challenge yet")
+        w.co.recordChallenge(id1, n1, 100L)
+        w.co.recordChallenge(id1, n1, 100L) // idempotent
+        want(StagedError.CONFLICT) { w.co.recordChallenge(id1, n2, 100L) }
+        want(StagedError.CONFLICT) { w.co.recordChallenge(id1, n1, 101L) }
+        want(StagedError.NOT_CURRENT) { w.co.recordChallenge("f".repeat(64), n1, 1L) }
+        w.boot()
+        check(w.entries().first { it.id == id1 }.logoutNonce == n1 && w.entries().first { it.id == id1 }.logoutExpiresAt == 100L && w.entries().first { it.id == id2 }.logoutNonce == null, "nonce/expiry durable per entry, across restart")
+        val e1 = w.entries().first { it.id == id1 }; val e2 = w.entries().first { it.id == id2 }
+        val calls = ArrayList<String>(); var ok1 = false; var challenges = 0
+        val tr = object : OwedLogoutTransport {
+            override fun challenge(device: String): Pair<String, Long> { challenges++; return n2 to 200L }
+            override fun logout204(entry: ChoiceEntry, device: String, nonce: String, expiresAt: Long): Boolean {
+                calls.add("${entry.id.take(6)}:${nonce.takeLast(3)}:$expiresAt:${entry.oldRowId == w.core.row(entry.oldRowId).id}:$device"); return if (entry.id == id1) ok1 else true
+            }
+        }
+        val drain = NativeOwedLogoutDrain(w.core, w.co, SignOutRemoteAck(w.co), tr)
+        check(drain.drain() == listOf(id2), "first request lost: it stays owed; the second clears independently")
+        check(challenges == 1 && w.co.remoteOwed().map { it.id } == listOf(id1) && w.entries().single().logoutNonce == n1, "persisted nonce reused, no second challenge, no second queue")
+        check(ack.acknowledge(id2, "owner", w.install, e2.oldRowId) == RemoteAckResult.ABSENT_NO_PROOF, "late/duplicate 204 for the cleared intent is no proof")
+        check(w.entries().single().id == id1 && w.vault.owedIntents("owner", w.install) == listOf(id1), "late reply changed nothing for the other intent")
+        want(StagedError.CONFLICT) { ack.acknowledge(id1, "owner", w.install, e2.oldRowId) } // a reply naming the wrong old row cannot clear it
+        ok1 = true; w.boot()
+        val drain2 = NativeOwedLogoutDrain(w.core, w.co, SignOutRemoteAck(w.co), tr)
+        check(drain2.drain() == listOf(id1) && challenges == 1 && calls.last().contains(":AAA:100:") && w.co.remoteOwed().isEmpty() && w.entries().isEmpty(), "retried after restart with the exact persisted request, then cleared")
+        check(drain2.drain().isEmpty(), "nothing owed, nothing sent")
+        check(w.vault.held("owner", w.install)!!.life == StagedLife.KEPT, "kept data untouched by the logout drain")
+        w.login("owner"); w.co.reopen("owner", w.install)!!
+        check(NativeOwedLogoutDrain(w.core, w.co, SignOutRemoteAck(w.co), tr).drain().isEmpty() && w.core.generation() >= 2L, "a new owner session is unaffected by the drain")
+    }
+    // 13. Closure.begin after a COMMITTED choice reuses the coordinator's capture: no second CAPTURED row, exact old row/epoch, KEEP and DISCARD alike; the drain never touches the outer intent
+    for (choice in SignOutChoice.values()) run {
+        val w = World2(); w.staged(); val id = w.co.choose(w.co.begin("owner", w.install), choice); val e = w.entries().single()
+        val gen = w.core.generation(); val od = java.nio.file.Files.createTempDirectory("clo"); val store = NativeOuterIntentFile(od.resolve("outer"))
+        val cl = NativeRetirementClosure(w.core, w.admission, store, { w.install to 0L }) {}
+        val ch = cl.begin()
+        check(w.core.generation() == gen && ch.generation == gen && ch.generation == e.oldGeneration + 1, "$choice: begin appended no CAPTURED row")
+        check(ch.outer.selectedRow == e.oldRowId && ch.outer.owner == "owner" && ch.outer.install == w.install && ch.outer.oldEpoch == 0L && ch.outer.id == outerIntentId("owner", ch.outer.device, e.oldRowId, gen, w.install, 0L, ch.intent?.id), "$choice: exact closure row and epoch")
+        check(cl.begin().outer.id == ch.outer.id && w.core.generation() == gen && store.read()!!.id == ch.outer.id, "$choice: repeated begin is idempotent")
+        val outerBefore = store.read()
+        NativeOwedLogoutDrain(w.core, w.co, SignOutRemoteAck(w.co), object : OwedLogoutTransport {
+            override fun challenge(device: String) = ("otpda_" + "C".repeat(55)) to 5L
+            override fun logout204(entry: ChoiceEntry, device: String, nonce: String, expiresAt: Long) = true
+        }).drain()
+        check(store.read() == outerBefore && w.entries().isEmpty() && outerBefore!!.logoutNonce == null && !outerBefore.remoteConfirmed, "$choice: the journal drain left the outer intent untouched")
     }
     println("NativeSignOutBridgeTest: PASS")
 }

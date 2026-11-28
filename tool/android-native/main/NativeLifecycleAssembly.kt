@@ -44,7 +44,7 @@ internal class NativeLifecycleAssembly(context:Context) {
     val physical=AndroidWorkspaceRetirement(app,wrapping,closure)
     // Effects stay unavailable (capable=false) until concrete custody/key/file adapters exist; only the staged preflight is answered, by the canonical journal bound to the exact capture.
     val retirementDriver=WorkspaceRetirementDriver(admission,staged.retirementEffects(UnavailableRetirementEffects){closure.captured()})
-    val terminal=NativeTerminalRetirement(closure,outer,lifecycle,fence,AndroidTerminalEffects(lifecycle,retirementDriver,outer))
+    val terminal=NativeTerminalRetirement(closure,outer,lifecycle,fence,AndroidTerminalEffects(lifecycle,retirementDriver))
     val retirement=NativeRetirementChannel(closure,retirementDriver,terminal)
     private fun freshWorkspaceCreationAllowed(scope:WorkspaceScope):Boolean {
         val root=app.noBackupFilesDir.toPath().resolve("otpanda-workspace-v1")

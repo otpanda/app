@@ -116,6 +116,8 @@ class FixtureJournal(private val ctx: Context, private val out: (String) -> Unit
                 need(r.state == ChoiceState.COMMITTED && s.core.generation() == 1L, "journal COMMITTED with exactly one WAL capture")
                 need(s.vault.owedIntents("owner", install) == listOf(r.id) && s.co.remoteOwed().map { it.id } == listOf(r.id), "journal and vault name the same owed intent")
                 need(s.co.recover() == 0, "recovery is idempotent")
+                need(s.admission.stagedInitPhase("owner", install) == StagedInitPhase.COMPLETE, "external initialization anchor remains COMPLETE after recovery")
+                need(s.core.active() == null, "captured old session is not selected after recovery")
                 if (!keep) {
                     need(s.vault.held("owner", install)!!.life == StagedLife.DISCARDED && s.vault.list("owner", install).isEmpty() && staged().isEmpty(), "discarded: record empty and the Keystore wrapping key is gone")
                     val files = (File(ctx.noBackupFilesDir, "otpanda-staged-v1").listFiles() ?: emptyArray()).map { String(it.readBytes(), Charsets.ISO_8859_1) }

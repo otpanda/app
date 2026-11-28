@@ -23,6 +23,8 @@ internal class NativeStagedComposition(
     val coordinator get() = signout.coordinator
     val vault get() = signout.vault
     val remoteAck = SignOutRemoteAck(signout.coordinator)
+    /** The only remote-logout owner: journal-driven, independent of the outer retirement intent. */
+    fun owedLogoutDrain(transport: OwedLogoutTransport) = NativeOwedLogoutDrain(lifecycle, signout.coordinator, remoteAck, transport)
     init { signout.coordinator.recoverStartup() }
 
     /** The exact binding of the staged preflight to the retirement capture, from the durable outer intent and the intent itself, never from Dart: capture id = the WAL CAPTURED row id derived from the old

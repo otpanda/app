@@ -57,7 +57,7 @@ internal class NativeOuterIntentFile(private val root:Path):NativeOuterIntents {
     override fun complete(id:String){
         val old=read()?:throw RotationUnavailable()
         if(old.id!=id)throw RotationStale()
-        if(!old.localRetired||!old.remoteConfirmed)throw RotationUnavailable()
+        if(!old.localRetired)throw RotationUnavailable()
         if(!old.completed)publish(old.copy(completed=true))
     }
     override fun recordLocal(id:String){
@@ -93,7 +93,7 @@ internal class NativeOuterIntentFile(private val root:Path):NativeOuterIntents {
     private fun validate(i:NativeOuterIntent){
         require((i.logoutNonce==null)==(i.logoutExpiresAt==null))
         if(i.logoutNonce!=null)require(Regex("otpda_[A-Za-z0-9_-]{55}").matches(i.logoutNonce)&&i.logoutExpiresAt!! in 0..9007199254740991L)
-        require(!i.completed||(i.localRetired&&i.remoteConfirmed))
+        require(!i.completed||i.localRetired)
         require(i.id==outerIntentId(i.owner,i.device,i.selectedRow,i.generation,i.install,i.oldEpoch,i.workspaceId))
         require(i.owner.isNotEmpty()&&i.device.isNotEmpty()&&i.owner.length<=512&&i.device.length<=512)
         require(i.selectedRow.matches(Regex("[a-f0-9-]{36}"))&&i.install.matches(Regex("[A-Za-z0-9_-]{22,64}")))

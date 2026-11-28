@@ -200,8 +200,8 @@ fun main(){
     val di=doneCore.captureSelected{old,g->NativeOuterIntent(outerIntentId("owner","device",old.id,g,"I".repeat(22),0,null),"owner","device",old.id,g,"I".repeat(22),0,null).also{doneStore.write(it)}}
     try{doneFence.releaseAfterTerminal(di.id,doneStore);error("nonterminal denial released")}catch(_:RotationStale){}
     try{doneStore.complete(di.id);error("terminal marked without receipts")}catch(_:RotationUnavailable){}
-    doneStore.recordLocal(di.id);doneStore.recordRemote(di.id)
-    doneStore.complete(di.id) // models verified exact local+remote terminal receipts, not actual physical proof
+    doneStore.recordLocal(di.id)
+    doneStore.complete(di.id) // models the verified exact LOCAL terminal receipt only (no HTTP in the outer intent), not actual physical proof
     doneCore.markCaptureCompleted()
     doneFence.releaseAfterTerminal(di.id,doneStore)
     val nr=doneCore.prepare();val nk=doneCore.keyReady(nr.id);doneCore.bindObserved(nr.id,SessionBinding("owner","device-new",0,nk.fingerprint!!));doneCore.commit(nr.id)
@@ -222,16 +222,15 @@ fun main(){
     var localReady=false;var remoteCalls=0;var localCalls=0
     val te=object:NativeTerminalEffects{
         override fun retireLocal(i:NativeOuterIntent):Boolean{check(i.id==ch.outer.id);localCalls++;return localReady}
-        override fun logout204(i:NativeOuterIntent):Boolean{check(i.selectedRow==tr.id);remoteCalls++;return true}
     }
     val terminal=NativeTerminalRetirement(cl,ts,tc,tf,te)
-    check(terminal.resume()==mapOf("localRetired" to false,"remoteConfirmed" to true))
+    check(terminal.resume()==mapOf("localRetired" to false,"remoteConfirmed" to false)) // remote logout is the sign-out journal's, never this outer intent's
     check(!tf.allowed()&&!ts.read()!!.completed)
     localReady=true
-    check(terminal.resume()==mapOf("localRetired" to true,"remoteConfirmed" to true))
-    check(tf.allowed()&&ts.read()!!.completed&&remoteCalls==1&&localCalls==2)
-    check(terminal.resume()==mapOf("localRetired" to true,"remoteConfirmed" to true))
-    check(tf.allowed()&&remoteCalls==1&&localCalls==2) // exact complete replay has no repeated effects
+    check(terminal.resume()==mapOf("localRetired" to true,"remoteConfirmed" to false))
+    check(tf.allowed()&&ts.read()!!.completed&&remoteCalls==0&&localCalls==2)
+    check(terminal.resume()==mapOf("localRetired" to true,"remoteConfirmed" to false))
+    check(tf.allowed()&&remoteCalls==0&&localCalls==2) // exact complete replay has no repeated effects
     cl.validate(ch.outer.id,ch.generation,ch.nonce) // latest persisted local receipt, not stale challenge status
     check(tc.prepare().id!=tr.id)
     // Death after admission terminal receipt but before outer local mark: exact

@@ -214,7 +214,7 @@ class StagedSeedVault(
         val ph = phase(owner, install)
         checkDigest(owner, install, text, ph)
         val d = try { text?.let { Doc.decode(it, owner, install) } } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
-        if (d == null) { if (ph == StagedInitPhase.COMPLETE) fail(StagedError.TAMPER); return null }
+        if (d == null) { if (ph == StagedInitPhase.COMPLETE && !committedAbsence(owner, install)) fail(StagedError.TAMPER); return null }
         if (ph != null) {
             val live = d.life == StagedLife.ACTIVE || d.life == StagedLife.CAPTURED || d.life == StagedLife.KEPT
             if (live && d.inv == null && (ph == StagedInitPhase.RESERVED || ph == StagedInitPhase.COMPLETE)) fail(StagedError.TAMPER)
@@ -222,6 +222,14 @@ class StagedSeedVault(
         }
         verifyInv(d)
         return d
+    }
+    /** True ONLY for an intentional, authenticated deletion: the ledger's committed digest is exactly "absent" (written by the vault's own delete, e.g. a final DISCARD logout ack) with no pending write.
+     * A missing document under any other anchor state (a digest, a pending digest, no digest) is still TAMPER, and a document that reappears after "absent" fails [checkDigest]. This is not a
+     * missing-COMPLETE bypass, and it never lets an ordinary session recreate the record: creation still needs a fresh admission grant (initializeAtAdmission refuses COMPLETE). */
+    private fun committedAbsence(owner: String, install: String): Boolean {
+        if (anchor == null) return false
+        val (committed, pending) = try { anchor.docState(owner, install) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) }
+        return committed == "absent" && pending == null
     }
     private fun textDigest(t: String) = sha(t.toByteArray(Charsets.UTF_8))
     /** The document must be the one the ledger recorded: the committed digest, or the announced pending one (crash after the write, before the commit: then the commit is completed). A copy that
