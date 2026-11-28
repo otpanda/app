@@ -589,6 +589,11 @@ class _ProductShellState extends State<ProductShell>
                       if (code != null) ...[
                         const SizedBox(width: 6),
                         Flexible(
+                          flex:
+                              _showCopyButton &&
+                                  MediaQuery.sizeOf(context).width < 760
+                              ? 1
+                              : 0,
                           child: codeSlot(
                             Stack(
                               clipBehavior: Clip.none,

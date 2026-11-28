@@ -164,7 +164,7 @@ Future<void> pump(
 
 void main() {
   setUpAll(() async {
-    if (Platform.isLinux) {
+    if (Platform.isLinux && Platform.environment['TEST_NO_FONTS'] != '1') {
       for (final family in ['Figtree', 'BricolageGrotesque']) {
         final loader = FontLoader(family);
         for (final weight
