@@ -1113,7 +1113,7 @@ void main() {
       );
       await t.longPress(find.text('Second'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Unpin'));
+      await t.tap(find.byTooltip('Unpin'));
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('Clear selection'));
       await t.pumpAndSettle();
@@ -1291,10 +1291,10 @@ void main() {
       await t.pumpAndSettle();
       await t.longPress(find.text('Example'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Pin'));
+      await t.tap(find.byTooltip('Pin'));
       await t.pumpAndSettle();
-      expect(find.text('Pin'), findsOneWidget);
-      expect(find.text('Unpin'), findsNothing);
+      expect(find.byTooltip('Pin'), findsOneWidget);
+      expect(find.byTooltip('Unpin'), findsNothing);
       expect(find.textContaining('Organization was not saved'), findsOneWidget);
     },
   );
@@ -1337,7 +1337,7 @@ void main() {
     expect(find.text('not-loaded'), findsNothing);
     await t.longPress(find.text('Visible'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Pin'));
+    await t.tap(find.byTooltip('Pin'));
     await t.pumpAndSettle();
     expect(b.organizationWrites, 1);
     expect(
