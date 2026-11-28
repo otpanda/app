@@ -43,6 +43,8 @@ jobs:
         continue-on-error: true
         run: dart format --output=none --set-exit-if-changed lib test
       - run: flutter test
+      - name: Qualify native export composition with synthetic channels
+        run: flutter test --dart-define=TOTP_IMPORT_ENABLED=true --dart-define=TOTP_EXPORT_ENABLED=true test/native/native_export_root_qualification_test.dart test/transfer/native_export_identity_test.dart test/transfer/android_export_saver_test.dart
       - name: Qualify mounted web transfer with release flags enabled
         run: flutter test --dart-define=SHARING_ENABLED=true --dart-define=TOTP_IMPORT_ENABLED=true --dart-define=TOTP_EXPORT_ENABLED=true test/browser_import_root_test.dart test/transfer test/sharing_page_test.dart
       - run: flutter build web --base-href /app/ --no-wasm-dry-run --dart-define=APP_VERSION=dev-${{ github.sha }} --dart-define=SHARING_ENABLED=true --dart-define=TOTP_IMPORT_ENABLED=true --dart-define=TOTP_EXPORT_ENABLED=true
