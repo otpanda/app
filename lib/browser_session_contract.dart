@@ -110,6 +110,10 @@ abstract interface class EntryManagementBridge {
 
 /// Separate on purpose: delete has its own adapter and is offered only when
 /// the bridge implements it.
+abstract interface class EntryRemovalBridge {
+  Future<void> removeSharedEntry(String entryId);
+}
+
 abstract interface class EntryDeleteBridge {
   Future<void> deleteEntry(String entryId);
 }

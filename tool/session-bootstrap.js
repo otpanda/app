@@ -575,13 +575,14 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     },
     entryEdit:async(kind,entryId,value,clear)=>{
       // Exact-field, bearer-only. Never retried: the server may have committed.
-      if(!['rename','account'].includes(kind)||typeof entryId!=='string'||!entryId||entryId.length>256||typeof value!=='string')throw Error('Entry change required');
+      if(!['rename','account','delete','remove'].includes(kind)||typeof entryId!=='string'||!entryId||entryId.length>256||typeof value!=='string')throw Error('Entry change required');
+      if(['delete','remove'].includes(kind)&&(!/^[A-Za-z0-9_-]{1,128}$/.test(entryId)||value!==''))throw Error('Entry change required');
       const label=value.trim();
       if(kind==='rename'&&(!label||label.length>120))throw Error('Entry change required');
       if(kind==='account'&&!clear&&(!label||label.length>120))throw Error('Entry change required');
       if(!await maintainSession(true))throw Error('Not confirmed');
       const attempt=generation,token=serverNow()<expires?access:undefined;if(!token)throw Error('Not confirmed');
-      const body=kind==='rename'?{entryId,label}:{entryId,accountName:clear?null:label};
+      const body=['delete','remove'].includes(kind)?{entryId}:kind==='rename'?{entryId,label}:{entryId,accountName:clear?null:label};
       const r=await fetch(API+'/v1/manage/entry/'+kind,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
       const text=await readBounded(r,1024);if(attempt!==generation)throw Error('Not confirmed');
       if(r.status===401){await restoreAfterUnauthorized();throw Error('Not confirmed');}

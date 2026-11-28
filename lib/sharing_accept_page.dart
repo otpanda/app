@@ -119,7 +119,9 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Accept shared accounts',
+                  state == 'accepted'
+                      ? 'Shared access added'
+                      : 'Accept shared accounts',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
