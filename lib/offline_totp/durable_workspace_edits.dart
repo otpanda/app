@@ -52,6 +52,11 @@ final class DurableWorkspaceEdits {
     return j;
   }
 
+  /// One transaction over the loaded journal, for sibling records (such as sync
+  /// pauses) that must stay consistent with it. [action] must not nest.
+  T inTransaction<T>(T Function(WorkspaceEditJournal journal) action) =>
+      database.transaction(() => action(_load()));
+
   WorkspaceEditJournal read() => database.transaction(_load);
 
   /// Caller supplies the already-validated optimistic snapshot. Writes fail

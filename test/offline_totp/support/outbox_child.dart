@@ -1,6 +1,8 @@
 // Child process for the process-death tests. Args: path phase
 import 'dart:io';
 
+import 'package:otpanda_client/offline_totp/workspace_sync_pause.dart';
+
 import 'outbox_support.dart';
 
 void main(List<String> args) {
@@ -35,6 +37,14 @@ void main(List<String> args) {
       final s = store(openDb(path, create: false));
       final e = s.pending().single;
       s.confirm([e], e);
+      killSelf();
+    case 'pause-kill-after-commit':
+      final s = store(openDb(path, create: false));
+      s.pause(
+        s.pending().single,
+        WorkspacePauseCause.authority,
+        const WorkspaceRevisions(session: 's1', bootstrap: 'b1', client: 'c1'),
+      );
       killSelf();
     default:
       stderr.writeln('unknown phase');

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'durable_workspace_edits.dart';
 import 'native_workspace_snapshot.dart';
 import 'workspace_edit_journal.dart';
+import 'workspace_sync_pause.dart';
 import 'workspace_sync_pump.dart';
 
 /// Durable [WorkspaceSyncStore] for label, account, pin and tag-membership
@@ -14,7 +15,8 @@ import 'workspace_sync_pump.dart';
 /// no deletion and no seed material, so an edit to the `deleted` field is
 /// refused locally and when it arrives as a remote winner. Deletion and
 /// recreation are a separate design.
-final class DurableWorkspaceSyncStore implements AtomicWorkspaceSyncStore {
+final class DurableWorkspaceSyncStore
+    implements AtomicWorkspaceSyncStore, PausableWorkspaceSyncStore {
   DurableWorkspaceSyncStore(this.edits, {this.crashPoint});
   final DurableWorkspaceEdits edits;
 
@@ -74,6 +76,101 @@ final class DurableWorkspaceSyncStore implements AtomicWorkspaceSyncStore {
       },
     );
   }
+
+  // Pause records live in the encrypted workspace database (syncState kind),
+  // keyed by the pending field key. A pause names the exact operation stamp, so
+  // a newer local edit on the same field is never held by an older pause.
+  static String _pauseId(WorkspaceEdit e) =>
+      'pause:${jsonEncode([e.entryId, e.incarnation, e.field])}';
+
+  static bool _same(Map<String, Object?> p, WorkspaceEdit e) =>
+      p['editedAt'] == e.stamp.editedAtMs &&
+      p['device'] == e.stamp.deviceId &&
+      p['operation'] == e.stamp.operationId;
+
+  Map<String, Object?>? _pauseFor(WorkspaceEdit e) {
+    final p = edits.database.read('syncState', _pauseId(e));
+    return p != null && _same(p, e) ? p : null;
+  }
+
+  @override
+  List<WorkspaceEdit> eligiblePending() => edits.inTransaction(
+    (j) => j.pending.where((e) => _pauseFor(e) == null).toList(),
+  );
+
+  /// Parks exactly this pending operation. No-op if it is no longer the
+  /// pending operation for its field (a newer edit or an ack got there first).
+  @override
+  void pause(
+    WorkspaceEdit edit,
+    WorkspacePauseCause cause,
+    WorkspaceRevisions at,
+  ) {
+    if (!at.valid) throw const FormatException('Invalid revisions');
+    edits.inTransaction((journal) {
+      final current = journal.pending.where(
+        (p) =>
+            p.entryId == edit.entryId &&
+            p.incarnation == edit.incarnation &&
+            p.field == edit.field &&
+            p.stamp.compareTo(edit.stamp) == 0,
+      );
+      if (current.isEmpty) return;
+      edits.database.put('syncState', _pauseId(edit), {
+        'editedAt': edit.stamp.editedAtMs,
+        'device': edit.stamp.deviceId,
+        'operation': edit.stamp.operationId,
+        'cause': cause.name,
+        'rev': at.toJson(),
+      });
+    });
+  }
+
+  /// The operations currently parked, with their cause. For diagnostics and UI
+  /// that wants to say sync is waiting; never a prompt requirement.
+  Map<WorkspaceEdit, WorkspacePauseCause> paused() =>
+      edits.inTransaction((journal) {
+        final out = <WorkspaceEdit, WorkspacePauseCause>{};
+        for (final e in journal.pending) {
+          final p = _pauseFor(e);
+          if (p != null) out[e] = _cause(p);
+        }
+        return out;
+      });
+
+  static WorkspacePauseCause _cause(Map<String, Object?> p) {
+    final c = WorkspacePauseCause.values.where((v) => v.name == p['cause']);
+    if (c.isEmpty) throw const FormatException('Invalid pause cause');
+    return c.single;
+  }
+
+  /// Re-arms parked operations whose watched revision has changed since the
+  /// pause. Also drops stale records for operations that are no longer pending.
+  /// Never touches the pending edits. Returns how many were re-armed.
+  int rearm(WorkspaceRevisions now) => edits.inTransaction((journal) {
+    final pending = {for (final e in journal.pending) _pauseId(e): e};
+    var count = 0;
+    final rows = edits.database.records('syncState');
+    for (final row in rows.entries) {
+      if (!row.key.startsWith('pause:')) continue;
+      final e = pending[row.key];
+      if (e == null || !_same(row.value, e)) {
+        edits.database.remove('syncState', row.key);
+        continue;
+      }
+      final rev = row.value['rev'];
+      if (rev is! Map) throw const FormatException('Invalid pause revisions');
+      final nowJson = now.toJson();
+      final changed = watchedRevisions[_cause(row.value)]!.any(
+        (k) => rev[k] != nowJson[k],
+      );
+      if (changed) {
+        edits.database.remove('syncState', row.key);
+        count++;
+      }
+    }
+    return count;
+  });
 
   @override
   String toString() => 'DurableWorkspaceSyncStore(redacted)';
