@@ -46,6 +46,7 @@ jobs:
       - name: Qualify mounted web transfer with release flags enabled
         run: flutter test --dart-define=SHARING_ENABLED=true --dart-define=TOTP_IMPORT_ENABLED=true --dart-define=TOTP_EXPORT_ENABLED=true test/browser_import_root_test.dart test/transfer test/sharing_page_test.dart
       - run: flutter build web --base-href /app/ --no-wasm-dry-run --dart-define=APP_VERSION=dev-${{ github.sha }} --dart-define=SHARING_ENABLED=true --dart-define=TOTP_IMPORT_ENABLED=true --dart-define=TOTP_EXPORT_ENABLED=true
+      - run: python3 tool/enable-web-sharing.py build/web/index.html
       - run: python3 tool/check_generated_web.py
       - uses: actions/upload-artifact@v4
         with:
