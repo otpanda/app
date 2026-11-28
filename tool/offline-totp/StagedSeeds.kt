@@ -104,7 +104,8 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
     var rev = 1L
     var intent = "-"
     var captureRev = 0L
-    var logout = "-"
+    /** Owed remote-logout intents, oldest first: an immutable queue keyed by intent id (never one overwritten slot). */
+    val logouts = ArrayList<String>()
     val batches = LinkedHashMap<String, Batch>()
     val alias get() = KEY_PREFIX + sha("$keyNonce\n$owner\n$install".toByteArray(Charsets.UTF_8))
     fun keys() = batches.values.sumOf { it.count }
@@ -112,7 +113,7 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
     fun encode(): String = buildString {
         append(DOC_HEADER).append('\n').append("owner ").append(enc(owner)).append('\n').append("install ").append(enc(install)).append('\n')
         append("keynonce ").append(keyNonce).append('\n').append("life ").append(life.name).append('\n')
-        append("gen ").append(generation).append('\n').append("rev ").append(rev).append('\n').append("capture ").append(intent).append(' ').append(captureRev).append('\n').append("logout ").append(logout).append('\n')
+        append("gen ").append(generation).append('\n').append("rev ").append(rev).append('\n').append("capture ").append(intent).append(' ').append(captureRev).append('\n').append("logout ").append(if (logouts.isEmpty()) "-" else logouts.joinToString(",")).append('\n')
         for (b in batches.values) {
             append("batch ").append(enc(b.id)).append(' ').append(b.epoch).append(' ').append(enc(b.nonce)).append(' ').append(b.count).append(' ')
                 .append(b.digest).append(' ').append(b.state.name).append(' ').append(b.rev).append(' ').append(if (b.verified) 1 else 0).append(' ')
@@ -137,7 +138,7 @@ private class Doc(val owner: String, val install: String, var keyNonce: String) 
             require(d.generation in 1 until CUSTODY_MAX_SAFE_INT && d.rev in 1 until CUSTODY_MAX_SAFE_INT)
             val cap = field(7, "capture").split(' '); require(cap.size == 2 && (cap[0] == "-" || cap[0].matches(Regex("[0-9a-f]{32}"))))
             d.intent = cap[0]; d.captureRev = cap[1].toLong()
-            d.logout = field(8, "logout"); require(d.logout == "-" || d.logout.matches(INTENT))
+            field(8, "logout").let { v -> if (v != "-") { v.split(',').forEach { require(it.matches(INTENT)) }; d.logouts.addAll(v.split(',')); require(d.logouts.toSet().size == d.logouts.size) } }
             val itemsOf = HashMap<String, MutableList<Item>>()
             val order = ArrayList<List<String>>()
             for (n in 9 until lines.size - 2) {
@@ -324,8 +325,20 @@ class StagedSeedVault(
         return d
     }
 
-    /** Cancel: back to ACTIVE under a new generation, so tokens from before the capture stay dead. The caller asks authority() again. */
+    /** Runs [f] while holding the vault lock, only if [c] is EXACTLY the current CAPTURED state (owner, install, intent, generation, revision and unsynced count). Otherwise fails
+     * before [f] with NOT_CURRENT (cancelled, replaced, wrong generation or intent) or CONFLICT (revision or unsynced count differ). A cancel, commit or capture cannot interleave with [f];
+     * callers that take another lock inside [f] must always take the vault lock first. */
+    fun <T> whileCaptured(c: SignOutCapture, f: () -> T): T = synchronized(lock) {
+        val d = captured(c)
+        if (d.keys() != c.unsynced) fail(StagedError.CONFLICT)
+        f()
+    }
+
+    /** Cancel: back to ACTIVE under a new generation, so tokens from before the capture stay dead. The caller asks authority() again. Needs the session still admitted: once a sign-out
+     * choice is journaled the admission gate denies it, so cancel is impossible from then on even when called on the vault directly. */
     fun cancel(c: SignOutCapture) = synchronized(lock) {
+        ids(c.owner, c.install)
+        if (!admission.isCurrent(c.owner, c.install)) fail(StagedError.NOT_CURRENT)
         val d = captured(c); d.life = StagedLife.ACTIVE; d.generation++; d.intent = "-"; d.captureRev = 0; save(d)
     }
 
@@ -336,7 +349,7 @@ class StagedSeedVault(
     fun commitKeep(c: SignOutCapture, logoutIntent: String) = synchronized(lock) {
         if (!logoutIntent.matches(INTENT)) fail(StagedError.INVALID_INPUT)
         val d = captured(c); requireIntent(d, logoutIntent)
-        d.life = StagedLife.KEPT; d.logout = logoutIntent; save(d); hooks.at("keep.afterDoc")
+        d.life = StagedLife.KEPT; if (logoutIntent !in d.logouts) d.logouts.add(logoutIntent); save(d); hooks.at("keep.afterDoc")
     }
 
     /** Discard: ONE durable write records DISCARDING (denied for good) AND the logout-owed intent, then destroys the wrapping key (crypto-erase), then clears every ciphertext, leaving
@@ -344,14 +357,13 @@ class StagedSeedVault(
     fun commitDiscard(c: SignOutCapture, logoutIntent: String): DiscardOutcome = synchronized(lock) {
         if (!logoutIntent.matches(INTENT)) fail(StagedError.INVALID_INPUT)
         val d = captured(c); requireIntent(d, logoutIntent)
-        d.life = StagedLife.DISCARDING; d.logout = logoutIntent; save(d)
+        d.life = StagedLife.DISCARDING; if (logoutIntent !in d.logouts) d.logouts.add(logoutIntent); save(d)
         hooks.at("discard.afterDeny")
         finishDiscard(d)
     }
 
-    /** Before any commit write: the intent must be pinned in the session journal, and an older still-owed intent is never overwritten (the session lane confirms or chains it first). */
+    /** Before any commit write: the intent must be pinned in the session journal. Older still-owed intents stay in the queue untouched; each is confirmed on its own. */
     private fun requireIntent(d: Doc, intent: String) {
-        if (d.logout != "-" && d.logout != intent) fail(StagedError.CONFLICT)
         if (!pins.isPinned(d.owner, d.install, intent)) fail(StagedError.INTENT_NOT_PINNED)
     }
 
@@ -364,17 +376,20 @@ class StagedSeedVault(
     }
 
     /** The exact intent still owed to the server for this owner+install, or null. Read-only. */
-    fun logoutOwed(owner: String, install: String): String? = synchronized(lock) {
-        ids(owner, install); load(owner, install)?.logout?.takeIf { it != "-" }
+    fun logoutOwed(owner: String, install: String): String? = owedIntents(owner, install).firstOrNull()
+
+    /** Every owed intent, oldest first. Read-only. */
+    fun owedIntents(owner: String, install: String): List<String> = synchronized(lock) {
+        ids(owner, install); load(owner, install)?.logouts?.toList() ?: emptyList()
     }
 
     /** The session lane calls this only after the server confirmed that exact revocation. Clears the intent; a DISCARDED record is then removed. false when [intent] is not the owed one. */
     fun confirmLogout(owner: String, install: String, intent: String): Boolean = synchronized(lock) {
         ids(owner, install); val d = load(owner, install) ?: return false
-        if (d.logout == "-" || d.logout != intent) return false
-        if (d.life == StagedLife.DISCARDED) { try { store.delete(stagedDocKey(owner, install)) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) } }
-        else if (d.life == StagedLife.DISCARDING) fail(StagedError.CONFLICT)
-        else { d.logout = "-"; save(d) }
+        if (intent !in d.logouts) return false
+        if (d.life == StagedLife.DISCARDING) fail(StagedError.CONFLICT)
+        if (d.life == StagedLife.DISCARDED && d.logouts.size == 1) { try { store.delete(stagedDocKey(owner, install)) } catch (_: Exception) { fail(StagedError.UNAVAILABLE) } }
+        else { d.logouts.remove(intent); save(d) }
         true
     }
 

@@ -126,9 +126,19 @@ private fun inProcess() {
         val g = Env(); g.staged(); g.v.commitDiscard(g.v.capture("owner-a", "install-1"), "intent-1")
         chk(g.v.authority("owner-a", "install-1") != null, "a new admitted session starts fresh even while the old revocation is owed")
         g.staged("N", "N"); chk(g.ring.aliases().size == 1 && g.v.list("owner-a", "install-1").map { it.stagingId } == listOf("N") && g.v.logoutOwed("owner-a", "install-1") == "intent-1")
-        want(StagedError.CONFLICT, "an owed intent is never overwritten by a later commit") { g.v.commitKeep(g.v.capture("owner-a", "install-1"), "intent-2") }
+        // a second sign-out while the first revocation is still owed QUEUES its intent; neither overwrites or blocks the other
+        g.v.commitKeep(g.v.capture("owner-a", "install-1"), "intent-2")
+        chk(g.v.owedIntents("owner-a", "install-1") == listOf("intent-1", "intent-2") && g.v.held("owner-a", "install-1")!!.life == StagedLife.KEPT)
+        chk(g.vault().owedIntents("owner-a", "install-1") == listOf("intent-1", "intent-2"), "queue survives restart")
+        g.v.reopen("owner-a", "install-1")!!
+        chk(g.v.confirmLogout("owner-a", "install-1", "intent-2") && g.v.owedIntents("owner-a", "install-1") == listOf("intent-1") && !g.v.confirmLogout("owner-a", "install-1", "intent-2"))
         g.v.cancel(g.v.capture("owner-a", "install-1"))
-        chk(g.v.confirmLogout("owner-a", "install-1", "intent-1") && g.v.held("owner-a", "install-1")!!.life == StagedLife.ACTIVE && g.v.list("owner-a", "install-1").size == 1)
+        chk(g.v.confirmLogout("owner-a", "install-1", "intent-1") && g.v.owedIntents("owner-a", "install-1").isEmpty() && g.v.held("owner-a", "install-1")!!.life == StagedLife.ACTIVE && g.v.list("owner-a", "install-1").size == 1)
+        // a discarded record carries a queue and is removed only when the LAST intent is confirmed
+        val q = Env(); q.staged(); q.v.commitDiscard(q.v.capture("owner-a", "install-1"), "intent-1")
+        chk(q.v.authority("owner-a", "install-1") != null); q.v.commitDiscard(q.v.capture("owner-a", "install-1"), "intent-2")
+        chk(q.v.owedIntents("owner-a", "install-1") == listOf("intent-1", "intent-2") && q.docFile().exists())
+        chk(q.v.confirmLogout("owner-a", "install-1", "intent-1") && q.docFile().exists() && q.v.confirmLogout("owner-a", "install-1", "intent-2") && !q.docFile().exists())
         // a sign-out with nothing staged still records the owed intent durably
         val h = Env(); val c0 = h.v.capture("owner-a", "install-1"); chk(c0.unsynced == 0)
         h.v.commitDiscard(c0, "intent-0"); chk(h.vault().logoutOwed("owner-a", "install-1") == "intent-0")
