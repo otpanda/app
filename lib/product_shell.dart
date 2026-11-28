@@ -1069,122 +1069,6 @@ class _ProductShellState extends State<ProductShell>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (selectedAccounts.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Clear selection',
-                      onPressed: () => setState(() => selectedAccounts.clear()),
-                      icon: const Icon(Icons.close),
-                    ),
-                    Text('${selectedAccounts.length} selected'),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            minimumSize: const Size(0, 40),
-                          ),
-                          label: Text(
-                            selectedAccounts.every(pinned) ? 'Unpin' : 'Pin',
-                          ),
-                          onPressed: org != null && !widget.organizationBusy
-                              ? () {
-                                  final value = !selectedAccounts.every(pinned);
-                                  for (final id in selectedAccounts.where(
-                                    known,
-                                  )) {
-                                    org.setPinned(id, value);
-                                  }
-                                  widget.onOrganizationChanged?.call();
-                                  setState(() {});
-                                }
-                              : null,
-                          icon: Icon(
-                            selectedAccounts.every(pinned)
-                                ? Icons.push_pin
-                                : Icons.push_pin_outlined,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            minimumSize: const Size(0, 40),
-                          ),
-                          label: const Text('Tags'),
-                          onPressed: org != null && !widget.organizationBusy
-                              ? () => editAccountTags(
-                                  selectedAccounts.where(known).toSet(),
-                                )
-                              : null,
-                          icon: const Icon(Icons.sell_outlined),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            minimumSize: const Size(0, 40),
-                          ),
-                          label: const Text('Share'),
-                          onPressed: null,
-                          icon: Icon(
-                            Icons.share_outlined,
-                            color: context.pal.muted.withValues(alpha: 0.35),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            minimumSize: const Size(0, 40),
-                          ),
-                          key: selectedAccounts.length == 1
-                              ? Key('edit-${selectedAccounts.single}')
-                              : null,
-                          label: const Text('Details'),
-                          onPressed:
-                              selectedAccounts.length == 1 &&
-                                  input.any(
-                                    (e) => selectedAccounts.contains(e.id),
-                                  )
-                              ? () => editEntry(
-                                  input.firstWhere(
-                                    (e) => selectedAccounts.contains(e.id),
-                                  ),
-                                )
-                              : null,
-                          icon: const Icon(Icons.info_outline),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
         section('New arrivals', [
           for (final e in fresh) account(e, arrival: true),
           for (final c in freshPrivate)
@@ -1934,6 +1818,80 @@ class _ProductShellState extends State<ProductShell>
     ),
   );
 
+  Widget selectionToolbar() {
+    final org = widget.organization;
+    bool known(String id) {
+      try {
+        org?.preferencesFor(id);
+        return org != null;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    final allPinned = selectedAccounts.every(
+      (id) => known(id) && org!.preferencesFor(id).pinned,
+    );
+    final input = widget.controller.store.entries;
+    return Row(
+      key: const Key('selection-toolbar'),
+      children: [
+        IconButton(
+          tooltip: 'Clear selection',
+          onPressed: () => setState(() => selectedAccounts.clear()),
+          icon: const Icon(Icons.close),
+        ),
+        Semantics(
+          label: '${selectedAccounts.length} selected',
+          child: ExcludeSemantics(child: Text('${selectedAccounts.length}')),
+        ),
+        const Spacer(),
+        IconButton(
+          tooltip: allPinned ? 'Unpin' : 'Pin',
+          onPressed: org != null && !widget.organizationBusy
+              ? () {
+                  for (final id in selectedAccounts.where(known)) {
+                    org.setPinned(id, !allPinned);
+                  }
+                  widget.onOrganizationChanged?.call();
+                  setState(() {});
+                }
+              : null,
+          icon: allPinned
+              ? const _UnpinIcon()
+              : const Icon(Icons.push_pin_outlined),
+        ),
+        IconButton(
+          tooltip: 'Tags',
+          onPressed: org != null && !widget.organizationBusy
+              ? () => editAccountTags(selectedAccounts.where(known).toSet())
+              : null,
+          icon: const Icon(Icons.sell_outlined),
+        ),
+        const IconButton(
+          key: Key('selection-manage-access'),
+          tooltip: 'Manage access',
+          onPressed: null,
+          icon: Icon(Icons.people_outline),
+        ),
+        IconButton(
+          key: selectedAccounts.length == 1
+              ? Key('edit-${selectedAccounts.single}')
+              : null,
+          tooltip: 'Details',
+          onPressed:
+              selectedAccounts.length == 1 &&
+                  input.any((e) => selectedAccounts.contains(e.id))
+              ? () => editEntry(
+                  input.firstWhere((e) => selectedAccounts.contains(e.id)),
+                )
+              : null,
+          icon: const Icon(Icons.info_outline),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, size) {
@@ -2070,7 +2028,9 @@ class _ProductShellState extends State<ProductShell>
                 // the 232-wide nav column, the search fills the content
                 // column, and the account button ends at the content column's
                 // right edge.
-                child: desktop
+                child: selectedAccounts.isNotEmpty
+                    ? selectionToolbar()
+                    : desktop
                     ? Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 1100),
@@ -2170,4 +2130,56 @@ class _ProductShellState extends State<ProductShell>
       );
     },
   );
+}
+
+/// A slashed pin indicates the action (unpin), not merely the current state.
+class _UnpinIcon extends StatelessWidget {
+  const _UnpinIcon();
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    key: const Key('unpin-icon'),
+    width: 24,
+    height: 24,
+    child: Stack(
+      children: [
+        const Icon(Icons.push_pin_outlined),
+        Positioned.fill(
+          child: CustomPaint(
+            painter: _UnpinSlash(
+              IconTheme.of(context).color ?? context.pal.ink,
+              context.pal.card,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _UnpinSlash extends CustomPainter {
+  const _UnpinSlash(this.color, this.background);
+  final Color color, background;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final a = Offset(size.width * .15, size.height * .15);
+    final b = Offset(size.width * .85, size.height * .85);
+    canvas.drawLine(
+      a,
+      b,
+      Paint()
+        ..color = background
+        ..strokeWidth = 5,
+    );
+    canvas.drawLine(
+      a,
+      b,
+      Paint()
+        ..color = color
+        ..strokeWidth = 2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _UnpinSlash old) =>
+      old.color != color || old.background != background;
 }

@@ -144,13 +144,27 @@ void main() {
       await t.longPress(find.text('Alpha'));
       await t.pumpAndSettle();
       expect(
-        t.widget<TextButton>(find.widgetWithText(TextButton, 'Pin')).onPressed,
+        t
+            .widget<IconButton>(
+              find.byWidgetPredicate(
+                (w) => w is IconButton && w.tooltip == 'Pin',
+              ),
+            )
+            .onPressed,
         isNull,
       );
       expect(
-        t.widget<TextButton>(find.widgetWithText(TextButton, 'Tags')).onPressed,
+        t
+            .widget<IconButton>(
+              find.byWidgetPredicate(
+                (w) => w is IconButton && w.tooltip == 'Tags',
+              ),
+            )
+            .onPressed,
         isNull,
       );
+      await t.tap(find.byTooltip('Clear selection'));
+      await t.pumpAndSettle();
       await t.tap(find.byTooltip('Account & security'));
       await t.pump(const Duration(milliseconds: 300));
       b.gate!.complete(

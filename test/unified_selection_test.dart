@@ -63,7 +63,7 @@ void main() {
         await t.pump();
         await t.tap(boxes.at(1));
         await t.pump();
-        await t.tap(find.text('Tags'));
+        await t.tap(find.byTooltip('Tags'));
         await t.pumpAndSettle();
         final mixed = find.byType(CheckboxListTile);
         expect(t.widget<CheckboxListTile>(mixed).value, isNull);
