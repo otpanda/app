@@ -116,6 +116,7 @@ class FixtureStaged(private val ctx: Context, private val out: (String) -> Unit)
                     val ids = v.list(sc.owner, sc.install).map { it.stagingId }
                     need(ids == listOf("A") || ids == listOf("A", "B"), "the record holds A, or A and the completed B, never a partial B")
                     if ("B" in ids) need(readSeed(v, a, "B") == String(seed("B")), "a completed B decrypts")
+                    else need(v.list(sc.owner, sc.install).none { it.stagingId == "B" }, "an uncommitted B has no metadata")
                     v.recover(); need(staged().size == 1, "after recover exactly one wrapping key remains")
                     need(readSeed(v, v.authority(sc.owner, sc.install)!!, "A") == String(seed("A")), "A still decrypts after recover")
                 }
@@ -125,6 +126,7 @@ class FixtureStaged(private val ctx: Context, private val out: (String) -> Unit)
                     v.commitKeep(v.capture(sc.owner, sc.install), "intent-1")
                     val t = v.reopen(sc.owner, sc.install)!!
                     need(readSeed(v, t) == String(seed("A")), "keep then reopen returns the seed")
+                    need(v.logoutOwed(sc.owner, sc.install) == "intent-1", "capture recovery preserves the exact owed logout")
                 }
                 point == "keep.afterDoc" -> {
                     need(v.held(sc.owner, sc.install)!!.life == StagedLife.KEPT && v.logoutOwed(sc.owner, sc.install) == "intent-1", "KEPT and the logout intent are durable together")
@@ -171,6 +173,7 @@ class FixtureStaged(private val ctx: Context, private val out: (String) -> Unit)
             need(!v.handoff(sc, "B", n.revision, a, NativeCustodySink(custody, "rcpt-1", listOf(7L), 0L)), "a different batch for the same entry and version is unknown")
             need(v.list(sc.owner, sc.install).map { it.stagingId } == listOf("B"), "its staged seed is kept")
             need(custody.generate(sc.owner, "srv-1", 7, 59) == code, "custody was not replaced")
+            need(custody.checkReceipt(sc.owner, sc.install, "B", 0, "rcpt-1", "srv-1", 7, TotpCalculator.Algorithm.SHA1, 6, 30, seed("X"), 0) == NativeSeedCustodyCore.ReceiptState.MISMATCH, "unknown batch cannot obtain exact receipt confirmation")
         }
         phase == "st-cleanup" -> {
             wipe(); need(staged().isEmpty() && custodyVault.aliases().none { it.startsWith("otpanda.totp.v2.") }, "no fixture key remains in the Keystore")
