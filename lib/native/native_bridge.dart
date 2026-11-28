@@ -66,6 +66,8 @@ class NativeSessionBridge
         AssignmentBridge,
         RuleBridge,
         EntryManagementBridge,
+        EntryDeleteBridge,
+        EntryRemovalBridge,
         EntryDomainsBridge,
         AuthEntryBridge,
         FirstPasskeyBridge,
@@ -595,6 +597,18 @@ class NativeSessionBridge
       throw StateError('Not confirmed');
     }
     return sent;
+  }
+
+  @override
+  Future<void> deleteEntry(String entryId) async {
+    if (!_entryId.hasMatch(entryId)) throw ArgumentError('Invalid entry');
+    await _entryEdit('delete', {'entryId': entryId});
+  }
+
+  @override
+  Future<void> removeSharedEntry(String entryId) async {
+    if (!_entryId.hasMatch(entryId)) throw ArgumentError('Invalid entry');
+    await _entryEdit('remove', {'entryId': entryId});
   }
 
   @override
