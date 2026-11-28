@@ -2,7 +2,7 @@ name: Offline TOTP staged-vault crash/reopen emulator fixture (synthetic, manual
 on:
   workflow_dispatch:
   push:
-    branches: [qualification/native-staging-v3]
+    branches: [qualification/native-staging-v3, qualification/native-staging-journal]
 permissions:
   contents: read
 jobs:
