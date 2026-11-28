@@ -23,6 +23,7 @@ class ExportCodesPage extends StatefulWidget {
     this.saveFile,
     this.newUuid,
     this.savedText = 'File saved.',
+    this.saveFailureText = 'Not saved.',
   }) : assert((source == null) != (entries == null));
 
   /// Exactly one of [source] (accounts, older shape) and [entries] (raw entries
@@ -34,6 +35,7 @@ class ExportCodesPage extends StatefulWidget {
   /// What to say after the saver returns true. A browser download cannot tell
   /// whether the person finished saving, so the web host passes its own text.
   final String savedText;
+  final String saveFailureText;
 
   /// When null the file formats are not offered (no save adapter on this
   /// platform yet).
@@ -247,7 +249,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
                 ? (extra.isEmpty
                       ? widget.savedText
                       : '${widget.savedText} $extra')
-                : 'Not saved.',
+                : widget.saveFailureText,
           );
         }
       }

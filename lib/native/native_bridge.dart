@@ -1,3 +1,4 @@
+import '../transfer/export_routes.dart';
 import '../sharing_transport.dart';
 import '../transfer/transfer_routes.dart';
 import 'native_rule.dart';
@@ -775,6 +776,25 @@ class NativeSessionBridge
     if (!transferRequestAllowed(path, body)) {
       throw StateError('Transfer request required');
     }
+    return _nonReplayTransferPost(path, body);
+  }
+
+  /// Export has a distinct exact-shape allowlist. No automatic refresh/replay:
+  /// a lost finish response always requires a new user-verifying ceremony.
+  Future<({int status, Map<String, dynamic>? body})> exportPost(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    if (!exportRequestAllowed(path, body)) {
+      throw StateError('Export request required');
+    }
+    return _nonReplayTransferPost(path, body);
+  }
+
+  Future<({int status, Map<String, dynamic>? body})> _nonReplayTransferPost(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     final identityEpoch = controller.identityEpoch;
     final deviceId = controller.session?.deviceId;
     final token = await controller.accessToken();

@@ -1,3 +1,5 @@
+import '../transfer/android_export_saver.dart';
+import '../transfer/native_export_flow.dart';
 import '../sharing_contract.dart';
 import '../sharing_transport.dart';
 import '../transfer/owner_bound_import_coordinator.dart';
@@ -89,6 +91,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   bool ready = false;
   bool _importForeground = true;
   final _importPicker = AndroidImportPicker();
+  final _exportSaver = AndroidExportSaver();
   OwnerBoundImportCoordinator? _importCoordinator;
   (int, String)? _importCoordinatorKey;
   static const _importEnabled = bool.fromEnvironment(
@@ -340,6 +343,26 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         post: bridge.transferPost,
                         passkeys: passkeys,
                         journal: ChannelImportJournal(),
+                        exportPage:
+                            !const bool.fromEnvironment('TOTP_EXPORT_ENABLED')
+                            ? null
+                            : NativeExportFlow(
+                                deviceId: session.deviceId,
+                                current: importCurrent,
+                                readSession: () async {
+                                  final r = await bridge.read(
+                                    '/v1/manage/session',
+                                  );
+                                  return (status: r.status, body: r.body);
+                                },
+                                saveFile: (name, text) => _exportSaver.save(
+                                  name,
+                                  text,
+                                  importCurrent,
+                                ),
+                                post: bridge.exportPost,
+                                passkeys: passkeys,
+                              ),
                       ),
                 localSecuritySetting: LocalLockSetting(controller: localLock),
                 navigation: route,
