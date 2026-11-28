@@ -10,6 +10,11 @@ enum WorkspacePauseCause {
   /// authorized bootstrap changes the bootstrap revision.
   authority,
 
+  /// The edit names a tag the server has no definition for. Tag membership sync
+  /// does not create or rename tags, so this waits for a bootstrap whose
+  /// effective tag definitions changed. Never auto-creates a tag.
+  tagMissing,
+
   /// The server refused the request shape. Re-armed only by a client revision
   /// change. A new local edit is a new operation and is eligible by itself.
   schema,
@@ -43,6 +48,7 @@ final class WorkspaceRevisions {
 const watchedRevisions = {
   WorkspacePauseCause.session: ['session'],
   WorkspacePauseCause.authority: ['bootstrap'],
+  WorkspacePauseCause.tagMissing: ['bootstrap'],
   WorkspacePauseCause.schema: ['client'],
   WorkspacePauseCause.unclassified: ['session', 'bootstrap', 'client'],
 };
