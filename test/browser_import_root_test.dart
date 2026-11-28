@@ -131,7 +131,7 @@ class Host extends Bridge implements BrowserImportBridge, ProfileCacheBridge {
   };
   @override
   Future<SessionResponse> exportPost(String p, String b, int e) async {
-    if (p.endsWith('export-list'))
+    if (p.endsWith('export-list')) {
       return SessionResponse(
         200,
         jsonEncode({
@@ -146,6 +146,7 @@ class Host extends Bridge implements BrowserImportBridge, ProfileCacheBridge {
           'nextCursor': null,
         }),
       );
+    }
     if (p.endsWith('export-finish')) {
       exportFinishes++;
       return const SessionResponse(503, '{}');

@@ -15,12 +15,10 @@ final _tokenPattern = RegExp(r'^[A-Za-z0-9_-]{32,512}$');
 /// One-shot holder for an invite token carried through signup.
 final class PendingInviteStore {
   PendingInviteStore({
-    required String? Function() read,
-    required void Function(String) write,
-    required void Function() clear,
-  }) : _read = read,
-       _write = write,
-       _clear = clear;
+    required this._read,
+    required this._write,
+    required this._clear,
+  });
 
   final String? Function() _read;
   final void Function(String) _write;

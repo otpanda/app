@@ -156,8 +156,8 @@
     const verifier=random(),state=random(),attempt=generation;status='restoring';
     const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
     if(attempt!==generation)return;
-    sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),created:Date.now(),...(LINK_NOTICES.includes(notice)?{linkNotice:notice}:{})}));
-    dropInvite();location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));
+    sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(LINK_NOTICES.includes(notice)?{linkNotice:notice}:{})}));
+    inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));
   };
   // A link return counts only with a live marker whose state matches. Anything
   // else returns false and goes through the ordinary (strict) parsing.
@@ -193,7 +193,7 @@
     if (!pending) {
       // This hint describes an active session, not remembered-device recognition.
       let sessionPresent=false;try{sessionPresent=localStorage.getItem('otpanda-session-present')==='yes';}catch{}
-      if(sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'){const verifier=random(),state=random(),attempt=generation;status='restoring';const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));if(attempt!==generation)return;sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),created:Date.now()}));dropInvite();location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));}
+      if(sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'){const verifier=random(),state=random(),attempt=generation;status='restoring';const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));if(attempt!==generation)return;sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now()}));inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));}
       if(!sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'&&await nativeGoogleAutostart())return;
       return;
     }
@@ -218,8 +218,8 @@
           if(attempt!==generation)return;
           const verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
           if(attempt!==generation)return;
-          sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),created:Date.now(),view,restoreRetried:true,...(p.linkNotice?{linkNotice:p.linkNotice}:{})}));
-          dropInvite();location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));return;
+          sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),view,restoreRetried:true,...(p.linkNotice?{linkNotice:p.linkNotice}:{})}));
+          inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));return;
         }
         if(['restart','retry','sign-in'].includes(value)){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}}
         status=value==='email-sent'?'email-code':value==='sign-in'?'sign-in-required':value;
@@ -315,8 +315,8 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
         }
         if(attempt!==generation)return false;
         try{localStorage.setItem(leaseKey,JSON.stringify({owner,until:Date.now()+3000}));}catch{}
-        sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),created:Date.now(),view}));
-        dropInvite();location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));
+        sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),view}));
+        inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));
         if(typeof globalThis.setTimeout==='function')setTimeout(()=>{if(attempt===generation&&status==='restoring'){restoring=undefined;renewalRetryAt=Date.now()+10000;status=serverNow()<expires?'restored':access?'session-paused':'sign-in-required';}},8000);
         return false;
       };
@@ -856,7 +856,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(mode!=='restore'){forgetView();forgetProfile();profileRevoked=false;}
       const carry=sharingEnabled&&route==='invite'?inviteToken:null;clear();if(carry){inviteToken=carry;stashInvite(carry);}const attempt=generation,verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
       if(attempt!==generation)return;
-      sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),created:Date.now(),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
+      sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
       const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='google'?{remember:remember?'yes':'no'}:{})});location.assign(url.href);
     },
   }),writable:false,configurable:false});

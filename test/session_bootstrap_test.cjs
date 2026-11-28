@@ -800,7 +800,7 @@ test('authenticated invite accepts once, clears before send, drops late response
  const pending=e.context.OTPandaSession.inviteAccept();while(!release)await new Promise(r=>setImmediate(r));assert.equal((await e.context.OTPandaSession.inviteAccept()).status,404);e.context.OTPandaSession.clear();release();assert.equal((await pending).body,'{}');assert.equal(sends,1);
 });
 
-test('invite is lost on external restore redirect and is not in its state record',async()=>{
+test('invite survives restore only in separate tab continuation, not PKCE record',async()=>{
  const secret='C'.repeat(43),e=env({sharing:true,hash:'#/invite/'+secret,hint:true});await e.context.OTPandaSession.ready;
  assert.equal(e.context.OTPandaSession.invitePending(),false);assert.ok(!e.stored.includes(secret));assert.ok(!e.context.location.assigned.includes(secret));
 });
