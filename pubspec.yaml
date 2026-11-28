@@ -40,6 +40,7 @@ dependencies:
   pointycastle: ^4.0.0
   flutter_svg: ^2.5.1
   path_provider: ^2.1.6
+  share_plus: ^13.3.1
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.

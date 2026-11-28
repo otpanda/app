@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -58,8 +59,9 @@ String contactsJson({Object? grant}) => jsonEncode({
 Future<Recording> open(
   WidgetTester t,
   Map<String, String> replies,
-  List<String> copied,
-) async {
+  List<String> copied, {
+  Future<void> Function(String)? share,
+}) async {
   final rec = Recording(replies);
   t.view.physicalSize = const Size(900, 1600);
   t.view.devicePixelRatio = 1;
@@ -72,6 +74,7 @@ Future<Recording> open(
           client: SharingClient(rec),
           entries: entries,
           copy: (s) async => copied.add(s),
+          share: share ?? (_) async {},
         ),
       ),
     ),
@@ -105,6 +108,47 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  for (final mode in ['opened', 'dismissed', 'error', 'pending']) {
+    testWidgets('invite Share $mode preserves one shown link', (t) async {
+      final copied = <String>[], shared = <String>[];
+      final pending = Completer<void>();
+      final rec = await open(
+        t,
+        {
+          '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+          '/v1/manage/sharing/invite/create':
+              '{"token":"tok123","inviteId":"i1","expiresAt":9}',
+        },
+        copied,
+        share: (text) async {
+          shared.add(text);
+          if (mode == 'error') throw UnsupportedError('unsupported');
+          if (mode == 'pending') await pending.future;
+        },
+      );
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('secret-share')));
+      await t.pumpAndSettle();
+      if (mode == 'pending') {
+        await t.tap(find.byKey(const Key('secret-share')));
+        await t.pumpAndSettle();
+        expect(shared.length, 1);
+        pending.complete();
+        await t.pumpAndSettle();
+      }
+      expect(shared.single, contains('#/invite/tok123'));
+      expect(copied.length, mode == 'error' ? 1 : 0);
+      expect(
+        find.textContaining('copied instead'),
+        mode == 'error' ? findsOneWidget : findsNothing,
+      );
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+    });
+  }
+
   shareByEmailTests();
   setUpAll(_fonts);
 
