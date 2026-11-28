@@ -74,7 +74,9 @@ Map<String, dynamic>? checkedAssignmentRule(
     'senderKind': d[1],
     'sender': d[2],
     'connectorId': d[4],
-    'addressScope': d[3] == null ? 'any-address-on-connector' : 'receiving-address',
+    'addressScope': d[3] == null
+        ? 'any-address-on-connector'
+        : 'receiving-address',
     'phrase': d[6],
     'basis': basis,
     'futureRecipients': a[13],
@@ -88,9 +90,10 @@ bool assignmentRuleScopeVerified(Map<String, dynamic> r) =>
     r['status'] != 'will_save' ||
     (r['connectorId'] is String &&
         (r['connectorId'] as String).isNotEmpty &&
-        ['receiving-address', 'any-address-on-connector'].contains(
-          r['addressScope'],
-        ));
+        [
+          'receiving-address',
+          'any-address-on-connector',
+        ].contains(r['addressScope']));
 
 String assignmentRuleDisclosure(Map<String, dynamic> r) =>
     r['status'] == 'will_save' && !assignmentRuleScopeVerified(r)

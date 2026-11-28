@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+
 import 'rules_capability_helpers.dart';
+
 import 'package:otpanda_client/browser_session_contract.dart' show RuleBridge;
 import 'package:otpanda_client/gmail_source.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -529,24 +531,50 @@ void main() {
     expect(find.text('Connect Gmail'), findsOneWidget);
   });
 
-  testWidgets('disconnect needs an explicit capability answer; unknown keeps the connector and sends nothing', (t) async {
-    for (final bad in [
-      'throw',
-      'not json',
-      '{}',
-      '{"version":1,"rules":{"available":true,"disconnectPolicy":true}}',
-      '{"version":1,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":"true"}}',
-      '{"version":2,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":true}}',
-      '{"version":1,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":true},"x":1}',
-      // explicit disconnectPolicy false never permits the signed choice
-      '{"version":1,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":false}}',
-    ]) {
-      final b = Bridge();
-      if (bad == 'throw') {
-        b.capabilityThrows = true;
-      } else {
-        b.capability = bad;
+  testWidgets(
+    'disconnect needs an explicit capability answer; unknown keeps the connector and sends nothing',
+    (t) async {
+      for (final bad in [
+        'throw',
+        'not json',
+        '{}',
+        '{"version":1,"rules":{"available":true,"disconnectPolicy":true}}',
+        '{"version":1,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":"true"}}',
+        '{"version":2,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":true}}',
+        '{"version":1,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":true},"x":1}',
+        // explicit disconnectPolicy false never permits the signed choice
+        '{"version":1,"rules":{"available":true,"managementAvailable":true,"disconnectPolicy":false}}',
+      ]) {
+        final b = Bridge();
+        if (bad == 'throw') {
+          b.capabilityThrows = true;
+        } else {
+          b.capability = bad;
+        }
+        await t.pumpWidget(
+          host(
+            GmailSourceDisconnect(
+              bridge: b,
+              sourceId: 'source',
+              label: 'Synthetic',
+              onChanged: () {},
+            ),
+          ),
+        );
+        await t.tap(find.text('Disconnect Gmail'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Verify and disconnect'));
+        await t.pumpAndSettle();
+        expect(find.text('Delete rules'), findsNothing, reason: bad);
+        expect(find.textContaining('Gmail is still connected'), findsOneWidget);
+        expect(b.disconnects, 0, reason: bad);
       }
+    },
+  );
+  testWidgets(
+    'rules unavailable but disconnectPolicy true still asks keep or delete and never downgrades delete',
+    (t) async {
+      final b = Bridge()..capability = rulesUnavailableJson;
       await t.pumpWidget(
         host(
           GmailSourceDisconnect(
@@ -561,30 +589,10 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Verify and disconnect'));
       await t.pumpAndSettle();
-      expect(find.text('Delete rules'), findsNothing, reason: bad);
-      expect(find.textContaining('Gmail is still connected'), findsOneWidget);
-      expect(b.disconnects, 0, reason: bad);
-    }
-  });
-  testWidgets('rules unavailable but disconnectPolicy true still asks keep or delete and never downgrades delete', (t) async {
-    final b = Bridge()..capability = rulesUnavailableJson;
-    await t.pumpWidget(
-      host(
-        GmailSourceDisconnect(
-          bridge: b,
-          sourceId: 'source',
-          label: 'Synthetic',
-          onChanged: () {},
-        ),
-      ),
-    );
-    await t.tap(find.text('Disconnect Gmail'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Verify and disconnect'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Delete rules'));
-    await t.pumpAndSettle();
-    expect(b.disconnects, 1);
-    expect(b.rulesChoice, 'delete');
-  });
+      await t.tap(find.text('Delete rules'));
+      await t.pumpAndSettle();
+      expect(b.disconnects, 1);
+      expect(b.rulesChoice, 'delete');
+    },
+  );
 }

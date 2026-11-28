@@ -24,8 +24,7 @@ class FakeTransport implements ManagementTransport {
   }
 }
 
-const token =
-    'tok_abcdefghijklmnopqrstuvwxyz012345'; // 36 chars, valid pattern
+const token = 'tok_abcdefghijklmnopqrstuvwxyz012345'; // 36 chars, valid pattern
 
 Future<FakeTransport> open(
   WidgetTester t,
@@ -90,16 +89,12 @@ void main() {
 
   testWidgets('confirm accepts once and shows the granted scope', (t) async {
     var opened = 0;
-    final rec = await open(
-      t,
-      [
-        const SessionResponse(
-          200,
-          '{"ok":true,"mode":"allow","canDelegate":true}',
-        ),
-      ],
-      onOpenCodes: () => opened++,
-    );
+    final rec = await open(t, [
+      const SessionResponse(
+        200,
+        '{"ok":true,"mode":"allow","canDelegate":true}',
+      ),
+    ], onOpenCodes: () => opened++);
     await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     expect(rec.calls, hasLength(1));
@@ -120,12 +115,15 @@ void main() {
 
   testWidgets('success without delegation omits machine wording', (t) async {
     await open(t, [
-      const SessionResponse(200, '{"ok":true,"mode":"all","canDelegate":false}'),
+      const SessionResponse(
+        200,
+        '{"ok":true,"mode":"all","canDelegate":false}',
+      ),
     ]);
     await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
-    final text = (t.widget(find.byKey(const Key('accept-success'))) as Text)
-        .data!;
+    final text =
+        (t.widget(find.byKey(const Key('accept-success'))) as Text).data!;
     expect(text, contains('All accounts were shared with you.'));
     expect(text, isNot(contains('machine profiles')));
     expect(find.byKey(const Key('accept-done')), findsNothing);
@@ -166,15 +164,18 @@ void main() {
   testWidgets('a failed attempt can be retried and then succeeds', (t) async {
     final rec = await open(t, [
       const SessionResponse(429, '{}'),
-      const SessionResponse(200, '{"ok":true,"mode":"deny","canDelegate":false}'),
+      const SessionResponse(
+        200,
+        '{"ok":true,"mode":"deny","canDelegate":false}',
+      ),
     ]);
     await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('accept-retry')), findsOneWidget);
     await t.tap(find.byKey(const Key('accept-retry')));
     await t.pumpAndSettle();
-    final text = (t.widget(find.byKey(const Key('accept-success'))) as Text)
-        .data!;
+    final text =
+        (t.widget(find.byKey(const Key('accept-success'))) as Text).data!;
     expect(text, contains('All except selected accounts'));
     expect(rec.calls, hasLength(2));
   });
@@ -185,15 +186,18 @@ void main() {
     await open(t, [const SessionResponse(503, '{}')]);
     await t.tap(find.byKey(const Key('accept-confirm')));
     await t.pumpAndSettle();
-    final error = (t.widget(find.byKey(const Key('accept-error'))) as Text)
-        .data!;
+    final error =
+        (t.widget(find.byKey(const Key('accept-error'))) as Text).data!;
     expect(error, contains('may already have worked'));
   });
 
   testWidgets('pixels: ready, success and invalid states', (t) async {
     if (!_shots) return;
     await open(t, [
-      const SessionResponse(200, '{"ok":true,"mode":"all","canDelegate":false}'),
+      const SessionResponse(
+        200,
+        '{"ok":true,"mode":"all","canDelegate":false}',
+      ),
     ]);
     await expectLater(
       find.byType(SharingAcceptPage),

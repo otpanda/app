@@ -343,7 +343,10 @@ void main() {
           status: 200,
           body: p.endsWith('/begin')
               ? begin(shared: false)
-              : {'status': 'applied', 'rule': {'status': 'unavailable'}},
+              : {
+                  'status': 'applied',
+                  'rule': {'status': 'unavailable'},
+                },
         );
       },
     );

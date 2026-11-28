@@ -275,42 +275,45 @@ void main() {
     expect(b.prompts, 1);
     expect(find.text('Assignment confirmed.'), findsOneWidget);
   });
-  testWidgets('will_save rule without verified connector and address scope cannot be confirmed and never claims broad scope', (t) async {
-    for (final extra in [
-      <String, dynamic>{},
-      {'connectorId': 'source'},
-      {'connectorId': 'source', 'addressScope': 'anything'},
-      {'addressScope': 'any-address-on-connector'},
-    ]) {
-      final b = Bridge()
-        ..rule = {
-          'status': 'will_save',
-          'sender': 'sender@example.test',
-          'basis': 'template',
-          'phrase': null,
-          'futureRecipients': 2,
-          'futureAutomations': 1,
-          ...extra,
-        };
-      await t.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: AssignmentDialog(
-              bridge: b,
-              sourceId: 'source',
-              eventId: 'event',
-              entryId: 'entry',
+  testWidgets(
+    'will_save rule without verified connector and address scope cannot be confirmed and never claims broad scope',
+    (t) async {
+      for (final extra in [
+        <String, dynamic>{},
+        {'connectorId': 'source'},
+        {'connectorId': 'source', 'addressScope': 'anything'},
+        {'addressScope': 'any-address-on-connector'},
+      ]) {
+        final b = Bridge()
+          ..rule = {
+            'status': 'will_save',
+            'sender': 'sender@example.test',
+            'basis': 'template',
+            'phrase': null,
+            'futureRecipients': 2,
+            'futureAutomations': 1,
+            ...extra,
+          };
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AssignmentDialog(
+                bridge: b,
+                sourceId: 'source',
+                eventId: 'event',
+                entryId: 'entry',
+              ),
             ),
           ),
-        ),
-      );
-      await t.pumpAndSettle();
-      expect(find.textContaining('could not be verified'), findsOneWidget);
-      expect(find.textContaining('All receiving addresses'), findsNothing);
-      expect(find.textContaining('connector null'), findsNothing);
-      final button = t.widget<FilledButton>(find.byType(FilledButton).first);
-      expect(button.onPressed, isNull);
-      expect(b.prompts, 0);
-    }
-  });
+        );
+        await t.pumpAndSettle();
+        expect(find.textContaining('could not be verified'), findsOneWidget);
+        expect(find.textContaining('All receiving addresses'), findsNothing);
+        expect(find.textContaining('connector null'), findsNothing);
+        final button = t.widget<FilledButton>(find.byType(FilledButton).first);
+        expect(button.onPressed, isNull);
+        expect(b.prompts, 0);
+      }
+    },
+  );
 }

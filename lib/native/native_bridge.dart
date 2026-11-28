@@ -793,7 +793,6 @@ class NativeSessionBridge
     return (status: response.status, body: parsed);
   }
 
-
   /// Sharing writes are never replayed. Identity is captured before token await.
   Future<SessionResponse> sharingPost(
     String path,

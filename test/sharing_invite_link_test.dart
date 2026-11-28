@@ -21,53 +21,69 @@ void main() {
   test('accepts shortest and longest valid tokens', () {
     final short = 'a' * 32;
     final long = 'a' * 512;
-    expect(parseSharingInvite('https://otpanda.github.io/app/#/invite/$short'),
-        short);
-    expect(parseSharingInvite('https://otpanda.github.io/app/#/invite/$long'),
-        long);
+    expect(
+      parseSharingInvite('https://otpanda.github.io/app/#/invite/$short'),
+      short,
+    );
+    expect(
+      parseSharingInvite('https://otpanda.github.io/app/#/invite/$long'),
+      long,
+    );
   });
 
   test('rejects tokens that are too short, too long or malformed', () {
     expect(
-        parseSharingInvite(
-            'https://otpanda.github.io/app/#/invite/${'a' * 31}'),
-        isNull);
+      parseSharingInvite('https://otpanda.github.io/app/#/invite/${'a' * 31}'),
+      isNull,
+    );
     expect(
-        parseSharingInvite(
-            'https://otpanda.github.io/app/#/invite/${'a' * 513}'),
-        isNull);
+      parseSharingInvite('https://otpanda.github.io/app/#/invite/${'a' * 513}'),
+      isNull,
+    );
     expect(
-        parseSharingInvite(
-            'https://otpanda.github.io/app/#/invite/${'a' * 31}!'),
-        isNull);
-    expect(parseSharingInvite('https://otpanda.github.io/app/#/invite/'),
-        isNull);
+      parseSharingInvite('https://otpanda.github.io/app/#/invite/${'a' * 31}!'),
+      isNull,
+    );
+    expect(
+      parseSharingInvite('https://otpanda.github.io/app/#/invite/'),
+      isNull,
+    );
   });
 
   test('rejects non-fragment and foreign forms', () {
     expect(
-        parseSharingInvite(
-            'https://otpanda.github.io/app/invite/$token'), // path form
-        isNull);
+      parseSharingInvite(
+        'https://otpanda.github.io/app/invite/$token',
+      ), // path form
+      isNull,
+    );
     expect(
-        parseSharingInvite(
-            'https://otpanda.github.io/app/?invite=$token'), // query form
-        isNull);
+      parseSharingInvite(
+        'https://otpanda.github.io/app/?invite=$token',
+      ), // query form
+      isNull,
+    );
     expect(
-        parseSharingInvite(
-            'https://evil.example/app/#/invite/$token'), // foreign host
-        isNull);
+      parseSharingInvite(
+        'https://evil.example/app/#/invite/$token',
+      ), // foreign host
+      isNull,
+    );
     expect(
-        parseSharingInvite(
-            'http://otpanda.github.io/app/#/invite/$token'), // http
-        isNull);
+      parseSharingInvite(
+        'http://otpanda.github.io/app/#/invite/$token',
+      ), // http
+      isNull,
+    );
   });
 
   test('rejects otpauth payloads so scanner routing is unchanged', () {
     expect(
-        parseSharingInvite(
-            'otpauth://totp/Example:a@b.c?secret=JBSWY3DPEHPK3PXP&issuer=Example'),
-        isNull);
+      parseSharingInvite(
+        'otpauth://totp/Example:a@b.c?secret=JBSWY3DPEHPK3PXP&issuer=Example',
+      ),
+      isNull,
+    );
   });
 
   test('rejects junk and empty input', () {

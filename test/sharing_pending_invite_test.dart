@@ -30,12 +30,21 @@ void main() {
     final s = PendingInviteStore(read: r, write: w, clear: c);
     s.stash(token);
     expect(s.take(), token);
-    expect(s.take(), isNull, reason: 'one-shot: a consumed invite cannot be accepted twice from this tab');
+    expect(
+      s.take(),
+      isNull,
+      reason:
+          'one-shot: a consumed invite cannot be accepted twice from this tab',
+    );
     expect(s.peek(), isNull);
   });
 
   test('peek returns null for garbage left in storage', () {
-    final s = PendingInviteStore(read: () => 'junk', write: (_) {}, clear: () {});
+    final s = PendingInviteStore(
+      read: () => 'junk',
+      write: (_) {},
+      clear: () {},
+    );
     expect(s.peek(), isNull);
   });
 }

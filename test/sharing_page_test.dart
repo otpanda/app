@@ -299,8 +299,7 @@ void main() {
   testWidgets('invite dialog shows QR and 3-day copy', (t) async {
     await open(t, {
       '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
-      '/v1/manage/sharing/invite/create':
-          '{"token":"tok1234567890abcdefABCDEF1234567890","inviteId":"i1","expiresAt":9}',
+      '/v1/manage/sharing/invite/create': '{"token":"tok1234567890abcdefABCDEF1234567890","inviteId":"i1","expiresAt":9}',
     }, []);
     await t.tap(find.byKey(const Key('invite-button')));
     await t.pumpAndSettle();
@@ -398,14 +397,22 @@ void shareByEmailTests() {
       await openEmail(t, source);
       await t.tap(find.byKey(const Key('share-email-button')));
       await t.pumpAndSettle();
-      expect(find.byKey(const Key('suggestion-dana@example.test')), findsOneWidget);
+      expect(
+        find.byKey(const Key('suggestion-dana@example.test')),
+        findsOneWidget,
+      );
       await t.tap(find.byKey(const Key('suggestion-dana@example.test')));
       await t.pumpAndSettle();
       expect(find.text('dana@example.test'), findsWidgets);
-      expect(find.byKey(const Key('suggestion-dana@example.test')), findsNothing);
+      expect(
+        find.byKey(const Key('suggestion-dana@example.test')),
+        findsNothing,
+      );
     });
 
-    testWidgets('bridge failure leaves manual entry without suggestions', (t) async {
+    testWidgets('bridge failure leaves manual entry without suggestions', (
+      t,
+    ) async {
       final source = _ThrowingContacts();
       await openEmail(t, source);
       await t.tap(find.byKey(const Key('share-email-button')));
@@ -417,7 +424,9 @@ void shareByEmailTests() {
       expect(find.byKey(const Key('share-email-next')), findsOneWidget);
     });
 
-    testWidgets('permission needed shows an explicit affordance first', (t) async {
+    testWidgets('permission needed shows an explicit affordance first', (
+      t,
+    ) async {
       final source = FakeContacts(permission: true);
       await openEmail(t, source);
       await t.tap(find.byKey(const Key('share-email-button')));

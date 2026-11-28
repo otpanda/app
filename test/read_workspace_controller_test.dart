@@ -64,24 +64,21 @@ class Bridge implements BrowserSessionBridge {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test(
-    'one refresh uses six read endpoints including optional review context and gates rapid retries',
-    () async {
-      var now = 100;
-      final bridge = Bridge();
-      final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
-      await c.refresh();
-      expect(bridge.paths.length, 6);
-      expect(c.store.entries.single.id, 'entry');
-      await c.refresh();
-      expect(bridge.paths.length, 6);
-      expect(c.refreshWaitMs, 15000);
-      now += 15000;
-      await c.refresh();
-      expect(bridge.paths.length, 12);
-      c.dispose();
-    },
-  );
+  test('one refresh uses six read endpoints including optional review context and gates rapid retries', () async {
+    var now = 100;
+    final bridge = Bridge();
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
+    await c.refresh();
+    expect(bridge.paths.length, 6);
+    expect(c.store.entries.single.id, 'entry');
+    await c.refresh();
+    expect(bridge.paths.length, 6);
+    expect(c.refreshWaitMs, 15000);
+    now += 15000;
+    await c.refresh();
+    expect(bridge.paths.length, 12);
+    c.dispose();
+  });
   test(
     'background clears populated data and suppresses late response',
     () async {
