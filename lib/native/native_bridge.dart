@@ -53,10 +53,8 @@ typedef HeaderRequest = Future<SessionResponse> Function(
 /// The shared account UI talks to this exactly as it talks to the web bridge.
 /// Same allow-listed paths and bodies as tool/session-bootstrap.js; the only
 /// difference is where the bearer comes from (NativeSessionController).
-/// Read-only plus organization and copy receipts and code reads. Passkey,
-/// TOTP creation, Google link and recovery steps need step-up and have no
-/// native-safe API route yet. They are unsupported now (not a permanent
-/// policy) and the shared UI hides them via TotpCreationUnavailable.
+/// Runtime passkey, key and session adapters determine whether a protected
+/// action can run. Planned native features are not build-time opt-ins.
 class NativeSessionBridge
     implements
         BrowserSessionBridge,
@@ -301,8 +299,8 @@ class NativeSessionBridge
   String get pendingLabel => '';
 
   // ---- Recovery, security settings, passkey rename, Google link. Contract:
-  // native-settings-parity-CONTRACT-ef156abe. OFF unless [settingsEnabled]
-  // (activation is primary's, after deployment and qualification). Approval
+  // native-settings-parity-CONTRACT-ef156abe. Hosts provide the actual
+  // runtime adapter through [settingsEnabled]. Approval
   // of new-device sign-ins is never offered: it answers 503
   // local_verification_unavailable. Deny works.
   final bool settingsEnabled;

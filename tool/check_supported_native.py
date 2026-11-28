@@ -13,7 +13,7 @@ print('Supported native features have no opt-in build switches')
 
 # Planned features have no per-platform remember-to-enable step. Permanent
 # exclusions (for example web seed storage) and runtime auth checks are distinct.
-readiness = ['SHARING_'+'ENABLED', 'TOTP_IMPORT_'+'ENABLED', 'TOTP_EXPORT_'+'ENABLED', 'NATIVE_AUTH_'+'ENABLED']
+readiness = ['SHARING_'+'ENABLED', 'TOTP_IMPORT_'+'ENABLED', 'TOTP_EXPORT_'+'ENABLED', 'NATIVE_AUTH_'+'ENABLED', 'OTPANDA_BATCH_'+'ENABLED']
 for root in ['lib', '.github/workflows']:
  for p in Path(root).rglob('*'):
   if p.is_file() and p.suffix in {'.dart', '.yml', '.yaml'}:
