@@ -1165,6 +1165,14 @@ class _ProductShellState extends State<ProductShell>
         {'revision': org.revision, ...org.document(), 'ranking': <Object>[]},
         (org.document()['entries'] as List).map((e) => e['entryId'] as String),
       );
+    final selectedEntry = ids.length == 1
+        ? widget.controller.store.entries
+              .where((entry) => entry.id == ids.single)
+              .firstOrNull
+        : null;
+    final tagTitle = selectedEntry == null
+        ? 'Manage tags for ${ids.length} ${ids.length == 1 ? 'account' : 'accounts'}'
+        : 'Manage tags for ${selectedEntry.service}';
     final decisions = <String, bool>{};
     var newTag = '';
     var tagInputRevision = 0;
@@ -1174,7 +1182,7 @@ class _ProductShellState extends State<ProductShell>
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
           constraints: const BoxConstraints(maxWidth: 430),
-          title: const Text('Tags for selected accounts'),
+          title: Text(tagTitle),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1323,9 +1331,43 @@ class _ProductShellState extends State<ProductShell>
                               )),
                     ),
                   ),
-                const Text(
-                  'Mixed tags stay unchanged unless you apply or remove them for all selected accounts.',
-                ),
+                if (ids.length > 1 &&
+                    draft.tags.any(
+                      (tag) =>
+                          !decisions.containsKey(tag.id) &&
+                          ids.any(
+                            (id) =>
+                                org.preferencesFor(id).tagIds.contains(tag.id),
+                          ) &&
+                          !ids.every(
+                            (id) =>
+                                org.preferencesFor(id).tagIds.contains(tag.id),
+                          ),
+                    ))
+                  Container(
+                    key: const Key('mixed-tags-info'),
+                    margin: const EdgeInsets.only(top: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: context.pal.accent.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: context.pal.accent.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.info_outline, size: 20),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Mixed tags stay unchanged unless you apply or remove them for all selected accounts.',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),

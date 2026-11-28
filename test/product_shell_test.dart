@@ -1048,6 +1048,87 @@ void main() {
     expect(tr.calls, 6);
   });
 
+  for (final scenario in ['single', 'same', 'mixed']) {
+    testWidgets('mixed tag info only for actual mixed selection: $scenario', (
+      t,
+    ) async {
+      final org = OrganizationStore()..reconcileEntries(['a', 'b']);
+      org.createTag('work', 'Work');
+      org.setTags('a', ['work']);
+      if (scenario == 'same') org.setTags('b', ['work']);
+      final tr = ManagedFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'capabilities': {'manage': true},
+            },
+            {
+              'entry_id': 'b',
+              'service_name': 'Beta',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr, organization: org);
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      if (scenario != 'single') {
+        await t.longPress(find.text('Beta'));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.byTooltip('Tags'));
+      await t.pumpAndSettle();
+      expect(
+        find.text(
+          scenario == 'single'
+              ? 'Manage tags for Alpha'
+              : 'Manage tags for 2 accounts',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('mixed-tags-info')),
+        scenario == 'mixed' ? findsOneWidget : findsNothing,
+      );
+        if (Platform.environment['SCREENSHOT_DIR'] != null) {
+          await t.runAsync(() async {
+            final view = t.binding.renderViews.first;
+            final image = await (view.debugLayer! as OffsetLayer).toImage(
+              Offset.zero & view.size,
+            );
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/tags-$scenario-info.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+      if (scenario == 'mixed') {
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('mixed-tags-info')),
+            matching: find.byIcon(Icons.info_outline),
+          ),
+          findsOneWidget,
+        );
+        await t.tap(find.text('Work'));
+        await t.pumpAndSettle();
+        expect(find.byKey(const Key('mixed-tags-info')), findsNothing);
+      }
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(org.preferencesFor('a').tagIds, contains('work'));
+      expect(
+        org.preferencesFor('b').tagIds.contains('work'),
+        scenario == 'same',
+      );
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'entries: a confirmed rename shows at once on Codes and in search',
     (t) async {
