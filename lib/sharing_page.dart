@@ -1062,22 +1062,24 @@ class _SecretDialogState extends State<_SecretDialog> {
     title: Text(widget.title),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.note, style: const TextStyle(fontSize: 12)),
-          const SizedBox(height: 12),
-          if (widget.qr != null) ...[
-            Center(child: QrView(widget.qr!)),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.note, style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 12),
+            if (widget.qr != null) ...[
+              Center(child: QrView(widget.qr!)),
+              const SizedBox(height: 12),
+            ],
+            SelectableText(widget.secret, key: const Key('secret-text')),
+            if (shareNotice != null) ...[
+              const SizedBox(height: 8),
+              Text(shareNotice!, style: const TextStyle(fontSize: 12)),
+            ],
           ],
-          SelectableText(widget.secret, key: const Key('secret-text')),
-          if (shareNotice != null) ...[
-            const SizedBox(height: 8),
-            Text(shareNotice!, style: const TextStyle(fontSize: 12)),
-          ],
-        ],
+        ),
       ),
     ),
     actions: [

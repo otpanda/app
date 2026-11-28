@@ -377,10 +377,14 @@ void main() {
     await b.renameEntry('E1', '  Work GitHub ');
     await b.updateAccount('E1', ' me@x.io ');
     await b.updateAccount('E1', null);
+    await b.deleteEntry('E1');
+    await b.removeSharedEntry('E2');
     expect(sent, [
       'POST /v1/manage/entry/rename {"entryId":"E1","label":"Work GitHub"}',
       'POST /v1/manage/entry/account {"entryId":"E1","accountName":"me@x.io"}',
       'POST /v1/manage/entry/account {"entryId":"E1","accountName":null}',
+      'POST /v1/manage/entry/delete {"entryId":"E1"}',
+      'POST /v1/manage/entry/remove {"entryId":"E2"}',
     ]);
     sent.clear();
     for (final r in [

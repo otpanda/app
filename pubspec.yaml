@@ -46,6 +46,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
 
 dev_dependencies:
+  share_plus_platform_interface: 7.2.0
   image: ^4.0.0
   integration_test:
     sdk: flutter
