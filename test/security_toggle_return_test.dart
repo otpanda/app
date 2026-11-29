@@ -1,0 +1,267 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/browser_account_page.dart';
+
+import 'security_updates_test.dart' show ActionSecurityBridge, open;
+
+Future<void> open0(WidgetTester t, ActionSecurityBridge b) async {
+  await t.pumpWidget(
+    MaterialApp(
+      home: BrowserAccountPage(
+        bridge: b,
+        clock: () => 100000,
+        accountOnly: true,
+        navigation: 'settings/account-security',
+        loginEnabled: true,
+      ),
+    ),
+  );
+  await t.pump(const Duration(milliseconds: 100));
+}
+
+/// Synthetic lifecycle model of the passkey step-up that turns extra
+/// verification on or off. Returning from the passkey prompt resumes the app,
+/// and a resume reads the security status while the change is still being
+/// committed. A status read that started before the commit must never decide
+/// what the switch shows afterwards.
+class _Toggle extends ActionSecurityBridge {
+  bool server = false;
+  int statusReads = 0;
+  final holds = <Completer<String>>[];
+  bool holdNextStatus = false;
+  Completer<void>? commit;
+  int toggles = 0;
+  bool failCommit = false, failStatus = false;
+  String heldMode = 'ok';
+  void Function()? onStatus;
+  @override
+  Future<String> security(
+    String kind, [
+    bool enabled = false,
+    String pendingId = '',
+  ]) async {
+    if (kind == 'status') {
+      statusReads++;
+      final snapshot = server;
+      final body = jsonEncode({
+        'enabled': snapshot,
+        'pending': <Object>[],
+        'changes': <Object>[],
+      });
+      onStatus?.call();
+      if (failStatus) throw StateError('offline');
+      if (holdNextStatus) {
+        holdNextStatus = false;
+        final c = Completer<String>();
+        holds.add(c);
+        final mode = heldMode;
+        // The answer reflects the server as it was when the read started.
+        return c.future.then((_) {
+          if (mode == 'throws') throw StateError('offline');
+          if (mode == 'malformed') return '[]';
+          return body;
+        });
+      }
+      return body;
+    }
+    if (kind == 'toggle') {
+      toggles++;
+      await commit?.future;
+      if (failCommit) throw StateError('refused');
+      server = enabled;
+      return '{}';
+    }
+    return super.security(kind, enabled, pendingId);
+  }
+}
+
+bool _switchOn(WidgetTester t) => t
+    .widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Extra verification on new devices'),
+    )
+    .value;
+
+Future<void> _confirm(WidgetTester t) async {
+  await t.tap(find.byType(SwitchListTile).first);
+  await t.pumpAndSettle();
+  await t.tap(find.text('Continue'));
+  await t.pump();
+}
+
+void main() {
+  testWidgets('resume read still in flight when the passkey commit lands', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..commit = Completer<void>();
+    await open(t, b);
+    expect(_switchOn(t), false);
+    await _confirm(t);
+    // Returning from the passkey prompt: resume reads status, held in flight.
+    b.holdNextStatus = true;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(b.holds, hasLength(1));
+    b.commit!.complete();
+    await t.pump();
+    b.holds.single.complete("");
+    await t.pumpAndSettle();
+    expect(b.server, true);
+    expect(_switchOn(t), true, reason: 'stale pre-commit read must not win');
+  });
+
+  for (final how in ['throws', 'malformed']) {
+    testWidgets('pre-commit read that $how still gets a fresh read', (t) async {
+      final b = _Toggle()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..commit = Completer<void>();
+      await open(t, b);
+      await _confirm(t);
+      b.holdNextStatus = true;
+      b.heldMode = how;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      b.commit!.complete();
+      await t.pump();
+      b.holds.single.complete('');
+      await t.pumpAndSettle();
+      expect(b.server, true);
+      expect(_switchOn(t), true);
+      expect(
+        find.text('Verification settings could not refresh.'),
+        findsNothing,
+      );
+    });
+  }
+
+  testWidgets('a failing fresh read is reported, not hidden', (t) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await open(t, b);
+    b.failStatus = true;
+    await _confirm(t);
+    await t.pumpAndSettle();
+    // The change committed but the read-back fails: the page says so (existing
+    // run() wording) instead of showing an unverified state as current.
+    expect(find.textContaining('could not be confirmed'), findsOneWidget);
+    expect(find.textContaining('Try again'), findsNothing);
+  });
+
+  testWidgets('changes arriving during every read stay bounded (cap 4)', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await open(t, b);
+    final before = b.statusReads;
+    b.onStatus = () =>
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(seconds: 3));
+    b.onStatus = null;
+    expect(b.statusReads - before, 4);
+    // The 4th answer is superseded too, so it is never applied as confirmed.
+    expect(
+      find.text('Verification settings could not refresh.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'committed change whose read-back stays overtaken: unconfirmed, no retry text',
+    (t) async {
+      final b = _Toggle()
+        ..status = 'restored'
+        ..clockNow = 100000;
+      await open(t, b);
+      b.onStatus = () =>
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _confirm(t);
+      await t.pumpAndSettle(const Duration(milliseconds: 100));
+      b.onStatus = null;
+      expect(b.server, true, reason: 'the change itself was committed');
+      expect(find.textContaining('could not be confirmed'), findsOneWidget);
+      expect(find.textContaining('Try again'), findsNothing);
+      expect(b.toggles, 1, reason: 'never repeated');
+    },
+  );
+
+  testWidgets('page removed while a stale read is held: nothing thrown', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..holdNextStatus = true;
+    await open0(t, b);
+    await t.pumpWidget(const SizedBox());
+    b.holds.single.complete('');
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('no overlap: the switch shows the committed state', (t) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await open(t, b);
+    await _confirm(t);
+    await t.pumpAndSettle();
+    expect(_switchOn(t), true);
+  });
+
+  testWidgets('refused commit leaves the switch unchanged with a message', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..failCommit = true;
+    await open(t, b);
+    await _confirm(t);
+    await t.pumpAndSettle();
+    expect(_switchOn(t), false);
+    expect(
+      find.text('Could not complete that request. Try again.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('identity changes while an old read is held: new identity reads', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..failCommit = true;
+    await open(t, b);
+    // Old identity: a read is in flight (resume), answered later with old data.
+    b.holdNextStatus = true;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(b.holds, hasLength(1));
+    // The identity is dropped (a failed action clears the account state).
+    await _confirm(t);
+    await t.pump();
+    final reads = b.statusReads;
+    // New identity: its own state is on. Whatever asks for a read next (the
+    // account page coming back, a hint) must not join the old flight.
+    b.server = true;
+    final page = t.state(find.byType(BrowserAccountPage)) as dynamic;
+    final fresh = page.loadSecurity() as Future<void>;
+    await t.pump();
+    expect(b.statusReads, reads + 1, reason: 'must not join the old flight');
+    await fresh;
+    b.holds.single.complete('');
+    await t.pumpAndSettle();
+    expect(_switchOn(t), true, reason: 'old answer must not win or clear it');
+  });
+}

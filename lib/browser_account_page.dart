@@ -60,9 +60,14 @@ import 'session_contract.dart';
 import 'settings_hub.dart';
 
 const _verificationCopy = [
-  'New devices need a passkey. Approval from another enrolled device is not available yet.',
+  'On a new device, Google sign-in also needs a passkey, or a number match on another eligible signed-in device. Remembered devices skip this. Changing this setting needs a passkey.',
   'Google sign-in alone is enough. Turn this on for another check on new devices.',
 ];
+
+/// The read-back kept being overtaken by newer changes and hit its cap.
+class _SecurityUnconfirmed implements Exception {
+  const _SecurityUnconfirmed();
+}
 
 class _ReadTransport implements SessionTransport {
   final BrowserSessionBridge bridge;
@@ -1185,11 +1190,64 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
-  Future<void> loadSecurity() async {
-    if (bridge is! AuthEntryBridge || securityLoading || status != 'restored') {
-      return;
+  Future<void>? securityFlight;
+  // The flight belongs to one identity (organizationEpoch). A call made under a
+  // different epoch never joins it, and a finished old flight never clears the
+  // state of the flight that replaced it.
+  int? securityFlightEpoch;
+  Object? securityFlightToken;
+  bool securityRerun = false;
+
+  /// Reads the security status. A call that lands while a read is already in
+  /// flight does not return early on that read: the read may have started
+  /// before the caller's change, so it asks for one more read that starts now
+  /// and waits for it. A read that is already known to be stale is discarded.
+  Future<void> loadSecurity() {
+    if (bridge is! AuthEntryBridge || status != 'restored') {
+      return Future.value();
     }
+    final running = securityFlight;
+    if (running != null && securityFlightEpoch == organizationEpoch) {
+      securityRerun = true;
+      return running;
+    }
+    // Registered before the loop starts: a read that calls back into this
+    // method synchronously must find the flight, not start a second one.
+    final token = Object();
+    final done = Completer<void>();
+    securityFlight = done.future;
+    securityFlightEpoch = organizationEpoch;
+    securityFlightToken = token;
+    securityRerun = false;
+    _securityReadLoop(token).then(done.complete, onError: done.completeError);
+    return done.future;
+  }
+
+  /// Most reads one flight makes when changes keep arriving during it.
+  static const _securityReadCap = 4;
+
+  /// After a request the server already accepted: read the settings back. A
+  /// failed or unconfirmed read-back never reports the request as failed and
+  /// never invites repeating it. [committed] is true only when the call changed
+  /// the setting itself, not when it only created a request to approve.
+  Future<void> confirmSecurity({bool committed = true}) async {
+    try {
+      await loadSecurity();
+    } catch (_) {
+      if (!mounted) return;
+      message = committed
+          ? 'That change went through, but the current setting could not be confirmed. Use Retry to check it before changing anything again.'
+          : 'Your request was accepted, but the current settings could not be confirmed. Use Retry to check them before sending another request.';
+    }
+  }
+
+  Future<void> _securityReadLoop(Object token) async {
     final epoch = organizationEpoch;
+    bool alive() =>
+        mounted &&
+        epoch == organizationEpoch &&
+        identical(securityFlightToken, token) &&
+        bridge.status == 'restored';
     // The very first read subscribes before it starts, so a hint during it is
     // not lost and the later entry subscription needs no duplicate catch-up.
     if (securityInfo == null || accountPagesShown > 0) {
@@ -1197,34 +1255,56 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     securityLoading = true;
     securityFailed = false;
+    Object? lastError;
+    var reads = 0;
     try {
-      final value = jsonDecode(
-        await (bridge as AuthEntryBridge).security('status'),
-      );
-      if (!mounted ||
-          epoch != organizationEpoch ||
-          bridge.status != 'restored') {
-        return;
-      }
-      if (value is! Map<String, dynamic> ||
-          value['enabled'] is! bool ||
-          value['pending'] is! List ||
-          value['changes'] is! List) {
-        throw const FormatException('Invalid security state');
-      }
-      setState(() {
-        securityInfo = value;
-        securityFailed = false;
-        securityOpen = true;
-      });
-    } catch (_) {
-      if (mounted && epoch == organizationEpoch && status == 'restored') {
+      do {
+        securityRerun = false;
+        reads++;
+        try {
+          final value = jsonDecode(
+            await (bridge as AuthEntryBridge).security('status'),
+          );
+          if (!alive()) return;
+          if (securityRerun) {
+            // A fresh read was asked for while this one ran, so this answer may
+            // predate the change and never decides the state. At the cap there
+            // is no read left: report the state as unconfirmed, never apply it.
+            if (reads < _securityReadCap) continue;
+            lastError = const _SecurityUnconfirmed();
+          } else {
+            if (value is! Map<String, dynamic> ||
+                value['enabled'] is! bool ||
+                value['pending'] is! List ||
+                value['changes'] is! List) {
+              throw const FormatException('Invalid security state');
+            }
+            lastError = null;
+            setState(() {
+              securityInfo = value;
+              securityFailed = false;
+              securityOpen = true;
+            });
+          }
+        } catch (e) {
+          if (!alive()) return;
+          if (securityRerun && reads < _securityReadCap) continue;
+          lastError = e;
+        }
+      } while (securityRerun && reads < _securityReadCap);
+      if (lastError != null) {
         setState(() => securityFailed = true);
+        throw lastError;
       }
-      rethrow;
     } finally {
-      securityLoading = false;
-      if (securityTrailing) drainSecurityHint();
+      if (identical(securityFlightToken, token)) {
+        securityLoading = false;
+        securityRerun = false;
+        securityFlight = null;
+        securityFlightEpoch = null;
+        securityFlightToken = null;
+        if (securityTrailing) drainSecurityHint();
+      }
     }
   }
 
@@ -1245,7 +1325,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ),
         content: Text(
           enabled
-              ? 'On new devices, Google alone will no longer be enough. You will need a passkey. Losing every passkey can lock you out. Approval from another enrolled device is not available yet. Remembered devices do not need this extra step.'
+              ? 'On new devices, Google alone will no longer be enough. You will also need a passkey, or a number match on another eligible signed-in device. Remembered devices do not need this extra step. Turning this on needs a passkey check.'
               : 'Google alone will be enough on new devices again. Verify this change with your passkey.',
         ),
         actions: [
@@ -1270,7 +1350,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       } else {
         await b.security('toggle', enabled);
       }
-      await loadSecurity();
+      await confirmSecurity(committed: !otherClient);
     });
   }
 
@@ -1883,7 +1963,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       settingChange!,
                     );
                     settingChange = null;
-                    await loadSecurity();
+                    await confirmSecurity();
                   }),
             child: const Text('Check approval for security change'),
           ),
@@ -1914,7 +1994,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                                   false,
                                   raw['changeId'] as String,
                                 );
-                                await loadSecurity();
+                                await confirmSecurity();
                               }),
                         icon: const Icon(Icons.verified_user_outlined),
                         label: const Text('Approve security change'),
