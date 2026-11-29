@@ -19,10 +19,18 @@ void main() {
             .then((b) => ByteData.sublistView(b)),
       );
     await font.load();
+    var flutterRoot = File(Platform.resolvedExecutable).parent;
+    while (!File(
+      '${flutterRoot.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+    ).existsSync()) {
+      if (flutterRoot.parent.path == flutterRoot.path)
+        throw StateError('Flutter icon font missing');
+      flutterRoot = flutterRoot.parent;
+    }
     final icons = FontLoader('MaterialIcons')
       ..addFont(
         File(
-          '/downloads/otpanda/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+          '${flutterRoot.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
         ).readAsBytes().then((b) => ByteData.sublistView(b)),
       );
     await icons.load();
