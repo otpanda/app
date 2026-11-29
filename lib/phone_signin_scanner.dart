@@ -77,7 +77,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
       if (status != 'approved' && status != 'denied') {
         throw const FormatException();
       }
-      if (mounted)
+      if (mounted) {
         setState(() {
           done = true;
           result = status == 'approved'
@@ -86,6 +86,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
               ? 'Sign-in denied. The other device was not signed in.'
               : 'The number did not match. Sign-in was denied.';
         });
+      }
     } catch (_) {
       if (mounted) {
         setState(
