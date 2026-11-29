@@ -27,6 +27,15 @@ class _ScannerState extends State<OtpauthScannerPage> {
   bool done = false;
 
   void onText(String text) {
+    try {
+      _onText(text);
+    } catch (_) {
+      const m = 'That QR code could not be processed. Try again.';
+      if (mounted && error != m) setState(() => error = m);
+    }
+  }
+
+  void _onText(String text) {
     if (done) return;
     if (PhoneSigninQr.belongsToFamily(text)) {
       const message =

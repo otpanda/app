@@ -1821,6 +1821,8 @@ class _ProductShellState extends State<ProductShell>
       context,
       widget.controller.bridge as TotpManagementBridge,
       importSaver: widget.importSaver,
+      importSaverNow: () => mounted ? widget.importSaver : null,
+      identityAlive: () => mounted,
       existingImports: widget.controller.importDuplicateKeys,
     );
     if (id != null && id.isEmpty && mounted) {

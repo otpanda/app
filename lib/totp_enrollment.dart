@@ -242,6 +242,16 @@ Future<String?> addTotpDialog(
   QrCameraBuilder camera = _defaultCamera,
   ServiceDirectory? directory,
   ImportSaver? importSaver,
+
+  /// Looked up at each scan, so a saver that becomes available after the dialog
+  /// opened (the web session identity read can finish late) is used by the
+  /// next frame without reopening. Ownership checks stay inside the saver.
+  ImportSaver? Function()? importSaverNow,
+
+  /// False once the identity that opened this dialog is gone (shell disposed
+  /// by sign-out or owner switch). With importSaverNow it ends the dialog and
+  /// everything it holds, including a visible review or entry form.
+  bool Function()? identityAlive,
   Set<(String?, String)> existingImports = const {},
 }) async => showDialog<String>(
   context: context,
@@ -250,6 +260,8 @@ Future<String?> addTotpDialog(
     camera: camera,
     directory: directory,
     importSaver: importSaver,
+    importSaverNow: importSaverNow,
+    identityAlive: identityAlive,
     existingImports: existingImports,
   ),
 );
@@ -259,12 +271,16 @@ class _AddTotp extends StatefulWidget {
   final QrCameraBuilder camera;
   final ServiceDirectory? directory;
   final ImportSaver? importSaver;
+  final ImportSaver? Function()? importSaverNow;
+  final bool Function()? identityAlive;
   final Set<(String?, String)> existingImports;
   const _AddTotp({
     required this.bridge,
     required this.camera,
     this.directory,
     this.importSaver,
+    this.importSaverNow,
+    this.identityAlive,
     this.existingImports = const {},
   });
   @override
@@ -286,6 +302,7 @@ class _AddTotpState extends State<_AddTotp> {
 
   @override
   void dispose() {
+    _identityWatch?.cancel();
     migration.clear();
     key.clear();
     label.dispose();
@@ -307,7 +324,80 @@ class _AddTotpState extends State<_AddTotp> {
 
   final migration = MigrationCollection();
   bool collectingReview = false;
+  Timer? _identityWatch;
+  ImportSaver? _pinned;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.importSaverNow != null) {
+      _identityWatch = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _checkIdentity(),
+      );
+    }
+  }
+
+  Route<bool>? _reviewRoute;
+  bool _lost = false;
+
+  /// With a live lookup the captured saver is never a fallback: null from the
+  /// lookup means "not ready" before any saver was seen and "identity ended"
+  /// after one was. The first saver seen is pinned. A different saver, a later
+  /// null, or identityAlive() == false is a sign-out or owner switch.
+  bool _checkIdentity() {
+    if (_lost) return false;
+    final live = widget.importSaverNow;
+    if (live == null) return true;
+    final now = live();
+    if (_pinned == null && now != null) _pinned = now;
+    final alive = widget.identityAlive?.call() ?? true;
+    if (alive && (_pinned == null || identical(_pinned, now))) return true;
+    _lose();
+    return false;
+  }
+
+  /// Identity ended: end every stage that can hold data. The collected export
+  /// parts, the entered key and name, the visible review route (its model goes
+  /// with it, nothing is saved) and the dialog itself.
+  void _lose() {
+    _lost = true;
+    _identityWatch?.cancel();
+    migration.clear();
+    key.clear();
+    label.clear();
+    account.clear();
+    final r = _reviewRoute;
+    _reviewRoute = null;
+    if (!mounted) return;
+    setState(() {
+      found = null;
+      scanError = '';
+      error = '';
+    });
+    final nav = Navigator.of(context);
+    if (r != null && r.isActive) nav.removeRoute(r);
+    if (mounted) nav.pop();
+  }
+
+  ImportSaver? _currentSaver() {
+    final live = widget.importSaverNow;
+    if (live == null) return widget.importSaver;
+    return _checkIdentity() ? live() : null;
+  }
+
   void onScan(String text) {
+    if (_lost) return;
+    try {
+      _onScan(text);
+    } catch (_) {
+      // A handler error must be visible, never a scanner that just sits there.
+      const m = 'That QR code could not be processed. Try again.';
+      if (mounted && scanError != m) setState(() => scanError = m);
+    }
+  }
+
+  void _onScan(String text) {
     if (found != null || collectingReview) return;
     final invite = parseSharingInvite(text.trim());
     if (invite != null && widget.bridge is SharingInviteBridge) {
@@ -326,11 +416,10 @@ class _AddTotpState extends State<_AddTotp> {
       return;
     }
     if (detectImportQr(text) == ImportQrKind.googleMigration) {
-      final saver = widget.importSaver;
+      final saver = _currentSaver();
       if (saver == null) {
         setState(
-          () => scanError =
-              'Google export import is not available on this client yet.',
+          () => scanError = 'Google export import is not ready yet. Keep the code in view for a few seconds. If this stays, close this and reopen the app.',
         );
         return;
       }
@@ -346,30 +435,29 @@ class _AddTotpState extends State<_AddTotp> {
         final outcome = migration.outcome();
         migration.clear();
         collectingReview = true;
-        Navigator.of(context)
-            .push<bool>(
-              MaterialPageRoute(
-                builder: (_) => ImportReviewPage(
-                  model: ImportReviewModel.fromOutcome(
-                    outcome,
-                    existing: widget.existingImports,
-                  ),
-                  saver: saver,
-                ),
-              ),
-            )
-            .then((saved) {
-              collectingReview = false;
-              if (mounted) {
-                if (saved == true) {
-                  Navigator.of(context).pop<String>('');
-                } else {
-                  setState(
-                    () => scanError = 'Import review closed. If a save was started, open Transfer codes to check its result.',
-                  );
-                }
-              }
-            });
+        final route = MaterialPageRoute<bool>(
+          builder: (_) => ImportReviewPage(
+            model: ImportReviewModel.fromOutcome(
+              outcome,
+              existing: widget.existingImports,
+            ),
+            saver: saver,
+          ),
+        );
+        _reviewRoute = route;
+        Navigator.of(context).push<bool>(route).then((saved) {
+          collectingReview = false;
+          _reviewRoute = null;
+          if (mounted && !_lost) {
+            if (saved == true) {
+              Navigator.of(context).pop<String>('');
+            } else {
+              setState(
+                () => scanError = 'Import review closed. If a save was started, open Transfer codes to check its result.',
+              );
+            }
+          }
+        });
       } on OtpFormatException {
         setState(
           () => scanError = 'That Google export could not be read. Finish this export or cancel and start again.',
@@ -405,7 +493,7 @@ class _AddTotpState extends State<_AddTotp> {
 
   Future<void> save() async {
     final v = found;
-    if (busy || v == null) return;
+    if (busy || v == null || !_checkIdentity()) return;
     if (label.text.trim().isEmpty) {
       setState(() => error = 'Enter a name.');
       return;

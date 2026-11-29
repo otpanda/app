@@ -62,7 +62,11 @@ class _QrCameraViewState extends State<QrCameraView> {
     try {
       await _loadZxing();
       final constraints = web.MediaStreamConstraints(
-        video: {'facingMode': 'environment'}.jsify()!,
+        video: {
+          'facingMode': 'environment',
+          'width': {'ideal': 1920},
+          'height': {'ideal': 1080},
+        }.jsify()!,
         audio: false.toJS,
       );
       final stream = await web.window.navigator.mediaDevices
@@ -94,6 +98,7 @@ class _QrCameraViewState extends State<QrCameraView> {
       ..height = h;
     final ctx = _canvas.getContext('2d') as web.CanvasRenderingContext2D;
     ctx.drawImage(_video, 0, 0);
+    String text;
     try {
       final zx = globalContext['ZXing'] as JSObject;
       final source = (zx['HTMLCanvasElementLuminanceSource'] as JSFunction)
@@ -105,10 +110,20 @@ class _QrCameraViewState extends State<QrCameraView> {
       final reader = (zx['QRCodeReader'] as JSFunction)
           .callAsConstructor<JSObject>();
       final result = reader.callMethod<JSObject>('decode'.toJS, bitmap);
-      final text = result.callMethod<JSString>('getText'.toJS).toDart;
-      widget.onText(text);
+      text = result.callMethod<JSString>('getText'.toJS).toDart;
     } catch (_) {
       // No code in this frame (ZXing throws NotFoundException).
+      return;
+    }
+    // Outside the decode try: an error thrown by the page's own handler used
+    // to be swallowed here as "no code in this frame", which looks exactly like
+    // a scanner that never reacts. Now it reaches the console / error zone.
+    try {
+      widget.onText(text);
+    } catch (_) {
+      // The pages show their own visible error; never leak the error (it may
+      // be derived from the code) and never let a Timer callback go unhandled.
+      web.console.error('QR handler failed'.toJS);
     }
   }
 

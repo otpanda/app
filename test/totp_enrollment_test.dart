@@ -1,3 +1,5 @@
+import 'package:otpanda_client/transfer/qr_import_detector.dart';
+import 'package:otpanda_client/transfer/universal_scanner.dart';
 import 'package:otpanda_client/transfer/import_review.dart';
 import 'package:otpanda_client/offline_totp/google_migration.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
@@ -107,6 +109,278 @@ void main() {
       await t.pumpAndSettle();
       expect(saver.calls, 0);
       expect(bridge.adds, 0);
+    },
+  );
+
+  testWidgets(
+    'open dialog: saver missing at first scan shows a transient message, the next frame proceeds once the saver arrives',
+    (t) async {
+      final bridge = Bridge(), saver = BatchSaver();
+      ImportSaver? current;
+      void Function(String)? scan;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (c) => TextButton(
+              onPressed: () => addTotpDialog(
+                c,
+                bridge,
+                importSaverNow: () => current,
+                camera: (onText, onError) {
+                  scan = onText;
+                  return const SizedBox();
+                },
+              ),
+              child: const Text('Add'),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('Add'));
+      await t.pumpAndSettle();
+      final a = OtpAccount(
+        issuer: null,
+        accountName: 'synthetic',
+        secret: Uint8List.fromList(List.filled(20, 42)),
+      );
+      final uri = encodeMigrationUris([a], batchId: 77).single;
+      scan!(uri);
+      await t.pumpAndSettle();
+      expect(find.textContaining('not ready yet'), findsOneWidget);
+      expect(find.text('Review import'), findsNothing);
+      current = saver;
+      scan!(uri);
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsOneWidget);
+      expect(saver.calls, 0);
+    },
+  );
+
+  Future<void Function(String)> openDialog(
+    WidgetTester t,
+    Bridge bridge, {
+    ImportSaver? captured,
+    ImportSaver? Function()? now,
+    bool Function()? alive,
+  }) async {
+    void Function(String)? scan;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () => addTotpDialog(
+              c,
+              bridge,
+              importSaver: captured,
+              importSaverNow: now,
+              identityAlive: alive,
+              camera: (onText, onError) {
+                scan = onText;
+                return const SizedBox();
+              },
+            ),
+            child: const Text('Add'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Add'));
+    await t.pumpAndSettle();
+    return scan!;
+  }
+
+  String uri() => encodeMigrationUris([
+    OtpAccount(
+      issuer: null,
+      accountName: 'synthetic',
+      secret: Uint8List.fromList(List.filled(20, 42)),
+    ),
+  ], batchId: 77).single;
+
+  testWidgets(
+    'live lookup returning null never falls back to a captured saver',
+    (t) async {
+      final bridge = Bridge(), old = BatchSaver();
+      final scan = await openDialog(t, bridge, captured: old, now: () => null);
+      scan(uri());
+      await t.pumpAndSettle();
+      expect(find.textContaining('not ready yet'), findsOneWidget);
+      expect(find.text('Review import'), findsNothing);
+      expect(old.calls, 0);
+    },
+  );
+
+  testWidgets(
+    'sign-out while open (saver seen, then null) closes the dialog and saves nothing',
+    (t) async {
+      final bridge = Bridge(), a = BatchSaver();
+      ImportSaver? live = a;
+      final scan = await openDialog(t, bridge, now: () => live);
+      scan(uri());
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      live = null;
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(a.calls, 0);
+      expect(bridge.adds, 0);
+    },
+  );
+
+  testWidgets(
+    'identity switch A to B while open closes the dialog by itself, B is never used, nothing saved',
+    (t) async {
+      final bridge = Bridge(), a = BatchSaver(), b = BatchSaver();
+      ImportSaver? live = a;
+      final scan = await openDialog(t, bridge, now: () => live);
+      scan(
+        'otpauth-migration://offline?data=x',
+      ); // malformed: collected nothing, pins A
+      await t.pump();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      live = b;
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(a.calls + b.calls, 0);
+      expect(bridge.adds, 0);
+    },
+  );
+
+  testWidgets(
+    'identity switch between two scans: no review opens with the new owner',
+    (t) async {
+      final bridge = Bridge(), a = BatchSaver(), b = BatchSaver();
+      ImportSaver? live = a;
+      final scan = await openDialog(t, bridge, now: () => live);
+      scan(uri());
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      live = b;
+      scan(uri());
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsNothing);
+      expect(a.calls + b.calls, 0);
+    },
+  );
+
+  testWidgets(
+    'a throwing detector shows a visible safe message in the Add dialog',
+    (t) async {
+      final bridge = Bridge();
+      importQrDetectors.insert(
+        0,
+        (s) => s == 'boom' ? throw StateError('x') : null,
+      );
+      addTearDown(() => importQrDetectors.removeAt(0));
+      final scan = await openDialog(t, bridge, captured: BatchSaver());
+      scan('boom');
+      await t.pumpAndSettle();
+      expect(
+        find.text('That QR code could not be processed. Try again.'),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a throwing detector shows a visible safe message in the Import scanner',
+    (t) async {
+      importQrDetectors.insert(
+        0,
+        (s) => s == 'boom' ? throw StateError('x') : null,
+      );
+      addTearDown(() => importQrDetectors.removeAt(0));
+      late void Function(String) feed;
+      await t.pumpWidget(
+        MaterialApp(
+          home: UniversalScannerPage(
+            camera: (onText, onError) {
+              feed = onText;
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+      feed('boom');
+      await t.pumpAndSettle();
+      expect(
+        find.text('That QR code could not be processed. Try again.'),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ACTIVE review: saver becomes null (sign-out) closes the visible review and the dialog, nothing saved',
+    (t) async {
+      final bridge = Bridge(), a = BatchSaver();
+      ImportSaver? live = a;
+      final scan = await openDialog(t, bridge, now: () => live);
+      scan(uri());
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsOneWidget);
+      live = null;
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(a.calls, 0);
+      expect(bridge.adds, 0);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ACTIVE review: owner switch A to B closes review and dialog, neither saver is called',
+    (t) async {
+      final bridge = Bridge(), a = BatchSaver(), b = BatchSaver();
+      ImportSaver? live = a;
+      final scan = await openDialog(t, bridge, now: () => live);
+      scan(uri());
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsOneWidget);
+      live = b;
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.text('Review import'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(a.calls + b.calls, 0);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ENTRY form: identity gone clears the entered key and closes the dialog, nothing added',
+    (t) async {
+      final bridge = Bridge();
+      var alive = true;
+      final scan = await openDialog(
+        t,
+        bridge,
+        now: () => null,
+        alive: () => alive,
+      );
+      scan(
+        'otpauth://totp/Example:a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example',
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(TextField), findsWidgets);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      alive = false;
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(bridge.adds, 0);
+      expect(t.takeException(), isNull);
     },
   );
 
