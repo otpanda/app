@@ -118,6 +118,7 @@ open class MainActivity : FlutterActivity() {
     }
     private fun clearPhonePending() {
         phonePendingFile.delete();store().deleteEntry(phonePendingAlias)
+        prefs.edit().remove("phone_request_base_id").commit()
         phoneAliases.filter { it != activeAlias() }.forEach { deleteKey(it) }
     }
 
@@ -223,6 +224,7 @@ open class MainActivity : FlutterActivity() {
         return phoneRequestAlias()
     }
     private fun beginPhoneRequest(): ByteArray {
+        check(prefs.edit().putString("phone_request_base_id", prefs.getString("device_id", null) ?: "").commit())
         val alias = phoneRequestAlias()
         deleteKey(alias); generate(alias)
         return publicPoint(alias)
@@ -236,6 +238,11 @@ open class MainActivity : FlutterActivity() {
             clearPhonePending()
             return
         }
+        // The handler is synchronous on Android's main channel thread. Compare
+        // the identity captured before request creation before the atomic adopt;
+        // another sign-in/logout must never have its active key overwritten.
+        val base = prefs.getString("phone_request_base_id", null) ?: error("phone identity snapshot missing")
+        require(base == (prefs.getString("device_id", null) ?: ""))
         val alias = phoneRequestAlias()
         require(publicPoint(alias).contentEquals(expected))
         LocalLockRecoveryHost.reset()
