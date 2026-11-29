@@ -207,6 +207,16 @@ void main() {
             image.dispose();
           });
         }
+        if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+            t
+                    .widget<FilledButton>(
+                      find.byKey(const Key('terms-confirm')),
+                    )
+                    .onPressed ==
+                null) {
+          await t.tap(find.byKey(const Key('mode-all')));
+          await t.pumpAndSettle();
+        }
         await t.tap(find.byKey(const Key('terms-confirm')));
         await t.pumpAndSettle();
         expect(
@@ -229,6 +239,14 @@ void main() {
       }, []);
       await t.tap(find.byKey(Key('share-again-$ref')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('terms-error')), findsOneWidget);
@@ -246,6 +264,14 @@ void main() {
       rec.inviteStatus = status;
       await t.tap(find.byKey(const Key('invite-button')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('sharing-change-failure')), findsOneWidget);
@@ -268,6 +294,64 @@ void main() {
       expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
     });
   }
+
+  testWidgets('Settings invite starts unchecked and disables empty submit', (
+    t,
+  ) async {
+    final rec = await open(
+      t,
+      {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'},
+      [],
+      dark: true,
+    );
+    t.view.physicalSize = const Size(390, 844);
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).value,
+      isFalse,
+    );
+    expect(
+      t.widget<CheckboxListTile>(find.byKey(const Key('pick-e2'))).value,
+      isFalse,
+    );
+    expect(
+      t.widget<FilledButton>(find.byKey(const Key('terms-confirm'))).onPressed,
+      isNull,
+    );
+    expect(rec.calls.any((c) => c.$1.endsWith('invite/create')), isFalse);
+    if (Platform.environment['SCREENSHOT_DIR'] != null) {
+      final boundary = t.renderObject<RenderRepaintBoundary>(
+        find.byType(RepaintBoundary).first,
+      );
+      await t.runAsync(() async {
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File(
+          '${Platform.environment['SCREENSHOT_DIR']}/settings-invite-empty.png',
+        ).writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.tap(find.byKey(const Key('pick-e1')));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<FilledButton>(find.byKey(const Key('terms-confirm'))).onPressed,
+      isNotNull,
+    );
+    await t.tap(find.byKey(const Key('pick-e1')));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<FilledButton>(find.byKey(const Key('terms-confirm'))).onPressed,
+      isNull,
+    );
+    await t.tap(find.byKey(const Key('mode-all')));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<FilledButton>(find.byKey(const Key('terms-confirm'))).onPressed,
+      isNotNull,
+    );
+  });
 
   testWidgets(
     'toolbar share defaults to exact owned selection, not all accounts',
@@ -298,6 +382,14 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('invite-button')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       final create = rec.calls.firstWhere(
@@ -328,6 +420,14 @@ void main() {
       );
       await t.tap(find.byKey(const Key('invite-button')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('secret-share')));
@@ -383,6 +483,14 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('invite-button')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('secret-share')));
@@ -441,6 +549,14 @@ void main() {
     expect(find.byKey(const Key('no-contacts')), findsOneWidget);
     await t.tap(find.byKey(const Key('invite-button')));
     await t.pumpAndSettle();
+    if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+        t
+                .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                .onPressed ==
+            null) {
+      await t.tap(find.byKey(const Key('mode-all')));
+      await t.pumpAndSettle();
+    }
     await t.tap(find.byKey(const Key('terms-confirm')));
     await t.pumpAndSettle();
     final create = rec.calls.firstWhere((c) => c.$1.endsWith('invite/create'));
@@ -472,16 +588,24 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('mode-allow')));
       await t.pumpAndSettle();
-      await t.tap(find.byKey(const Key('terms-confirm')));
-      await t.pumpAndSettle();
       expect(
-        find.byKey(const Key('terms-error')),
-        findsOneWidget,
-        reason: 'allow needs a pick',
+        t
+            .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+            .onPressed,
+        isNull,
       );
+      expect(find.byKey(const Key('terms-error')), findsNothing);
       await t.tap(find.byKey(const Key('pick-e1')));
       await t.tap(find.byKey(const Key('delegate-switch')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       final grant = rec.calls.firstWhere((c) => c.$1.endsWith('grant/create'));
@@ -590,6 +714,14 @@ void main() {
         'synthetic profile',
       );
       await t.ensureVisible(find.byKey(const Key('terms-confirm')));
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('expiry-dialog')), findsOneWidget);
@@ -665,6 +797,14 @@ void main() {
       }, copied);
       await t.tap(find.byKey(const Key('profile-button')));
       await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       expect(
@@ -681,6 +821,15 @@ void main() {
         reason: 'delegated entry is offered and labelled',
       );
       await t.tap(find.byKey(const Key('pick-d1')));
+      await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('delegate-switch')), findsNothing);
@@ -755,6 +904,10 @@ void main() {
           }
 
           await shot('input');
+          if (kind == 'invite') {
+            await t.tap(find.byKey(const Key('mode-all')));
+            await t.pumpAndSettle();
+          }
           await t.tap(
             find.byKey(Key(kind == 'invite' ? 'terms-confirm' : 'expiry-30')),
           );
@@ -884,6 +1037,14 @@ void main() {
     }, []);
     await t.tap(find.byKey(const Key('invite-button')));
     await t.pumpAndSettle();
+    if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+        t
+                .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                .onPressed ==
+            null) {
+      await t.tap(find.byKey(const Key('mode-all')));
+      await t.pumpAndSettle();
+    }
     await t.tap(find.byKey(const Key('terms-confirm')));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('invite-link')), findsOneWidget);
@@ -957,6 +1118,8 @@ void shareByEmailTests() {
         'person@example.test',
       );
       await t.tap(find.byKey(const Key('share-email-next')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('mode-all')));
       await t.pumpAndSettle();
       await t.tap(find.text('Share'));
       await t.pumpAndSettle();

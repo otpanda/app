@@ -237,7 +237,7 @@ class _SharingPageState extends State<SharingPage> {
       initial:
           initial ??
           (widget.initialEntryIds == null
-              ? null
+              ? _Terms(AccessMode.allow, const [], false)
               : _Terms(
                   AccessMode.allow,
                   widget.initialEntryIds!
@@ -248,8 +248,8 @@ class _SharingPageState extends State<SharingPage> {
     ),
   );
 
-  _Terms? get _initialTerms => widget.initialEntryIds == null
-      ? null
+  _Terms get _initialTerms => widget.initialEntryIds == null
+      ? _Terms(AccessMode.allow, const [], false)
       : _Terms(
           AccessMode.allow,
           widget.initialEntryIds!
@@ -1203,7 +1203,7 @@ class _TermsDialogState extends State<_TermsDialog> {
       ),
       FilledButton(
         key: const Key('terms-confirm'),
-        onPressed: submit,
+        onPressed: mode == AccessMode.allow && picked.isEmpty ? null : submit,
         child: Text(widget.confirm),
       ),
     ],

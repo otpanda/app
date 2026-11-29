@@ -313,6 +313,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// nothing. [direct] sets state only, for use before the first load.
   void applyRoute(String? id, {bool direct = false}) {
     if (id == null) return;
+    if (id != SettingsCategory.sharing.route) _shareSelection = null;
     if (settingsCategoryForRoute(id) != SettingsCategory.account ||
         id == settingsPasskeysRoute) {
       overviewPreparedRevision = null;
