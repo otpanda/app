@@ -236,6 +236,7 @@ void main() {
           key: pixels,
           child: buildDesktopRoot(
             os: DesktopOs.linux,
+            platform: UnsupportedDesktopPlatform(DesktopOs.linux),
             transport: DesktopTransport(
               post: (p, b) async {
                 calls.add(p);
@@ -431,6 +432,9 @@ void main() {
       if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
       desktopView(t);
       await t.pumpWidget(buildNativeRoot());
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
       await t.pumpAndSettle();
       expect(find.byType(NativePlatformBrowserApp), findsNothing);
       expect(find.text('Sign in with a passkey'), findsOneWidget);

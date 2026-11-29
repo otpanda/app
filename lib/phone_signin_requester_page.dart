@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'native/native_phone_requester.dart';
+import 'native/native_auth.dart';
 import 'transfer/qr_view.dart';
 
 /// Shared requester page. The root owns authenticated session adoption and the
@@ -93,6 +94,20 @@ class _State extends State<PhoneSigninRequesterPage>
       await widget.claim();
       adopted = true;
       if (mounted) setState(() => status = 'complete');
+    } on NativeAuthException catch (e) {
+      if (mounted) {
+        setState(
+          () => status =
+              const {
+                'phone_identity_changed',
+                'phone_key_changed',
+                'phone_key_missing',
+                'key_unavailable',
+              }.contains(e.kind)
+              ? 'restart-required'
+              : 'claim-retry',
+        );
+      }
     } catch (_) {
       if (mounted) setState(() => status = 'claim-retry');
     } finally {
