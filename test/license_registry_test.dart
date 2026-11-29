@@ -6,8 +6,7 @@ void main() {
   testWidgets('every shipped third-party notice is registered with its text', (
     t,
   ) async {
-    await t.runAsync(() async => app.main());
-    await t.pumpAndSettle();
+    app.registerBundledLicenses();
     final seen = <String, String>{};
     await for (final e in LicenseRegistry.licenses) {
       final name = e.packages.join(',');

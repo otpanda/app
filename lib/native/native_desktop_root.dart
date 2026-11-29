@@ -2,6 +2,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../browser_account_page.dart';
+import '../phone_signin_requester_page.dart';
+import 'native_phone_requester.dart';
+import 'desktop/desktop_custody.dart';
+import 'desktop/desktop_native_auth.dart';
+import 'desktop/desktop_platform_impl.dart';
 import '../sharing_contract.dart';
 import '../transfer/owner_bound_import_coordinator.dart';
 import '../transfer/native_export_flow.dart';
@@ -13,7 +18,8 @@ import 'android_adapters.dart'
         androidBearerRequest,
         androidHeaderRequest,
         androidJsonPost,
-        androidRealtimeConnector;
+        androidRealtimeConnector,
+        ioRealtimeConnector;
 import 'desktop_platform.dart';
 import 'native_app.dart';
 import 'native_auth.dart';
@@ -44,11 +50,49 @@ Widget buildDesktopRoot({
   required DesktopOs os,
   DesktopTransport? transport,
   ThemeController? themeController,
-}) => _DesktopBoot(
-  platform: platform ?? UnsupportedDesktopPlatform(os),
-  transport: transport ?? DesktopTransport.live(),
-  themeController: themeController,
-);
+}) => platform == null
+    ? _DesktopPlatformLoader(
+        os: os,
+        transport: transport ?? DesktopTransport.live(),
+        themeController: themeController,
+      )
+    : _DesktopBoot(
+        platform: platform,
+        transport: transport ?? DesktopTransport.live(),
+        themeController: themeController,
+      );
+
+class _DesktopPlatformLoader extends StatefulWidget {
+  const _DesktopPlatformLoader({
+    required this.os,
+    required this.transport,
+    this.themeController,
+  });
+  final DesktopOs os;
+  final DesktopTransport transport;
+  final ThemeController? themeController;
+  @override
+  State<_DesktopPlatformLoader> createState() => _DesktopPlatformLoaderState();
+}
+
+class _DesktopPlatformLoaderState extends State<_DesktopPlatformLoader> {
+  late final Future<DesktopPlatform> platform = CustodyDesktopPlatform.open(
+    widget.os,
+  );
+  @override
+  Widget build(BuildContext context) => FutureBuilder<DesktopPlatform>(
+    future: platform,
+    builder: (context, snapshot) => snapshot.hasData
+        ? _DesktopBoot(
+            platform: snapshot.data!,
+            transport: widget.transport,
+            themeController: widget.themeController,
+          )
+        : const MaterialApp(
+            home: Scaffold(body: Center(child: CircularProgressIndicator())),
+          ),
+  );
+}
 
 /// The network seams of the root. [live] is the real HTTPS and WebSocket
 /// transport; tests inject fakes to drive the whole chain with no network.
@@ -58,6 +102,7 @@ class DesktopTransport {
     required this.bearer,
     required this.header,
     this.realtime,
+    this.phoneRealtime,
   });
   factory DesktopTransport.live() => DesktopTransport(
     post: androidJsonPost(_desktopApiOrigin),
@@ -69,6 +114,9 @@ class DesktopTransport {
   final BearerRequest bearer;
   final HeaderRequest header;
   final RealtimeConnector? realtime;
+
+  /// Isolated phone rendezvous socket, never the account realtime endpoint.
+  final RealtimeConnector? phoneRealtime;
 }
 
 class _DesktopBoot extends StatefulWidget {
@@ -89,6 +137,7 @@ class _DesktopBootState extends State<_DesktopBoot>
   late final NativeSessionController controller;
   late final NativeSessionBridge bridge;
   late final BearerRequest _bearer;
+  NativePhoneRequester? phoneRequester;
   final navigationHistory = NativeNavigationHistory();
 
   @override
@@ -96,18 +145,35 @@ class _DesktopBootState extends State<_DesktopBoot>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final p = widget.platform;
-    controller = NativeSessionController(
-      NativeAuth(
+    final NativeAuth auth = p is DesktopPhoneCustody
+        ? DesktopNativeAuth(
+            post: widget.transport.post,
+            keystore: p.keystore,
+            store: p.store,
+            apiOrigin: _desktopApiOrigin,
+          )
+        : NativeAuth(
+            post: widget.transport.post,
+            keystore: p.keystore,
+            browser: p.browser,
+            google: const _NoGoogle(),
+            store: p.store,
+            apiOrigin: _desktopApiOrigin,
+            launchUrl: pagesNativeLaunchUrl,
+            recognition: p.recognition,
+          );
+    controller = NativeSessionController(auth);
+    if (p is DesktopPhoneCustody) {
+      final custody = p as DesktopPhoneCustody;
+      phoneRequester = NativePhoneRequester(
         post: widget.transport.post,
-        keystore: p.keystore,
-        browser: p.browser,
-        google: const _NoGoogle(),
-        store: p.store,
-        apiOrigin: _desktopApiOrigin,
-        launchUrl: pagesNativeLaunchUrl,
-        recognition: p.recognition,
-      ),
-    );
+        key: custody.phoneKey,
+        custody: custody.phoneCustody,
+        deviceStore: p.store,
+        adopt: custody.adoptPhone,
+        clientKind: 'desktop',
+      );
+    }
     _bearer = widget.transport.bearer;
     bridge = NativeSessionBridge(
       controller,
@@ -121,6 +187,55 @@ class _DesktopBootState extends State<_DesktopBoot>
       realtimeConnector: widget.transport.realtime,
     );
     controller.addListener(_phase);
+  }
+
+  void openPhoneSignIn(BuildContext context) {
+    final requester = phoneRequester;
+    if (requester == null ||
+        !{
+          NativeSessionPhase.signedOut,
+          NativeSessionPhase.signInRequired,
+        }.contains(controller.phase)) {
+      return;
+    }
+    final epoch = controller.identityEpoch;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (pageContext) => PhoneSigninRequesterPage(
+          start: requester.start,
+          restart: requester.restart,
+          watch: (changed) => requester.watch(
+            connect:
+                widget.transport.phoneRealtime ??
+                ioRealtimeConnector(
+                  Uri.parse('$_desktopApiOrigin/auth/phone-signin/wait')
+                      .replace(scheme: 'wss'),
+                ),
+            changed: changed,
+          ),
+          claim: () async {
+            if (controller.identityEpoch != epoch) {
+              throw const NativeAuthException('session_changed');
+            }
+            try {
+              final result = await requester.claim();
+              if (controller.identityEpoch != epoch) {
+                throw const NativeAuthException('session_changed');
+              }
+              controller.adoptPhoneSession(result);
+            } catch (_) {
+              if (controller.identityEpoch != epoch ||
+                  controller.phase == NativeSessionPhase.signedIn) {
+                rethrow;
+              }
+              await controller.start();
+              if (controller.phase != NativeSessionPhase.signedIn) rethrow;
+            }
+            if (pageContext.mounted) Navigator.of(pageContext).pop();
+          },
+        ),
+      ),
+    );
   }
 
   OwnerBoundImportCoordinator? _coordinator;
@@ -164,7 +279,8 @@ class _DesktopBootState extends State<_DesktopBoot>
     googleAvailable: false,
     version: const String.fromEnvironment('APP_VERSION'),
     authBridge: bridge,
-    appWrapper: widget.platform.authReady
+    onPhoneSignIn: phoneRequester == null ? null : openPhoneSignIn,
+    appWrapper: (widget.platform.authReady || phoneRequester != null)
         ? null
         : (context, child) => _UnavailableFrame(child: child),
     signedInBuilder: (context) => NativeNavigation(
@@ -194,6 +310,11 @@ class _DesktopBootState extends State<_DesktopBoot>
         }
         return BrowserAccountPage(
           bridge: bridge,
+          localSecuritySetting: widget.platform is DesktopPhoneCustody
+              ? _DesktopProtection(
+                  custody: widget.platform as DesktopPhoneCustody,
+                )
+              : null,
           importSaver: session == null ? null : _coordinator,
           transferPageBuilder: session == null
               ? null
@@ -293,6 +414,39 @@ class _UnavailableFrame extends StatelessWidget {
         ),
       ),
     ],
+  );
+}
+
+class _DesktopProtection extends StatefulWidget {
+  const _DesktopProtection({required this.custody});
+  final DesktopPhoneCustody custody;
+  @override
+  State<_DesktopProtection> createState() => _DesktopProtectionState();
+}
+
+class _DesktopProtectionState extends State<_DesktopProtection> {
+  late final Future<DesktopKeyProtection> protection = widget.custody
+      .protection();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<DesktopKeyProtection>(
+    future: protection,
+    builder: (context, snapshot) {
+      final p = snapshot.data;
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Sign-in key protection'),
+        subtitle: Text(
+          p == null
+              ? 'Protection level unavailable.'
+              : '${switch (p.tier) {
+                  DesktopProtectionTier.hardware => 'Hardware protected',
+                  DesktopProtectionTier.osProtected => 'OS protected',
+                  DesktopProtectionTier.osEncrypted => 'OS-encrypted storage',
+                }}. ${p.facility}',
+        ),
+        leading: const Icon(Icons.key),
+      );
+    },
   );
 }
 

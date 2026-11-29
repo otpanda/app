@@ -1,0 +1,204 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'native/native_phone_requester.dart';
+import 'native/native_auth.dart';
+import 'transfer/qr_view.dart';
+
+/// Shared requester page. The root owns authenticated session adoption and the
+/// foreground-only status watch. Disposing this page stops the watch first.
+class PhoneSigninRequesterPage extends StatefulWidget {
+  const PhoneSigninRequesterPage({
+    super.key,
+    required this.start,
+    required this.restart,
+    required this.claim,
+    required this.watch,
+  });
+  final Future<NativePhoneRequest> Function() start;
+  final Future<void> Function() restart, claim;
+  final void Function() Function(void Function(String, NativePhoneRequest?))
+  watch;
+  @override
+  State<PhoneSigninRequesterPage> createState() => _State();
+}
+
+class _State extends State<PhoneSigninRequesterPage>
+    with WidgetsBindingObserver {
+  NativePhoneRequest? request;
+  String status = 'starting';
+  bool busy = false, adopted = false, adopting = false;
+  void Function()? stop;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(begin());
+  }
+
+  Future<void> begin() async {
+    if (busy) return;
+    setState(() => busy = true);
+    stop?.call();
+    stop = null;
+    try {
+      final value = await widget.start();
+      if (!mounted) return;
+      setState(() {
+        request = value;
+        status = 'pending';
+      });
+      watch();
+    } catch (_) {
+      if (mounted) setState(() => status = 'restart-required');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void watch() {
+    stop?.call();
+    stop = widget.watch((next, value) {
+      if (!mounted || adopted) return;
+      setState(() {
+        status = next;
+        request = value ?? request;
+      });
+      if (next == 'approved') unawaited(adopt());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !adopted &&
+        !adopting &&
+        request != null &&
+        ['pending', 'unavailable'].contains(status)) {
+      watch();
+    } else if (state != AppLifecycleState.resumed) {
+      stop?.call();
+      stop = null;
+    }
+  }
+
+  Future<void> adopt() async {
+    if (adopted || adopting) return;
+    adopting = true;
+    // No queued status may demote the authenticated state after completion.
+    stop?.call();
+    stop = null;
+    if (mounted) setState(() => status = 'completing');
+    try {
+      await widget.claim();
+      adopted = true;
+      if (mounted) setState(() => status = 'complete');
+    } on NativeAuthException catch (e) {
+      if (mounted) {
+        setState(
+          () => status =
+              const {
+                'phone_identity_changed',
+                'phone_key_changed',
+                'phone_key_missing',
+                'key_unavailable',
+              }.contains(e.kind)
+              ? 'restart-required'
+              : 'claim-retry',
+        );
+      }
+    } catch (_) {
+      if (mounted) setState(() => status = 'claim-retry');
+    } finally {
+      adopting = false;
+    }
+  }
+
+  Future<void> restart() async {
+    if (busy) return;
+    stop?.call();
+    stop = null;
+    setState(() => busy = true);
+    try {
+      await widget.restart();
+    } catch (_) {
+      if (mounted) setState(() => status = 'restart-required');
+      return;
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    if (mounted) await begin();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    stop?.call();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = request;
+    final terminal = ['denied', 'expired', 'restart-required'].contains(status);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Sign in with your phone')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            if (status == 'starting' || status == 'completing')
+              const Center(child: CircularProgressIndicator()),
+            Text(switch (status) {
+              'starting' => 'Preparing your sign-in...',
+              'completing' => 'Finishing sign-in...',
+              'complete' => 'You are signed in.',
+              'denied' =>
+                'This sign-in was denied. This device was not signed in.',
+              'expired' =>
+                'This sign-in has expired. Start again for a new code.',
+              'restart-required' => 'This sign-in could not be resumed. Start again for a new code.',
+              'claim-retry' => 'Sign-in was approved but could not finish. Try again to resume the same sign-in.',
+              'unavailable' => 'Connection lost. Your request is kept and will resume when the connection returns.',
+              _ =>
+                p?.number == null
+                    ? 'On your signed-in phone, open Account & security, then Sign in another device and scan this code.'
+                    : 'On your phone, choose the number shown below. Never approve a request you did not start.',
+            }),
+            if (p != null &&
+                !terminal &&
+                ![
+                  'complete',
+                  'completing',
+                  'claim-retry',
+                ].contains(status)) ...[
+              const SizedBox(height: 24),
+              Center(child: QrView(p.qr, size: 264)),
+              if (p.number != null) ...[
+                const SizedBox(height: 24),
+                Center(
+                  child: Text(
+                    p.number!,
+                    style: Theme.of(context).textTheme.headlineLarge,
+                  ),
+                ),
+              ],
+            ],
+            if (terminal) ...[
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: busy ? null : restart,
+                child: const Text('Start again'),
+              ),
+            ],
+            if (status == 'claim-retry') ...[
+              const SizedBox(height: 24),
+              FilledButton(onPressed: adopt, child: const Text('Try again')),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

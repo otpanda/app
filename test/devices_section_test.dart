@@ -148,8 +148,9 @@ void main() {
       expect(find.text('Signed-in devices'), findsNothing);
       expect(signIn, lessThan(protection));
       expect(protection, lessThan(devices));
-      expect(devices, lessThan(phone));
-      expect(phone, lessThan(list));
+      expect(signIn, lessThan(phone));
+      expect(phone, lessThan(protection));
+      expect(devices, lessThan(list));
       // Nothing of the account page follows the device list.
       final section = t.getRect(find.byKey(const Key('devices-section')));
       for (final other in ['Sign-in methods', 'Protection']) {

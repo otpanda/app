@@ -26,6 +26,7 @@ import 'tile_display_preference.dart';
 import 'tile_display_store.dart';
 import 'about_page.dart';
 import 'auth_entry.dart';
+import 'phone_signin_requester_page.dart';
 import 'product_shell.dart';
 import 'detail_routes.dart';
 import 'totp_batch_contract.dart';
@@ -85,7 +86,7 @@ class BrowserAccountPage extends StatefulWidget {
   final bool accountOnly;
   final bool workspaceEnabled;
   final int Function()? clock;
-  final Widget? localSecuritySetting;
+  final Widget? localSecuritySetting, pendingSignIns;
 
   /// Optional entry shown at the top of Settings > Devices (the native app's
   /// phone sign-in). Never a floating action.
@@ -118,6 +119,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.workspaceEnabled = false,
     this.clock,
     this.localSecuritySetting,
+    this.pendingSignIns,
     this.phoneSignIn,
     this.sharingClient,
     this.sharingIdentity,
@@ -623,6 +625,37 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       unawaited(loadOrganizationSection());
     }
     setState(() {});
+  }
+
+  /// Web phone sign-in. The requester keeps the pending request, its key and
+  /// the claim in the browser; adoption happens inside the session consumer, and
+  /// this page then refreshes exactly as after any other sign-in.
+  void openPhoneSignIn(bool remember) {
+    final session = bridge;
+    if (session is! PhoneRequesterBridge || busy || status == 'restored') {
+      return;
+    }
+    final PhoneRequesterBridge b = session as PhoneRequesterBridge;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (pageContext) => PhoneSigninRequesterPage(
+          start: b.phoneStart,
+          restart: b.phoneRestart,
+          watch: b.phoneWatch,
+          claim: () async {
+            if (!mounted) throw StateError('session_changed');
+            // A retry after a lost response finds the session already adopted.
+            await b.phoneClaim(remember: remember);
+            if (!mounted) return;
+            await run(() async {});
+            if (status != 'restored') {
+              throw StateError('phone_sign_in_not_adopted');
+            }
+            if (pageContext.mounted) Navigator.of(pageContext).pop();
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> run(
@@ -1438,17 +1471,32 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
-  void signOutBrowser() {
+  Future<void> signOutBrowser() async {
     revision++;
     clearOrganization();
     workspace.clear();
     store.clear();
     try {
-      bridge.logout();
-      message = 'Signing out...';
+      final b = bridge;
+      if (b is ConfirmedLogoutBridge) {
+        setState(() {
+          busy = true;
+          message = 'Signing out...';
+        });
+        final confirmed = await (b as ConfirmedLogoutBridge).logoutAndWait();
+        message = confirmed
+            ? 'Signed out.'
+            : (b as ConfirmedLogoutBridge).retainsLocalOnLogoutFailure
+            ? 'Could not sign out. You are still signed in. Try again.'
+            : 'Signed out on this browser. Could not confirm server sign-out.';
+      } else {
+        bridge.logout();
+        message = 'Signing out...';
+      }
     } catch (_) {
       message = 'Could not open signout. Local access is cleared but the saved browser session is not revoked.';
     }
+    if (!mounted) return;
     setState(() {
       status = bridge.status;
       busy = false;
@@ -1557,6 +1605,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final google = o?['google'];
     final passkeys = o?['passkeys'];
     return stableSettingsCard('Sign-in methods', [
+      if (widget.phoneSignIn != null) widget.phoneSignIn!,
       ListTile(
         key: const Key('settings-passkeys-row'),
         contentPadding: EdgeInsets.zero,
@@ -1861,7 +1910,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           )
         else ...[
           if (items.isNotEmpty) stableSettingsCard('Protection', items),
-          if (widget.phoneSignIn != null) devicesSection(const []),
         ],
       ],
     );
@@ -1869,10 +1917,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   /// Last section of Account & security: where this account is signed in.
   Widget devicesSection(List<Widget> devices) {
-    final entry = widget.phoneSignIn;
     return KeyedSubtree(
       key: const Key('devices-section'),
-      child: stableSettingsCard('Devices & sessions', [?entry, ...devices]),
+      child: stableSettingsCard('Devices & sessions', devices),
     );
   }
 
@@ -2148,6 +2195,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
       return ProductShell(
+        pendingSignIns: widget.pendingSignIns,
         onShareEntries: sharingClient == null
             ? null
             : (ids) {
@@ -2284,6 +2332,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           onLostAccess: widget.onNavigate == null
               ? null
               : () => navigated('recovery'),
+          onPhoneSignIn: switch (bridge) {
+            final PhoneRequesterBridge b when b.phoneAvailable =>
+              openPhoneSignIn,
+            _ => null,
+          },
           run: (action) => run(action),
         ),
       );

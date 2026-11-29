@@ -43,7 +43,7 @@ Color avatarTint(String name) {
 
 // Web hosts the real account flow. Other platforms have no native sign-in yet
 // and show an honest page that opens the web app in the system browser.
-void _registerFontLicenses() {
+void registerBundledLicenses() {
   LicenseRegistry.addLicense(() async* {
     for (final (name, path) in const [
       ('Figtree', 'assets/fonts/Figtree-OFL.txt'),
@@ -65,7 +65,7 @@ void _registerFontLicenses() {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  _registerFontLicenses();
+  registerBundledLicenses();
   // Waits at most two seconds for the saved choice, then starts on System.
   await appThemeController.loadBounded();
   runApp(kIsWeb ? const OTPandaApp() : buildNativeRoot());

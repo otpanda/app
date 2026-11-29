@@ -30,11 +30,28 @@ jobs:
           cache: false
       - name: Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update -y && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev xvfb xdotool imagemagick
+        run: sudo apt-get update -y && sudo apt-get install -y gnome-keyring dbus-x11 clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev xvfb xdotool imagemagick
       - run: flutter --disable-analytics
       - run: python tool/desktop/bootstrap.py
       - run: flutter analyze
       - run: flutter test
+      - name: Real OS key custody qualification (Linux Secret Service)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cat > /tmp/custody.sh <<'SCRIPT'
+          set -euo pipefail
+          eval "$(printf 'ci-synthetic' | gnome-keyring-daemon --unlock --components=secrets)"
+          export OTPANDA_REAL_KEYRING=1 OTPANDA_REAL_OS_CUSTODY=1
+          flutter test -r expanded test/native/desktop/linux_secret_service_test.dart test/native/desktop/desktop_os_custody_test.dart
+          SCRIPT
+          dbus-run-session -- bash /tmp/custody.sh
+      - name: Real OS key custody qualification (Windows CNG and macOS Keychain)
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          OTPANDA_REAL_OS_CUSTODY: '1'
+        run: flutter test -r expanded test/native/desktop/desktop_os_custody_test.dart
       - name: Compile fictional development app
         run: flutter build ${{ matrix.target }} --debug
       - name: Linux native smoke and coordinate typing attempt

@@ -11,6 +11,10 @@ void main() {
     (t) async {
       if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
       await t.pumpWidget(buildNativeRoot());
+      // Opening OS custody uses real filesystem/plugin futures outside fake time.
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
       await t.pumpAndSettle();
       expect(find.byType(NativePlatformBrowserApp), findsNothing);
       expect(find.text('Open browser app'), findsNothing);

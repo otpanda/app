@@ -117,6 +117,16 @@ class NativeSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The requester has already committed the validated session to OS custody.
+  /// Never replace an existing signed-in session through this entry point.
+  void adoptPhoneSession(NativeSession session) {
+    if (_phase != NativeSessionPhase.signedOut &&
+        _phase != NativeSessionPhase.signInRequired) {
+      throw const NativeAuthException('already_signed_in');
+    }
+    _set(NativeSessionPhase.signedIn, session);
+  }
+
   Future<void> signInWithPasskey() => _signIn(auth.signInWithPasskey);
 
   /// Falls back to the browser when the account needs it (409).

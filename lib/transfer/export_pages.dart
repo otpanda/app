@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'export_encoders.dart';
@@ -124,10 +126,40 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
   }
 
+  Completer<void>? _resumeGate;
+
+  void _wakeWaiter() {
+    final g = _resumeGate;
+    _resumeGate = null;
+    if (g != null && !g.isCompleted) g.complete();
+  }
+
+  /// Waits while the app is only `inactive` (the system passkey sheet is
+  /// closing and the app is not yet resumed). A result that arrives in that
+  /// window is not adopted, rendered or saved until the app is resumed. A
+  /// hidden/paused/detached state or a dispose ends the attempt (generation
+  /// changes) and the caller discards the result.
+  Future<void> _untilResumed(int generation) async {
+    while (mounted && generation == exportGeneration && !foreground) {
+      _resumeGate ??= Completer<void>();
+      await _resumeGate!.future;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    foreground = s == AppLifecycleState.resumed;
-    if (!foreground) _drop();
+    // The system passkey sheet only makes the app `inactive`. That keeps an
+    // attempt that holds no secrets yet, but nothing is adopted or shown until
+    // resumed. Once secrets are on screen, any non-resumed state hides them.
+    // hidden/paused/detached always end the attempt.
+    if (s == AppLifecycleState.resumed) {
+      foreground = true;
+      _wakeWaiter();
+      return;
+    }
+    foreground = false;
+    if (s == AppLifecycleState.inactive && held == null) return;
+    _drop();
   }
 
   void _endSourceAttempt() {
@@ -147,6 +179,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
 
   void _drop({bool quiet = false}) {
     ++exportGeneration;
+    _wakeWaiter();
     _endSourceAttempt();
     _release();
     if (mounted) {
@@ -166,6 +199,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     ++exportGeneration;
+    _wakeWaiter();
     _endSourceAttempt();
     _release();
     uris = null;
@@ -179,6 +213,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     if (busy || !foreground) return;
     final generation = ++exportGeneration;
     bool active() => mounted && foreground && generation == exportGeneration;
+    Future<void> settle() => _untilResumed(generation);
     setState(() {
       busy = true;
       chosen = choice;
@@ -196,6 +231,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
             ExportedEntry.fromAccount(accounts[i], 'a$i'),
         ];
       }
+      await settle();
       if (!active()) {
         // A late result is never shown and its secrets are overwritten.
         for (final e in all) {
@@ -261,6 +297,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         message = '';
       });
     } on ExportAuthException catch (e) {
+      await settle();
       if (active()) {
         setState(
           () => message = switch (e.outcome) {
@@ -271,6 +308,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         );
       }
     } on ExportTooManyException catch (e) {
+      await settle();
       if (active()) {
         setState(
           () => message =
@@ -278,12 +316,14 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         );
       }
     } on ExportChangedException {
+      await settle();
       if (active()) {
         setState(
           () => message = 'Your accounts changed while you confirmed. Nothing was shown. Start the export again.',
         );
       }
     } on ExportRefusedException catch (e) {
+      await settle();
       if (active()) {
         setState(
           () => message = switch (e.reason) {
@@ -299,6 +339,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         );
       }
     } catch (_) {
+      await settle();
       if (active()) {
         setState(() => message = 'Export failed. Nothing was shown.');
       }
@@ -371,6 +412,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     // result is never shown.
     if (busy) {
       ++exportGeneration;
+      _wakeWaiter();
       _endSourceAttempt();
     }
     final b = widget.onBack;

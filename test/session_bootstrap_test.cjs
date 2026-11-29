@@ -934,3 +934,47 @@ for(const rejection of ['sync','async'])test('metadata '+rejection+' failure nev
  await e.context.OTPandaSession.ready;await new Promise(r=>setImmediate(r));
  assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.context.OTPandaSession.access(),token);
 });
+
+test('phone session renewal without a first-party cookie deadline accepts the next signed chain',async()=>{
+ const e=env();await e.context.OTPandaSession.ready;
+ const key=await e.context.crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+ const pub=Buffer.from(await e.context.crypto.subtle.exportKey('raw',key.publicKey)).toString('base64url');
+ let durable;const cell={read:async()=>durable,write:async p=>durable=p,clear:async()=>durable=undefined};
+ e.context.OTPandaPhoneRequester={create:()=>({withSession:async f=>f(cell),claim:async()=>({exchange:token,verifier:'v'.repeat(43)}),exchangeProfile:async()=>({key:key.privateKey,publicKey:pub}),complete:async()=>{}})};
+ e.context.fetch=async()=>({ok:true,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+300000,renewal:{lineageId:'lineage_12345',handleId:token.slice(6,18),serverTime:NOW}})});
+ await e.context.OTPandaSession.phoneClaim();let clock=NOW+250000;e.context.Date={now:()=>clock};
+ const next='otpda_'+'b'.repeat(55);let renews=0;e.context.document={visibilityState:'visible'};
+ e.context.fetch=async()=>{renews++;return {ok:true,status:200,text:async()=>JSON.stringify({access:next,accessExpiresAt:clock+300000,renewal:{lineageId:'lineage_12345',handleId:next.slice(6,18),serverTime:clock}})}};
+ assert.equal(await e.context.OTPandaSession.maintain(),true);assert.equal(e.context.OTPandaSession.access(),next);
+ clock+=1;assert.equal(await e.context.OTPandaSession.maintain(),true);assert.equal(renews,1);assert.equal(e.context.location.assigned,undefined);
+});
+
+async function phoneTestSetup(remember=true){
+ const e=env();await e.context.OTPandaSession.ready;
+ const pair=await e.context.crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+ const pub=Buffer.from(await e.context.crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');let durable;
+ const cell={read:async()=>durable,write:async p=>durable=p,clear:async()=>durable=undefined};
+ e.context.OTPandaPhoneRequester={create:()=>({withSession:async f=>f(cell),claim:async()=>({exchange:token,verifier:'v'.repeat(43)}),exchangeProfile:async()=>({key:pair.privateKey,publicKey:pub}),complete:async()=>{}})};
+ e.context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+300000,renewal:{lineageId:'lineage_12345',handleId:token.slice(6,18),serverTime:NOW}})});
+ await e.context.OTPandaSession.phoneClaim(remember);return {e,cell,durable:()=>durable,pair};
+}
+test('phone durable profile contains only nonextractable key and public metadata, no access or grant',async()=>{
+ const {e,durable}=await phoneTestSetup();assert.equal(durable().key.extractable,false);assert.equal(JSON.stringify(durable()).includes(token),false);assert.equal(JSON.stringify(durable()).includes('verifier'),false);assert.equal(e.context.OTPandaSession.access(),token);
+});
+test('phone remember unchecked never persists completed profile and still renews in memory',async()=>{
+ const {e,durable}=await phoneTestSetup(false);assert.equal(durable(),undefined);e.context.Date={now:()=>NOW+250000};const next='otpda_'+'b'.repeat(55);
+ e.context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({access:next,accessExpiresAt:NOW+550000,renewal:{lineageId:'lineage_12345',handleId:next.slice(6,18),serverTime:NOW+250000}})});
+ assert.equal(await e.context.OTPandaSession.maintain(),true);assert.equal(durable(),undefined);assert.equal(e.context.OTPandaSession.access(),next);
+});
+test('phone signed stale head catches up once then freshly signs successor, no bearer or cookie',async()=>{
+ const {e,durable,pair}=await phoneTestSetup();e.context.Date={now:()=>NOW+250000};const next='otpda_'+'c'.repeat(55),middle='b'.repeat(12);let calls=0;
+ e.context.fetch=async(_u,o)=>{calls++;assert.equal(o.credentials,'omit');assert.equal(o.headers.Authorization,undefined);const b=JSON.parse(o.body);assert.equal(b.handle_id,calls===1?token.slice(6,18):middle);const msg=new TextEncoder().encode(['otpanda-renew-resume-v1','POST /auth/renew',b.lineage_id,b.handle_id,String(b.expires_at)].join('\n'));assert.equal(await e.context.crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pair.publicKey,Buffer.from(b.signature,'base64url'),msg),true);return {ok:calls===2,status:calls===1?409:200,text:async()=>JSON.stringify(calls===1?{error:'renewed_elsewhere',handleId:middle}:{access:next,accessExpiresAt:NOW+550000,renewal:{lineageId:'lineage_12345',handleId:next.slice(6,18),serverTime:NOW+250000}})};};
+ assert.equal(await e.context.OTPandaSession.maintain(),true);assert.equal(calls,2);assert.equal(durable().renewal.handleId,next.slice(6,18));assert.equal(e.context.OTPandaSession.access(),next);
+});
+test('phone logout epoch blocks late renewal from adopting access',async()=>{
+ const {e}=await phoneTestSetup();e.context.Date={now:()=>NOW+250000};let release;e.context.fetch=async()=>new Promise(r=>release=r);const p=e.context.OTPandaSession.maintain();while(!release)await new Promise(r=>setImmediate(r));e.context.OTPandaSession.logout();release({ok:true,status:200,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+550000,renewal:{lineageId:'lineage_12345',handleId:token.slice(6,18),serverTime:NOW+250000}})});assert.equal(await p,false);assert.equal(e.context.OTPandaSession.access(),undefined);
+});
+
+test('phone logout confirms only204, always clears local profile for401and offline',async()=>{
+ for(const code of [204,401,503]){const {e,durable}=await phoneTestSetup();e.context.fetch=async(_u,o)=>{assert.equal(o.method,'POST');assert.equal(o.headers['Content-Type'],undefined);assert.equal(o.body,undefined);return {status:code};};assert.equal(await e.context.OTPandaSession.logoutAndWait(),code===204);await new Promise(r=>setImmediate(r));assert.equal(durable(),undefined);assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.context.OTPandaSession.status(),code===204?'signed-out':'logout-incomplete');}
+});

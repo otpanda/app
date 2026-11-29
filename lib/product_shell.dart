@@ -41,6 +41,7 @@ import 'session_contract.dart';
 /// until their endpoints exist.
 class ProductShell extends StatefulWidget {
   final ImportSaver? importSaver;
+  final Widget? pendingSignIns;
   final ValueChanged<Set<String>>? onShareEntries;
   final String? navigation;
   final ValueChanged<String>? onNavigate;
@@ -83,6 +84,7 @@ class ProductShell extends StatefulWidget {
     super.key,
     required this.controller,
     this.importSaver,
+    this.pendingSignIns,
     this.onShareEntries,
     this.navigation,
     this.onNavigate,
@@ -2298,6 +2300,7 @@ class _ProductShellState extends State<ProductShell>
                 children: [
                   Column(
                     children: [
+                      if (widget.pendingSignIns != null) widget.pendingSignIns!,
                       Container(
                         key: const Key('product-top-bar'),
                         height: desktop ? 76 : 64,
