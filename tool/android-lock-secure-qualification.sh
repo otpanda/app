@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Secure-lock runtime qualification of the AUTOMATIC device unlock (UNRUN until a booted API 34 emulator executes it). Debug only, disposable emulator only.
 # Sets a throwaway screen-lock PIN on the emulator so the REAL AppLockHost shows the REAL BiometricPrompt, then watches what the real NativeAppLock widget does:
-#   secure_cancel          : prompt appears by itself; BACK -> explicit choices, NO automatic passkey start, still exactly one prompt.
-#   secure_success_resume  : prompt appears by itself; the PIN is entered on the real OS prompt -> unlocked with no second prompt; HOME and return -> a NEW lock entry gets ONE new prompt (BACK).
+#   secure_cancel          : prompt appears by itself; the OS prompt's own cancel scrim is tapped (found in the uiautomator dump, never blind BACK) -> explicit choices, NO automatic passkey start, still exactly one prompt.
+#   secure_success_resume  : prompt appears by itself; the PIN is entered on the real OS prompt -> unlocked with no second prompt; HOME and return -> a NEW lock entry gets ONE new prompt (cancelled by tapping its scrim).
 # The PIN is a fixed synthetic value on a throwaway emulator and is cleared on exit. No real user device. The passkey provider is NOT involved (a passkey start here is a failure).
 # Usage (repo root, after tool/bootstrap.sh, one booted API 34 emulator): tool/android-lock-secure-qualification.sh OUT
 # Env: EXPECT_API (34), DEVICE, PKG (app.otpanda), APK (skip the build). Pass/fail only from tool/android-lock-prompt/verify-secure.py. Harness errors are never a pass.
@@ -44,21 +44,36 @@ prompt_check(){ # scenario label: the REAL OS prompt carries our title text
   "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$s-$l.xml" >/dev/null 2>&1 || : > "$OUT/ui-$s-$l.xml"
   mark "$s" FOCUS_$l "value=$(focus_of)"
   if grep -q 'Unlock OTPanda' "$OUT/ui-$s-$l.xml"; then mark "$s" PROMPT_$l value=yes; else mark "$s" PROMPT_$l value=no; fi
-  local p="$OUT/shots/$s-$l.png"; "${A[@]}" exec-out screencap -p > "$p"
-  [ "$(head -c4 "$p" | tail -c3)" = PNG ] && [ "$(stat -c%s "$p")" -gt 2000 ] && mark "$s" SHOT_OK "file=$s-$l.png"
+  local p="$OUT/shots/$s-$l.png"; "${A[@]}" exec-out screencap -p > "$p" 2> "$OUT/shots/$s-$l.stderr"
+  if [ "$(head -c4 "$p" | tail -c3)" = PNG ] && [ "$(stat -c%s "$p")" -gt 2000 ]; then mark "$s" SHOT_OK "file=$s-$l.png bytes=$(stat -c%s "$p")"
+  else mark "$s" SHOT_FAIL "file=$s-$l.png bytes=$(stat -c%s "$p") stderr=$(head -c120 "$OUT/shots/$s-$l.stderr" | tr -c 'A-Za-z0-9._:=-\n' '_')"; fi
+}
+wait_ev(){ # scenario event-name: wait (max 40s) for the REAL callback event in logcat, not a timer
+  local s="$1" ev="$2"
+  for _ in $(seq 1 40); do "${A[@]}" logcat -d -b all 2>/dev/null | grep LOCKFX | grep "scenario=$s" | grep -q "ev=$ev " && { mark "$s" SEEN_$ev ""; return 0; }; sleep 1; done
+  mark "$s" TIMEOUT_$ev ""; return 0
+}
+cancel_prompt(){ # tap the OS prompt's own cancel scrim (outside the credential panel); never blind BACK
+  local s="$1" l="$2"
+  if "${A[@]}" shell dumpsys input_method 2>/dev/null | tr -d '\r' | grep -q 'mInputShown=true'; then mark "$s" IME_HIDE ""; "${A[@]}" shell input keyevent KEYCODE_BACK; sleep 1; fi
+  "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$s-cancel$l.xml" >/dev/null 2>&1 || : > "$OUT/ui-$s-cancel$l.xml"
+  local xy; if xy=$(python3 "$fx/tap-cancel.py" "$OUT/ui-$s-cancel$l.xml"); then mark "$s" TAP_CANCEL "xy=${xy// /,}"; "${A[@]}" shell input tap $xy
+  else mark "$s" CANCEL_CONTROL_MISSING ""; fi
 }
 run(){ # scenario steps...
   local s="$1"; shift
   "${A[@]}" shell am force-stop "$PKG"; "${A[@]}" shell run-as "$PKG" rm -f no_backup/local-app-lock-v1; "${A[@]}" logcat -b all -c; sleep 1
   mark "$s" BEGIN ""
-  "${A[@]}" shell am start -W -f 0x10008000 -n "$hostact" --es scenario "$s" --es action auto_secure --es mode dart --ei cancel_ms 0 > "$OUT/start-$s.txt" 2>&1
+  "${A[@]}" shell am start -W -f 0x10008000 -n "$hostact" --es scenario "$s" --es action auto_secure --es mode dart --ei cancel_ms 0 --ez capture true > "$OUT/start-$s.txt" 2>&1
   if ! grep -q 'Status: ok' "$OUT/start-$s.txt" || grep -qi 'Exception\|Error:' "$OUT/start-$s.txt"; then cat "$OUT/start-$s.txt"; echo 'HARNESS FAIL: launch'; exit 8; fi
   for step in "$@"; do
     case "$step" in
       wait*) sleep "${step#wait}";;
       p1) prompt_check "$s" P1;;
       p2) prompt_check "$s" P2;;
-      back) mark "$s" BACK ""; "${A[@]}" shell input keyevent KEYCODE_BACK;;
+      cancel1) cancel_prompt "$s" 1;;
+      cancel2) cancel_prompt "$s" 2;;
+      waitev:*) wait_ev "$s" "${step#waitev:}";;
       pin) mark "$s" PIN_ENTERED ""; "${A[@]}" shell input text "$PIN"; sleep 1; "${A[@]}" shell input keyevent KEYCODE_ENTER;;
       home) mark "$s" HOME ""; "${A[@]}" shell input keyevent KEYCODE_HOME;;
       return) mark "$s" RETURN ""; "${A[@]}" shell am start -W -f 0x20000000 -n "$hostact" >> "$OUT/start-$s.txt" 2>&1;;
@@ -68,8 +83,8 @@ run(){ # scenario steps...
   "${A[@]}" logcat -d -b all -v threadtime | tr -d '\r' > "$OUT/logcat-$s.txt"
   grep 'LOCKFX' "$OUT/logcat-$s.txt" | grep 'ev=' >> "$OUT/fixture.log"
 }
-run secure_cancel wait10 p1 back wait8
-run secure_success_resume wait10 p1 pin wait8 home wait3 return wait8 p2 back wait8
+run secure_cancel wait10 p1 cancel1 waitev:dart_auto_done wait4
+run secure_success_resume wait10 p1 pin waitev:dart_auto_done wait3 home wait3 return wait6 p2 cancel2 waitev:dart_auto_done2 wait4
 "${A[@]}" logcat -d -b crash 2>&1 | tr -d '\r' > "$OUT/logcat-crash.txt"
 grep -qi 'FATAL\|ANR\|not responding' "$OUT/logcat-crash.txt" && echo 'CRASH=yes' >> "$OUT/fixture.log"
 python3 "$fx/verify-secure.py" "$OUT/fixture.log" "$EXPECT_API"

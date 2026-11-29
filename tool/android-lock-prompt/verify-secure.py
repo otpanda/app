@@ -22,11 +22,16 @@ def analyze(sc):
         v = [x for x in e if x['ev'] == 'dart_app_lock_verify' and x.get('phase') == 'start']
         p1 = marks(e, 'PROMPT_P1')
         if not p1 or p1[0].get('value') != 'yes': errs.append(f'{name}: the real OS prompt (title "Unlock OTPanda") was not on screen by itself before any user action')
-        if not marks(e, 'SHOT_OK'): errs.append(f'{name}: no screenshot evidence')
+        if marks(e, 'SHOT_FAIL'): errs.append(f'{name}: invalid screenshot capture')
+        if not marks(e, 'SHOT_OK'): errs.append(f'{name}: no positive PNG evidence')
+        sf = [x for x in e if x['ev'] == 'secure_flag']
+        if [x.get('value') for x in sf if x.get('phase') == 'before'] != ['true'] or [x.get('value') for x in sf if x.get('phase') == 'after'] != ['false']: errs.append(f'{name}: debug capture secure-flag boundary missing')
+        if marks(e, 'CANCEL_CONTROL_MISSING'): errs.append(f'{name}: OS cancel control missing')
+        if marks(e, 'TIMEOUT_dart_auto_done') or marks(e, 'TIMEOUT_dart_auto_done2'): errs.append(f'{name}: actual completion timed out')
         focus = (marks(e, 'FOCUS_P1') or [{}])[0].get('value', '')
         if not any(x in focus.lower() for x in ('systemui', 'biometric', 'credential')):
             errs.append(f'{name}: prompt focus is not a system authentication window: {focus}')
-        first_user = next((i for i, x in enumerate(e) if x['ev'] == 'mark' and x.get('name') in ('BACK', 'PIN_ENTERED', 'HOME')), len(e))
+        first_user = next((i for i, x in enumerate(e) if x['ev'] == 'mark' and x.get('name') in ('TAP_CANCEL', 'PIN_ENTERED', 'HOME')), len(e))
         if not v or next((i for i, x in enumerate(e) if x is v[0]), 10**9) > first_user: errs.append(f'{name}: first prompt request did not happen before any user action')
         p1pos = next((i for i,x in enumerate(e) if x['ev']=='mark' and x.get('name')=='PROMPT_P1'), 10**9)
         if p1pos >= first_user: errs.append(f'{name}: prompt evidence must precede user action')
@@ -35,7 +40,7 @@ def analyze(sc):
         if len(st) != 1: errs.append(f'{name}: no single dart_settled checkpoint')
         elif g.get('stable') != 'true' or g.get('resumed') != 'true': errs.append(f'{name}: settled checkpoint not stable/resumed, got {g}')
         if name == 'secure_cancel':
-            if not marks(e, 'BACK'): errs.append(f'{name}: no BACK mark')
+            if not marks(e, 'TAP_CANCEL'): errs.append(f'{name}: no OS cancel tap')
             if len(v) != 1: errs.append(f'{name}: expected exactly ONE prompt request (no re-prompt loop), got {len(v)}')
             res = [x for x in e if x['ev'] == 'dart_app_lock_verify' and x.get('phase') == 'done']
             if len(res) != 1 or (res[0].get('code') != 'not_verified' and res[0].get('result') != 'false'): errs.append(f'{name}: prompt must end as a cancel/failure (not_verified or false), got {res}')

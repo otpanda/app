@@ -72,7 +72,7 @@ class LockPromptHostActivity : MainActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine) // real registrations (production default LockApi)
         val deviceId = "fixture-device-not-real"
-        if (mode == "dart") { configureDart(flutterEngine, deviceId); return }
+        if (mode == "dart") { configureDart(flutterEngine, deviceId); debugCaptureException(); return }
         val lockLoop = Loopback(); appLockLoop = lockLoop
         AppLockHost.register(this, lockLoop) // the REAL AppLockHost handler ("enabled" is read through it), before the flag exists
         getSharedPreferences("otpanda_native", Context.MODE_PRIVATE).edit().putString("device_id", deviceId).commit()
@@ -81,6 +81,19 @@ class LockPromptHostActivity : MainActivity() {
         LocalLockRecoveryHost.register(this, l, FakeLockApi(deviceId) { ev, x -> log(ev, x) })
         log("host_ready", "api=fake loopback=1 realHost=1 flag=${File(noBackupFilesDir, "local-app-lock-v1").exists()}")
         appLockLoop?.invoke("app.otpanda/app-lock", "enabled", null) { v, _ -> log("app_lock_enabled", "phase=ready value=$v") }
+    }
+
+    /**
+     * DEBUG FIXTURE ONLY, opt-in by the intent extra capture=true (set only by the secure-lock qualification script). The production AppLockHost sets FLAG_SECURE, which
+     * makes screencap return nothing. Evidence needs pixels, so after the REAL host registered (and set the flag) this logs the flag, clears it on THIS debug activity's window,
+     * and logs again. Production code is untouched; the verifier requires before=true (the real host set it) and the source guard pins AppLockHost.kt's addFlags.
+     */
+    private fun debugCaptureException() {
+        if (!intent.getBooleanExtra("capture", false)) return
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        log("secure_flag", "phase=before value=${(window.attributes.flags and secure) != 0}")
+        window.clearFlags(secure)
+        log("secure_flag", "phase=after value=${(window.attributes.flags and secure) != 0}")
     }
 
     /** Dart mode: real Dart controller -> real engine channels -> real host (fake api). Seeds synthetic state BEFORE the Dart entrypoint runs (configureFlutterEngine precedes it). */
