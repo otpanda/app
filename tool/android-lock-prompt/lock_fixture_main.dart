@@ -47,6 +47,31 @@ class _LoggingRecovery implements LocalRecoveryPlatform {
   }
 }
 
+/// Forwards to the real channel and logs every real device-unlock prompt request
+/// and its result code (no secret is involved). Used to prove prompts are not looped.
+class _LoggingLock implements LocalLockPlatform {
+  final _inner = ChannelLocalLock();
+  int verifies = 0;
+  @override
+  Future<bool> enabled() => _inner.enabled();
+  @override
+  Future<void> setEnabled(bool v) => _inner.setEnabled(v);
+  @override
+  Future<bool> verify() async {
+    verifies++;
+    final n = verifies;
+    await _log('app_lock_verify', {'n': n, 'phase': 'start'});
+    try {
+      final r = await _inner.verify();
+      await _log('app_lock_verify', {'n': n, 'phase': 'done', 'result': r});
+      return r;
+    } on PlatformException catch (e) {
+      await _log('app_lock_verify', {'n': n, 'phase': 'done', 'code': e.code});
+      rethrow;
+    }
+  }
+}
+
 AppLifecycleState? _lifecycle;
 
 class _Life with WidgetsBindingObserver {
@@ -73,8 +98,9 @@ Future<void> main() async {
   // action=auto: the real lock screen widget starts device unlock BY ITSELF (no
   // button tap, no direct recover call). Older actions keep it off so their
   // explicit recover() scenarios stay a single attempt.
-  final auto = cfg['action'] == 'auto';
-  final c = LocalLockController(ChannelLocalLock());
+  final auto = cfg['action'] == 'auto' || cfg['action'] == 'auto_secure';
+  final lockPlatform = _LoggingLock();
+  final c = LocalLockController(lockPlatform);
   c.recovery = NativeLocalLockRecovery(
     platform: _LoggingRecovery(),
     bearer: () async => 'fixture-bearer-not-a-real-token',
@@ -153,7 +179,27 @@ Future<void> main() async {
       'unavailable': c.deviceUnavailable,
       'failed': c.failed,
       'passkeyAttempted': c.passkeyAttempted,
+      'verifies': lockPlatform.verifies,
     });
+    if (cfg['action'] == 'auto_secure' && !c.locked) {
+      // Unlocked by the real OS prompt. The harness now sends the app to the
+      // background and back: that must start a NEW lock entry with ONE new prompt.
+      for (var i = 0; i < 600 && !c.locked; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      for (var i = 0; i < 600; i++) {
+        if (c.locked && !c.busy && c.deviceAttempted && c.failed) break;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      await _log('auto_done2', {
+        'locked': c.locked,
+        'busy': c.busy,
+        'failed': c.failed,
+        'passkeyAttempted': c.passkeyAttempted,
+        'verifies': lockPlatform.verifies,
+      });
+    }
   }
   try {
     await _log('app_lock_enabled', {

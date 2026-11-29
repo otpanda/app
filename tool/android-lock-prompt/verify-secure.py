@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Fail-closed verifier for tool/android-lock-secure-qualification.sh. Usage: verify-secure.py fixture.log EXPECT_API
+SCOPE: real AppLockHost + real BiometricPrompt on a disposable emulator with a throwaway PIN, driven by the REAL NativeAppLock widget on the real engine (fixture entry, placeholder bearer).
+NOT covered: fingerprint/face, real device, Google/Samsung providers, passkey ceremonies (a passkey start here is a failure), NativeRoot/session wiring."""
+import importlib.util, os, re, sys
+here = os.path.dirname(os.path.abspath(__file__))
+sp = importlib.util.spec_from_file_location('vl', os.path.join(here, 'verify-log.py')); vl = importlib.util.module_from_spec(sp); sp.loader.exec_module(vl)
+SCOPE = ('REAL AppLockHost/BiometricPrompt with a throwaway PIN on a disposable emulator, REAL NativeAppLock widget; not biometrics, not a real device, not passkey, not NativeRoot/session')
+def marks(e, name): return [x for x in e if x['ev'] == 'mark' and x.get('name') == name]
+def analyze(sc):
+    errs, facts = [], []
+    for name in ('secure_cancel', 'secure_success_resume'):
+        e = sc.get(name)
+        if not e: errs.append(f'{name}: scenario missing'); continue
+        evs = [x['ev'] for x in e]
+        for need in ('onCreate', 'host_ready', 'dart_loaded', 'dart_auto_wait', 'dart_auto_done', 'dart_settled'):
+            if need not in evs: errs.append(f'{name}: no {need} (harness or Dart problem, not evidence)')
+        if 'dart_recover_start' in evs: errs.append(f'{name}: fixture called recover() itself')
+        if 'dart_channel_start' in evs or 'fake_begin' in evs: errs.append(f'{name}: a passkey ceremony started; the device was secure, so this must not fall back automatically')
+        ld = next((x for x in e if x['ev'] == 'dart_loaded'), {})
+        if ld and (ld.get('enabled') != 'true' or ld.get('locked') != 'true'): errs.append(f'{name}: not loaded enabled=true locked=true')
+        v = [x for x in e if x['ev'] == 'dart_app_lock_verify' and x.get('phase') == 'start']
+        p1 = marks(e, 'PROMPT_P1')
+        if not p1 or p1[0].get('value') != 'yes': errs.append(f'{name}: the real OS prompt (title "Unlock OTPanda") was not on screen by itself before any user action')
+        if not marks(e, 'SHOT_OK'): errs.append(f'{name}: no screenshot evidence')
+        focus = (marks(e, 'FOCUS_P1') or [{}])[0].get('value', '')
+        if not any(x in focus.lower() for x in ('systemui', 'biometric', 'credential')):
+            errs.append(f'{name}: prompt focus is not a system authentication window: {focus}')
+        first_user = next((i for i, x in enumerate(e) if x['ev'] == 'mark' and x.get('name') in ('BACK', 'PIN_ENTERED', 'HOME')), len(e))
+        if not v or next((i for i, x in enumerate(e) if x is v[0]), 10**9) > first_user: errs.append(f'{name}: first prompt request did not happen before any user action')
+        p1pos = next((i for i,x in enumerate(e) if x['ev']=='mark' and x.get('name')=='PROMPT_P1'), 10**9)
+        if p1pos >= first_user: errs.append(f'{name}: prompt evidence must precede user action')
+        done = next((x for x in e if x['ev'] == 'dart_auto_done'), {})
+        st = [x for x in e if x['ev'] == 'dart_settled']; g = st[0] if len(st) == 1 else {}
+        if len(st) != 1: errs.append(f'{name}: no single dart_settled checkpoint')
+        elif g.get('stable') != 'true' or g.get('resumed') != 'true': errs.append(f'{name}: settled checkpoint not stable/resumed, got {g}')
+        if name == 'secure_cancel':
+            if not marks(e, 'BACK'): errs.append(f'{name}: no BACK mark')
+            if len(v) != 1: errs.append(f'{name}: expected exactly ONE prompt request (no re-prompt loop), got {len(v)}')
+            res = [x for x in e if x['ev'] == 'dart_app_lock_verify' and x.get('phase') == 'done']
+            if len(res) != 1 or (res[0].get('code') != 'not_verified' and res[0].get('result') != 'false'): errs.append(f'{name}: prompt must end as a cancel/failure (not_verified or false), got {res}')
+            if done.get('failed') != 'true' or done.get('unavailable') != 'false' or done.get('passkeyAttempted') != 'false': errs.append(f'{name}: after cancel expected failed=true unavailable=false passkeyAttempted=false, got {done}')
+            if g and (g.get('locked'), g.get('busy'), g.get('failed')) != ('true', 'false', 'true'): errs.append(f'{name}: settled must stay locked with explicit choices (failed=true), got {g}')
+        else:
+            if not marks(e, 'PIN_ENTERED'): errs.append(f'{name}: no PIN_ENTERED mark')
+            ok = [x for x in e if x['ev'] == 'dart_app_lock_verify' and x.get('phase') == 'done' and x.get('result') == 'true']
+            if len(ok) != 1: errs.append(f'{name}: the real OS prompt must return success once, got {ok}')
+            if done.get('locked') != 'false' or done.get('verifies') != '1': errs.append(f'{name}: after PIN expected unlocked with exactly 1 prompt request, got {done}')
+            if not marks(e, 'HOME') or not marks(e, 'RETURN'): errs.append(f'{name}: no HOME/RETURN marks')
+            d2 = next((x for x in e if x['ev'] == 'dart_auto_done2'), {})
+            if d2.get('verifies') != '2' or d2.get('locked') != 'true' or d2.get('failed') != 'true': errs.append(f'{name}: after HOME+return expected a NEW lock entry with exactly ONE new prompt (verifies=2, then BACK -> failed), got {d2}')
+            p2 = marks(e, 'PROMPT_P2')
+            if not p2 or p2[0].get('value') != 'yes': errs.append(f'{name}: the second real OS prompt was not on screen after return')
+            if len(v) != 2: errs.append(f'{name}: expected exactly 2 prompt requests in total, got {len(v)}')
+        facts.append(f'{name}: prompts={len(v)} outcomes={[x.get("result") or x.get("code") for x in e if x["ev"]=="dart_app_lock_verify" and x.get("phase")=="done"]} focus_p1={ (marks(e,"FOCUS_P1") or [{}])[0].get("value")}')
+    return errs, facts
+def main():
+    path, api = sys.argv[1], sys.argv[2]
+    txt = open(path, errors='replace').read(); errs = []
+    if f'API={api}' not in txt: errs.append(f'API header missing or not {api}')
+    if 'PINSET=OK' not in txt: errs.append('throwaway PIN readback failed; device was not secure, so this is a harness failure, not evidence')
+    if 'CRASH=yes' in txt: errs.append('crash or ANR in the crash buffer')
+    e2, facts = analyze(vl.parse(path)); errs += e2
+    for f in facts: print('FACT', f)
+    print('SCOPE', SCOPE)
+    if errs:
+        for e in errs: print('FAIL', e)
+        sys.exit(1)
+    print('PASS secure-lock auto unlock fixture, API', api, '; scope:', SCOPE)
+if __name__ == '__main__': main()
