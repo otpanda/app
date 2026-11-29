@@ -127,6 +127,8 @@ void main() {
     await open(t);
     await t.tap(find.byKey(const Key('invite-button')));
     await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('mode-all')));
+    await t.pumpAndSettle();
     await t.tap(find.byKey(const Key('terms-confirm')));
     await t.pumpAndSettle();
     await t.tap(find.byKey(const Key('secret-copy')));
