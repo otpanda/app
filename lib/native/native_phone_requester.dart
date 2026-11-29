@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'native_realtime.dart';
 
 import 'package:flutter/services.dart';
 
@@ -63,18 +66,14 @@ class NativePhoneRequester {
   final NativeSecureStore deviceStore;
   final Future<void> Function(String deviceId, Uint8List publicKey)? adopt;
   final int Function() now;
-  bool _busy = false;
+  Future<void> _tail = Future<void>.value();
   static final _id = RegExp(r'^[A-Za-z0-9_-]{12}$'),
       _token = RegExp(r'^otpda_[A-Za-z0-9_-]{55}$'),
       _nonce = RegExp(r'^[A-Za-z0-9_-]{43}$');
-  Future<T> _run<T>(Future<T> Function() fn) async {
-    if (_busy) throw const NativeAuthException('busy');
-    _busy = true;
-    try {
-      return await fn();
-    } finally {
-      _busy = false;
-    }
+  Future<T> _run<T>(Future<T> Function() fn) {
+    final result = _tail.then((_) => fn());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
   }
 
   Future<Map<String, dynamic>?> _read() async {
@@ -210,6 +209,128 @@ class NativePhoneRequester {
     }
     return b['status'];
   });
+
+  /// Foreground-only request-key watch. Rechecks signed status before ticket
+  /// mint and after every close/error, so a disconnected decision is final.
+  void Function() watch({
+    required RealtimeConnector connect,
+    required void Function(String, NativePhoneRequest?) changed,
+  }) {
+    var stopped = false, terminal = false, failures = 0;
+    Timer? timer;
+    RealtimeSocket? socket;
+    StreamSubscription<String>? subscription;
+    Future<void>? checking;
+    Future<String> check() async {
+      if (stopped || terminal) return 'stopped';
+      final state = await status();
+      if (stopped) return 'stopped';
+      if (state != 'pending') {
+        terminal = true;
+        timer?.cancel();
+        socket?.close();
+        changed(state == 'none' ? 'expired' : state, null);
+      } else {
+        NativePhoneRequest? value;
+        try {
+          value = await answer();
+        } catch (_) {}
+        if (!stopped) changed(state, value);
+      }
+      return state;
+    }
+
+    late Future<void> Function() open;
+    void retry() {
+      if (stopped || terminal) return;
+      timer?.cancel();
+      timer = Timer(
+        Duration(seconds: 1 << failures.clamp(0, 5)),
+        () => unawaited(open()),
+      );
+      failures++;
+    }
+
+    Future<void> hint() async {
+      if (checking != null) return checking;
+      final work = () async {
+        try {
+          await check();
+        } catch (_) {
+          if (!stopped && !terminal) changed('unavailable', null);
+        }
+      }();
+      checking = work;
+      try {
+        await work;
+      } finally {
+        if (identical(checking, work)) checking = null;
+      }
+    }
+
+    open = () async {
+      if (stopped || terminal) return;
+      try {
+        if (await check() != 'pending' || stopped) return;
+        final ticket = await _run(() async {
+          final p = await _read();
+          if (p == null) throw const NativeAuthException('phone_expired');
+          return _post('wait-ticket', await _signed(p, 'ticket'));
+        });
+        if (ticket['ticket'] is! String ||
+            !RegExp(r'^ps1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$')
+                .hasMatch(ticket['ticket']) ||
+            ticket['expiresAt'] is! int ||
+            ticket['expiresAt'] <= now()) {
+          throw const FormatException();
+        }
+        if (stopped || terminal) return;
+        final ws = await connect(['otpanda.v1', ticket['ticket']]);
+        if (stopped || terminal) {
+          ws.close();
+          return;
+        }
+        if (ws.protocol != 'otpanda.v1') {
+          ws.close();
+          throw const FormatException();
+        }
+        socket = ws;
+        failures = 0;
+        subscription = ws.messages.listen(
+          (value) {
+            if (value == '{"v":1,"t":"changed"}') unawaited(hint());
+          },
+          onDone: () async {
+            try {
+              if (await check() == 'pending') retry();
+            } catch (_) {
+              if (!stopped && !terminal) changed('unavailable', null);
+              retry();
+            }
+          },
+          onError: (_) {
+            if (!stopped && !terminal) changed('unavailable', null);
+          },
+        );
+        await hint();
+      } catch (_) {
+        try {
+          if (await check() != 'pending') return;
+        } catch (_) {
+          if (!stopped && !terminal) changed('unavailable', null);
+        }
+        retry();
+      }
+    };
+    unawaited(open());
+    return () {
+      stopped = true;
+      timer?.cancel();
+      unawaited(subscription?.cancel());
+      socket?.close();
+    };
+  }
+
   Future<NativeSession> claim() => _run(() async {
     final p = await _read();
     if (p == null || p['expiresAt'] <= now()) {
@@ -235,7 +356,10 @@ class NativePhoneRequester {
     // Same ordering as NativeAuth: ID first, pending key promotion second.
     // Record cleanup last. A crash leaves material for native renew recovery.
     if (adopt != null) {
-      await adopt!(b['deviceId'], await custody.pendingPublicKey());
+      await adopt!(
+        b['deviceId'],
+        Uint8List.fromList(base64Url.decode(base64Url.normalize(p['public']))),
+      );
     } else {
       await deviceStore.writeDeviceId(b['deviceId']);
       await key.commitNewKey();
