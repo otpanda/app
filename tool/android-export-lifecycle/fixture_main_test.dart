@@ -17,13 +17,14 @@ void main() {
         t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           const MethodChannel('lockfx/driver'),
           (c) async {
-            if (c.method == 'config')
+            if (c.method == 'config') {
               return {
                 'mode': 'export',
                 'action': tile,
                 'cancelMs': 0,
                 'scenario': 'x',
               };
+            }
             if (c.method == 'log') {
               final kv = Map<String, String>.from(c.arguments['kv'] as Map);
               logs.add(
