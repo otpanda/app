@@ -435,6 +435,25 @@ class _Snap {
   final int epoch;
 }
 
+/// Settings > Sign-in methods row that scans another device's phone sign-in
+/// code. Same row layout as [PhoneSignInEntry], Passkeys and Google.
+class PhoneSignInScannerEntry extends StatelessWidget {
+  const PhoneSignInScannerEntry({super.key, required this.onOpen});
+  final VoidCallback onOpen;
+  @override
+  Widget build(BuildContext context) => ListTile(
+    key: const Key('phone-sign-in-scanner-entry'),
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(Icons.qr_code_scanner, color: context.pal.accent),
+    title: const Text(
+      'Sign in another device',
+      style: TextStyle(fontWeight: FontWeight.w700),
+    ),
+    subtitle: const Text('Scan its phone sign-in code.'),
+    onTap: onOpen,
+  );
+}
+
 /// Settings > Devices entry for phone sign-in. A plain list tile, never a
 /// floating action: it opens the existing phone sign-in page and does nothing
 /// else (no request, no approval, no network).
@@ -444,8 +463,12 @@ class PhoneSignInEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     key: const ValueKey('phone-sign-in-entry'),
-    leading: Icon(Icons.phonelink_lock, color: context.pal.brand),
-    title: const Text('Phone sign-in'),
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(Icons.phonelink_lock, color: context.pal.accent),
+    title: const Text(
+      'Phone sign-in',
+      style: TextStyle(fontWeight: FontWeight.w700),
+    ),
     subtitle: const Text('Set up and manage this phone as a sign-in device.'),
     trailing: const Icon(Icons.chevron_right),
     onTap: onOpen,

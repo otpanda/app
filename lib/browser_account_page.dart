@@ -44,6 +44,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
+import 'google_g.dart';
 
 import 'browser_session.dart';
 import 'browser_session_contract.dart';
@@ -1609,6 +1610,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       ListTile(
         key: const Key('settings-passkeys-row'),
         contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.key_outlined, color: context.pal.accent),
         title: const Text(
           'Passkeys',
           style: TextStyle(fontWeight: FontWeight.w700),
@@ -1627,77 +1629,104 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       ),
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Google',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 16,
-                      color: context.pal.ink,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // On a very narrow card the 40 px icon slot and a button with an icon
+            // leave the status text one word wide, so the button drops its icon.
+            final narrow = box.maxWidth < 300;
+            Widget button(IconData icon, String label, VoidCallback? press) =>
+                narrow
+                ? OutlinedButton(onPressed: press, child: Text(label))
+                : OutlinedButton.icon(
+                    onPressed: press,
+                    icon: Icon(icon),
+                    label: Text(label),
+                  );
+            return Row(
+              children: [
+                // Same leading slot as a ListTile row (a test pins the match), so
+                // the icons and titles of every sign-in method line up.
+                const SizedBox(
+                  width: 40,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _GoogleMark(),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Google',
+                        // Same base style a ListTile title uses, so it matches
+                        // the rows above it.
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: context.pal.ink,
+                        ),
+                      ),
+                      loading
+                          ? ExcludeSemantics(
+                              child: Text(
+                                'Connected',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.transparent,
+                                  backgroundColor: context.pal.line,
+                                ),
+                              ),
+                            )
+                          : Text(
+                              google != true
+                                  ? 'Not connected'
+                                  : _hasPasskey
+                                  ? 'Connected'
+                                  : 'Connected. Add a passkey to disconnect.',
+                              maxLines: google != true || _hasPasskey
+                                  ? 1
+                                  : null,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: context.pal.muted),
+                            ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (loading)
+                  // Invisible, but as tall as the real button, so the row does
+                  // not change height when the status arrives.
+                  ExcludeSemantics(
+                    child: Opacity(
+                      opacity: 0,
+                      child: button(Icons.link_off, 'Disconnect', null),
+                    ),
+                  )
+                else if (google == true)
+                  if (_canDisconnectGoogle)
+                    button(
+                      Icons.link_off,
+                      'Disconnect',
+                      busy || !_hasPasskey ? null : disconnectGoogle,
+                    )
+                  else
+                    const SizedBox(height: 40)
+                else if (bridge is GoogleConnectBridge &&
+                    (bridge as GoogleConnectBridge).googleConnectAvailable)
+                  button(Icons.link, 'Connect', busy ? null : connectGoogle)
+                else
+                  // A signed-in bridge without the signed-in connect never falls
+                  // back to the signed-out Google sign-in, which would log out.
+                  ExcludeSemantics(
+                    child: Opacity(
+                      opacity: 0,
+                      child: button(Icons.link_off, 'Disconnect', null),
                     ),
                   ),
-                  loading
-                      ? const RedactedText('Connected')
-                      : Text(
-                          google != true
-                              ? 'Not connected'
-                              : _hasPasskey
-                              ? 'Connected'
-                              : 'Connected. Add a passkey to disconnect.',
-                          style: TextStyle(color: context.pal.muted),
-                        ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            if (loading)
-              // Invisible, but as tall as the real button, so the row does
-              // not change height when the status arrives.
-              ExcludeSemantics(
-                child: Opacity(
-                  opacity: 0,
-                  child: OutlinedButton.icon(
-                    onPressed: null,
-                    icon: const Icon(Icons.link_off),
-                    label: const Text('Disconnect'),
-                  ),
-                ),
-              )
-            else if (google == true)
-              if (_canDisconnectGoogle)
-                OutlinedButton.icon(
-                  onPressed: busy || !_hasPasskey ? null : disconnectGoogle,
-                  icon: const Icon(Icons.link_off),
-                  label: const Text('Disconnect'),
-                )
-              else
-                const SizedBox(height: 40)
-            else if (bridge is GoogleConnectBridge &&
-                (bridge as GoogleConnectBridge).googleConnectAvailable)
-              OutlinedButton.icon(
-                onPressed: busy ? null : connectGoogle,
-                icon: const Icon(Icons.link),
-                label: const Text('Connect'),
-              )
-            else
-              // A signed-in bridge without the signed-in connect never falls
-              // back to the signed-out Google sign-in, which would log out.
-              ExcludeSemantics(
-                child: Opacity(
-                  opacity: 0,
-                  child: OutlinedButton.icon(
-                    onPressed: null,
-                    icon: const Icon(Icons.link_off),
-                    label: const Text('Disconnect'),
-                  ),
-                ),
-              ),
-          ],
+              ],
+            );
+          },
         ),
       ),
       if (!loading &&
@@ -2379,4 +2408,13 @@ class _WhenShownState extends State<_WhenShown> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// The standard-colour Google "G", sized like the Material icons beside it.
+class _GoogleMark extends StatelessWidget {
+  const _GoogleMark();
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Image.memory(googleGImage, width: 24, height: 24),
+  );
 }
