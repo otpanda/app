@@ -904,3 +904,9 @@ test('callback failures are classified without secrets and clear on a fresh star
 test('automatic passkey verification transport error is visible as a safe classification',async()=>{
  const e=loginEnv();await e.context.OTPandaSession.ready;e.context.navigator={credentials:{get:async()=>credential()}};e.context.fetch=async()=>{throw Error('private network details');};await e.context.OTPandaSession.passkey(true);assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.context.OTPandaSession.authFailure(),'verification-unavailable');
 });
+
+test('known Google action is retained during blocked exchange, with no cold-load inference',async()=>{
+ let release;const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'}),fetchImpl:()=>new Promise(r=>release=()=>r({ok:true,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+300000})}))});
+ while(!release)await new Promise(r=>setImmediate(r));assert.equal(e.context.OTPandaSession.authPendingAction(),'google');release();await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+ const wrong=env({hash:'#code='+token+'&state=wrong',saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'})});await wrong.context.OTPandaSession.ready;assert.equal(wrong.context.OTPandaSession.authPendingAction(),'');assert.equal(wrong.calls,0);
+});
