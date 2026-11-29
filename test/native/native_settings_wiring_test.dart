@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/google_g.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/lost_access_page.dart';
@@ -192,6 +193,11 @@ void main() {
       await t.pumpAndSettle();
       expect(calls.where((r) => r.$2 == '/v1/manage/account'), isEmpty);
       expect(calls.where((r) => r.$2.endsWith('/status')), isEmpty);
+      // Decode the real brand image before the golden. Image codecs complete
+      // outside fake async, so pumpAndSettle alone can capture a blank slot.
+      await t.runAsync(() async {
+        await precacheImage(MemoryImage(googleGImage), t.element(find.byType(BrowserAccountPage)));
+      });
       await t.tap(find.text('Account & security'));
       await t.pumpAndSettle();
       expect(
