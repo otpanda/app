@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:io' show File, Platform;
+import 'dart:ui' as ui;
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/native/desktop/desktop_custody.dart';
@@ -11,6 +14,7 @@ import 'package:otpanda_client/native/desktop/software_key_backend.dart';
 import 'package:otpanda_client/native/desktop_platform.dart';
 import 'package:otpanda_client/native/native_desktop_root.dart';
 import 'package:otpanda_client/native/native_navigation.dart';
+import 'package:otpanda_client/native/native_realtime.dart' show RealtimeSocket;
 import 'package:otpanda_client/session_contract.dart';
 
 /// SYNTHETIC pieces: in-memory secret vault and state cell (no OS keyring, no
@@ -53,6 +57,7 @@ class FakeApi {
   final posts = <String>[];
   Uint8List? requestPub, adoptedPub;
   String status = 'approved';
+  int answers = 0, tickets = 0;
   final device = 'Dsk0Abc12345';
   final access = 'otpda_${'A' * 55}';
   int logoutStatus = 204;
@@ -92,7 +97,8 @@ class FakeApi {
       );
     }
     if (p.startsWith('/auth/phone-signin/')) {
-      final purpose = p.split('/').last;
+      final last = p.split('/').last;
+      final purpose = last == 'wait-ticket' ? 'ticket' : last;
       final msg = Uint8List.fromList(
         utf8.encode(
           jsonEncode([
@@ -105,6 +111,23 @@ class FakeApi {
       );
       if (!_ok(requestPub!, msg, b['signature'] as String)) return fail;
       phoneSigs++;
+      if (purpose == 'answer') {
+        answers++;
+        return (
+          status: 200,
+          body: {'number': '482913', 'expiresAt': now + 300000},
+        );
+      }
+      if (purpose == 'ticket') {
+        tickets++;
+        return (
+          status: 200,
+          body: {
+            'ticket': 'ps1.${'C' * 16}.${'D' * 43}',
+            'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
+          },
+        );
+      }
       if (purpose == 'status') {
         return (
           status: 200,
@@ -192,7 +215,153 @@ DesktopTransport _transport(FakeApi api) => DesktopTransport(
       const SessionResponse(404, '{}'),
 );
 
+class FakeSocket implements RealtimeSocket {
+  final controller = StreamController<String>();
+  bool closed = false;
+  @override
+  String? get protocol => 'otpanda.v1';
+  @override
+  Stream<String> get messages => controller.stream;
+  @override
+  int? get closeCode => null;
+  @override
+  void close([int code = 1000]) {
+    closed = true;
+    if (!controller.isClosed) unawaited(controller.close());
+  }
+}
+
+final pixels = GlobalKey();
+
+Future<void> loadFonts() async {
+  for (final f in [
+    ('Figtree', 'assets/fonts/Figtree-400.ttf'),
+    ('GoogleSans', 'assets/fonts/GoogleSans.ttf'),
+    ('BricolageGrotesque', 'assets/fonts/BricolageGrotesque-700.ttf'),
+    ('CodeMono', 'assets/fonts/CodeMono-Regular.ttf'),
+  ]) {
+    final l = FontLoader(f.$1)
+      ..addFont(File(f.$2).readAsBytes().then((b) => ByteData.sublistView(b)));
+    await l.load();
+  }
+  var root = File(Platform.resolvedExecutable).parent;
+  while (!File(
+    '${root.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  ).existsSync()) {
+    if (root.parent.path == root.path) return;
+    root = root.parent;
+  }
+  final icons = FontLoader('MaterialIcons')
+    ..addFont(
+      File(
+        '${root.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+      ).readAsBytes().then((b) => ByteData.sublistView(b)),
+    );
+  await icons.load();
+}
+
+/// Writes a PNG only when OTPANDA_TEST_SCREENSHOT_DIR is set.
+Future<void> shot(WidgetTester t, String name) async {
+  final dir = Platform.environment['OTPANDA_TEST_SCREENSHOT_DIR'];
+  if (dir == null) return;
+  await t.runAsync(() async {
+    final image =
+        await (pixels.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary)
+            .toImage();
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    await File('$dir/$name.png').writeAsBytes(data!.buffer.asUint8List());
+    image.dispose();
+  });
+}
+
 void main() {
+  setUpAll(loadFonts);
+  testWidgets(
+    'pending request: number shown, fake socket hint, approved, claim and adopt',
+    (t) async {
+      t.view.physicalSize = const Size(1100, 1500);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final api = FakeApi(DateTime.now().millisecondsSinceEpoch)
+        ..status = 'pending';
+      final vault = MemVault();
+      final custody = DesktopCustody(
+        backend: SecretVaultKeyBackend(vault, 'memory (synthetic)'),
+        vault: vault,
+        state: MemCell(),
+      );
+      final platform = CustodyDesktopPlatform(
+        DesktopOs.linux,
+        custody,
+        FileImportJournal(MemCell()),
+      );
+      final socket = FakeSocket();
+      final protocols = <List<String>>[];
+      var accountRealtime = 0;
+      final base = _transport(api);
+      await t.pumpWidget(
+        RepaintBoundary(
+          key: pixels,
+          child: buildDesktopRoot(
+            os: DesktopOs.linux,
+            platform: platform,
+            transport: DesktopTransport(
+              post: base.post,
+              bearer: base.bearer,
+              header: base.header,
+              realtime: (p) async {
+                accountRealtime++;
+                throw StateError('account realtime must not be used');
+              },
+              phoneRealtime: (p) async {
+                protocols.add(p);
+                return socket;
+              },
+            ),
+          ),
+        ),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 20; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      await settle();
+      await t.tap(find.text('Sign in with your phone'));
+      await settle();
+      // Pending: number from the signed 'answer', a ticket, one socket.
+      expect(find.text('482913'), findsOneWidget);
+      await shot(t, 'desktop-phone-pending-number');
+      expect(api.answers, greaterThanOrEqualTo(1));
+      expect(api.tickets, 1);
+      expect(protocols.single.first, 'otpanda.v1');
+      expect(protocols.single.last, startsWith('ps1.'));
+      expect(api.posts, isNot(contains('/auth/phone-signin/claim')));
+      expect(find.byType(NativeNavigation), findsNothing);
+      expect(await custody.store.readDeviceId(), isNull);
+      // Approval arrives as a hint on the socket; status is then rechecked.
+      api.status = 'approved';
+      socket.controller.add('{"v":1,"t":"changed"}');
+      await settle();
+      expect(api.posts, contains('/auth/phone-signin/claim'));
+      expect(api.claimKind, 'desktop');
+      expect(await custody.store.readDeviceId(), api.device);
+      expect(await custody.keystore.ensureKey(), api.adoptedPub);
+      expect(find.byType(NativeNavigation), findsOneWidget);
+      await shot(t, 'desktop-phone-approved-signed-in');
+      expect(socket.closed, isTrue);
+      expect(accountRealtime, 0, reason: 'phone socket is a separate seam');
+      expect(api.badSignature, isFalse);
+      expect(
+        api.posts.where((p) => !p.startsWith('/auth/phone-signin/')),
+        isEmpty,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'desktop phone sign-in, restart renew and logout through the composed root',
     (t) async {
@@ -221,10 +390,13 @@ void main() {
 
       Future<void> boot() async {
         await t.pumpWidget(
-          buildDesktopRoot(
-            os: DesktopOs.linux,
-            platform: platform,
-            transport: _transport(api),
+          RepaintBoundary(
+            key: pixels,
+            child: buildDesktopRoot(
+              os: DesktopOs.linux,
+              platform: platform,
+              transport: _transport(api),
+            ),
           ),
         );
         await settle();
@@ -282,6 +454,19 @@ void main() {
       expect(api.posts, contains('/auth/desktop/logout'));
       expect(await custody.store.readDeviceId(), api.device);
       expect(find.byType(NativeNavigation), findsOneWidget);
+      expect(
+        find.text('Could not sign out. You are still signed in. Try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Signing out...'), findsNothing);
+      await shot(t, 'desktop-logout-failed-still-signed-in');
+      expect(
+        t
+            .widget<OutlinedButton>(find.byKey(const Key('browser-sign-out')))
+            .onPressed,
+        isNotNull,
+        reason: 'retry is enabled',
+      );
 
       api.logoutStatus = 204;
       api.posts.clear();
