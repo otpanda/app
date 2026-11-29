@@ -90,14 +90,16 @@ Future<Recording> open(
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   await t.pumpWidget(
-    MaterialApp(
-      theme: dark ? otpandaDarkTheme() : otpandaTheme(),
-      home: Scaffold(
-        body: SharingPage(
-          client: SharingClient(rec),
-          entries: entries,
-          copy: (s) async => copied.add(s),
-          share: share ?? (_) async {},
+    RepaintBoundary(
+      child: MaterialApp(
+        theme: dark ? otpandaDarkTheme() : otpandaTheme(),
+        home: Scaffold(
+          body: SharingPage(
+            client: SharingClient(rec),
+            entries: entries,
+            copy: (s) async => copied.add(s),
+            share: share ?? (_) async {},
+          ),
         ),
       ),
     ),
@@ -274,15 +276,17 @@ void main() {
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
-        MaterialApp(
-          theme: otpandaTheme(),
-          home: Scaffold(
-            body: SharingPage(
-              client: SharingClient(rec),
-              entries: entries,
-              initialEntryIds: {'e1'},
-              copy: (_) async {},
-              share: (_) async {},
+        RepaintBoundary(
+          child: MaterialApp(
+            theme: otpandaTheme(),
+            home: Scaffold(
+              body: SharingPage(
+                client: SharingClient(rec),
+                entries: entries,
+                initialEntryIds: {'e1'},
+                copy: (_) async {},
+                share: (_) async {},
+              ),
             ),
           ),
         ),
@@ -359,13 +363,15 @@ void main() {
             '{"token":"tok123","inviteId":"i1","expiresAt":9}',
       });
       await t.pumpWidget(
-        MaterialApp(
-          theme: otpandaTheme(),
-          home: Scaffold(
-            body: SharingPage(
-              client: SharingClient(rec),
-              entries: entries,
-              copy: (s) async => copied.add(s),
+        RepaintBoundary(
+          child: MaterialApp(
+            theme: otpandaTheme(),
+            home: Scaffold(
+              body: SharingPage(
+                client: SharingClient(rec),
+                entries: entries,
+                copy: (s) async => copied.add(s),
+              ),
             ),
           ),
         ),
@@ -504,6 +510,138 @@ void main() {
       'contactRef': ref,
     });
   });
+
+  for (final initial in [
+    <String>{'e1'},
+    <String>{},
+    <String>{'e1', 'missing'},
+  ]) {
+    testWidgets('machine profile defaults from selected accounts $initial', (
+      t,
+    ) async {
+      final rec = Recording({
+        '/v1/manage/machine/entries/list': '{"entries":[{"entryId":"e1","label":"Mozilla","account":"me","owned":true},{"entryId":"e2","label":"Other","account":"two","owned":true}]}',
+        '/v1/manage/machine/profile/create': '{"profileId":"p1"}',
+        '/v1/manage/machine/token/create':
+            '{"token":"synthetic","tokenId":"t1","expiresAt":null}',
+      });
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        RepaintBoundary(
+          child: MaterialApp(
+            theme: otpandaTheme(),
+            home: Scaffold(
+              body: SharingPage(
+                client: SharingClient(rec),
+                entries: entries,
+                initialEntryIds: initial,
+                copy: (_) async {},
+                share: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.byKey(const Key('profile-button')));
+      await t.tap(find.byKey(const Key('profile-button')));
+      await t.pumpAndSettle();
+      final hasSelection = initial.isNotEmpty;
+      expect(
+        t
+            .widget<RadioGroup<AccessMode>>(find.byType(RadioGroup<AccessMode>))
+            .groupValue,
+        hasSelection ? AccessMode.allow : AccessMode.all,
+      );
+      if (hasSelection) {
+        expect(
+          t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).value,
+          true,
+        );
+        expect(
+          t.widget<CheckboxListTile>(find.byKey(const Key('pick-e2'))).value,
+          false,
+        );
+        expect(find.byKey(const Key('pick-missing')), findsNothing);
+      }
+      if (hasSelection &&
+          initial.length == 1 &&
+          Platform.environment['SCREENSHOT_DIR'] != null) {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            '${Platform.environment['SCREENSHOT_DIR']}/machine-selected-phone.png',
+          ).writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      await t.enterText(
+        find.byKey(const Key('profile-name')),
+        'synthetic profile',
+      );
+      await t.ensureVisible(find.byKey(const Key('terms-confirm')));
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      expect(rec.calls.firstWhere((c) => c.$1.endsWith('profile/create')).$2, {
+        'name': 'synthetic profile',
+        'mode': hasSelection ? 'allow' : 'all',
+        'entryIds': hasSelection ? ['e1'] : <String>[],
+      });
+    });
+  }
+
+  for (final fails in [false, true]) {
+    testWidgets(
+      'machine token share uses exact token with safe fallback $fails',
+      (t) async {
+        final shared = <String>[], copied = <String>[];
+        await open(
+          t,
+          {
+            '/v1/manage/machine/profiles/list': '{"profiles":[{"profileId":"p1","name":"Synthetic device","mode":"all","createdAt":1,"revokedAt":null,"entryIds":[],"tokens":[]}]}',
+            '/v1/manage/machine/token/create': '{"token":"synthetic_test_token","tokenId":"t1","expiresAt":null}',
+          },
+          copied,
+          share: (value) async {
+            shared.add(value);
+            if (fails) throw UnsupportedError('synthetic share failure');
+          },
+        );
+        await t.tap(find.byKey(const Key('new-token-p1')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('expiry-0')));
+        await t.pumpAndSettle();
+        expect(shared, isEmpty);
+        await t.tap(find.byKey(const Key('secret-share')));
+        await t.pumpAndSettle();
+        expect(shared, ['synthetic_test_token']);
+        expect(copied, fails ? ['synthetic_test_token'] : isEmpty);
+        if (fails)
+          expect(find.textContaining('token was copied'), findsOneWidget);
+        if (!fails && Platform.environment['SCREENSHOT_DIR'] != null) {
+          t.view.physicalSize = const Size(390, 844);
+          await t.pumpAndSettle();
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).first,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/machine-token-share-phone.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+      },
+    );
+  }
 
   testWidgets(
     'machine profile then token: delegated entries selectable, never available',
@@ -647,14 +785,16 @@ void shareByEmailTests() {
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
-        MaterialApp(
-          theme: otpandaTheme(),
-          home: Scaffold(
-            body: SharingPage(
-              client: SharingClient(rec),
-              entries: entries,
-              copy: (s) async {},
-              contacts: source,
+        RepaintBoundary(
+          child: MaterialApp(
+            theme: otpandaTheme(),
+            home: Scaffold(
+              body: SharingPage(
+                client: SharingClient(rec),
+                entries: entries,
+                copy: (s) async {},
+                contacts: source,
+              ),
             ),
           ),
         ),

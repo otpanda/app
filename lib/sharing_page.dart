@@ -396,6 +396,15 @@ class _SharingPageState extends State<SharingPage> {
               false,
             ),
         ],
+        initial: widget.initialEntryIds?.isNotEmpty == true
+            ? _Terms(
+                AccessMode.allow,
+                widget.initialEntryIds!
+                    .where((id) => machineEntries.any((e) => e.entryId == id))
+                    .toList(),
+                false,
+              )
+            : null,
         delegation: false,
         askName: true,
       ),
@@ -437,6 +446,8 @@ class _SharingPageState extends State<SharingPage> {
             'code per source for one account at a time. Revoke the profile '
             'to cut it off.',
         copy: widget.copy,
+        share: widget.share,
+        valueLabel: 'token',
       ),
     );
   }
@@ -1108,6 +1119,7 @@ class _ExpiryDialog extends StatelessWidget {
 
 class _SecretDialog extends StatefulWidget {
   final String title, secret, note;
+  final String valueLabel;
   final String? qr;
   final Future<void> Function(String) copy;
   final Future<void> Function(String)? share;
@@ -1119,6 +1131,7 @@ class _SecretDialog extends StatefulWidget {
     required this.copy,
     this.qr,
     this.share,
+    this.valueLabel = 'link',
   });
   @override
   State<_SecretDialog> createState() => _SecretDialogState();
@@ -1171,13 +1184,15 @@ class _SecretDialogState extends State<_SecretDialog> {
                       if (mounted) {
                         setState(() {
                           copied = true;
-                          shareNotice = 'Sharing could not open, so the link was copied instead.';
+                          shareNotice =
+                              'Sharing could not open, so the ${widget.valueLabel} was copied instead.';
                         });
                       }
                     } catch (_) {
                       if (mounted) {
                         setState(() {
-                          shareNotice = 'Sharing and copying failed. Select the link to copy it manually.';
+                          shareNotice =
+                              'Sharing and copying failed. Select the ${widget.valueLabel} to copy it manually.';
                         });
                       }
                     }
