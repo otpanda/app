@@ -1,7 +1,8 @@
-import {chromium} from '/downloads/otpanda/browser-check/node_modules/playwright/index.mjs';
+// Manual Chromium qualification. Requires Playwright; no production requests are made.
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
-const source=await fs.readFile('/tmp/app-phone-requester/tool/phone-signin-requester.js','utf8');
+const source=await fs.readFile(new URL('../phone-signin-requester.js',import.meta.url),'utf8');
 const browser=await chromium.launch({headless:true});
 const c=await browser.newContext();
 let holdStatus=false,releaseStatus,enteredStatus;let begins=0,claims=[],key,expires=Date.now()+500000,status='pending';
