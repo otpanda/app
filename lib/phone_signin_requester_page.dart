@@ -28,6 +28,7 @@ class _State extends State<PhoneSigninRequesterPage>
     with WidgetsBindingObserver {
   NativePhoneRequest? request;
   String status = 'starting';
+  String? failureCode;
   bool busy = false, adopted = false, adopting = false;
   void Function()? stop;
   @override
@@ -39,7 +40,11 @@ class _State extends State<PhoneSigninRequesterPage>
 
   Future<void> begin() async {
     if (busy) return;
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      failureCode = null;
+      status = 'starting';
+    });
     stop?.call();
     stop = null;
     try {
@@ -50,8 +55,36 @@ class _State extends State<PhoneSigninRequesterPage>
         status = 'pending';
       });
       watch();
+    } on NativeAuthException catch (e) {
+      if (mounted) {
+        setState(() {
+          const known = {
+            'phone_clock_unavailable',
+            'phone_request_refused',
+            'protocol',
+            'phone_expired',
+            'phone_key_changed',
+            'phone_pending_unreadable',
+          };
+          failureCode = known.contains(e.kind)
+              ? e.kind
+              : 'phone_start_unavailable';
+          status =
+              const {
+                'phone_clock_unavailable',
+                'phone_request_refused',
+              }.contains(e.kind)
+              ? 'begin-retry'
+              : 'restart-required';
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() => status = 'restart-required');
+      if (mounted) {
+        setState(() {
+          status = 'restart-required';
+          failureCode = 'phone_start_unavailable';
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -159,13 +192,28 @@ class _State extends State<PhoneSigninRequesterPage>
               'expired' =>
                 'This sign-in has expired. Start again for a new code.',
               'restart-required' => 'This sign-in could not be resumed. Start again for a new code.',
+              'begin-retry' => 'Sign-in is temporarily unavailable. Your pending request is kept. Try again.',
               'claim-retry' => 'Sign-in was approved but could not finish. Try again to resume the same sign-in.',
-              'unavailable' => 'Connection lost. Your request is kept and will resume when the connection returns.',
+              'unavailable' => 'Sign-in is temporarily unavailable. Your request is kept and will retry automatically.',
               _ =>
                 p?.number == null
                     ? 'On your signed-in phone, open Account & security, then Sign in another device and scan this code.'
                     : 'On your phone, choose the number shown below. Never approve a request you did not start.',
             }),
+            if (failureCode != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Reference: $failureCode',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (status == 'begin-retry') ...[
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: busy ? null : begin,
+                child: const Text('Try again'),
+              ),
+            ],
             if (p != null &&
                 !terminal &&
                 ![

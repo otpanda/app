@@ -38,6 +38,7 @@ void main() {
           deviceStore: Store(),
           now: () => 1000,
           post: (path, b) async {
+            if (path.endsWith('/time')) return (status: 404, body: null);
             if (path.endsWith('/begin')) {
               return (
                 status: 200,

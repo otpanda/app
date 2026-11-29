@@ -34,6 +34,7 @@ manifest=dict(id='/app/',name='OTPanda',short_name='OTPanda',description=descrip
 Path('web/manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
 Path('web/phone-signin-requester.js').write_text(Path('tool/phone-signin-requester.js').read_text())
 Path('web/session-bootstrap.js').write_text(Path('tool/session-bootstrap.js').read_text())
+Path('web/restore-interrupted.html').write_text(Path('tool/restore-interrupted.html').read_text())
 Path('web/realtime-client.js').write_text(Path('tool/realtime-client.js').read_text())
 Path('web/recovery-bridge.js').write_text(Path('tool/recovery-bridge.js').read_text())
 Path('web/native-launch-intent.js').write_text(Path('tool/native-launch-intent.js').read_text())

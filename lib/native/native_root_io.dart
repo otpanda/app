@@ -460,14 +460,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 // adapters fail honestly on its page.
                 phoneSignIn: Column(
                   children: [
-                    ListTile(
-                      key: const Key('phone-sign-in-scanner-entry'),
-                      leading: const Icon(Icons.qr_code_scanner),
-                      title: const Text('Sign in another device'),
-                      subtitle: const Text(
-                        'Scan its phone sign-in code and match the number.',
-                      ),
-                      onTap: () => Navigator.of(context).push(
+                    PhoneSignInScannerEntry(
+                      onOpen: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => PhoneSigninScanner(
                             onScan: phoneApprover.scan,

@@ -298,10 +298,15 @@ class _AuthEntryState extends State<AuthEntry> {
                 ],
                 if (widget.onPhoneSignIn != null) ...[
                   OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      shape: const StadiumBorder(),
+                      side: const BorderSide(color: Color(0xff747775)),
+                    ),
                     onPressed: widget.busy || activeAction != null
                         ? null
                         : () => widget.onPhoneSignIn!(remember),
-                    icon: const Icon(Icons.phonelink_lock),
+                    icon: const Icon(Icons.phonelink_lock, size: 20),
                     label: const Text('Sign in with your phone'),
                   ),
                   const SizedBox(height: 12),
