@@ -3,16 +3,16 @@ const src=fs.readFileSync('tool/recovery-bridge.js','utf8');
 const timers=()=>({setTimeout:(f,ms)=>{const t=setTimeout(f,ms);if(ms>=10000)t.unref();return t},clearTimeout,AbortController});
 const TOK='otpda_'+'a'.repeat(55),ACCESS='otpda_'+'b'.repeat(55),CH='A'.repeat(43);
 const encode=b=>Buffer.from(b).toString('base64url'),decode=v=>new Uint8Array(Buffer.from(v,'base64url'));
-function setup({signed=true,get,create,reply}={}){
+function setup({signed=true,get,create,reply,generation=()=>1,getAccess,navigator}={}){
   const calls=[],store=new Map();let n=0;
   const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
   const ctx=timers();vm.createContext(ctx);vm.runInContext(src,ctx);
   const f=ctx.OTPandaRecoveryFactory;
   const resp=(status,obj)=>({ok:status<400,status,headers:{get:()=>null},body:{getReader(){let s=false;return{async read(){if(s)return{done:true};s=true;return{done:false,value:new TextEncoder().encode(JSON.stringify(obj))}},async cancel(){},releaseLock(){}}}}});
-  const bridge=f({api:'https://api.test',access:()=>signed?ACCESS:undefined,generation:()=>1,
+  const bridge=f({api:'https://api.test',access:getAccess??(()=>signed?ACCESS:undefined),generation,navigator,
     readBounded:async r=>{const rd=r.body.getReader();const {value}=await rd.read();return value?new TextDecoder().decode(value):''},
     encode,decode,random:()=>encode(new Uint8Array(32).fill(++n)),
-    fetchImpl:async(url,opts)=>{const path=url.replace('https://api.test','');calls.push({path,opts,body:opts.body?JSON.parse(opts.body):undefined});const r=reply?.(path,calls.at(-1));return r?resp(r.status??200,r.body):resp(200,{})},
+    fetchImpl:async(url,opts)=>{const path=url.replace('https://api.test','');calls.push({path,opts,body:opts.body?JSON.parse(opts.body):undefined});const r=await reply?.(path,calls.at(-1));return r?resp(r.status??200,r.body):resp(200,{})},
     credentials:{get:get??(async()=>cred()),create:create??(async()=>reg())},storage});
   return{bridge,calls,store};
 }
@@ -224,4 +224,29 @@ test('the 15s deadline settles a describe that ignores abort, so a later status 
   slow.forEach(f=>f());await new Promise(r=>setTimeout(r,5));
   await bridge.status();
   assert.equal(calls.filter(p=>p.endsWith('/describe')).length,2);
+});
+
+test('standalone startup describe sends only family metadata and does not load recovery/status',async()=>{
+ const s=setup({reply:()=>({body:{ok:true}})});
+ await s.bridge.describeSelf();await s.bridge.describeSelf();
+ assert.deepEqual(s.calls.map(c=>c.path),['/v1/manage/session/describe']);
+ assert.deepEqual(s.calls[0].body,{browser:'other',os:'other',name:null});
+});
+
+test('Chrome metadata is family-only; access renewal dedupes and new session generation describes again',async()=>{
+ let gen=1,access=ACCESS;
+ const s=setup({generation:()=>gen,getAccess:()=>access,navigator:{userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'},reply:()=>({body:{ok:true}})});
+ await s.bridge.describeSelf();access='otpda_'+'c'.repeat(55);await s.bridge.describeSelf();
+ assert.equal(s.calls.length,1);assert.deepEqual(s.calls[0].body,{browser:'chrome',os:'windows',name:null});
+ gen++;await s.bridge.describeSelf();assert.equal(s.calls.length,2);
+ assert.equal(s.calls[1].opts.headers.Authorization,'Bearer '+access);
+});
+test('late old-session metadata response cannot mark new session described or reuse its bearer',async()=>{
+ let gen=1,access=ACCESS,release;
+ const s=setup({generation:()=>gen,getAccess:()=>access,reply:(_,call)=>call.opts.headers.Authorization==='Bearer '+ACCESS?new Promise(r=>release=()=>r({body:{ok:true}})):({body:{ok:true}})});
+ const old=s.bridge.describeSelf();while(!release)await new Promise(r=>setImmediate(r));
+ gen++;access=undefined;await s.bridge.describeSelf();assert.equal(s.calls.length,1);
+ access='otpda_'+'c'.repeat(55);release();await old;
+ await s.bridge.describeSelf();await s.bridge.describeSelf();
+ assert.equal(s.calls.length,2);assert.equal(s.calls[1].opts.headers.Authorization,'Bearer '+access);
 });
