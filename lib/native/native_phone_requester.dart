@@ -57,9 +57,11 @@ class NativePhoneRequester {
     required this.key,
     required this.custody,
     required this.deviceStore,
+    this.clientKind = 'android',
     this.adopt,
     int Function()? now,
   }) : now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
+  final String clientKind;
   final JsonPost post;
   final NativeKeystore key;
   final PhoneRequestCustody custody;
@@ -344,6 +346,9 @@ class NativePhoneRequester {
   }
 
   Future<NativeSession> claim() => _run(() async {
+    if (!const {'android', 'desktop'}.contains(clientKind)) {
+      throw const NativeAuthException('protocol');
+    }
     final p = await _read();
     if (p == null || p['expiresAt'] <= now()) {
       throw const NativeAuthException('phone_expired');
@@ -352,10 +357,10 @@ class NativePhoneRequester {
       ...await _signed(p, 'claim'),
       'verifier': p['verifier'],
       'claim_nonce': p['nonce'],
-      'kind': 'android',
+      'kind': clientKind,
     });
     if (!['claimed', 'existing'].contains(b['outcome']) ||
-        b['kind'] != 'android' ||
+        b['kind'] != clientKind ||
         b['deviceId'] is! String ||
         !_id.hasMatch(b['deviceId']) ||
         b['access'] is! String ||
