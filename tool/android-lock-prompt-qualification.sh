@@ -11,7 +11,7 @@ set -uo pipefail
 OUT="${1:?usage: $0 OUT}"; mkdir -p "$OUT/shots"
 root=$(cd "$(dirname "$0")/.." && pwd); fx="$root/tool/android-lock-prompt"
 EXPECT_API="${EXPECT_API:-34}"; PKG="${PKG:-app.otpanda}"; MODE="${LOCKFX_MODE:-both}"
-case "$MODE" in both) MODES=loopback,dart;; loopback|dart) MODES=$MODE;; *) echo "HARNESS FAIL: LOCKFX_MODE must be both|loopback|dart"; exit 2;; esac
+case "$MODE" in both) MODES=loopback,dart,auto;; loopback|dart|auto) MODES=$MODE;; *) echo "HARNESS FAIL: LOCKFX_MODE must be both|loopback|dart|auto"; exit 2;; esac
 A=(adb); [ -n "${DEVICE:-}" ] && A=(adb -s "$DEVICE")
 [ "$("${A[@]}" shell getprop ro.kernel.qemu | tr -d '\r\n')" = 1 ] || { echo 'HARNESS FAIL: refusing non-emulator'; exit 2; }
 api=$("${A[@]}" shell getprop ro.build.version.sdk | tr -d '\r\n')
@@ -130,6 +130,12 @@ RUN_CANCEL_MS=30000 run dart_cancel unlock wait12 idle focusafter wait4
 run dart_home unlock wait12 idle home wait4 return wait3
 run dart_unlock_select unlock wait12 idle select wait8
 run dart_disable_select disable wait12 idle select wait8;; esac
+# AUTO: the real lock widget starts everything itself. This emulator has no screen lock, so the real AppLockHost answers no_secure_lock and the real
+# controller falls back to one automatic passkey prompt. The harness only watches, then selects or presses BACK on the provider sheet.
+case "$MODES" in *auto*)
+export RUN_MODE=dart
+run dart_auto_unavailable_select auto wait12 idle select wait8
+run dart_auto_unavailable_back auto wait12 idle back wait8;; esac
 "${A[@]}" logcat -d -b crash 2>&1 | tr -d '\r' > "$OUT/logcat-crash.txt"
 grep -qi 'FATAL\|ANR\|not responding' "$OUT/logcat-crash.txt" && echo 'CRASH=yes' >> "$OUT/fixture.log"
 if [ "$cur" = null ] || [ -z "$cur" ]; then "${A[@]}" shell settings delete secure credential_service >/dev/null 2>&1; else "${A[@]}" shell settings put secure credential_service "$cur" >/dev/null 2>&1; fi

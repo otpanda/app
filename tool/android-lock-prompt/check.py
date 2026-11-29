@@ -33,6 +33,11 @@ assert 'KeyPairGenerator.getInstance("EC")' in fx and 'initSign' in fx  # throwa
 # 5. Dart mode: the real host is registered on the real engine messenger in the debug Activity only; the driver channel is debug-only and the fixture Dart entry stays under tool/.
 assert 'LocalLockRecoveryHost.register(this, messenger, FakeLockApi(' in fx and '"lockfx/driver"' in fx
 fd = (r / 'tool/android-lock-prompt/lock_fixture_main.dart').read_text()
-assert "'lockfx/driver'" in fd and 'LocalLockController(ChannelLocalLock())' in fd
+assert "'lockfx/driver'" in fd and 'LocalLockController(lockPlatform)' in fd and 'ChannelLocalLock()' in fd
 assert not (r / 'lib/main.dart').read_text().count('lock_fixture_main')
+# 6. The secure-capture exception is opt-in, debug-only, and production still sets FLAG_SECURE itself.
+alh = (r / 'tool/android-native/main/AppLockHost.kt').read_text()
+assert 'addFlags(WindowManager.LayoutParams.FLAG_SECURE)' in alh
+assert fx.count('clearFlags(secure)') == 1
+assert 'clearFlags' not in ''.join(p.read_text() for p in dbg.glob('*.kt') if 'LockPromptHostActivity' not in p.name)
 print('PASS lock-prompt fixture source guard (not OS evidence)')
