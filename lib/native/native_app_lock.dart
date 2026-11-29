@@ -29,7 +29,27 @@ class ChannelLocalLock implements LocalLockPlatform {
 }
 
 class LocalLockController extends ChangeNotifier {
-  LocalLockController(this.platform);
+  LocalLockController(
+    this.platform, {
+    Duration? Function()? monotonic,
+    DateTime Function()? wallClock,
+  }) : _monotonic = monotonic ?? _stopwatchNow(),
+       _wall = wallClock ?? DateTime.now;
+
+  /// How long the app may be away, after an unlock, before it locks again.
+  /// In memory only: a closed process always starts locked.
+  static const graceAfterLeaving = Duration(minutes: 1);
+  final Duration? Function() _monotonic;
+  final DateTime Function() _wall;
+  static Duration? Function() _stopwatchNow() {
+    final w = Stopwatch()..start();
+    return () => w.elapsed;
+  }
+
+  /// When the user left the app while it was unlocked. Cleared on resume,
+  /// lock, session change and dispose. Not sliding: set once per leave.
+  Duration? _leftAtMono;
+  DateTime? _leftAtWall;
   final LocalLockPlatform platform;
   NativeLocalLockRecovery? recovery;
   String lockGeneration = base64UrlEncode(
@@ -42,9 +62,15 @@ class LocalLockController extends ChangeNotifier {
   }
 
   Future<void> recover({required bool disable}) async {
-    if (busy || !enabled || !locked || recovery == null) return;
+    if (busy || !enabled || recovery == null) return;
+    // Unlock-once only makes sense while locked. A passkey disable is also
+    // reachable from Settings, so a user who unlocked with a passkey after the
+    // device screen lock was removed can still turn the lock off.
+    if (!disable && !locked) return;
     busy = true;
     error = null;
+    failed = false;
+    if (!disable) passkeyAttempted = true;
     _emit();
     final generation = lockGeneration;
     try {
@@ -64,9 +90,13 @@ class LocalLockController extends ChangeNotifier {
           'UNAUTHORIZED' => 'Session verification is unavailable. App lock remains on. Try again.',
           _ => 'Passkey verification did not complete. App lock remains on.',
         };
+        failed = true;
         return;
       }
-      if (disable) enabled = false;
+      if (disable) {
+        enabled = false;
+        passkeyDisableOffered = false;
+      }
       if (foreground) {
         locked = false;
       } else {
@@ -75,6 +105,7 @@ class LocalLockController extends ChangeNotifier {
       }
       _rotate();
     } catch (_) {
+      failed = true;
       error = 'Passkey verification did not complete. App lock remains on.';
     } finally {
       try {
@@ -100,14 +131,66 @@ class LocalLockController extends ChangeNotifier {
 
   void sessionChanged() {
     recovery?.cancel().catchError((_) {});
+    _leftAtMono = null;
+    _leftAtWall = null;
     _rotate();
     _verifiedAwaitingResume = false;
-    if (enabled) locked = true;
+    if (enabled) {
+      locked = true;
+      _newLockEntry();
+    }
     _emit();
   }
 
   bool ready = false, enabled = false, locked = true, busy = false;
   String? error;
+
+  /// Device unlock was tried automatically once for this lock entry.
+  bool deviceAttempted = false;
+
+  /// Device unlock reported it cannot run here (unsupported OS, secure screen
+  /// lock removed, no usable authenticator). Generic failure or cancel is NOT
+  /// this: the user chose or the system declined, so no silent downgrade.
+  bool deviceUnavailable = false;
+
+  /// Passkey unlock-once was started for this lock entry.
+  bool passkeyAttempted = false;
+
+  /// The latest attempt for this lock entry ended without unlocking.
+  bool failed = false;
+
+  /// Settings should offer the passkey ceremony to turn the lock off, because
+  /// device verification cannot run.
+  bool passkeyDisableOffered = false;
+  static const _unavailableCodes = {
+    'unsupported_os',
+    'no_secure_lock',
+    'unavailable',
+  };
+  void _newLockEntry() {
+    deviceAttempted = false;
+    deviceUnavailable = false;
+    passkeyAttempted = false;
+    failed = false;
+    error = null;
+  }
+
+  /// Called by the lock screen whenever it is shown. Starts at most one device
+  /// unlock per lock entry, so rebuilds, the system prompt pausing the app and
+  /// returning from it never loop. If device unlock is unavailable, starts at
+  /// most one passkey unlock instead. After that only explicit taps retry.
+  Future<void> autoUnlock() async {
+    if (_disposed || !ready || !enabled || !locked || busy || !foreground) {
+      return;
+    }
+    if (!deviceAttempted) {
+      deviceAttempted = true;
+      await unlock();
+    } else if (deviceUnavailable && !passkeyAttempted && recovery != null) {
+      await recover(disable: false);
+    }
+  }
+
   bool foreground = true;
   bool _disposed = false, _verifiedAwaitingResume = false;
   final _elapsed = Stopwatch()..start();
@@ -115,6 +198,8 @@ class LocalLockController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _leftAtMono = null;
+    _leftAtWall = null;
     recovery?.cancel().catchError((_) {});
     super.dispose();
   }
@@ -125,11 +210,19 @@ class LocalLockController extends ChangeNotifier {
 
   void resume() {
     foreground = true;
+    if (enabled && !locked && _graceExpired()) {
+      _lockNow();
+      _emit();
+      return;
+    }
     if (_verifiedAwaitingResume &&
         _elapsed.elapsedMilliseconds - _verifiedAt <= 5000) {
       _verifiedAwaitingResume = false;
       locked = false;
       error = null;
+      _emit();
+    } else if (locked) {
+      // Wake the lock screen so it can start this lock entry's single prompt.
       _emit();
     }
   }
@@ -138,6 +231,7 @@ class LocalLockController extends ChangeNotifier {
     try {
       enabled = await platform.enabled();
       locked = enabled;
+      if (locked) _newLockEntry();
       ready = true;
       error = null;
     } catch (_) {
@@ -146,24 +240,53 @@ class LocalLockController extends ChangeNotifier {
     _emit();
   }
 
+  /// Leaving the app. If it is unlocked the lock waits for the grace period,
+  /// judged on return by BOTH a monotonic and a wall clock (the longer wins),
+  /// because the monotonic one stops while the device sleeps.
   void background() {
     foreground = false;
     _verifiedAwaitingResume = false;
-    if (enabled && !locked) {
-      locked = true;
-      _rotate();
-      _emit();
+    if (enabled && !locked && _leftAtMono == null) {
+      _leftAtMono = _monotonic();
+      _leftAtWall = _wall();
     }
+  }
+
+  bool _graceExpired() {
+    final m = _leftAtMono, w = _leftAtWall;
+    _leftAtMono = null;
+    _leftAtWall = null;
+    if (m == null || w == null) return false;
+    final mono = _monotonic();
+    final monoAway = mono == null ? graceAfterLeaving : mono - m;
+    final wallAway = _wall().difference(w);
+    // Exactly 60 s is still inside the grace. A clock set back counts as
+    // expired too (negative wall time is not trusted).
+    return monoAway > graceAfterLeaving ||
+        wallAway > graceAfterLeaving ||
+        wallAway.isNegative;
+  }
+
+  void _lockNow() {
+    locked = true;
+    _newLockEntry();
+    _rotate();
   }
 
   Future<void> unlock() async {
     if (busy) return;
     busy = true;
     error = null;
+    failed = false;
     _emit();
+    final generation = lockGeneration;
+    var unavailable = false;
     try {
-      if (await platform.verify()) {
-        if (_disposed) return;
+      final ok = await platform.verify();
+      // A session change or lock re-entry while the system prompt was open
+      // makes this answer stale. Never let it unlock the new lock entry.
+      if (_disposed || generation != lockGeneration) return;
+      if (ok) {
         error = null;
         if (foreground) {
           locked = false;
@@ -171,19 +294,47 @@ class LocalLockController extends ChangeNotifier {
           _verifiedAwaitingResume = true;
           _verifiedAt = _elapsed.elapsedMilliseconds;
         }
+      } else {
+        failed = true;
+      }
+    } on PlatformException catch (e) {
+      if (_disposed || generation != lockGeneration) return;
+      if (_unavailableCodes.contains(e.code)) {
+        unavailable = true;
+        deviceUnavailable = true;
+      } else {
+        failed = true;
+        error = 'Not unlocked. Try device unlock again.';
       }
     } catch (_) {
+      if (_disposed || generation != lockGeneration) return;
+      failed = true;
       error = 'Not unlocked. Try device unlock again.';
     } finally {
       busy = false;
       _emit();
     }
+    if (unavailable && locked && foreground) {
+      if (recovery != null && !passkeyAttempted) {
+        await recover(disable: false);
+      } else if (recovery == null) {
+        failed = true;
+        error =
+            'Device unlock is unavailable and passkey unlock is not set up.';
+        _emit();
+      }
+    }
   }
+
+  /// Settings path: turn the lock off with the native passkey ceremony when
+  /// device verification cannot run. Native owns the effect.
+  Future<void> disableWithPasskey() => recover(disable: true);
 
   Future<void> change(bool value) async {
     if (busy) return;
     busy = true;
     error = null;
+    passkeyDisableOffered = false;
     _emit();
     try {
       if (await platform.verify()) {
@@ -196,6 +347,14 @@ class LocalLockController extends ChangeNotifier {
         _verifiedAt = _elapsed.elapsedMilliseconds;
         error = null;
         _rotate();
+      }
+    } on PlatformException catch (e) {
+      if (!value && _unavailableCodes.contains(e.code) && recovery != null) {
+        passkeyDisableOffered = true;
+        error = 'Device unlock is unavailable on this device. Use your passkey to turn it off.';
+      } else {
+        error =
+            'Device lock was not changed. A secure screen lock is required.';
       }
     } catch (_) {
       error = 'Device lock was not changed. A secure screen lock is required.';
@@ -211,9 +370,14 @@ class NativeAppLock extends StatefulWidget {
     super.key,
     required this.controller,
     required this.child,
+    this.autoUnlock = true,
   });
   final LocalLockController controller;
   final Widget child;
+
+  /// Start device unlock by itself when locked. Only the debug qualification
+  /// fixture turns this off, to drive its older explicit-recovery scenarios.
+  final bool autoUnlock;
   @override
   State<NativeAppLock> createState() => _NativeAppLockState();
 }
@@ -248,68 +412,159 @@ class _NativeAppLockState extends State<NativeAppLock>
     builder: (context, _) {
       final c = widget.controller;
       final hide = !c.ready || c.locked;
+      if (hide && c.ready && widget.autoUnlock) {
+        // Idempotent per lock entry; see LocalLockController.autoUnlock.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.controller.autoUnlock();
+        });
+      }
       return Directionality(
         textDirection: TextDirection.ltr,
         child: Stack(
           children: [
             Offstage(offstage: hide, child: widget.child),
-            if (hide)
-              Positioned.fill(
-                child: Material(
-                  color: context.pal.field,
-                  child: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.lock_outline, size: 44),
-                        const SizedBox(height: 16),
-                        const Text('OTPanda is locked'),
-                        const Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Text(
-                            'If your secure screen lock was removed or device unlock is unavailable, verify a passkey to unlock once or turn app lock off.',
-                          ),
-                        ),
-                        if (c.recovery != null) ...[
-                          TextButton(
-                            onPressed: c.busy
-                                ? null
-                                : () => c.recover(disable: false),
-                            child: const Text('Unlock once with a passkey'),
-                          ),
-                          TextButton(
-                            onPressed: c.busy
-                                ? null
-                                : () => c.recover(disable: true),
-                            child: const Text(
-                              'Turn off app lock with a passkey',
-                            ),
-                          ),
-                        ],
-                        if (c.error != null) Text(c.error!),
-                        const SizedBox(height: 16),
-                        FilledButton(
-                          onPressed: c.busy
-                              ? null
-                              : () => c.ready ? c.unlock() : c.load(),
-                          child: Text(
-                            c.busy
-                                ? 'Checking...'
-                                : c.ready
-                                ? 'Device unlock'
-                                : 'Retry',
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+            if (hide) Positioned.fill(child: LockScreen(controller: c)),
           ],
         ),
       );
     },
   );
+}
+
+/// The lock curtain. Device unlock starts by itself; the buttons only appear
+/// after it fails, so there is nothing to press on the happy path.
+class LockScreen extends StatelessWidget {
+  const LockScreen({super.key, required this.controller});
+  final LocalLockController controller;
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final pal = context.pal;
+    final text = Theme.of(context).textTheme;
+    final canPasskey = c.recovery != null;
+    // Passkey is offered only after device unlock has failed or is unavailable.
+    final showChoices = c.ready && !c.busy && (c.failed || c.deviceUnavailable);
+    final working = c.ready && (c.busy || (!c.failed && c.error == null));
+    final String subtitle;
+    if (!c.ready) {
+      subtitle = 'Could not read the lock setting.';
+    } else if (c.busy && c.passkeyAttempted && c.deviceUnavailable) {
+      subtitle = 'Device unlock is unavailable. Verify with your passkey.';
+    } else if (c.busy) {
+      subtitle = 'Confirm with your fingerprint, face or screen lock.';
+    } else if (c.deviceUnavailable) {
+      subtitle = 'Device unlock is unavailable on this device.';
+    } else if (c.failed) {
+      subtitle = 'Device unlock did not complete.';
+    } else {
+      subtitle = 'Confirm with your fingerprint, face or screen lock.';
+    }
+    final deviceBtn = c.deviceUnavailable
+        ? null
+        : FilledButton(
+            onPressed: c.busy ? null : c.unlock,
+            child: const Text('Try again'),
+          );
+    final passkeyBtn = !canPasskey
+        ? null
+        : c.deviceUnavailable
+        ? FilledButton(
+            onPressed: c.busy ? null : () => c.recover(disable: false),
+            child: Text(
+              c.passkeyAttempted ? 'Try passkey again' : 'Use passkey',
+            ),
+          )
+        : OutlinedButton(
+            onPressed: c.busy ? null : () => c.recover(disable: false),
+            child: const Text('Use passkey'),
+          );
+    return Material(
+      color: pal.surface,
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        color: pal.pale,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: pal.softBorder),
+                      ),
+                      child: Icon(
+                        Icons.lock_outline,
+                        size: 34,
+                        color: pal.accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    'OTPanda is locked',
+                    textAlign: TextAlign.center,
+                    style: text.titleLarge?.copyWith(
+                      color: pal.ink,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    style: text.bodyMedium?.copyWith(color: pal.muted),
+                  ),
+                  if (c.error != null) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: pal.card,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: pal.line),
+                      ),
+                      child: Text(
+                        c.error!,
+                        textAlign: TextAlign.center,
+                        style: text.bodySmall?.copyWith(color: pal.danger),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  if (!c.ready)
+                    FilledButton(
+                      onPressed: c.busy ? null : c.load,
+                      child: const Text('Retry'),
+                    )
+                  else if (working && !showChoices)
+                    const Center(
+                      child: SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(strokeWidth: 3),
+                      ),
+                    )
+                  else if (showChoices) ...[
+                    ?deviceBtn,
+                    if (deviceBtn != null && passkeyBtn != null)
+                      const SizedBox(height: 12),
+                    ?passkeyBtn,
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class LocalLockSetting extends StatelessWidget {
@@ -321,16 +576,26 @@ class LocalLockSetting extends StatelessWidget {
     builder: (context, _) => Column(
       children: [
         SwitchListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('Device unlock'),
           subtitle: const Text(
-            'Require biometrics or screen lock when opening or returning to OTPanda. Hide app-switcher contents and block screenshots while enabled.',
+            'Ask for your fingerprint, face or screen lock when OTPanda opens, or when you return after more than a minute away. Hides app-switcher contents and blocks screenshots while on.',
           ),
           value: controller.enabled,
           onChanged: controller.ready && !controller.busy
               ? controller.change
               : null,
         ),
-        if (controller.error != null) Text(controller.error!),
+        if (controller.error != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(controller.error!),
+          ),
+        if (controller.passkeyDisableOffered)
+          TextButton(
+            onPressed: controller.busy ? null : controller.disableWithPasskey,
+            child: const Text('Turn off with a passkey'),
+          ),
       ],
     ),
   );

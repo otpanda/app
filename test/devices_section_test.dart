@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/native/native_devices.dart';
+import 'package:otpanda_client/native/native_app_lock.dart';
 import 'package:otpanda_client/recovery_contract.dart';
 
 import 'recovery_ui_test.dart' show FakeRecovery, st;
@@ -44,6 +45,17 @@ class _Bridge extends AccountBridge implements RecoveryBridge {
   Future<void> emailRecoveryComplete(String e, String c) =>
       rec.emailRecoveryComplete(e, c);
 }
+
+class _Lock implements LocalLockPlatform {
+  @override
+  Future<bool> enabled() async => false;
+  @override
+  Future<bool> verify() async => true;
+  @override
+  Future<void> setEnabled(bool value) async {}
+}
+
+final lock = LocalLockController(_Lock());
 
 Future<void> _fonts() async {
   for (final f in [
@@ -92,13 +104,17 @@ Widget _app(Brightness b, String route, {bool entry = true, _Bridge? bridge}) =>
           loginEnabled: true,
           clock: () => 100000,
           navigation: route,
+          localSecuritySetting: LocalLockSetting(controller: lock),
           phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
         ),
       ),
     );
 
 void main() {
-  setUpAll(_fonts);
+  setUpAll(() async {
+    await _fonts();
+    await lock.load();
+  });
 
   testWidgets('hub has no Devices & sessions entry', (t) async {
     t.view.physicalSize = const Size(390, 900);
@@ -123,6 +139,9 @@ void main() {
       final signIn = top(find.text('Sign-in methods'));
       final protection = top(find.text('Protection'));
       final devices = top(find.text('Devices & sessions'));
+      final unlock = top(find.text('Device unlock'));
+      expect(protection, lessThan(unlock));
+      expect(unlock, lessThan(devices));
       final phone = top(find.byKey(const ValueKey('phone-sign-in-entry')));
       final list = top(find.text('Web'));
       expect(find.text('Devices & sessions'), findsOneWidget);
