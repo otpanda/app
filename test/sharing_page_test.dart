@@ -387,21 +387,37 @@ void main() {
   shareByEmailTests();
   setUpAll(_fonts);
 
-  testWidgets(
-    'pending invitation from lost link remains visible and revocable',
-    (t) async {
-      final rec = await open(t, {
-        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
-        '/v1/manage/sharing/invite/list': '{"invites":[{"inviteId":"lost1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000}]}',
-      }, []);
-      expect(find.byKey(const Key('pending-invite-lost1')), findsOneWidget);
-      await t.tap(find.byKey(const Key('revoke-invite-lost1')));
+  testWidgets('pending invitation from lost link remains visible and revocable', (
+    t,
+  ) async {
+    final rec = await open(t, {
+      '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      '/v1/manage/sharing/invite/list': '{"invites":[{"inviteId":"lost1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000}]}',
+    }, []);
+    expect(find.byKey(const Key('pending-invite-lost1')), findsOneWidget);
+    expect(find.textContaining('UTC'), findsNothing);
+    if (Platform.environment['SCREENSHOT_DIR'] != null) {
+      t.view.physicalSize = const Size(390, 844);
       await t.pumpAndSettle();
-      expect(rec.calls.where((c) => c.$1.endsWith('invite/revoke')).single.$2, {
-        'inviteId': 'lost1',
+      final boundary = t.renderObject<RenderRepaintBoundary>(
+        find.byType(RepaintBoundary).first,
+      );
+      await t.runAsync(() async {
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File(
+          '${Platform.environment['SCREENSHOT_DIR']}/viewer-local-invite-phone.png',
+        ).writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
       });
-    },
-  );
+    }
+
+    await t.tap(find.byKey(const Key('revoke-invite-lost1')));
+    await t.pumpAndSettle();
+    expect(rec.calls.where((c) => c.$1.endsWith('invite/revoke')).single.$2, {
+      'inviteId': 'lost1',
+    });
+  });
 
   testWidgets('first share is an invite link shown once and copyable', (
     t,
