@@ -10,7 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/main.dart' show otpandaTheme, otpandaDarkTheme;
 import 'package:otpanda_client/native/native_contacts.dart';
 import 'package:otpanda_client/management_contract.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -83,6 +83,7 @@ Future<Recording> open(
   Map<String, String> replies,
   List<String> copied, {
   Future<void> Function(String)? share,
+  bool dark = false,
 }) async {
   final rec = Recording(replies);
   t.view.physicalSize = const Size(900, 1600);
@@ -90,7 +91,7 @@ Future<Recording> open(
   addTearDown(t.view.reset);
   await t.pumpWidget(
     MaterialApp(
-      theme: otpandaTheme(),
+      theme: dark ? otpandaDarkTheme() : otpandaTheme(),
       home: Scaffold(
         body: SharingPage(
           client: SharingClient(rec),
@@ -110,7 +111,9 @@ Future<Recording> open(
 final _shots = Platform.environment['GOLDENS'] == '1';
 
 Future<void> _fonts() async {
-  if (!_shots || !Platform.isLinux) return;
+  if ((!_shots && Platform.environment['SCREENSHOT_DIR'] == null) ||
+      !Platform.isLinux)
+    return;
   for (final family in ['Figtree', 'BricolageGrotesque', 'MaterialIcons']) {
     final loader = FontLoader(family);
     final files = family == 'MaterialIcons'
@@ -130,53 +133,58 @@ Future<void> _fonts() async {
 }
 
 void main() {
-  testWidgets(
-    'mobile scope uses radios, preserves picks, never offers exclusions',
-    (t) async {
-      final rec = await open(t, {
-        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
-      }, []);
-      t.view.physicalSize = const Size(360, 800);
-      await t.tap(find.byKey(const Key('invite-button')));
-      await t.pumpAndSettle();
-      expect(find.byType(ChoiceChip), findsNothing);
-      expect(find.byType(RadioListTile<AccessMode>), findsNWidgets(2));
-      expect(find.byKey(const Key('mode-deny')), findsNothing);
-      await t.tap(find.byKey(const Key('mode-allow')));
-      await t.pumpAndSettle();
-      await t.tap(find.byKey(const Key('pick-e1')));
-      await t.tap(find.byKey(const Key('mode-all')));
-      await t.pumpAndSettle();
-      await t.tap(find.byKey(const Key('mode-allow')));
-      await t.pumpAndSettle();
-      expect(
-        t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).value,
-        isTrue,
-      );
-      if (Platform.environment['SCREENSHOT_DIR'] != null) {
-        final boundary = t.renderObject<RenderRepaintBoundary>(
-          find.byType(RepaintBoundary).first,
+  for (final width in [320.0, 360.0, 390.0]) {
+    testWidgets(
+      'mobile scope uses radios at $width, preserves picks, never offers exclusions',
+      (t) async {
+        final rec = await open(
+          t,
+          {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'},
+          [],
+          dark: width == 390,
         );
-        await t.runAsync(() async {
-          final image = await boundary.toImage();
-          final data = await image.toByteData(format: ui.ImageByteFormat.png);
-          await File(
-            '${Platform.environment['SCREENSHOT_DIR']}/sharing-radio-360.png',
-          ).writeAsBytes(data!.buffer.asUint8List());
-          image.dispose();
-        });
-      }
-      await t.tap(find.byKey(const Key('terms-confirm')));
-      await t.pumpAndSettle();
-      expect(
-        rec.calls
-            .where((c) => c.$1.endsWith('invite/create'))
-            .single
-            .$2?['entryIds'],
-        ['e1'],
-      );
-    },
-  );
+        t.view.physicalSize = Size(width, width == 320 ? 640 : 800);
+        await t.tap(find.byKey(const Key('invite-button')));
+        await t.pumpAndSettle();
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byType(RadioListTile<AccessMode>), findsNWidgets(2));
+        expect(find.byKey(const Key('mode-deny')), findsNothing);
+        await t.tap(find.byKey(const Key('mode-allow')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('pick-e1')));
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('mode-allow')));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).value,
+          isTrue,
+        );
+        if (Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).last,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/sharing-radio-$width.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await t.tap(find.byKey(const Key('terms-confirm')));
+        await t.pumpAndSettle();
+        expect(
+          rec.calls
+              .where((c) => c.$1.endsWith('invite/create'))
+              .single
+              .$2?['entryIds'],
+          ['e1'],
+        );
+      },
+    );
+  }
   testWidgets(
     'legacy exclusions require explicit replacement and do not mutate on open',
     (t) async {
