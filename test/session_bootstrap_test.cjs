@@ -910,3 +910,7 @@ test('known Google action is retained during blocked exchange, with no cold-load
  while(!release)await new Promise(r=>setImmediate(r));assert.equal(e.context.OTPandaSession.authPendingAction(),'google');release();await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.authPendingAction(),'');
  const wrong=env({hash:'#code='+token+'&state=wrong',saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'})});await wrong.context.OTPandaSession.ready;assert.equal(wrong.context.OTPandaSession.authPendingAction(),'');assert.equal(wrong.calls,0);
 });
+
+test('Google navigation presentation never sticks when location navigation throws',async()=>{
+ const e=env();e.context.location.assign=()=>{throw Error('navigation prevented');};await assert.rejects(e.context.OTPandaSession.start('google'));assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+});

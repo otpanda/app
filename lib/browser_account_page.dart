@@ -1853,9 +1853,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               RecoverySection.devices,
             },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
-            sectionCard: (title, children) => title == 'Signed-in devices'
-                ? devicesSection(children)
-                : stableSettingsCard(title, children),
+            sectionCard: stableSettingsCard,
+            devicesCard: devicesSection,
           )
         else ...[
           if (items.isNotEmpty) stableSettingsCard('Protection', items),

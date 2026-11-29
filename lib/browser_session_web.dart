@@ -636,9 +636,23 @@ class _Browser
   @override
   String get status => _session.status().toDart;
   @override
-  String get authPendingAction => _session.authPendingAction().toDart;
+  String get authPendingAction {
+    try {
+      return _session.authPendingAction().toDart;
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
-  String get authFailure => _session.authFailure().toDart;
+  String get authFailure {
+    try {
+      return _session.authFailure().toDart;
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
   Future<void> start(String mode) async {
     await _session.start(mode.toJS).toDart;

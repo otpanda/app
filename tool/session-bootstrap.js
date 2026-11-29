@@ -902,7 +902,6 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       const carry=sharingEnabled&&route==='invite'?inviteToken:null;clear();if(carry){inviteToken=carry;stashInvite(carry);}const attempt=generation,verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
       if(attempt!==generation)return;
       sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(mode==='google'?{action:'google'}:{}),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
-      authPendingAction=mode==='google'?'google':'';
       const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='google'?{remember:remember?'yes':'no'}:{})});location.assign(url.href);
     },
   }),writable:false,configurable:false});

@@ -15,13 +15,18 @@ import 'settings_hub_test.dart' show AccountBridge;
 
 /// The real account bridge shape: account reads plus the recovery contract.
 class _Bridge extends AccountBridge implements RecoveryBridge {
+  bool failStatus = false;
   final rec = FakeRecovery(st());
   @override
   bool get recoveryAvailable => true;
   @override
   bool get enrolledClientApprovalAvailable => false;
   @override
-  Future<RecoveryStatus> recoveryStatus() => rec.recoveryStatus();
+  Future<RecoveryStatus> recoveryStatus() async {
+    if (failStatus) throw Exception('unavailable');
+    return rec.recoveryStatus();
+  }
+
   @override
   Future<void> recoveryChange(RecoveryChange c) => rec.recoveryChange(c);
   @override
@@ -73,23 +78,24 @@ Future<void> _fonts() async {
       .load();
 }
 
-Widget _app(Brightness b, String route, {bool entry = true}) => MaterialApp(
-  debugShowCheckedModeBanner: false,
-  theme: buildOtpandaTheme(b),
-  home: RepaintBoundary(
-    key: const Key('shot'),
-    child: BrowserAccountPage(
-      bridge: _Bridge()
-        ..status = 'restored'
-        ..clockNow = 100000,
-      accountOnly: true,
-      loginEnabled: true,
-      clock: () => 100000,
-      navigation: route,
-      phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
-    ),
-  ),
-);
+Widget _app(Brightness b, String route, {bool entry = true, _Bridge? bridge}) =>
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildOtpandaTheme(b),
+      home: RepaintBoundary(
+        key: const Key('shot'),
+        child: BrowserAccountPage(
+          bridge: (bridge ?? _Bridge())
+            ..status = 'restored'
+            ..clockNow = 100000,
+          accountOnly: true,
+          loginEnabled: true,
+          clock: () => 100000,
+          navigation: route,
+          phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
+        ),
+      ),
+    );
 
 void main() {
   setUpAll(_fonts);
@@ -132,6 +138,46 @@ void main() {
       }
     });
   }
+
+  testWidgets(
+    'many devices scroll and a failed recovery read preserves the phone entry and account controls',
+    (t) async {
+      t.view.physicalSize = const Size(320, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final b = _Bridge();
+      final old = b.rec.state;
+      b.rec.state = RecoveryStatus(
+        escapeEnabled: old.escapeEnabled,
+        blockedByGoogleProtection: old.blockedByGoogleProtection,
+        delayDays: old.delayDays,
+        passkeys: old.passkeys,
+        sessions: [
+          for (var i = 0; i < 15; i++)
+            RecoverySession('d$i', 'web', 1700000000000 + i, null, i == 0),
+        ],
+        request: null,
+      );
+      await t.pumpWidget(
+        _app(Brightness.light, 'settings/account-security', bridge: b),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.drag(find.byType(ListView).first, const Offset(0, -2200));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      final failed = _Bridge()..failStatus = true;
+      await t.pumpWidget(
+        _app(Brightness.light, 'settings/account-security', bridge: failed),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Sign-in methods'), findsOneWidget);
+      expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsOneWidget);
+      expect(find.text('Recovery settings could not load.'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   for (final b in Brightness.values) {
     for (final w in [320.0, 390.0]) {
