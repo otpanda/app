@@ -5,7 +5,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
@@ -83,6 +82,20 @@ void main() {
       );
     }
     await title.load();
+    const relative =
+        'bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+    var root = File(Platform.resolvedExecutable).parent;
+    while (!File('${root.path}/$relative').existsSync()) {
+      if (root.parent.path == root.path) {
+        throw StateError('Flutter icon font not found');
+      }
+      root = root.parent;
+    }
+    final icons = FontLoader('MaterialIcons');
+    icons.addFont(
+      File('${root.path}/$relative').readAsBytes().then(ByteData.sublistView),
+    );
+    await icons.load();
   });
   for (final inFlight in [false, true]) {
     testWidgets(
