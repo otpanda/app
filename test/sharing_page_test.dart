@@ -1214,7 +1214,7 @@ void shareByEmailTests() {
     );
 
     for (final dark in [false, true]) {
-      for (final w in [320.0, 390.0]) {
+      for (final w in [320.0, 390.0, 1280.0]) {
         testWidgets('suggestion pixels ${dark ? 'dark' : 'light'} $w', (
           t,
         ) async {
