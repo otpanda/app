@@ -7,6 +7,7 @@ NOT Google Password Manager, Samsung, biometrics, real server verification of th
 import os, re, sys
 SCENARIOS = ['unlock_idle', 'unlock_back', 'unlock_home', 'unlock_select', 'disable_select']
 DART = ['dart_unlock_idle', 'dart_back', 'dart_cancel', 'dart_home', 'dart_unlock_select', 'dart_disable_select']
+AUTO = ['dart_auto_unavailable_select', 'dart_auto_unavailable_back']
 EV = re.compile(r'ev=(\w+)(.*)')
 SCOPE = ('actual native host and MainActivity hooks (real LocalLockRecoveryHost, AppLockHost, onStop/onDestroy) driven over an in-process LOOPBACK messenger, '
          'not the real Dart controller, engine messenger or Dart-side cancel; real Credential Manager with this fixture\'s own provider task, which differs from the real '
@@ -39,6 +40,8 @@ def analyze(sc, require_no_self_stop=False, modes=('loopback',)):
     errs, facts = [], []
     if 'dart' in modes:
         e2, f2 = analyze_dart(sc, require_no_self_stop); errs += e2; facts += f2
+    if 'auto' in modes:
+        e2, f2 = analyze_auto(sc, require_no_self_stop); errs += e2; facts += f2
     for name in (SCENARIOS if 'loopback' in modes else []):
         e = sc.get(name)
         if not e: errs.append(f'{name}: scenario missing'); continue
@@ -203,6 +206,61 @@ def analyze_dart(sc, require_no_self_stop):
         fc = [x.get('value') for x in e if x['ev'] == 'mark' and x.get('name') == 'FOCUS_AFTER_CANCEL']
         if fc: facts.append(f'{name}: focus_after_cancel={fc[0]} (reported fact, not gated)')
     return errs, facts
+AUTO_SCOPE = ('AUTO flow: the REAL NativeAppLock widget starts device unlock by itself on the real engine; the real AppLockHost reports no_secure_lock on this emulator '
+              '(no screen lock set), so the real controller falls back to ONE automatic passkey unlock-once through the real LocalLockRecoveryHost (FAKE api) and the fixture provider. '
+              'No button is tapped to start it. NOT covered: real BiometricPrompt success/cancel/failure (needs a secure lock on the emulator), real Google/Samsung provider, '
+              'NativeRoot/session wiring (placeholder bearer), biometrics, server signature verification, hardware')
+def analyze_auto(sc, require_no_self_stop):
+    errs, facts = [], []
+    for name in AUTO:
+        e = sc.get(name)
+        if not e: errs.append(f'{name}: scenario missing'); continue
+        evs = [x['ev'] for x in e]
+        for need in ('onCreate', 'host_ready', 'dart_loaded', 'dart_auto_wait', 'provider_begin_get', 'fake_begin', 'dart_auto_done', 'dart_settled'):
+            if need not in evs: errs.append(f'{name}: no {need} (harness, Dart or provider problem, not evidence)')
+        if 'dart_recover_start' in evs: errs.append(f'{name}: fixture called recover() itself; the attempt must come from the lock screen')
+        ld = next((x for x in e if x['ev'] == 'dart_loaded'), {})
+        if ld and (ld.get('ready') != 'true' or ld.get('enabled') != 'true' or ld.get('locked') != 'true'): errs.append(f'{name}: controller did not load enabled=true locked=true')
+        cs = [x for x in e if x['ev'] == 'dart_channel_start']
+        if len(cs) != 1 or cs[0].get('intent') != 'local-unlock-once': errs.append(f'{name}: expected exactly ONE automatic passkey unlock-once start (no loop, never a disable), got {[x.get("intent") for x in cs]}')
+        if 'local-lock-disable' in vals(e, 'fake_begin', 'intent'): errs.append(f'{name}: a passkey disable was started from the lock screen')
+        user = mark(e, 'BACK', 'TAP_ENTRY', 'HOME')
+        pb = idx(e, 'provider_begin_get')
+        if pb is not None and user is not None and pb > user: errs.append(f'{name}: the passkey prompt appeared only after a user action, not automatically')
+        idle = mark(e, 'FOCUS_IDLE')
+        if idle is None: errs.append(f'{name}: no idle focus evidence'); idle = len(e)
+        focus = e[idle].get('value', '') if idle < len(e) else ''
+        if idle < len(e):
+            if not provider_focus(focus): errs.append(f'{name}: focus is not a credential selector window ({focus})')
+            if not any(x['ev'] == 'mark' and x.get('name') == 'ENTRY_VISIBLE' and x.get('value') == 'yes' for x in e): errs.append(f'{name}: the synthetic provider entry was not visible on screen')
+            if not any(x['ev'] == 'mark' and x.get('name') == 'SHOT_OK' for x in e): errs.append(f'{name}: no screenshot evidence at idle')
+        if sum(1 for x in e if x['ev'] == 'mark' and x.get('name') == 'TAP_CONFIRM') > 1: errs.append(f'{name}: more than one confirm tap')
+        outs = vals(e, 'dart_outcome', 'value')
+        stops = [i for i, x in enumerate(e) if x['ev'] == 'onStop']
+        self_stop = any(user is None or i < user for i in stops)
+        if self_stop and require_no_self_stop: errs.append(f'{name}: onStop before any user action with REQUIRE_NO_SELF_STOP=1')
+        done = next((x for x in e if x['ev'] == 'dart_auto_done'), {})
+        if done.get('unavailable') != 'true' or done.get('passkeyAttempted') != 'true' or done.get('busy') != 'false': errs.append(f'{name}: auto_done must show unavailable=true passkeyAttempted=true busy=false, got {done}')
+        st = [x for x in e if x['ev'] == 'dart_settled']
+        g = st[0] if len(st) == 1 else {}
+        if len(st) != 1: errs.append(f'{name}: no single dart_settled checkpoint')
+        elif g.get('stable') != 'true' or g.get('resumed') != 'true': errs.append(f'{name}: settled checkpoint not stable/resumed, got {g}')
+        if name.endswith('select'):
+            if mark(e, 'TAP_ENTRY') is None: errs.append(f'{name}: no TAP_ENTRY mark')
+            ff = [x for x in e if x['ev'] == 'fake_finish']
+            if not ff or any(x.get('ok') != '1' or x.get('challenge_match') != '1' for x in ff): errs.append(f'{name}: fake finish not served with a matching challenge')
+            if outs != ['UNLOCK_GRANTED']: errs.append(f'{name}: expected UNLOCK_GRANTED once, got {outs}')
+            if vals(e, 'dart_consume', 'value') != ['true']: errs.append(f'{name}: consumeUnlock via the real channel must return true once')
+            if g and (g.get('enabled'), g.get('locked'), g.get('busy'), g.get('error')) != ('true', 'false', 'false', 'none'): errs.append(f'{name}: settled must be enabled=true locked=false busy=false error=none, got {g}')
+            fa = [x for x in e if x['ev'] == 'flag_after']
+            if len(fa) != 1 or fa[0].get('present') != 'true': errs.append(f'{name}: lock flag must still be present (unlock once does not disable)')
+        else:
+            if mark(e, 'BACK') is None: errs.append(f'{name}: no BACK mark')
+            if outs != ['USER_CANCELLED']: errs.append(f'{name}: expected USER_CANCELLED once, got {outs}')
+            # cancel keeps it locked with explicit choices; the single start above proves nothing re-prompted by itself
+            if g and (g.get('enabled'), g.get('locked'), g.get('busy'), g.get('failed')) != ('true', 'true', 'false', 'true'): errs.append(f'{name}: settled must be enabled=true locked=true busy=false failed=true, got {g}')
+        facts.append(f'{name}: selector_focus={"yes" if provider_focus(focus) else "NO"} focus={focus} self_stop_before_any_user_action={"YES" if self_stop else "no"} outcomes={outs or "none"} sequence={",".join(x for x in evs if x not in ("focus", "dart_state", "dart_lifecycle"))}')
+    return errs, facts
 def sel_c(name): return name == 'dart_unlock_select'
 def main():
     path, api = sys.argv[1], sys.argv[2]
@@ -214,11 +272,11 @@ def main():
     if 'CRASH=yes' in txt: errs.append('crash or ANR in the crash buffer')
     mm = re.search(r'^MODES=(\S+)', txt, re.M)
     modes = tuple(mm.group(1).split(',')) if mm else ()
-    if not modes or any(m not in ('loopback', 'dart') for m in modes): errs.append('MODES header missing or unknown'); modes = ()
+    if not modes or any(m not in ('loopback', 'dart', 'auto') for m in modes): errs.append('MODES header missing or unknown'); modes = ()
     e2, facts = analyze(parse(path), os.environ.get('REQUIRE_NO_SELF_STOP') == '1', modes)
     errs += e2
     for f in facts: print('FACT', f)
-    print('SCOPE', SCOPE if 'loopback' in modes else '', DART_SCOPE if 'dart' in modes else '')
+    print('SCOPE', SCOPE if 'loopback' in modes else '', DART_SCOPE if 'dart' in modes else '', AUTO_SCOPE if 'auto' in modes else '')
     if errs:
         for e in errs: print('FAIL', e)
         sys.exit(1)

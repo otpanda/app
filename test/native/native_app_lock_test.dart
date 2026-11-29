@@ -177,8 +177,9 @@ void main() {
       );
       await t.pump();
       expect(find.text('private-code'), findsNothing);
-      await t.tap(find.text('Device unlock'));
+      // No button press: device unlock starts by itself.
       await t.pumpAndSettle();
+      expect(p.checks, 1);
       expect(find.text('private-code'), findsOneWidget);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await t.pump();
@@ -188,7 +189,9 @@ void main() {
       expect(find.text('OTPanda is locked'), findsOneWidget);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
-      expect(find.text('private-code'), findsNothing);
+      // Re-locked by lifecycle: a new lock entry gets exactly one new prompt.
+      await t.pumpAndSettle();
+      expect(p.checks, 2);
     },
   );
 }
