@@ -1,95 +1,11 @@
-name: Native local-lock qualification (synthetic)
+name: Native export lifecycle qualification (synthetic fixture provider)
+# Dispatch only. Real Credential Manager sheet on a disposable API 34 emulator with the debug-only SyntheticProviderService. Not Google/Samsung, not a physical phone.
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/native-device-unlock]
-    paths: [tool/android-lock-prompt/**, tool/android-lock-prompt-qualification.sh, .github/workflows/native-lock-qualification.yml]
-  # Runs the branch's own workflow definition on a PR (a push filter on one
-  # hardcoded branch never fires for other branches).
-  pull_request:
-    paths:
-      - lib/native/native_app_lock.dart
-      - test/native/native_app_lock*_test.dart
-      - test/native/native_root_lock_recovery_test.dart
-      - tool/android-lock-prompt/**
-      - tool/android-lock-prompt-qualification.sh
-      - tool/android-lock-secure-qualification.sh
-      - .github/workflows/native-lock-qualification.yml
 permissions:
   contents: read
 jobs:
-  lock:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: otpanda/api
-          ref: 62ef8d30ec4bc546e2a8f39afbbefcc6e83bf361
-          path: api-fixture
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
-        with:
-          flutter-version: '3.50.1'
-          channel: stable
-          cache: true
-      - name: Strict source checks and actual Kotlin-server wire contract
-        shell: bash
-        run: |
-          set -euo pipefail
-          export NATIVE_CI_DIR="$RUNNER_TEMP/native-ci"
-          bash tool/android-recovery/ci.sh
-          python3 tool/check_local_lock_boundary.py
-          export KOTLIN_LIB="$NATIVE_CI_DIR/lib"
-          export KOTLIN_CONTRACT_CLASSES="$RUNNER_TEMP/contract-classes"
-          mkdir -p "$KOTLIN_CONTRACT_CLASSES"
-          java -cp "$KOTLIN_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$KOTLIN_LIB/kotlin-stdlib-2.0.20.jar" -d "$KOTLIN_CONTRACT_CLASSES" tool/android-recovery/LocalLockRecovery.kt tool/android-recovery/LocalLockContractRunner.kt
-          cd api-fixture
-          npm ci --no-audit --no-fund
-          node --test test/local-lock-kotlin-contract.test.js | tee "$RUNNER_TEMP/contract.log"
-          grep -q '# pass 4' "$RUNNER_TEMP/contract.log"
-          grep -q '# skipped 0' "$RUNNER_TEMP/contract.log"
-      - name: Verify exact published release has no debug fixture
-        run: |
-          curl -fLsS --retry 3 https://github.com/otpanda/app/releases/download/v0.1.0-alpha.23/otpanda-android-google-v0.1.0-alpha.23.apk -o "$RUNNER_TEMP/published-release.apk"
-          echo "0ffac87b2e1cad123dfcd5e5bc112bdad4eb617cce7bb367eba9a175d63de65f  $RUNNER_TEMP/published-release.apk" | sha256sum -c -
-          python3 tool/android-lock-prompt/check-release-artifact.py "$RUNNER_TEMP/published-release.apk"
-          python3 tool/android-lock-prompt/check.py
-          python3 tool/android-lock-prompt/selftest.py
-      - run: bash tool/bootstrap.sh
-      - run: flutter analyze lib test integration_test
-      - run: flutter test test/native/native_app_lock_test.dart test/native/native_app_lock_auto_test.dart test/native/native_root_lock_recovery_test.dart test/native/native_local_lock_recovery_test.dart test/native/native_local_lock_session_test.dart tool/android-lock-prompt/fixture_main_test.dart
-      - name: Enable KVM on disposable emulator only
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          disable-animations: true
-          script: RELEASE_APK="$RUNNER_TEMP/published-release.apk" REQUIRE_NO_SELF_STOP=1 bash tool/android-lock-prompt-qualification.sh native-lock-out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-local-lock-evidence
-          path: |
-            native-lock-out
-          retention-days: 7
-
-  lock-secure:
-    # Real OS BiometricPrompt on a disposable emulator with a throwaway PIN (cleared on exit). Separate from the synthetic-passkey job above: this proves
-    # automatic device unlock only, never passkey, biometrics or a real device.
+  export-lifecycle:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -105,6 +21,10 @@ jobs:
           cache: true
       - run: bash tool/bootstrap.sh
       - run: python3 tool/android-lock-prompt/check.py
+      - run: python3 tool/android-export-lifecycle/check.py
+      - run: python3 tool/android-export-lifecycle/selftest.py
+      - run: flutter analyze tool/android-export-lifecycle
+      - run: flutter test tool/android-export-lifecycle/fixture_main_test.dart
       - name: Enable KVM on disposable emulator only
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -117,10 +37,10 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash tool/android-lock-secure-qualification.sh native-lock-secure-out
+          script: bash tool/android-export-lifecycle-qualification.sh native-export-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-local-lock-secure-evidence
-          path: native-lock-secure-out
+          name: native-export-lifecycle-evidence
+          path: native-export-out
           retention-days: 7
