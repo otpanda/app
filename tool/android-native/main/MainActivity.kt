@@ -62,6 +62,7 @@ open class MainActivity : FlutterActivity() {
             }
         }
         ContactSuggestionsHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        SensitiveClipboardHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         AppLockHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         LocalLockRecoveryHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         GoogleFlavor.register(this, flutterEngine.dartExecutor.binaryMessenger)
