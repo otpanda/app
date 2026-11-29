@@ -86,6 +86,10 @@ class BrowserAccountPage extends StatefulWidget {
   final bool workspaceEnabled;
   final int Function()? clock;
   final Widget? localSecuritySetting;
+
+  /// Optional entry shown at the top of Settings > Devices (the native app's
+  /// phone sign-in). Never a floating action.
+  final Widget? phoneSignIn;
   final SharingClient? sharingClient;
   final Object? sharingIdentity;
   final Widget? transferPage;
@@ -114,6 +118,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.workspaceEnabled = false,
     this.clock,
     this.localSecuritySetting,
+    this.phoneSignIn,
     this.sharingClient,
     this.sharingIdentity,
     this.transferPage,
@@ -1849,7 +1854,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// scrolls. Sign out lives at the bottom of the main settings list.
   Widget devicesPage() {
     final r = _recovery;
-    if (r == null) return const SizedBox.shrink();
+    final entry = widget.phoneSignIn;
+    if (r == null) return entry ?? const SizedBox.shrink();
+    final panel = _devicesRecovery(r);
+    if (entry == null) return panel;
+    return Column(
+      children: [
+        entry,
+        Expanded(child: panel),
+      ],
+    );
+  }
+
+  Widget _devicesRecovery(RecoveryBridge r) {
     return RecoveryPanel(
       bridge: r,
       sections: const {RecoverySection.devices},
