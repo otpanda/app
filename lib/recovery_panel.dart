@@ -47,6 +47,9 @@ class RecoveryPanel extends StatefulWidget {
 
   /// When set, each part is drawn as a titled card the host styles.
   final Widget Function(String title, List<Widget> children)? sectionCard;
+
+  /// Dedicated stable section identity, independent of its displayed title.
+  final Widget Function(List<Widget> children)? devicesCard;
   const RecoveryPanel({
     super.key,
     required this.bridge,
@@ -57,6 +60,7 @@ class RecoveryPanel extends StatefulWidget {
     },
     this.beforeEmailRecovery,
     this.sectionCard,
+    this.devicesCard,
   });
   bool get _all => sections.length == RecoverySection.values.length;
   @override
@@ -443,7 +447,9 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         if (hasE || lead != null)
           card('Protection', [?lead, if (hasE) ...emailKids]),
         if (hasP) card('Passkeys', passkeyKids),
-        if (hasD) card('Signed-in devices', deviceKids),
+        if (hasD)
+          widget.devicesCard?.call(deviceKids) ??
+              card('Signed-in devices', deviceKids),
       ];
     }
     return [
@@ -497,7 +503,8 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           ),
         ]),
       if (widget.sections.contains(RecoverySection.devices))
-        card('Signed-in devices', const [
+        (widget.devicesCard ??
+            (children) => card('Signed-in devices', children))(const [
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: RedactedText('Signed in 19 Nov 2026, 10:44'),

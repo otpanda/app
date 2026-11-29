@@ -187,7 +187,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 100));
       }
       final nav = t.widget<NativeNavigation>(find.byType(NativeNavigation));
-      nav.history!.navigate('settings/devices');
+      nav.history!.navigate('settings/account-security');
       for (var i = 0; i < 20; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }

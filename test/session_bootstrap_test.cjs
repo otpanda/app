@@ -261,9 +261,9 @@ test('read401 guard permits another bounded attempt after window without erasing
 
 test('page hash is not an auth callback and never consumes a pending ceremony',async()=>{
  const saved=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW});
- const e=env({hash:'#/settings/devices',saved});await e.context.OTPandaSession.ready;
+ const e=env({hash:'#/settings/account-security',saved});await e.context.OTPandaSession.ready;
  assert.equal(e.cleaned,false);assert.equal(e.stored,saved);assert.equal(e.calls,0);
- assert.equal(e.context.OTPandaSession.status(),'idle');assert.equal(e.context.OTPandaNavigation.current(),'settings/devices');
+ assert.equal(e.context.OTPandaSession.status(),'idle');assert.equal(e.context.OTPandaNavigation.current(),'settings/account-security');
 });
 test('page destination survives canonical login and only identifiers are stored',async()=>{
  const e=env({hash:'#/settings/display'});await e.context.OTPandaSession.start('login');
@@ -272,12 +272,12 @@ test('page destination survives canonical login and only identifiers are stored'
  assert.ok(!e.context.location.assigned.includes('settings'));
 });
 test('successful callback restores intended route after proof has been removed',async()=>{
- const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,route:'settings/devices'})});
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,route:'settings/account-security'})});
  assert.ok(e.cleaned);await e.context.OTPandaSession.ready;
- assert.equal(e.context.OTPandaNavigation.current(),'settings/devices');assert.equal(e.context.OTPandaSession.status(),'restored');
+ assert.equal(e.context.OTPandaNavigation.current(),'settings/account-security');assert.equal(e.context.OTPandaSession.status(),'restored');
 });
 test('unknown or parameter-bearing page links cannot become commands or destinations',async()=>{
- for(const hash of ['#/settings/devices?signout=all','#/https://evil.test','#/settings/recovery/complete','#/%2e%2e','#/settings/devices#code=secret']){
+ for(const hash of ['#/settings/devices','#/settings/account-security?signout=all','#/https://evil.test','#/settings/recovery/complete','#/%2e%2e','#/settings/account-security#code=secret']){
   const e=env({hash});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaNavigation.current(),'codes');assert.equal(e.calls,0);assert.equal(e.context.OTPandaSession.status(),'idle');
  }
  const e=env();assert.throws(()=>e.context.OTPandaNavigation.go('https://evil.test'));
@@ -307,9 +307,9 @@ test('real history events select page and sanitize unknown destinations without 
  e.context.history.pushState=(_s,_t,url)=>{e.context.location.hash=url.slice(url.indexOf('#'));};
  e.context.history.replaceState=(_s,_t,url)=>{e.context.location.hash=url.slice(url.indexOf('#'));};
  const c=vm.createContext({...e.context,OTPandaSession:undefined,OTPandaNavigation:undefined});vm.runInContext(script,c);await c.OTPandaSession.ready;
- c.location.hash='#/settings/devices';handlers.popstate();assert.equal(c.OTPandaNavigation.current(),'settings/devices');
+ c.location.hash='#/settings/account-security';handlers.popstate();assert.equal(c.OTPandaNavigation.current(),'settings/account-security');
  c.location.hash='#/settings/account-security';handlers.hashchange();assert.equal(c.OTPandaNavigation.current(),'settings/account-security');
- c.location.hash='#/settings/devices?revoke=true';handlers.hashchange();assert.equal(c.OTPandaNavigation.current(),'codes');assert.equal(c.location.hash,'#/codes');assert.equal(e.calls,0);
+ c.location.hash='#/settings/account-security?revoke=true';handlers.hashchange();assert.equal(c.OTPandaNavigation.current(),'codes');assert.equal(c.location.hash,'#/codes');assert.equal(e.calls,0);
 });
 test('public route exit restores existing cookie hint and public routes are not persisted',async()=>{
  const values=new Map([['otpanda.route.tab.v1','recovery/finish']]);
@@ -882,3 +882,35 @@ test('desktop launch is stripped synchronously and never auto-connects',async()=
 test('desktop explicit Connect uses v2 shape and exact loopback response',async()=>{let calls=0;const e=await dRestored(async(url,o)=>{calls++;assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/desktop/begin');assert.equal(o.credentials,'omit');assert.equal(o.redirect,'error');assert.equal(o.headers.Authorization,'Bearer '+token);assert.deepEqual(JSON.parse(o.body),{challenge:DC,state:DS,redirect_uri:DR,confirm:true});return {ok:true,text:async()=>JSON.stringify({redirect:DR+'?code='+DC+'&state='+DS,expires_at:NOW+60000})};});assert.equal(await e.context.OTPandaSession.desktopConnect(),'');assert.equal(calls,1);assert.equal(e.context.location.assigned,DR+'?code='+DC+'&state='+DS);assert.equal(await e.context.OTPandaSession.desktopConnect(),'expired');});
 test('desktop cancel during begin prevents late navigation',async()=>{let release;const e=await dRestored(()=>new Promise(r=>release=()=>r({ok:true,text:async()=>JSON.stringify({redirect:DR+'?code='+DC+'&state='+DS})})));const f=e.context.OTPandaSession.desktopConnect();while(!release)await new Promise(r=>setImmediate(r));e.context.OTPandaSession.desktopCancel();release();assert.equal(await f,'unavailable');assert.equal(e.context.location.assigned,undefined);});
 test('desktop callback cannot redirect to another port or wrong state',async()=>{for(const redirect of [DR.replace(':49217',':49218')+'?code='+DC+'&state='+DS,DR+'?code='+DC+'&state='+DC]){const e=await dRestored(async()=>({ok:true,text:async()=>JSON.stringify({redirect})}));assert.equal(await e.context.OTPandaSession.desktopConnect(),'unavailable');assert.equal(e.context.location.assigned,undefined);}});
+
+test('Google presentation action survives only the matching callback exchange and clears on completion',async()=>{
+ const e=env();await e.context.OTPandaSession.start('google');const saved=e.stored;
+ assert.equal(JSON.parse(saved).action,'google');
+ const other=env({hash:'#code='+token+'&state='+JSON.parse(saved).state,saved});
+ assert.equal(other.context.OTPandaSession.authFailure(),'');
+ await other.context.OTPandaSession.ready;
+ assert.equal(other.context.OTPandaSession.authPendingAction(),'');
+ assert.equal(other.context.OTPandaSession.status(),'restored');
+});
+test('callback failures are classified without secrets and clear on a fresh start',async()=>{
+ for(const [patch,reason] of [[{saved:undefined},'missing-attempt'],[{now:NOW+300001},'expired'],[{fetchImpl:async()=>({ok:false,status:503})},'service-unavailable'],[{fetchImpl:async()=>{throw Error('private transport detail');}},'exchange-unavailable']]){
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'}),...patch});
+ await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.context.OTPandaSession.authFailure(),reason);assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+ await e.context.OTPandaSession.start('google');assert.equal(e.context.OTPandaSession.authFailure(),'');
+ }
+ const cold=env();assert.equal(cold.context.OTPandaSession.authPendingAction(),'');assert.equal(cold.context.OTPandaSession.authFailure(),'');
+});
+
+test('automatic passkey verification transport error is visible as a safe classification',async()=>{
+ const e=loginEnv();await e.context.OTPandaSession.ready;e.context.navigator={credentials:{get:async()=>credential()}};e.context.fetch=async()=>{throw Error('private network details');};await e.context.OTPandaSession.passkey(true);assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.context.OTPandaSession.authFailure(),'verification-unavailable');
+});
+
+test('known Google action is retained during blocked exchange, with no cold-load inference',async()=>{
+ let release;const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'}),fetchImpl:()=>new Promise(r=>release=()=>r({ok:true,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+300000})}))});
+ while(!release)await new Promise(r=>setImmediate(r));assert.equal(e.context.OTPandaSession.authPendingAction(),'google');release();await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+ const wrong=env({hash:'#code='+token+'&state=wrong',saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'})});await wrong.context.OTPandaSession.ready;assert.equal(wrong.context.OTPandaSession.authPendingAction(),'');assert.equal(wrong.calls,0);
+});
+
+test('Google navigation presentation never sticks when location navigation throws',async()=>{
+ const e=env();e.context.location.assign=()=>{throw Error('navigation prevented');};await assert.rejects(e.context.OTPandaSession.start('google'));assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+});

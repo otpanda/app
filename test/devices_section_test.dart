@@ -1,0 +1,204 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/app_theme.dart';
+import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/native/native_devices.dart';
+import 'package:otpanda_client/recovery_contract.dart';
+
+import 'recovery_ui_test.dart' show FakeRecovery, st;
+import 'settings_hub_test.dart' show AccountBridge;
+
+/// The real account bridge shape: account reads plus the recovery contract.
+class _Bridge extends AccountBridge implements RecoveryBridge {
+  bool failStatus = false;
+  final rec = FakeRecovery(st());
+  @override
+  bool get recoveryAvailable => true;
+  @override
+  bool get enrolledClientApprovalAvailable => false;
+  @override
+  Future<RecoveryStatus> recoveryStatus() async {
+    if (failStatus) throw Exception('unavailable');
+    return rec.recoveryStatus();
+  }
+
+  @override
+  Future<void> recoveryChange(RecoveryChange c) => rec.recoveryChange(c);
+  @override
+  Future<void> recoveryCancelRequest(String id) =>
+      rec.recoveryCancelRequest(id);
+  @override
+  Future<void> emailRecoveryStart(String e) => rec.emailRecoveryStart(e);
+  @override
+  Future<DateTime> emailRecoveryVerify(String e, String c) =>
+      rec.emailRecoveryVerify(e, c);
+  @override
+  Future<void> emailRecoverySendCompletionCode(String e) =>
+      rec.emailRecoverySendCompletionCode(e);
+  @override
+  Future<void> emailRecoveryComplete(String e, String c) =>
+      rec.emailRecoveryComplete(e, c);
+}
+
+Future<void> _fonts() async {
+  for (final f in [
+    ('Figtree', [400, 500, 600, 700]),
+    ('BricolageGrotesque', [700, 800]),
+  ]) {
+    final l = FontLoader(f.$1);
+    for (final w in f.$2) {
+      l.addFont(
+        Future.value(
+          ByteData.sublistView(
+            File('assets/fonts/${f.$1}-$w.ttf').readAsBytesSync(),
+          ),
+        ),
+      );
+    }
+    await l.load();
+  }
+  var root = File(Platform.resolvedExecutable).parent;
+  const rel = 'bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+  while (!File('${root.path}/$rel').existsSync()) {
+    if (root.parent.path == root.path) {
+      throw StateError('Flutter icon font not found');
+    }
+    root = root.parent;
+  }
+  await (FontLoader('MaterialIcons')..addFont(
+        Future.value(
+          ByteData.sublistView(File('${root.path}/$rel').readAsBytesSync()),
+        ),
+      ))
+      .load();
+}
+
+Widget _app(Brightness b, String route, {bool entry = true, _Bridge? bridge}) =>
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildOtpandaTheme(b),
+      home: RepaintBoundary(
+        key: const Key('shot'),
+        child: BrowserAccountPage(
+          bridge: (bridge ?? _Bridge())
+            ..status = 'restored'
+            ..clockNow = 100000,
+          accountOnly: true,
+          loginEnabled: true,
+          clock: () => 100000,
+          navigation: route,
+          phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
+        ),
+      ),
+    );
+
+void main() {
+  setUpAll(_fonts);
+
+  testWidgets('hub has no Devices & sessions entry', (t) async {
+    t.view.physicalSize = const Size(390, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(_app(Brightness.light, 'settings'));
+    await t.pumpAndSettle();
+    expect(find.text('Account & security'), findsOneWidget);
+    expect(find.text('Devices & sessions'), findsNothing);
+  });
+
+  for (final route in ['settings/account-security']) {
+    testWidgets('$route: Devices & sessions is the last section of the page', (
+      t,
+    ) async {
+      t.view.physicalSize = const Size(390, 1800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(_app(Brightness.light, route));
+      await t.pumpAndSettle();
+      double top(Finder f) => t.getTopLeft(f).dy;
+      final signIn = top(find.text('Sign-in methods'));
+      final protection = top(find.text('Protection'));
+      final devices = top(find.text('Devices & sessions'));
+      final phone = top(find.byKey(const ValueKey('phone-sign-in-entry')));
+      final list = top(find.text('Web'));
+      expect(find.text('Devices & sessions'), findsOneWidget);
+      expect(find.text('Signed-in devices'), findsNothing);
+      expect(signIn, lessThan(protection));
+      expect(protection, lessThan(devices));
+      expect(devices, lessThan(phone));
+      expect(phone, lessThan(list));
+      // Nothing of the account page follows the device list.
+      final section = t.getRect(find.byKey(const Key('devices-section')));
+      for (final other in ['Sign-in methods', 'Protection']) {
+        expect(t.getRect(find.text(other)).bottom, lessThan(section.top));
+      }
+    });
+  }
+
+  testWidgets(
+    'many devices scroll and a failed recovery read preserves the phone entry and account controls',
+    (t) async {
+      t.view.physicalSize = const Size(320, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final b = _Bridge();
+      final old = b.rec.state;
+      b.rec.state = RecoveryStatus(
+        escapeEnabled: old.escapeEnabled,
+        blockedByGoogleProtection: old.blockedByGoogleProtection,
+        delayDays: old.delayDays,
+        passkeys: old.passkeys,
+        sessions: [
+          for (var i = 0; i < 15; i++)
+            RecoverySession('d$i', 'web', 1700000000000 + i, null, i == 0),
+        ],
+        request: null,
+      );
+      await t.pumpWidget(
+        _app(Brightness.light, 'settings/account-security', bridge: b),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.drag(find.byType(ListView).first, const Offset(0, -2200));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      final failed = _Bridge()..failStatus = true;
+      await t.pumpWidget(
+        _app(Brightness.light, 'settings/account-security', bridge: failed),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Sign-in methods'), findsOneWidget);
+      expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsOneWidget);
+      expect(find.text('Recovery settings could not load.'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  for (final b in Brightness.values) {
+    for (final w in [320.0, 390.0]) {
+      testWidgets('pixels ${b.name} $w', (t) async {
+        t.view.physicalSize = Size(w * 2, 900 * 2);
+        t.view.devicePixelRatio = 2;
+        addTearDown(t.view.reset);
+        await t.pumpWidget(_app(b, 'settings/account-security'));
+        await t.pumpAndSettle();
+        await t.runAsync(() async {
+          final img = await t
+              .renderObject<RenderRepaintBoundary>(
+                find.byKey(const Key('shot')),
+              )
+              .toImage(pixelRatio: 1);
+          final d = await img.toByteData(format: ui.ImageByteFormat.png);
+          Directory('build/test-evidence').createSync(recursive: true);
+          File('build/test-evidence/devices-section-${b.name}-${w.toInt()}.png')
+              .writeAsBytesSync(Uint8List.view(d!.buffer));
+        });
+      });
+    }
+  }
+}

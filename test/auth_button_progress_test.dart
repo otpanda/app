@@ -50,7 +50,46 @@ Future<void> _fonts() async {
   ]);
 }
 
+class ProgressBridge extends Bridge implements AuthProgressBridge {
+  @override
+  String authPendingAction = 'google';
+  @override
+  String authFailure = '';
+}
+
 void main() {
+  testWidgets(
+    'known Google return spins its button; cold loading does not invent an action',
+    (t) async {
+      final b = ProgressBridge();
+      Future<void> show() => t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AuthEntry(
+              bridge: b,
+              status: 'loading',
+              message: '',
+              busy: true,
+              run: (f) => f(),
+            ),
+          ),
+        ),
+      );
+      await show();
+      await t.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(
+        t.widget<GoogleSignInButton>(find.byType(GoogleSignInButton)).loading,
+        isTrue,
+      );
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      b.authPendingAction = '';
+      await show();
+      await t.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    },
+  );
   for (final mode in ['google', 'passkey']) {
     testWidgets(
       '$mode keeps only the clicked button spinning during pending flow',

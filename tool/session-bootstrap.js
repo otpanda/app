@@ -32,6 +32,7 @@
   const forgetView=()=>{view=0;try{sessionStorage.removeItem(VIEW_KEY);}catch{}};
   let signingKey, renewal, renewing, restoring, serverOffset=0, renewalRetryAt=0;
   const serverNow=()=>Date.now()+serverOffset;
+  let authPendingAction='',authFailure='',authFailureStage='invalid-return';
   let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight;
   // Tab-only invite secret. Capture before routing, pending callback handling or any await.
   let inviteToken,inviteBound,inviteIdentity,inviteAutomatic=false;
@@ -51,7 +52,7 @@
   const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
   const random = () => encode(crypto.getRandomValues(new Uint8Array(32)));
   let realtime;const watchers=new Set();
-  const clear = () => { dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
+  const clear = () => { authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
   // Bound bytes as they arrive. A post-buffer string length check is too late.
   const readBounded = async (response, limit) => {
     const advertised=response.headers?.get('content-length');
@@ -67,7 +68,7 @@
   const assignment=typeof globalThis.OTPandaAssignmentController==='function'&&typeof globalThis.OTPandaAssignmentTransport==='function'?new globalThis.OTPandaAssignmentController(globalThis.OTPandaAssignmentTransport({access:()=>serverNow()<expires?access:undefined,generation:()=>generation,fetchImpl:(...args)=>fetch(...args),credentials:{get:options=>globalThis.navigator.credentials.get(options)}})):null;
   const rules=typeof globalThis.OTPandaRuleController==='function'?new globalThis.OTPandaRuleController(globalThis.OTPandaAssignmentTransport({rule:true,access:()=>serverNow()<expires?access:undefined,generation:()=>generation,fetchImpl:(...args)=>fetch(...args),credentials:{get:options=>globalThis.navigator.credentials.get(options)}})):null;
   // Detail routes contain opaque record identifiers only, never a proof or return URL.
-  const ROUTES=['codes','settings','settings/account-security','settings/devices','settings/sources','settings/display','settings/sharing','settings/transfer-codes','invite','settings/about','settings/account-security/passkeys','recovery','recovery/start','recovery/finish','demo'];
+  const ROUTES=['codes','settings','settings/account-security','settings/sources','settings/display','settings/sharing','settings/transfer-codes','invite','settings/about','settings/account-security/passkeys','recovery','recovery/start','recovery/finish','demo'];
   const validDetailId=value=>{
     if(!/^[A-Za-z0-9_-]{2,1366}$/.test(value))return false;
     try{const bytes=Uint8Array.from(atob(value.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));const id=new TextDecoder('utf-8',{fatal:true}).decode(bytes);return id.length>0&&id.length<=1024&&!/[\x00-\x1f\x7f]/.test(id)&&encode(bytes)===value;}catch{return false;}
@@ -215,10 +216,13 @@
     if(/^#(google|link|auth)=/.test(pending)&&await linkReturn(pending,Boolean(saved)))return;
     status = 'restoring';const attempt=generation;
     try {
-      if (location.origin + location.pathname !== REDIRECT || location.search || pending.length > 8192 || !saved) throw Error();
+      if(!saved){authFailureStage='missing-attempt';throw Error();}
+      if (location.origin + location.pathname !== REDIRECT || location.search || pending.length > 8192) throw Error();
       const values = new URLSearchParams(pending.slice(1));
       const state=values.get('state'),p=JSON.parse(saved),now=Date.now();
+      if(Number.isSafeInteger(p.created)&&now>=p.created&&now-p.created>((values.has('signup')||values.has('auth'))?900000:300000)){authFailureStage='expired';throw Error();}
       if(!/^[A-Za-z0-9_-]{43}$/.test(state)||state!==p.state||!/^[A-Za-z0-9_-]{43}$/.test(p.verifier)||!Number.isSafeInteger(p.created)||now<p.created||now-p.created>((values.has('signup')||values.has('auth'))?900000:300000))throw Error();
+      if(p.action==='google')authPendingAction='google';
       if(p.route!==undefined&&!validRoute(p.route)){if(typeof p.route!=='string'||! /^[a-z]+(?:\/[a-z-]+)*$/.test(p.route))throw Error();p.route='codes';}
       if(p.linkNotice!==undefined&&!LINK_NOTICES.includes(p.linkNotice))throw Error();
       if(p.route!==undefined){route=p.route;saveRoute();}
@@ -238,6 +242,7 @@
         if(['restart','retry','sign-in'].includes(value)){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}}
         if(['existing-account','sign-in','legacy-account'].includes(value)){inviteAutomatic=false;p.inviteAuto=false;}
         status=value==='email-sent'?'email-code':value==='sign-in'?'sign-in-required':value;
+        if(['restart','retry'].includes(value))authFailure='sign-in-interrupted';
         // A remembered restore that found no session: the native app asked for Google, so try it once.
         if(['sign-in','restart'].includes(value)&&attempt===generation&&await nativeGoogleAutostart())return;
         return;
@@ -269,6 +274,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(p.view !== undefined && !validView(p.view))throw Error();
       view=p.view??view;
       const code=values.get('code');if(!/^otpda_[A-Za-z0-9_-]{55}$/.test(code))throw Error();
+      authFailureStage='exchange-unavailable';
       let candidateKey, publicKey;
       try {
         const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
@@ -277,7 +283,8 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       } catch {} // Unsupported crypto uses the existing first-party restore path.
       if(attempt!==generation)return;
       const response = await fetch(API+'/auth/exchange', {method:'POST', credentials:'omit', cache:'no-store', redirect:'error', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code,verifier:p.verifier,redirect_uri:REDIRECT,access_window:900,...(publicKey?{renewal_key:publicKey}:{})})});
-      if (!response.ok) throw Error();
+      if (!response.ok) {authFailureStage=response.status===429?'rate-limited':response.status>=500?'service-unavailable':'exchange-rejected';throw Error();}
+      authFailureStage='invalid-response';
       const result = JSON.parse(await readBounded(response,4096));
       const nextOffset=validateAccess(result);
       if(attempt!==generation)return;
@@ -286,7 +293,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(candidateKey&&validRenewal(result.renewal,result.access)&&result.renewal.firstPartyExpiresAt!==undefined) {signingKey=candidateKey;renewal=result.renewal;}
       const grant=values.get('enrollment');if(grant&&/^otpda_[A-Za-z0-9_-]{55}$/.test(grant))enrollment=grant;
       continueNative();
-    } catch { if(attempt===generation){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();status='sign-in-required';if(await nativeGoogleAutostart())return;} }
+    } catch { if(attempt===generation){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();authFailure=authFailureStage;status='sign-in-required';if(await nativeGoogleAutostart())return;} } finally {if(attempt===generation)authPendingAction='';}
   })();
   // Requests send access_window:900 to opt in to the 15 minute access life; the API gives 5 minutes to clients that do not. Accept either lifetime.
   // Access lifetime the API may issue: 5 min (previous) or 15 min. Anything else is rejected; the renewal delta must equal one of them exactly.
@@ -456,6 +463,8 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     assignmentReconcile:async()=>{if(!assignment)throw Error('Assignment unavailable');return assignment.reconcile();},
     assignmentState:()=>assignment?.state??'unsupported',
     assignmentDismiss:()=>assignment?.dismiss(),
+    authPendingAction:()=>authPendingAction,
+    authFailure:()=>authFailure,
     status:()=>{if(['sign-in-required','session-paused'].includes(status))dropInvite();return status;},
     realtimeState:()=>realtime?.state()??'unsupported',
     realtimeConnection:()=>realtime?.connection()??Object.freeze({status:'ok',reason:undefined,retrying:false,since:0}),
@@ -870,8 +879,8 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       enrollment=undefined;await post('finish',{token:c.token,response});
     },
     passkey:async(automatic=false)=>{
-      const pending=loginPending;if(!pending||!['passkey-ready','signup-ready'].includes(status))throw Error('Start sign-in again');
-      loginPending=undefined;const attempt=++generation;let credentialReceived=false;status='authenticating';
+      authFailure='';const pending=loginPending;if(!pending||!['passkey-ready','signup-ready'].includes(status))throw Error('Start sign-in again');
+      loginPending=undefined;const attempt=++generation;let credentialReceived=false,failure='passkey-not-completed';status='authenticating';
       try{
         if(pending.ceremony.expiresAt<=Date.now()||Date.now()-pending.saved.created>(pending.registration?900000:300000))throw Error();
         const decode=v=>Uint8Array.from(atob(v.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
@@ -879,11 +888,12 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
         if(attempt!==generation)return;
         if(!c||c.type!=='public-key')throw Error();credentialReceived=true;
         const response={id:c.id,rawId:encode(new Uint8Array(c.rawId)),type:c.type,clientExtensionResults:c.getClientExtensionResults(),response:pending.registration?{clientDataJSON:encode(new Uint8Array(c.response.clientDataJSON)),attestationObject:encode(new Uint8Array(c.response.attestationObject)),transports:typeof c.response.getTransports==='function'?c.response.getTransports():[]}:{clientDataJSON:encode(new Uint8Array(c.response.clientDataJSON)),authenticatorData:encode(new Uint8Array(c.response.authenticatorData)),signature:encode(new Uint8Array(c.response.signature)),userHandle:c.response.userHandle?encode(new Uint8Array(c.response.userHandle)):null}};
-        const r=await fetch(API+(pending.registration?'/auth/signup/verify':'/auth/login/verify'),{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:pending.ceremony.token,response})});if(!r.ok)throw Error();const text=await readBounded(r,2048);const result=JSON.parse(text);
+        failure='verification-unavailable';
+        const r=await fetch(API+(pending.registration?'/auth/signup/verify':'/auth/login/verify'),{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:pending.ceremony.token,response})});if(!r.ok){failure=r.status===429?'rate-limited':r.status>=500?'service-unavailable':'verification-rejected';throw Error();}failure='invalid-response';const text=await readBounded(r,2048);const result=JSON.parse(text);
         if(Object.keys(result).sort().join(',')!=='expiresAt,handoff'||!/^otpda_[A-Za-z0-9_-]{55}$/.test(result.handoff)||!Number.isSafeInteger(result.expiresAt)||result.expiresAt<=Date.now()||result.expiresAt>Date.now()+60000)throw Error();
         if(attempt!==generation)return;
         sessionStorage.setItem(KEY,JSON.stringify({...pending.saved,created:Date.now()}));status='completing';location.assign(API+'/auth/login/complete#'+new URLSearchParams({handoff:result.handoff}));
-      }catch{if(attempt===generation){if(automatic&&!credentialReceived&&!pending.registration&&pending.ceremony.expiresAt>Date.now()){loginPending=pending;status='passkey-ready';}else{clear();status=pending.registration?'signup-retry-required':'sign-in-required';}}}
+      }catch{if(attempt===generation){if(automatic&&!credentialReceived&&!pending.registration&&pending.ceremony.expiresAt>Date.now()){loginPending=pending;status='passkey-ready';}else{clear();authFailure=failure;status=pending.registration?'signup-retry-required':'sign-in-required';}}}
     },
     start:async(mode='restore',remember=true)=>{
       if(location.origin+location.pathname!==REDIRECT||location.search)throw Error('Canonical app URL required');
@@ -891,7 +901,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(mode!=='restore'){forgetView();forgetProfile();profileRevoked=false;}
       const carry=sharingEnabled&&route==='invite'?inviteToken:null;clear();if(carry){inviteToken=carry;stashInvite(carry);}const attempt=generation,verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
       if(attempt!==generation)return;
-      sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
+      sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(mode==='google'?{action:'google'}:{}),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
       const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='google'?{remember:remember?'yes':'no'}:{})});location.assign(url.href);
     },
   }),writable:false,configurable:false});
