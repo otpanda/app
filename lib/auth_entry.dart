@@ -38,11 +38,19 @@ class _AuthEntryState extends State<AuthEntry> {
   bool emailOpen = false, remember = true, googleCodeSent = false;
   String? error;
   String? pendingAction;
+  String? get activeAction {
+    if (pendingAction != null) return pendingAction;
+    final Object bridge = widget.bridge;
+    return bridge is AuthProgressBridge && bridge.authPendingAction == 'google'
+        ? 'google'
+        : null;
+  }
+
   Future<void> runAction(
     String action,
     Future<void> Function() operation,
   ) async {
-    if (pendingAction != null || widget.busy) return;
+    if (activeAction != null || widget.busy) return;
     setState(() => pendingAction = action);
     try {
       await widget.run(operation);
@@ -51,7 +59,7 @@ class _AuthEntryState extends State<AuthEntry> {
     }
   }
 
-  Widget pendingIcon(String action, IconData icon) => pendingAction == action
+  Widget pendingIcon(String action, IconData icon) => activeAction == action
       ? SizedBox(
           width: 20,
           height: 20,
@@ -206,8 +214,6 @@ class _AuthEntryState extends State<AuthEntry> {
               ),
             ),
             const SizedBox(height: 28),
-            if ((widget.busy || authenticating) && pendingAction == null)
-              const LinearProgressIndicator(),
             if (authenticating && pendingAction == null)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
@@ -215,7 +221,7 @@ class _AuthEntryState extends State<AuthEntry> {
               ),
             if (passkey)
               FilledButton(
-                onPressed: widget.busy || pendingAction != null
+                onPressed: widget.busy || activeAction != null
                     ? null
                     : () => runAction(
                         signup ? 'signup' : 'passkey',
@@ -241,11 +247,11 @@ class _AuthEntryState extends State<AuthEntry> {
                 !google &&
                 !protected &&
                 status != 'unsupported' &&
-                (!authenticating || pendingAction != null)) ...[
+                (!authenticating || activeAction != null)) ...[
               if (!form) ...[
                 GoogleSignInButton(
-                  loading: pendingAction == 'google',
-                  onPressed: widget.busy || pendingAction != null
+                  loading: activeAction == 'google',
+                  onPressed: widget.busy || activeAction != null
                       ? null
                       : () => runAction(
                           'google',
@@ -278,7 +284,7 @@ class _AuthEntryState extends State<AuthEntry> {
                       shape: const StadiumBorder(),
                       side: const BorderSide(color: Color(0xff747775)),
                     ),
-                    onPressed: widget.busy || pendingAction != null
+                    onPressed: widget.busy || activeAction != null
                         ? null
                         : onTap,
                     icon: label == 'Sign in with a passkey'

@@ -1,7 +1,7 @@
 function streaming(r){if(r&&typeof r.text==='function'&&!r.body){r.body={getReader(){let sent=false;return {async read(){if(sent)return {done:true};sent=true;return {done:false,value:new TextEncoder().encode(await r.text())};},async cancel(){},releaseLock(){}};}};}return r;}
 const {test}=require('node:test');const assert=require('node:assert/strict');const vm=require('node:vm');const fs=require('node:fs');const script=fs.readFileSync('tool/session-bootstrap.js','utf8');
 const NOW=1800000000000,token='otpda_'+'a'.repeat(55),state='s'.repeat(43);
-function env({sharing=false,hash='',saved,now=NOW,response={access:token,accessExpiresAt:NOW+300000},hint,navigator,fetchImpl,sessionValues=new Map(),events,lib,path='/app/',query=''}={}){let stored=saved,cleaned=false,calls=0;const location={origin:'https://otpanda.github.io',pathname:path,search:query,hash,assign(url){location.assigned=url;}};const hints=new Map(hint?[['otpanda-session-present','yes']]:[]);const context={OTPandaSharingEnabled:sharing,AbortController,setTimeout,clearTimeout,localStorage:{getItem:k=>hints.get(k),setItem:(k,v)=>hints.set(k,v),removeItem:k=>hints.delete(k)},location,history:{replaceState(_s,_t,url){cleaned=true;location.hash=typeof url==='string'&&url.includes('#')?url.slice(url.indexOf('#')):'';}},sessionStorage:{getItem(k){return k==='otpanda.restore.tab.v1'?stored:sessionValues.get(k)??null;},removeItem(k){if(k==='otpanda.restore.tab.v1')stored=undefined;else sessionValues.delete(k);},setItem(k,v){if(k==='otpanda.restore.tab.v1')stored=v;else sessionValues.set(k,v);}},fetch:async(url,options)=>{assert.ok(cleaned);assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');calls++;return {ok:true,text:async()=>JSON.stringify(response)};},URL,URLSearchParams,TextEncoder,TextDecoder,Uint8Array,atob:s=>Buffer.from(s,'base64').toString('binary'),crypto:require('node:crypto').webcrypto,btoa:s=>Buffer.from(s,'binary').toString('base64'),Date:class extends Date{static now(){return now;}}};if(navigator)context.navigator=navigator;if(fetchImpl)context.fetch=fetchImpl;let fetchValue=context.fetch;Object.defineProperty(context,'fetch',{get(){return async(...args)=>streaming(await fetchValue(...args));},set(v){fetchValue=v;},enumerable:true,configurable:true});if(events)context.addEventListener=(n,f)=>{events[n]=f;};vm.createContext(context);if(lib){vm.runInContext(fs.readFileSync('tool/native-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/extension-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/desktop-launch-intent.js','utf8'),context);}vm.runInContext(script,context);return {context,get cleaned(){return cleaned;},get stored(){return stored;},get calls(){return calls;}};}
+function env({recoveryFactory,sharing=false,hash='',saved,now=NOW,response={access:token,accessExpiresAt:NOW+300000},hint,navigator,fetchImpl,sessionValues=new Map(),events,lib,path='/app/',query=''}={}){let stored=saved,cleaned=false,calls=0;const location={origin:'https://otpanda.github.io',pathname:path,search:query,hash,assign(url){location.assigned=url;}};const hints=new Map(hint?[['otpanda-session-present','yes']]:[]);const context={OTPandaRecoveryFactory:recoveryFactory,OTPandaSharingEnabled:sharing,AbortController,setTimeout,clearTimeout,localStorage:{getItem:k=>hints.get(k),setItem:(k,v)=>hints.set(k,v),removeItem:k=>hints.delete(k)},location,history:{replaceState(_s,_t,url){cleaned=true;location.hash=typeof url==='string'&&url.includes('#')?url.slice(url.indexOf('#')):'';}},sessionStorage:{getItem(k){return k==='otpanda.restore.tab.v1'?stored:sessionValues.get(k)??null;},removeItem(k){if(k==='otpanda.restore.tab.v1')stored=undefined;else sessionValues.delete(k);},setItem(k,v){if(k==='otpanda.restore.tab.v1')stored=v;else sessionValues.set(k,v);}},fetch:async(url,options)=>{assert.ok(cleaned);assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');calls++;return {ok:true,text:async()=>JSON.stringify(response)};},URL,URLSearchParams,TextEncoder,TextDecoder,Uint8Array,atob:s=>Buffer.from(s,'base64').toString('binary'),crypto:require('node:crypto').webcrypto,btoa:s=>Buffer.from(s,'binary').toString('base64'),Date:class extends Date{static now(){return now;}}};if(navigator)context.navigator=navigator;if(fetchImpl)context.fetch=fetchImpl;let fetchValue=context.fetch;Object.defineProperty(context,'fetch',{get(){return async(...args)=>streaming(await fetchValue(...args));},set(v){fetchValue=v;},enumerable:true,configurable:true});if(events)context.addEventListener=(n,f)=>{events[n]=f;};vm.createContext(context);if(lib){vm.runInContext(fs.readFileSync('tool/native-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/extension-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/desktop-launch-intent.js','utf8'),context);}vm.runInContext(script,context);return {context,get cleaned(){return cleaned;},get stored(){return stored;},get calls(){return calls;}};}
 test('callback cleans synchronously before exchange; state consumed and memory access returned',async()=>{const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});assert.ok(e.cleaned);await e.context.OTPandaSession.ready;assert.equal(e.calls,1);assert.equal(e.stored,undefined);assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.context.OTPandaSession.access(),token);e.context.OTPandaSession.clear();assert.equal(e.context.OTPandaSession.access(),undefined);});
 test('wrong state duplicates missing pending and future/expired state never exchange',async()=>{for(const change of [{saved:undefined},{hash:'#code='+token+'&state=wrong'},{hash:'#code='+token+'&state='+state+'&state='+state},{now:NOW+300001},{now:NOW-1}]){const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),...change});assert.ok(e.cleaned);await e.context.OTPandaSession.ready;assert.equal(e.calls,0);assert.equal(e.context.OTPandaSession.status(),'sign-in-required');}});
 test('invalid response never becomes access; secrets absent from storage',async()=>{const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),response:{access:token,refresh:'bad',accessExpiresAt:NOW+300000}});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.stored,undefined);});
@@ -261,9 +261,9 @@ test('read401 guard permits another bounded attempt after window without erasing
 
 test('page hash is not an auth callback and never consumes a pending ceremony',async()=>{
  const saved=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW});
- const e=env({hash:'#/settings/devices',saved});await e.context.OTPandaSession.ready;
+ const e=env({hash:'#/settings/account-security',saved});await e.context.OTPandaSession.ready;
  assert.equal(e.cleaned,false);assert.equal(e.stored,saved);assert.equal(e.calls,0);
- assert.equal(e.context.OTPandaSession.status(),'idle');assert.equal(e.context.OTPandaNavigation.current(),'settings/devices');
+ assert.equal(e.context.OTPandaSession.status(),'idle');assert.equal(e.context.OTPandaNavigation.current(),'settings/account-security');
 });
 test('page destination survives canonical login and only identifiers are stored',async()=>{
  const e=env({hash:'#/settings/display'});await e.context.OTPandaSession.start('login');
@@ -272,12 +272,12 @@ test('page destination survives canonical login and only identifiers are stored'
  assert.ok(!e.context.location.assigned.includes('settings'));
 });
 test('successful callback restores intended route after proof has been removed',async()=>{
- const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,route:'settings/devices'})});
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,route:'settings/account-security'})});
  assert.ok(e.cleaned);await e.context.OTPandaSession.ready;
- assert.equal(e.context.OTPandaNavigation.current(),'settings/devices');assert.equal(e.context.OTPandaSession.status(),'restored');
+ assert.equal(e.context.OTPandaNavigation.current(),'settings/account-security');assert.equal(e.context.OTPandaSession.status(),'restored');
 });
 test('unknown or parameter-bearing page links cannot become commands or destinations',async()=>{
- for(const hash of ['#/settings/devices?signout=all','#/https://evil.test','#/settings/recovery/complete','#/%2e%2e','#/settings/devices#code=secret']){
+ for(const hash of ['#/settings/devices','#/settings/account-security?signout=all','#/https://evil.test','#/settings/recovery/complete','#/%2e%2e','#/settings/account-security#code=secret']){
   const e=env({hash});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaNavigation.current(),'codes');assert.equal(e.calls,0);assert.equal(e.context.OTPandaSession.status(),'idle');
  }
  const e=env();assert.throws(()=>e.context.OTPandaNavigation.go('https://evil.test'));
@@ -307,9 +307,9 @@ test('real history events select page and sanitize unknown destinations without 
  e.context.history.pushState=(_s,_t,url)=>{e.context.location.hash=url.slice(url.indexOf('#'));};
  e.context.history.replaceState=(_s,_t,url)=>{e.context.location.hash=url.slice(url.indexOf('#'));};
  const c=vm.createContext({...e.context,OTPandaSession:undefined,OTPandaNavigation:undefined});vm.runInContext(script,c);await c.OTPandaSession.ready;
- c.location.hash='#/settings/devices';handlers.popstate();assert.equal(c.OTPandaNavigation.current(),'settings/devices');
+ c.location.hash='#/settings/account-security';handlers.popstate();assert.equal(c.OTPandaNavigation.current(),'settings/account-security');
  c.location.hash='#/settings/account-security';handlers.hashchange();assert.equal(c.OTPandaNavigation.current(),'settings/account-security');
- c.location.hash='#/settings/devices?revoke=true';handlers.hashchange();assert.equal(c.OTPandaNavigation.current(),'codes');assert.equal(c.location.hash,'#/codes');assert.equal(e.calls,0);
+ c.location.hash='#/settings/account-security?revoke=true';handlers.hashchange();assert.equal(c.OTPandaNavigation.current(),'codes');assert.equal(c.location.hash,'#/codes');assert.equal(e.calls,0);
 });
 test('public route exit restores existing cookie hint and public routes are not persisted',async()=>{
  const values=new Map([['otpanda.route.tab.v1','recovery/finish']]);
@@ -882,3 +882,55 @@ test('desktop launch is stripped synchronously and never auto-connects',async()=
 test('desktop explicit Connect uses v2 shape and exact loopback response',async()=>{let calls=0;const e=await dRestored(async(url,o)=>{calls++;assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/desktop/begin');assert.equal(o.credentials,'omit');assert.equal(o.redirect,'error');assert.equal(o.headers.Authorization,'Bearer '+token);assert.deepEqual(JSON.parse(o.body),{challenge:DC,state:DS,redirect_uri:DR,confirm:true});return {ok:true,text:async()=>JSON.stringify({redirect:DR+'?code='+DC+'&state='+DS,expires_at:NOW+60000})};});assert.equal(await e.context.OTPandaSession.desktopConnect(),'');assert.equal(calls,1);assert.equal(e.context.location.assigned,DR+'?code='+DC+'&state='+DS);assert.equal(await e.context.OTPandaSession.desktopConnect(),'expired');});
 test('desktop cancel during begin prevents late navigation',async()=>{let release;const e=await dRestored(()=>new Promise(r=>release=()=>r({ok:true,text:async()=>JSON.stringify({redirect:DR+'?code='+DC+'&state='+DS})})));const f=e.context.OTPandaSession.desktopConnect();while(!release)await new Promise(r=>setImmediate(r));e.context.OTPandaSession.desktopCancel();release();assert.equal(await f,'unavailable');assert.equal(e.context.location.assigned,undefined);});
 test('desktop callback cannot redirect to another port or wrong state',async()=>{for(const redirect of [DR.replace(':49217',':49218')+'?code='+DC+'&state='+DS,DR+'?code='+DC+'&state='+DC]){const e=await dRestored(async()=>({ok:true,text:async()=>JSON.stringify({redirect})}));assert.equal(await e.context.OTPandaSession.desktopConnect(),'unavailable');assert.equal(e.context.location.assigned,undefined);}});
+
+test('Google presentation action survives only the matching callback exchange and clears on completion',async()=>{
+ const e=env();await e.context.OTPandaSession.start('google');const saved=e.stored;
+ assert.equal(JSON.parse(saved).action,'google');
+ const other=env({hash:'#code='+token+'&state='+JSON.parse(saved).state,saved});
+ assert.equal(other.context.OTPandaSession.authFailure(),'');
+ await other.context.OTPandaSession.ready;
+ assert.equal(other.context.OTPandaSession.authPendingAction(),'');
+ assert.equal(other.context.OTPandaSession.status(),'restored');
+});
+test('callback failures are classified without secrets and clear on a fresh start',async()=>{
+ for(const [patch,reason] of [[{saved:undefined},'missing-attempt'],[{now:NOW+300001},'expired'],[{fetchImpl:async()=>({ok:false,status:503})},'service-unavailable'],[{fetchImpl:async()=>{throw Error('private transport detail');}},'exchange-unavailable']]){
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'}),...patch});
+ await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.context.OTPandaSession.authFailure(),reason);assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+ await e.context.OTPandaSession.start('google');assert.equal(e.context.OTPandaSession.authFailure(),'');
+ }
+ const cold=env();assert.equal(cold.context.OTPandaSession.authPendingAction(),'');assert.equal(cold.context.OTPandaSession.authFailure(),'');
+});
+
+test('automatic passkey verification transport error is visible as a safe classification',async()=>{
+ const e=loginEnv();await e.context.OTPandaSession.ready;e.context.navigator={credentials:{get:async()=>credential()}};e.context.fetch=async()=>{throw Error('private network details');};await e.context.OTPandaSession.passkey(true);assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.context.OTPandaSession.authFailure(),'verification-unavailable');
+});
+
+test('known Google action is retained during blocked exchange, with no cold-load inference',async()=>{
+ let release;const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'}),fetchImpl:()=>new Promise(r=>release=()=>r({ok:true,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+300000})}))});
+ while(!release)await new Promise(r=>setImmediate(r));assert.equal(e.context.OTPandaSession.authPendingAction(),'google');release();await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+ const wrong=env({hash:'#code='+token+'&state=wrong',saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,action:'google'})});await wrong.context.OTPandaSession.ready;assert.equal(wrong.context.OTPandaSession.authPendingAction(),'');assert.equal(wrong.calls,0);
+});
+
+test('Google navigation presentation never sticks when location navigation throws',async()=>{
+ const e=env();e.context.location.assign=()=>{throw Error('navigation prevented');};await assert.rejects(e.context.OTPandaSession.start('google'));assert.equal(e.context.OTPandaSession.authPendingAction(),'');
+});
+
+// A browser must describe itself without opening Account & security first.
+test('successful callback describes current browser in background, without recovery/status',async()=>{
+ let described=0,caps;
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),recoveryFactory:c=>{caps=c;return {describeSelf:async()=>{assert.equal(c.access(),token);described++;return new Promise(()=>{});}}}});
+ await e.context.OTPandaSession.ready;
+ assert.equal(described,1);assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.calls,1);
+});
+test('refused callback never describes a missing session',async()=>{
+ let described=0;
+ const e=env({hash:'#code='+token+'&state=wrong',saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),recoveryFactory:()=>({describeSelf:async()=>{described++;}})});
+ await e.context.OTPandaSession.ready;assert.equal(described,0);
+});
+
+for(const rejection of ['sync','async'])test('metadata '+rejection+' failure never destroys a validated session',async()=>{
+ const describeSelf=rejection==='sync'?()=>{throw Error('metadata');}:async()=>{throw Error('metadata');};
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),recoveryFactory:()=>({describeSelf})});
+ await e.context.OTPandaSession.ready;await new Promise(r=>setImmediate(r));
+ assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.context.OTPandaSession.access(),token);
+});

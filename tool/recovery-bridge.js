@@ -205,6 +205,7 @@
     };
     return {
       ...ops,
+      describeSelf,
       change: outcome(ops.change),
       cancelRequest: outcome(ops.cancelRequest),
       renamePasskey: outcome(ops.renamePasskey),

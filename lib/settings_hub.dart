@@ -12,12 +12,6 @@ enum SettingsCategory {
     'Sign-in methods, passkeys, recovery',
     Icons.shield_outlined,
   ),
-  devices(
-    'settings/devices',
-    'Devices & sessions',
-    'Where you are signed in',
-    Icons.devices_outlined,
-  ),
   sources(
     'settings/sources',
     'Sources',

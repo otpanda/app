@@ -17,6 +17,52 @@ class ExportSaveUnavailable implements Exception {
 
 typedef ExportFileSaver = Future<bool> Function(String fileName, String text);
 
+/// What the person picks on the first screen. QR codes are for Google
+/// Authenticator; the rest are files.
+enum _Choice {
+  qr('Google Authenticator', 'Scan QR codes', Icons.qr_code_2, null, null),
+  aegis(
+    'Aegis',
+    'JSON file',
+    Icons.description_outlined,
+    ExportFileFormat.aegisPlain,
+    'otpanda-aegis.json',
+  ),
+  bitwardenJson(
+    'Bitwarden JSON',
+    'JSON file',
+    Icons.description_outlined,
+    ExportFileFormat.bitwardenJson,
+    'otpanda-bitwarden.json',
+  ),
+  bitwardenCsv(
+    'Bitwarden CSV',
+    'CSV file',
+    Icons.table_chart_outlined,
+    ExportFileFormat.bitwardenCsv,
+    'otpanda-bitwarden.csv',
+  ),
+  keyLinks(
+    'Key links',
+    'Text file of otpauth links',
+    Icons.link,
+    ExportFileFormat.otpauthList,
+    'otpanda-keys.txt',
+  );
+
+  const _Choice(
+    this.title,
+    this.subtitle,
+    this.icon,
+    this.format,
+    this.fileName,
+  );
+  final String title, subtitle;
+  final IconData icon;
+  final ExportFileFormat? format;
+  final String? fileName;
+}
+
 /// Reauth, then Google export QR codes, and optionally files in other formats.
 /// Secrets stay in memory while this page is open and are dropped on dispose and
 /// when the app leaves the foreground.
@@ -30,6 +76,7 @@ class ExportCodesPage extends StatefulWidget {
     this.newUuid,
     this.savedText = 'File saved.',
     this.saveFailureText = 'Not saved.',
+    this.onBack,
   }) : assert((source == null) != (entries == null));
 
   /// Exactly one of [source] (accounts, older shape) and [entries] (raw entries
@@ -42,6 +89,10 @@ class ExportCodesPage extends StatefulWidget {
   /// whether the person finished saving, so the web host passes its own text.
   final String savedText;
   final String saveFailureText;
+
+  /// The one back arrow. On the QR step it returns to the format tiles. On the
+  /// tiles it calls this (the previous step); when null it leaves the route.
+  final VoidCallback? onBack;
 
   /// When null the file formats are not offered (no save adapter on this
   /// platform yet).
@@ -62,6 +113,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   List<GoogleExportNote> notes = const [];
   int shown = 0;
   bool busy = false;
+  _Choice? chosen;
   String message = '';
   int exportGeneration = 0;
   bool foreground = true;
@@ -93,7 +145,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     }
   }
 
-  void _drop() {
+  void _drop({bool quiet = false}) {
     ++exportGeneration;
     _endSourceAttempt();
     _release();
@@ -105,7 +157,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         uris = null;
         notes = const [];
         shown = 0;
-        message = 'Hidden. Confirm with your passkey to show the codes again.';
+        message = quiet ? '' : 'Hidden. Choose a format and confirm with your passkey to show them again.';
       });
     }
   }
@@ -120,12 +172,16 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> start() async {
+  /// Tapping a format tile is the only start: it goes straight to the passkey
+  /// check, then shows the QR codes or writes the chosen file. [chosen] marks
+  /// the tile that is working.
+  Future<void> start(_Choice choice) async {
     if (busy || !foreground) return;
     final generation = ++exportGeneration;
     bool active() => mounted && foreground && generation == exportGeneration;
     setState(() {
       busy = true;
+      chosen = choice;
       message = '';
     });
     List<ExportedEntry>? all;
@@ -147,6 +203,27 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         }
         return;
       }
+      final unavailableNow = () {
+        final src = widget.entries;
+        return src is ExportPartial
+            ? (src as ExportPartial).unavailableCount
+            : 0;
+      }();
+      final file = choice.format;
+      if (file != null) {
+        // File formats: encode and hand to the saver right away, then drop the
+        // secrets. Nothing stays on screen.
+        final owned = all;
+        all = null; // the saver path releases them in every outcome
+        final text = await _encodeAndSave(
+          file,
+          choice.fileName!,
+          owned,
+          unavailableNow,
+        );
+        if (active() && text != null) setState(() => message = text);
+        return;
+      }
       final g = googleAccountsOf(all);
       List<String>? u;
       var plan = const <GoogleExportNote>[];
@@ -161,49 +238,53 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         }
         return;
       }
+      if (u == null) {
+        // No QR can be made: say why and go back to the tiles. The secrets are
+        // not kept.
+        setState(() {
+          message = g.unencodable.isEmpty
+              ? 'There are no accounts to export.'
+              : 'No QR code was made. Google Authenticator cannot hold the text of ${g.unencodable.length} account${g.unencodable.length == 1 ? '' : 's'} exactly, and nothing was changed: ${g.unencodable.map((e) => showSafely(e.label ?? e.accountName)).join(', ')}. Choose a file format instead, or rename them.';
+        });
+        return;
+      }
       final keep = all;
       all = null;
       setState(() {
         held = keep;
-        blocked = g.unencodable;
+        blocked = const [];
         displayNameNote = keep.any((e) => e.labelDiffers);
-        final src = widget.entries;
-        unavailable = src is ExportPartial
-            ? (src as ExportPartial).unavailableCount
-            : 0;
+        unavailable = unavailableNow;
         uris = u;
         notes = plan;
         shown = 0;
-        message = g.unencodable.isEmpty && u == null
-            ? 'There are no accounts to export.'
-            : '';
+        message = '';
       });
     } on ExportAuthException catch (e) {
-      if (mounted) {
+      if (active()) {
         setState(
           () => message = switch (e.outcome) {
             ExportAuthOutcome.cancelled => 'Cancelled. Nothing was shown.',
-            ExportAuthOutcome.unavailable =>
-              'Passkey confirmation is not available in this app yet. Nothing was shown.',
+            ExportAuthOutcome.unavailable => 'Passkey confirmation is not available in this app yet. Nothing was shown.',
             _ => 'Confirmation failed. Nothing was shown.',
           },
         );
       }
     } on ExportTooManyException catch (e) {
-      if (mounted) {
+      if (active()) {
         setState(
           () => message =
               'You have more than ${e.max} accounts. One export holds up to ${e.max}, so choose up to ${e.max} accounts and export again. Nothing was shown.',
         );
       }
     } on ExportChangedException {
-      if (mounted) {
+      if (active()) {
         setState(
           () => message = 'Your accounts changed while you confirmed. Nothing was shown. Start the export again.',
         );
       }
     } on ExportRefusedException catch (e) {
-      if (mounted) {
+      if (active()) {
         setState(
           () => message = switch (e.reason) {
             ExportRefusal.passkeyRequired => 'Export needs a passkey on your account. Add one first. Nothing was shown.',
@@ -218,7 +299,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         );
       }
     } catch (_) {
-      if (mounted) {
+      if (active()) {
         setState(() => message = 'Export failed. Nothing was shown.');
       }
     } finally {
@@ -227,52 +308,76 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
           e.dispose();
         }
       }
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          chosen = null;
+        });
+      }
     }
   }
 
-  Future<void> save(ExportFileFormat f, String name) async {
-    final all = held, saver = widget.saveFile, uuid = widget.newUuid;
-    if (all == null || saver == null || uuid == null || busy) return;
-    setState(() => busy = true);
+  /// Encodes [all] and gives it to the saver, then releases the secrets in every
+  /// outcome. Returns the message to show.
+  Future<String?> _encodeAndSave(
+    ExportFileFormat f,
+    String name,
+    List<ExportedEntry> all,
+    int unavailableCount,
+  ) async {
+    final saver = widget.saveFile, uuid = widget.newUuid;
     try {
+      if (saver == null || uuid == null) {
+        return 'Saving files is not available in this app yet. Nothing was saved.';
+      }
       final enc = encodeExportEntries(f, all, newUuid: uuid);
       final text = enc.text;
       if (text == null) {
-        if (mounted) {
-          setState(
-            () => message =
-                'Not saved. This format cannot hold the text of ${enc.unencodable.length} account${enc.unencodable.length == 1 ? '' : 's'} exactly: ${enc.unencodable.map((e) => showSafely(e.label ?? e.accountName)).join(', ')}. Nothing was changed. Try Bitwarden JSON or Aegis.',
-          );
-        }
-      } else {
-        final ok = await saver(name, text);
-        final extra = [
-          if (enc.notCarried.contains(ExportNotCarried.displayName)) 'Display names that differ from the account name are not in this format.',
-          if (enc.notCarried.contains(ExportNotCarried.catalogId))
-            'Catalog links are not included.',
-        ].join(' ');
-        if (mounted) {
-          setState(
-            () => message = ok
-                ? (extra.isEmpty
-                      ? widget.savedText
-                      : '${widget.savedText} $extra')
-                : widget.saveFailureText,
-          );
-        }
+        return 'Not saved. This format cannot hold the text of ${enc.unencodable.length} account${enc.unencodable.length == 1 ? '' : 's'} exactly: ${enc.unencodable.map((e) => showSafely(e.label ?? e.accountName)).join(', ')}. Nothing was changed. Try Bitwarden JSON or Aegis.';
       }
+      // Encoding is complete. Do not retain raw seed buffers while a
+      // platform chooser is open; the encoded string belongs to the saver.
+      for (final e in all) {
+        e.dispose();
+      }
+      final ok = await saver(name, text);
+      final extra = [
+        if (enc.notCarried.contains(ExportNotCarried.displayName)) 'Display names that differ from the account name are not in this format.',
+        if (enc.notCarried.contains(ExportNotCarried.catalogId))
+          'Catalog links are not included.',
+        if (ok && unavailableCount > 0)
+          'Not included: $unavailableCount account${unavailableCount == 1 ? '' : 's'} that could not be exported. This is not a complete export. Nothing was changed.',
+      ].join(' ');
+      return ok
+          ? (extra.isEmpty ? widget.savedText : '${widget.savedText} $extra')
+          : widget.saveFailureText;
     } on ExportSaveUnavailable {
-      if (mounted) {
-        setState(
-          () => message =
-              'Saving files is not available in this app yet. Nothing was saved.',
-        );
-      }
+      return 'Saving files is not available in this app yet. Nothing was saved.';
     } catch (_) {
-      if (mounted) setState(() => message = 'Could not save the file.');
+      return 'Could not save the file.';
     } finally {
-      if (mounted) setState(() => busy = false);
+      for (final e in all) {
+        e.dispose();
+      }
+    }
+  }
+
+  void _back() {
+    if (held != null) {
+      _drop(quiet: true);
+      return;
+    }
+    // Leaving while the passkey check is running ends the attempt; a late
+    // result is never shown.
+    if (busy) {
+      ++exportGeneration;
+      _endSourceAttempt();
+    }
+    final b = widget.onBack;
+    if (b != null) {
+      b();
+    } else {
+      Navigator.of(context).maybePop();
     }
   }
 
@@ -283,133 +388,125 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
       'uses ${n.from} digits. Google Authenticator will use 6',
   };
 
+  Widget _tile(_Choice c) => Card(
+    margin: const EdgeInsets.only(bottom: 8),
+    child: ListTile(
+      key: Key('export-format-${c.name}'),
+      enabled: !busy,
+      leading: Icon(c.icon),
+      title: Text(c.title),
+      subtitle: Text(c.subtitle),
+      trailing: busy && chosen == c
+          ? const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.chevron_right),
+      onTap: busy ? null : () => start(c),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final u = uris;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Export codes')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (held == null) ...[
-            const Text(
-              'You will confirm with your passkey. Then your accounts appear as QR codes you scan with Google Authenticator. Make sure nobody can see your screen.',
-            ),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: busy ? null : start,
-              child: Text(busy ? 'Waiting...' : 'Confirm with passkey'),
-            ),
-          ] else ...[
-            if (notes.isNotEmpty) ...[
+    final files = widget.saveFile != null && widget.newUuid != null;
+    final atQr = held != null;
+    return PopScope(
+      canPop: !atQr && widget.onBack == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            key: const Key('export-back'),
+            tooltip: 'Back',
+            icon: const Icon(Icons.arrow_back),
+            onPressed: _back,
+          ),
+          title: Text(atQr ? 'Scan codes' : 'Export format'),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // Results and errors sit above the tiles so they are never scrolled out of view.
+            if (message.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(message, key: const Key('export-message')),
+              ),
+            if (!atQr) ...[
+              const Text(
+                'Which format do you want? You will confirm with your passkey after you choose.',
+              ),
+              const SizedBox(height: 12),
+              _tile(_Choice.qr),
+              if (files)
+                for (final c in _Choice.values)
+                  if (c.format != null) _tile(c),
               const SizedBox(height: 4),
               Text(
-                'Google Authenticator cannot keep ${notes.length == 1 ? 'one setting' : '${notes.length} settings'} exactly. They are exported anyway, and those accounts may show different codes in Google Authenticator:',
-                style: const TextStyle(fontWeight: FontWeight.w600),
+                files
+                    ? 'Make sure nobody can see your screen. Files hold your keys in plain text, so keep them private and delete them after use.'
+                    : 'Make sure nobody can see your screen.',
               ),
-              for (final n in notes)
+              if (files) ...[
+                const SizedBox(height: 4),
+                const Text(exportMetadataNote),
+              ],
+            ] else ...[
+              if (notes.isNotEmpty) ...[
+                const SizedBox(height: 4),
                 Text(
-                  '${n.issuer == null ? n.accountName : '${n.issuer} (${n.accountName})'} ${_what(n)}.',
+                  'Google Authenticator cannot keep ${notes.length == 1 ? 'one setting' : '${notes.length} settings'} exactly. They are exported anyway, and those accounts may show different codes in Google Authenticator:',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-            ],
-            if (blocked.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                'No QR code was made. Google Authenticator cannot hold the text of ${blocked.length} account${blocked.length == 1 ? '' : 's'} exactly, and nothing was changed: ${blocked.map((e) => showSafely(e.label ?? e.accountName)).join(', ')}. Save a file instead, or rename them.',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ],
-            if (unavailable > 0)
-              Text(
-                'Not included: $unavailable account${unavailable == 1 ? '' : 's'} that could not be exported. This is not a complete export. Nothing was changed.',
-                key: const Key('export-unavailable'),
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            if (displayNameNote && u != null)
-              const Text(
-                'Display names that differ from the account name are not carried by Google Authenticator.',
-              ),
-            const SizedBox(height: 12),
-            if (u != null) ...[
-              Text(
-                'QR code ${shown + 1} of ${u.length}. Scan each one in Google Authenticator.',
-              ),
+                for (final n in notes)
+                  Text(
+                    '${n.issuer == null ? n.accountName : '${n.issuer} (${n.accountName})'} ${_what(n)}.',
+                  ),
+              ],
+              if (unavailable > 0)
+                Text(
+                  'Not included: $unavailable account${unavailable == 1 ? '' : 's'} that could not be exported. This is not a complete export. Nothing was changed.',
+                  key: const Key('export-unavailable'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              if (displayNameNote)
+                const Text(
+                  'Display names that differ from the account name are not carried by Google Authenticator.',
+                ),
               const SizedBox(height: 12),
-              Center(child: QrView(u[shown])),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  OutlinedButton(
-                    onPressed: shown > 0 ? () => setState(() => shown--) : null,
-                    child: const Text('Previous'),
-                  ),
-                  OutlinedButton(
-                    onPressed: shown < u.length - 1
-                        ? () => setState(() => shown++)
-                        : null,
-                    child: const Text('Next'),
-                  ),
-                ],
-              ),
+              if (u != null) ...[
+                Text(
+                  'QR code ${shown + 1} of ${u.length}. Scan each one in Google Authenticator.',
+                ),
+                const SizedBox(height: 12),
+                Center(child: QrView(u[shown])),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    OutlinedButton(
+                      onPressed: shown > 0
+                          ? () => setState(() => shown--)
+                          : null,
+                      child: const Text('Previous'),
+                    ),
+                    OutlinedButton(
+                      onPressed: shown < u.length - 1
+                          ? () => setState(() => shown++)
+                          : null,
+                      child: const Text('Next'),
+                    ),
+                  ],
+                ),
+              ],
+              TextButton(onPressed: _back, child: const Text('Hide codes')),
             ],
-            if (widget.saveFile != null && widget.newUuid != null) ...[
-              const SizedBox(height: 12),
-              const Text(
-                'Or save a file for another app. Files hold your keys in plain text, so keep them private and delete them after use.',
-              ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () => save(
-                            ExportFileFormat.aegisPlain,
-                            'otpanda-aegis.json',
-                          ),
-                    child: const Text('Aegis'),
-                  ),
-                  OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () => save(
-                            ExportFileFormat.bitwardenJson,
-                            'otpanda-bitwarden.json',
-                          ),
-                    child: const Text('Bitwarden JSON'),
-                  ),
-                  OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () => save(
-                            ExportFileFormat.bitwardenCsv,
-                            'otpanda-bitwarden.csv',
-                          ),
-                    child: const Text('Bitwarden CSV'),
-                  ),
-                  OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () => save(
-                            ExportFileFormat.otpauthList,
-                            'otpanda-keys.txt',
-                          ),
-                    child: const Text('Key links'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              const Text(exportMetadataNote),
-            ],
-            TextButton(onPressed: _drop, child: const Text('Hide codes')),
           ],
-          if (message.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(message),
-            ),
-        ],
+        ),
       ),
     );
   }

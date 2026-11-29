@@ -488,7 +488,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     expiryTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && status == 'authenticating' && bridge.status != status) {
-        setState(() => status = bridge.status);
+        setState(() {
+          status = bridge.status;
+          message = authFailureMessage;
+        });
       }
       if (mounted) unawaited(maintainSession());
       if (mounted &&
@@ -538,11 +541,34 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     initialize();
   }
 
+  String get authFailureMessage {
+    final Object progress = bridge;
+    if (progress is! AuthProgressBridge || progress.authFailure.isEmpty) {
+      return '';
+    }
+    return switch (progress.authFailure) {
+      'expired' => 'Sign-in took too long. Please start again.',
+      'missing-attempt' =>
+        'This sign-in attempt is no longer available. Start again in this tab.',
+      'rate-limited' =>
+        'Too many sign-in attempts. Wait a minute and try again.',
+      'service-unavailable' ||
+      'exchange-unavailable' ||
+      'verification-unavailable' => 'Could not reach the sign-in service. Check your connection and try again.',
+      'passkey-not-completed' =>
+        'Passkey verification did not complete. Please try again.',
+      _ => 'Sign-in did not finish. Please try again.',
+    };
+  }
+
   Future<void> initialize() async {
     try {
       await bridge.ready;
       if (!mounted) return;
-      setState(() => status = bridge.status);
+      setState(() {
+        status = bridge.status;
+        message = authFailureMessage;
+      });
       if (status == 'restored') {
         accountOpen = false;
         applyRoute(widget.navigation, direct: true);
@@ -618,8 +644,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (status == 'restored' && loadAfter) {
         await loadAccount(attempt);
       } else if (status == 'sign-in-required') {
-        message =
-            'Sign-in did not finish. Start again when sign-in is available.';
+        message = authFailureMessage.isNotEmpty
+            ? authFailureMessage
+            : 'Sign-in did not finish. Start again when sign-in is available.';
       }
     } catch (_) {
       if (!mounted || attempt != revision) return;
@@ -1824,13 +1851,28 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (r != null)
           RecoveryPanel(
             bridge: r,
-            sections: const {RecoverySection.emailRecovery},
+            sections: const {
+              RecoverySection.emailRecovery,
+              RecoverySection.devices,
+            },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
             sectionCard: stableSettingsCard,
+            devicesCard: devicesSection,
           )
-        else if (items.isNotEmpty)
-          stableSettingsCard('Protection', items),
+        else ...[
+          if (items.isNotEmpty) stableSettingsCard('Protection', items),
+          if (widget.phoneSignIn != null) devicesSection(const []),
+        ],
       ],
+    );
+  }
+
+  /// Last section of Account & security: where this account is signed in.
+  Widget devicesSection(List<Widget> devices) {
+    final entry = widget.phoneSignIn;
+    return KeyedSubtree(
+      key: const Key('devices-section'),
+      child: stableSettingsCard('Devices & sessions', [?entry, ...devices]),
     );
   }
 
@@ -1851,36 +1893,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               ),
             ),
           );
-  }
-
-  /// The signed-in devices as a plain list that fills the screen and
-  /// scrolls. Sign out lives at the bottom of the main settings list.
-  Widget devicesPage() {
-    final r = _recovery;
-    final entry = widget.phoneSignIn;
-    if (r == null) return entry ?? const SizedBox.shrink();
-    final panel = _devicesRecovery(r);
-    if (entry == null) return panel;
-    return Column(
-      children: [
-        entry,
-        Expanded(child: panel),
-      ],
-    );
-  }
-
-  Widget _devicesRecovery(RecoveryBridge r) {
-    return RecoveryPanel(
-      bridge: r,
-      sections: const {RecoverySection.devices},
-      sectionCard: (title, children) => Expanded(
-        child: ListView(
-          key: const Key('devices-list'),
-          padding: EdgeInsets.zero,
-          children: children,
-        ),
-      ),
-    );
   }
 
   Widget? settingsFooter() {
@@ -1962,7 +1974,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               Expanded(
                 child: SettingsHub(
                   fillPages: const {
-                    SettingsCategory.devices,
                     SettingsCategory.sharing,
                     SettingsCategory.transfer,
                   },
@@ -2016,7 +2027,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                           ? passkeysPage()
                           : accountSecurityPage(),
                     ),
-                    SettingsCategory.devices: devicesPage(),
                     SettingsCategory.sources: SourceSettings(
                       key: ValueKey((sessionOwner, sessionKey)),
                       controller: workspace,
