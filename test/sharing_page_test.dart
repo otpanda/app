@@ -143,16 +143,17 @@ void main() {
       expect(find.text('Could not create invite link'), findsOneWidget);
       expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
       expect(find.byKey(const Key('invite-link')), findsNothing);
-      if (status == 404)
+      if (status == 404) {
         expect(
           find.textContaining('server does not support').hitTestable(),
           findsOneWidget,
         );
-      else
+      } else {
         expect(
           find.textContaining('may already have happened').hitTestable(),
           findsOneWidget,
         );
+      }
       await t.tap(find.text('Close'));
       await t.pumpAndSettle();
       expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
