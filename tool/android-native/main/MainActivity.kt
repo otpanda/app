@@ -43,9 +43,9 @@ open class MainActivity : FlutterActivity() {
                     "phonePendingRead" -> result.success(readPhonePending())
                     "phonePendingWrite" -> { writePhonePending(call.argument<String>("value")!!); result.success(null) }
                     "phonePendingClear" -> { clearPhonePending(); result.success(null) }
-                    "phonePendingKey" -> { require(store().containsAlias(phoneRequestAlias())); result.success(publicPoint(phoneRequestAlias())) }
+                    "phonePendingKey" -> { require(store().containsAlias(phoneSigningAlias())); result.success(publicPoint(phoneSigningAlias())) }
                     "phoneRequestBegin" -> result.success(beginPhoneRequest())
-                    "phoneRequestSign" -> result.success(signAlias(phoneRequestAlias(), call.argument<ByteArray>("message")!!))
+                    "phoneRequestSign" -> result.success(signAlias(phoneSigningAlias(), call.argument<ByteArray>("message")!!))
                     "phoneRequestAdopt" -> { adoptPhoneRequest(call.argument<String>("id")!!, call.argument<ByteArray>("public")!!); result.success(null) }
                     "ensureKey" -> result.success(ensureActive())
                     "beginNewKey" -> result.success(beginNew())
@@ -210,6 +210,15 @@ open class MainActivity : FlutterActivity() {
     private val phoneAliases = arrayOf("otpanda_phone_request_a", "otpanda_phone_request_b")
     private fun activeAlias(): String? = prefs.getString("active", null)?.takeIf { it in aliases || it in phoneAliases }
     private fun phoneRequestAlias(): String = phoneAliases.first { it != activeAlias() }
+    private fun phoneSigningAlias(): String {
+        val active = activeAlias()
+        val raw = readPhonePending()
+        if (active != null && raw != null && store().containsAlias(active)) {
+            val expected = android.util.Base64.decode(org.json.JSONObject(raw).getString("public"), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+            if (publicPoint(active).contentEquals(expected)) return active
+        }
+        return phoneRequestAlias()
+    }
     private fun beginPhoneRequest(): ByteArray {
         val alias = phoneRequestAlias()
         deleteKey(alias); generate(alias)
@@ -219,9 +228,13 @@ open class MainActivity : FlutterActivity() {
     // exact replayable request; a crash after commit renews with the active key.
     private fun adoptPhoneRequest(id: String, expected: ByteArray) {
         require(Regex("^[A-Za-z0-9_-]{12}$").matches(id))
+        val old = activeAlias()
+        if (old != null && prefs.getString("device_id", null) == id && store().containsAlias(old) && publicPoint(old).contentEquals(expected)) {
+            clearPhonePending()
+            return
+        }
         val alias = phoneRequestAlias()
         require(publicPoint(alias).contentEquals(expected))
-        val old = activeAlias()
         LocalLockRecoveryHost.reset()
         check(prefs.edit().putString("active", alias).putString("device_id", id).commit())
         if (old != null && old != alias) deleteKey(old)

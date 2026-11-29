@@ -20,6 +20,7 @@ class NativeApp extends StatelessWidget {
     this.version = '',
     this.signedInBuilder,
     this.authBridge,
+    this.onPhoneSignIn,
     this.appWrapper,
     this.navigatorObservers = const [],
     this.themeController,
@@ -34,6 +35,7 @@ class NativeApp extends StatelessWidget {
   /// The shared sign-in screen's bridge. When set, signed-out phases show the
   /// same AuthEntry screen as web.
   final BrowserSessionBridge? authBridge;
+  final void Function(BuildContext)? onPhoneSignIn;
 
   /// Replaces the status page when signed in (the shared account UI).
   final WidgetBuilder? signedInBuilder;
@@ -55,6 +57,7 @@ class NativeApp extends StatelessWidget {
         version: version,
         signedInBuilder: signedInBuilder,
         authBridge: authBridge,
+        onPhoneSignIn: onPhoneSignIn,
       ),
     ),
   );
@@ -68,12 +71,14 @@ class NativeSessionPage extends StatefulWidget {
     this.version = '',
     this.signedInBuilder,
     this.authBridge,
+    this.onPhoneSignIn,
   });
   final NativeSessionController controller;
   final bool googleAvailable;
   final String version;
   final WidgetBuilder? signedInBuilder;
   final BrowserSessionBridge? authBridge;
+  final void Function(BuildContext)? onPhoneSignIn;
   @override
   State<NativeSessionPage> createState() => _State();
 }
@@ -149,6 +154,9 @@ class _State extends State<NativeSessionPage> {
             message: err ?? '',
             busy: busy,
             showRemember: false,
+            onPhoneSignIn: widget.onPhoneSignIn == null
+                ? null
+                : () => widget.onPhoneSignIn!(context),
             onLostAccess:
                 shared is RecoveryBridge &&
                     (shared as RecoveryBridge).recoveryAvailable

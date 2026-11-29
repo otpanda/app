@@ -17,7 +17,7 @@ class AuthEntry extends StatefulWidget {
 
   /// Native clients always remember the device, so they hide the checkbox.
   final bool showRemember;
-  final VoidCallback? onLostAccess;
+  final VoidCallback? onLostAccess, onPhoneSignIn;
   final Future<void> Function(Future<void> Function()) run;
   const AuthEntry({
     super.key,
@@ -26,6 +26,7 @@ class AuthEntry extends StatefulWidget {
     required this.message,
     required this.busy,
     this.onLostAccess,
+    this.onPhoneSignIn,
     this.showRemember = true,
     required this.run,
   });
@@ -291,6 +292,16 @@ class _AuthEntryState extends State<AuthEntry> {
                         ? pendingIcon('passkey', icon)
                         : Icon(icon, size: 20),
                     label: Text(label),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.onPhoneSignIn != null) ...[
+                  OutlinedButton.icon(
+                    onPressed: widget.busy || activeAction != null
+                        ? null
+                        : widget.onPhoneSignIn,
+                    icon: const Icon(Icons.phonelink_lock),
+                    label: const Text('Sign in with your phone'),
                   ),
                   const SizedBox(height: 12),
                 ],

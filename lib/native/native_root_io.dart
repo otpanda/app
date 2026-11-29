@@ -18,6 +18,10 @@ import 'native_platform_browser.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../browser_account_page.dart';
+import '../phone_signin_requester_page.dart';
+import '../phone_signin_scanner.dart';
+import 'native_phone_requester.dart';
+import 'native_phone_approver.dart';
 import 'android_adapters.dart';
 import 'native_assignment.dart';
 import 'native_bridge.dart';
@@ -118,6 +122,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeStartupRecovery startup;
   late final NativeDevicesService devices;
   late final BearerRequest _bearer;
+  late final NativePhoneRequester phoneRequester;
+  late final NativePhoneApprover phoneApprover;
 
   @override
   void initState() {
@@ -141,6 +147,29 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           ),
         );
     _bearer = widget.requestOverride ?? androidBearerRequest(apiOrigin);
+    const phoneKey = AndroidPhoneRequestKey();
+    bool signedOut() =>
+        controller.phase == NativeSessionPhase.signedOut ||
+        controller.phase == NativeSessionPhase.signInRequired;
+    phoneRequester = NativePhoneRequester(
+      post: (path, body) {
+        if (!signedOut()) throw const NativeAuthException('already_signed_in');
+        return androidJsonPost(apiOrigin)(path, body);
+      },
+      key: phoneKey,
+      custody: const ChannelPhoneRequestCustody(),
+      deviceStore: _PrefsDeviceStore(),
+      adopt: (id, publicKey) {
+        if (!signedOut()) throw const NativeAuthException('already_signed_in');
+        return phoneKey.adopt(id, publicKey);
+      },
+    );
+    phoneApprover = NativePhoneApprover(
+      request: _bearer,
+      bearer: controller.accessToken,
+      identity: () => controller.identityEpoch,
+      passkeys: passkeys,
+    );
     final proof = ChannelDeviceProofSource();
     final rawEnroll = ChannelPendingStore();
     startup = NativeStartupRecovery(
@@ -284,6 +313,49 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           googleAvailable: widget.google.available,
           version: const String.fromEnvironment('APP_VERSION'),
           authBridge: bridge,
+          onPhoneSignIn: (context) {
+            if (controller.phase != NativeSessionPhase.signedOut &&
+                controller.phase != NativeSessionPhase.signInRequired) {
+              return;
+            }
+            final epoch = controller.identityEpoch;
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (pageContext) => PhoneSigninRequesterPage(
+                  start: phoneRequester.start,
+                  restart: phoneRequester.restart,
+                  watch: (changed) => phoneRequester.watch(
+                    connect: ioRealtimeConnector(
+                      Uri.parse('$apiOrigin/auth/phone-signin/wait')
+                          .replace(scheme: 'wss'),
+                    ),
+                    changed: changed,
+                  ),
+                  claim: () async {
+                    if (controller.identityEpoch != epoch) {
+                      throw const NativeAuthException('session_changed');
+                    }
+                    try {
+                      final session = await phoneRequester.claim();
+                      if (controller.identityEpoch != epoch) {
+                        throw const NativeAuthException('session_changed');
+                      }
+                      controller.adoptPhoneSession(session);
+                    } catch (_) {
+                      // An atomic OS commit can succeed before record cleanup
+                      // fails. Renew with the actual active key before calling
+                      // this an interrupted sign-in. Never start a second one.
+                      await controller.start();
+                      if (controller.phase != NativeSessionPhase.signedIn) {
+                        rethrow;
+                      }
+                    }
+                    if (pageContext.mounted) Navigator.of(pageContext).pop();
+                  },
+                ),
+              ),
+            );
+          },
           signedInBuilder: (context) => NativeNavigation(
             history: navigationHistory,
             builder: (context, route, navigate) {
@@ -362,12 +434,32 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 localSecuritySetting: LocalLockSetting(controller: localLock),
                 // Planned phone sign-in lives in Settings > Devices; missing
                 // adapters fail honestly on its page.
-                phoneSignIn: PhoneSignInEntry(
-                  onOpen: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => NativeDevicesPage(service: devices),
+                phoneSignIn: Column(
+                  children: [
+                    ListTile(
+                      key: const Key('phone-sign-in-scanner-entry'),
+                      leading: const Icon(Icons.qr_code_scanner),
+                      title: const Text('Sign in another device'),
+                      subtitle: const Text(
+                        'Scan its phone sign-in code and match the number.',
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PhoneSigninScanner(
+                            onScan: phoneApprover.scan,
+                            onDecide: phoneApprover.decide,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                    PhoneSignInEntry(
+                      onOpen: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => NativeDevicesPage(service: devices),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 navigation: route,
                 onNavigate: navigate,

@@ -72,7 +72,10 @@ class NativePhoneRequester {
       _nonce = RegExp(r'^[A-Za-z0-9_-]{43}$');
   Future<T> _run<T>(Future<T> Function() fn) {
     final result = _tail.then((_) => fn());
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _tail = result.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {},
+    );
     return result;
   }
 
