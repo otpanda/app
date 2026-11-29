@@ -23,7 +23,7 @@ Future<void> main() async {
   await _log('scenario_start', {'scenario': 'clipboard'});
   // The clipboard is readable by the app only while its window has focus.
   var focused = false;
-  for (var i = 0; i < 40 && !focused; i++) {
+  for (var i = 0; i < 120 && !focused; i++) {
     focused = await _driver.invokeMethod<bool>('hasFocus') ?? false;
     if (!focused) await Future<void>.delayed(const Duration(milliseconds: 500));
   }

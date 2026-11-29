@@ -16,6 +16,7 @@ def main():
     errs = []
     if f'API={api}\n' not in text: errs.append(f'emulator API not {api}')
     if f'FLAVOR={flavor}\n' not in text: errs.append(f'flavor not {flavor}')
+    if 'system_focus=yes' not in text: errs.append('system never reported the fixture as the focused window')
     logs = []
     for line in text.splitlines():
         m = LOG.search(line)
