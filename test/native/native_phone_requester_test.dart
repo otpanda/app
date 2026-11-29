@@ -54,7 +54,7 @@ void main() {
       String path,
       Map<String, dynamic> b,
     ) async {
-      if (path.endsWith('/begin'))
+      if (path.endsWith('/begin')) {
         return (
           status: 200,
           body: {
@@ -64,8 +64,10 @@ void main() {
             'expiresAt': 500000,
           },
         );
-      if (path.endsWith('/status'))
+      }
+      if (path.endsWith('/status')) {
         return (status: 200, body: {'status': 'approved', 'expiresAt': 500000});
+      }
       calls.add(b);
       if (failClaim) {
         failClaim = false;

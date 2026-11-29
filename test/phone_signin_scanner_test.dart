@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -23,8 +22,9 @@ void main() {
     while (!File(
       '${flutterRoot.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
     ).existsSync()) {
-      if (flutterRoot.parent.path == flutterRoot.path)
+      if (flutterRoot.parent.path == flutterRoot.path) {
         throw StateError('Flutter icon font missing');
+      }
       flutterRoot = flutterRoot.parent;
     }
     final icons = FontLoader('MaterialIcons')

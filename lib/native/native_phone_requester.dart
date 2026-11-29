@@ -138,8 +138,9 @@ class NativePhoneRequester {
   Future<NativePhoneRequest> start() => _run(() async {
     final old = await _read();
     if (old != null) {
-      if (old['expiresAt'] <= now())
+      if (old['expiresAt'] <= now()) {
         throw const NativeAuthException('phone_expired');
+      }
       return _shown(old);
     }
     final point = await key.beginNewKey();
