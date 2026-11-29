@@ -24,7 +24,8 @@ await page.close();page=await c.newPage();await page.goto('https://otpanda.githu
 assert.equal((await page.evaluate(()=>OTPandaPhoneRequester.create().resume())).number,'123456');assert.equal(begins,1);
 status='approved';assert.equal((await page.evaluate(()=>OTPandaPhoneRequester.create().resume())).status,'approved');
 await page.evaluate(()=>{globalThis.terminalChanges=[];globalThis.stop=OTPandaPhoneRequester.create().watch(v=>terminalChanges.push(v.status));});await page.waitForFunction(()=>terminalChanges.includes('approved'));await page.waitForTimeout(1500);assert.deepEqual(await page.evaluate(()=>terminalChanges),['approved']);await page.evaluate(()=>stop());
-await page.evaluate(()=>OTPandaPhoneRequester.create().claim());await page.reload();await page.addScriptTag({content:source});await page.evaluate(()=>OTPandaPhoneRequester.create().claim());assert.equal(claims.length,2);assert.equal(claims[0].claim_nonce,claims[1].claim_nonce);assert.equal(claims[0].verifier,claims[1].verifier);
+const renewal=await page.evaluate(async()=>{const p=await OTPandaPhoneRequester.create().exchangeProfile();return {publicKey:p.publicKey,extractable:p.key.extractable};});assert.equal(renewal.extractable,false);
+await page.evaluate(()=>OTPandaPhoneRequester.create().claim());await page.reload();await page.addScriptTag({content:source});assert.equal(await page.evaluate(async()=>(await OTPandaPhoneRequester.create().exchangeProfile()).publicKey),renewal.publicKey);await page.evaluate(()=>OTPandaPhoneRequester.create().claim());assert.equal(claims.length,2);assert.equal(claims[0].claim_nonce,claims[1].claim_nonce);assert.equal(claims[0].verifier,claims[1].verifier);
 holdStatus=true;const entered=new Promise(resolve=>enteredStatus=resolve);
 await page.evaluate(()=>{globalThis.queueRequester=OTPandaPhoneRequester.create();globalThis.statusInFlight=queueRequester.status();});
 await entered;

@@ -43,14 +43,17 @@ open class MainActivity : FlutterActivity() {
                     "phonePendingRead" -> result.success(readPhonePending())
                     "phonePendingWrite" -> { writePhonePending(call.argument<String>("value")!!); result.success(null) }
                     "phonePendingClear" -> { clearPhonePending(); result.success(null) }
-                    "phonePendingKey" -> { require(store().containsAlias(pendingAlias())); result.success(publicPoint(pendingAlias())) }
+                    "phonePendingKey" -> { require(store().containsAlias(phoneRequestAlias())); result.success(publicPoint(phoneRequestAlias())) }
+                    "phoneRequestBegin" -> result.success(beginPhoneRequest())
+                    "phoneRequestSign" -> result.success(signAlias(phoneRequestAlias(), call.argument<ByteArray>("message")!!))
+                    "phoneRequestAdopt" -> { adoptPhoneRequest(call.argument<String>("id")!!, call.argument<ByteArray>("public")!!); result.success(null) }
                     "ensureKey" -> result.success(ensureActive())
                     "beginNewKey" -> result.success(beginNew())
                     "commitNewKey" -> { commitNew(); result.success(null) }
                     "discardNewKey" -> { discardNew(); result.success(null) }
-                    "hasPendingKey" -> result.success(store().containsAlias(pendingAlias()))
+                    "hasPendingKey" -> result.success(activeAlias() != null && store().containsAlias(pendingAlias()))
                     "sign" -> result.success(sign(call.argument<ByteArray>("message")!!, call.argument<Boolean>("pending") == true))
-                    "deleteKey" -> { aliases.forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
+                    "deleteKey" -> { (aliases + phoneAliases).forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
                     "readDeviceId" -> result.success(prefs.getString("device_id", null))
                     "writeDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().putString("device_id", call.argument<String>("id")).commit(); result.success(null) }
                     "clearDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().remove("device_id").commit(); result.success(null) }
@@ -204,7 +207,25 @@ open class MainActivity : FlutterActivity() {
 
     private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun activeAlias(): String? = prefs.getString("active", null)?.takeIf { it in aliases }
+    private val phoneAliases = arrayOf("otpanda_phone_request_a", "otpanda_phone_request_b")
+    private fun activeAlias(): String? = prefs.getString("active", null)?.takeIf { it in aliases || it in phoneAliases }
+    private fun phoneRequestAlias(): String = phoneAliases.first { it != activeAlias() }
+    private fun beginPhoneRequest(): ByteArray {
+        val alias = phoneRequestAlias()
+        deleteKey(alias); generate(alias)
+        return publicPoint(alias)
+    }
+    // Both ownership fields commit together. A crash before commit retains the
+    // exact replayable request; a crash after commit renews with the active key.
+    private fun adoptPhoneRequest(id: String, expected: ByteArray) {
+        require(Regex("^[A-Za-z0-9_-]{12}$").matches(id))
+        val alias = phoneRequestAlias()
+        require(publicPoint(alias).contentEquals(expected))
+        val old = activeAlias()
+        check(prefs.edit().putString("active", alias).putString("device_id", id).commit())
+        if (old != null && old != alias) deleteKey(old)
+        clearPhonePending()
+    }
     private fun pendingAlias(): String = aliases.first { it != activeAlias() }
 
     private fun publicPoint(alias: String): ByteArray {
@@ -260,6 +281,9 @@ open class MainActivity : FlutterActivity() {
     /** ECDSA-SHA256, DER (as the Keystore returns it). */
     private fun sign(message: ByteArray, pending: Boolean): ByteArray {
         val alias = if (pending) pendingAlias() else (activeAlias() ?: error("no key"))
+        return signAlias(alias, message)
+    }
+    private fun signAlias(alias: String, message: ByteArray): ByteArray {
         val key = store().getKey(alias, null) as PrivateKey
         return Signature.getInstance("SHA256withECDSA").run {
             initSign(key); update(message); sign()

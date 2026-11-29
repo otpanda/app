@@ -54,12 +54,14 @@ class NativePhoneRequester {
     required this.key,
     required this.custody,
     required this.deviceStore,
+    this.adopt,
     int Function()? now,
   }) : now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
   final JsonPost post;
   final NativeKeystore key;
   final PhoneRequestCustody custody;
   final NativeSecureStore deviceStore;
+  final Future<void> Function(String deviceId, Uint8List publicKey)? adopt;
   final int Function() now;
   bool _busy = false;
   static final _id = RegExp(r'^[A-Za-z0-9_-]{12}$'),
@@ -232,9 +234,50 @@ class NativePhoneRequester {
     }
     // Same ordering as NativeAuth: ID first, pending key promotion second.
     // Record cleanup last. A crash leaves material for native renew recovery.
-    await deviceStore.writeDeviceId(b['deviceId']);
-    await key.commitNewKey();
-    await custody.clear();
+    if (adopt != null) {
+      await adopt!(b['deviceId'], await custody.pendingPublicKey());
+    } else {
+      await deviceStore.writeDeviceId(b['deviceId']);
+      await key.commitNewKey();
+      await custody.clear();
+    }
     return NativeSession(b['deviceId'], b['access'], b['accessExpiresAt']);
   });
+}
+
+/// A phone request never shares the pending key slots of Google, browser or
+/// passkey sign-in. Only the expected phone public key can be adopted.
+class AndroidPhoneRequestKey implements NativeKeystore {
+  const AndroidPhoneRequestKey([
+    this.channel = const MethodChannel('app.otpanda/native'),
+  ]);
+  final MethodChannel channel;
+  @override
+  Future<Uint8List> beginNewKey() async =>
+      (await channel.invokeMethod<Uint8List>('phoneRequestBegin'))!;
+  @override
+  Future<Uint8List> signDer(Uint8List message, {bool pending = false}) async {
+    if (!pending) throw const NativeAuthException('phone_key_purpose');
+    return (await channel.invokeMethod<Uint8List>('phoneRequestSign', {
+      'message': message,
+    }))!;
+  }
+
+  Future<void> adopt(String id, Uint8List publicKey) => channel
+      .invokeMethod<void>('phoneRequestAdopt', {'id': id, 'public': publicKey});
+  @override
+  Future<void> commitNewKey() async =>
+      throw const NativeAuthException('phone_atomic_adopt_required');
+  @override
+  Future<void> discardNewKey() async =>
+      throw const NativeAuthException('phone_key_purpose');
+  @override
+  Future<void> deleteKey() async =>
+      throw const NativeAuthException('phone_key_purpose');
+  @override
+  Future<Uint8List> ensureKey() async =>
+      throw const NativeAuthException('phone_key_purpose');
+  @override
+  Future<bool> hasPendingKey() async =>
+      throw const NativeAuthException('phone_key_purpose');
 }

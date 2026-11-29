@@ -142,4 +142,43 @@ void main() {
     await c.restart();
     expect(custody.record, isNull);
   });
+  test('atomic phone adoption owns exact key and never calls shared pending promotion', () async {
+    final custody = Custody(), key = FakeKeystore(), device = Store();
+    key.der = Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+    var adopted = 0;
+    final c = NativePhoneRequester(
+      key: key,
+      custody: custody,
+      deviceStore: device,
+      now: () => 1000,
+      adopt: (id, publicKey) async {
+        expect(id, 'mnopqrstuvwx');
+        expect(publicKey, await custody.pendingPublicKey());
+        adopted++;
+        await custody.clear();
+      },
+      post: (path, body) async => (
+        status: 200,
+        body: path.endsWith('/begin')
+            ? {
+                'requestId': 'abcdefghijkl',
+                'rendezvous': 'otpda_${'A' * 55}',
+                'expiresAt': 500000,
+              }
+            : {
+                'outcome': 'claimed',
+                'kind': 'android',
+                'deviceId': 'mnopqrstuvwx',
+                'access': 'otpda_${'B' * 55}',
+                'accessExpiresAt': 600000,
+              },
+      ),
+    );
+    await c.start();
+    await c.claim();
+    expect(adopted, 1);
+    expect(key.committed, false);
+    expect(device.id, isNull);
+    expect(custody.record, isNull);
+  });
 }

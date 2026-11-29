@@ -440,15 +440,15 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(!requester)throw Error('Phone sign-in unavailable');
       const attempt=generation,grant=await requester.claim();
       if(attempt!==generation)throw Error('Phone sign-in changed');
-      const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
-      const publicKey=encode(new Uint8Array(await crypto.subtle.exportKey('raw',pair.publicKey)));
+      const profile=await requester.exchangeProfile();
+      const publicKey=profile.publicKey;
       const response=await fetch(API+'/auth/exchange',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:grant.exchange,verifier:grant.verifier,redirect_uri:REDIRECT,access_window:900,renewal_key:publicKey})});
       if(!response.ok)throw Error('Phone sign-in could not finish. Try restoring this session.');
       const result=JSON.parse(await readBounded(response,4096)),offset=validateAccess(result);
       if(attempt!==generation)throw Error('Phone sign-in changed');
       // Require the same signed-renewal profile as current browser sessions.
       if(!validRenewal(result.renewal,result.access))throw Error('Invalid phone session');
-      serverOffset=offset;access=result.access;expires=result.accessExpiresAt;signingKey=pair.privateKey;renewal=result.renewal;status='restored';
+      serverOffset=offset;access=result.access;expires=result.accessExpiresAt;signingKey=profile.key;renewal=result.renewal;status='restored';
       try{localStorage.setItem('otpanda-session-present','yes');}catch{}
       realtime?.nudge();
       await requester.complete();

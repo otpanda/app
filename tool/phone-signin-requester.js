@@ -64,6 +64,9 @@
         void connect();return ()=>{stopped=true;clearTimeout(timer);socket?.close();};
       },
       claim:()=>exclusive(async()=>{const p=await read();if(!p)throw Error('Phone sign-in expired');const c=await post('claim',{...await signed(p,'claim'),verifier:p.verifier,claim_nonce:p.claimNonce,kind:'web'});if(!['claimed','existing'].includes(c.outcome)||c.kind!=='web'||!TOKEN.test(c.exchange)||!Number.isSafeInteger(c.exchangeExpiresAt)||c.exchangeExpiresAt<=now())throw Error('Phone sign-in could not be completed');return {exchange:c.exchange,verifier:p.verifier,exchangeExpiresAt:c.exchangeExpiresAt};}),
+      // The exchange replay is bound to this exact renewal key. Persist it
+      // before any exchange POST so a lost response or reload can retry safely.
+      exchangeProfile:()=>exclusive(async()=>{const p=await read();if(!p)throw Error('Phone sign-in expired');if(!p.renewalKey){const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);p.renewalKey=pair.privateKey;p.renewalPublic=enc(await crypto.subtle.exportKey('raw',pair.publicKey));await store.write(p);}if(p.renewalKey.type!=='private'||p.renewalKey.extractable!==false||typeof p.renewalPublic!=='string'||!/^B[A-Za-z0-9_-]{86}$/.test(p.renewalPublic))throw Error('Invalid phone renewal key');return {key:p.renewalKey,publicKey:p.renewalPublic};}),
       // Called ONLY once the existing session consumer confirms adoption.
       complete:()=>exclusive(async()=>{await store.clear();current=undefined;}),
     });
