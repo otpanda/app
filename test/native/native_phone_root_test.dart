@@ -1,6 +1,4 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
@@ -29,7 +27,7 @@ class Store implements NativeSecureStore {
 }
 
 void main() {
-  for (final failClear in [false, true])
+  for (final failClear in [false, true]) {
     testWidgets(
       'actual Android root phone adoption postcommit cleanup failure=$failClear',
       (t) async {
@@ -56,7 +54,7 @@ void main() {
             launchUrl: (challenge, state) =>
                 Uri.parse('https://otpanda.github.io/app/'),
             post: (p, b) async {
-              if (p.endsWith('/challenge'))
+              if (p.endsWith('/challenge')) {
                 return (
                   status: 200,
                   body: {
@@ -65,6 +63,7 @@ void main() {
                     'expires_at': now + 10000,
                   },
                 );
+              }
               if (p.endsWith('/renew')) {
                 renews++;
                 return (
@@ -119,8 +118,9 @@ void main() {
                 expect(args['public'], point);
                 adopts++;
                 store.id = id;
-                if (failClear)
+                if (failClear) {
                   throw PlatformException(code: 'injected_after_commit');
+                }
                 record = null;
                 return null;
               default:
@@ -135,7 +135,7 @@ void main() {
                 const SessionResponse(503, '{}'),
             phoneConnect: (p) async => socket = Socket(),
             phonePost: (p, b) async {
-              if (p.endsWith('/begin'))
+              if (p.endsWith('/begin')) {
                 return (
                   status: 200,
                   body: {
@@ -144,17 +144,20 @@ void main() {
                     'expiresAt': now + 500000,
                   },
                 );
-              if (p.endsWith('/status'))
+              }
+              if (p.endsWith('/status')) {
                 return (
                   status: 200,
                   body: {'status': state, 'expiresAt': now + 500000},
                 );
-              if (p.endsWith('/answer'))
+              }
+              if (p.endsWith('/answer')) {
                 return (
                   status: 200,
                   body: {'number': '123456', 'expiresAt': now + 500000},
                 );
-              if (p.endsWith('/wait-ticket'))
+              }
+              if (p.endsWith('/wait-ticket')) {
                 return (
                   status: 200,
                   body: {
@@ -162,6 +165,7 @@ void main() {
                     'expiresAt': now + 10000,
                   },
                 );
+              }
               if (p.endsWith('/claim')) {
                 claims++;
                 return (
@@ -208,4 +212,5 @@ void main() {
         controller.dispose();
       },
     );
+  }
 }

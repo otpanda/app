@@ -23,7 +23,7 @@ class Socket implements RealtimeSocket {
 }
 
 void main() {
-  for (final state in ['approved', 'denied', 'expired'])
+  for (final state in ['approved', 'denied', 'expired']) {
     test(
       'native disconnected $state is terminal without another ticket',
       () async {
@@ -38,7 +38,7 @@ void main() {
           deviceStore: Store(),
           now: () => 1000,
           post: (path, b) async {
-            if (path.endsWith('/begin'))
+            if (path.endsWith('/begin')) {
               return (
                 status: 200,
                 body: {
@@ -47,16 +47,19 @@ void main() {
                   'expiresAt': 500000,
                 },
               );
-            if (path.endsWith('/status'))
+            }
+            if (path.endsWith('/status')) {
               return (
                 status: 200,
                 body: {'status': status, 'expiresAt': 500000},
               );
-            if (path.endsWith('/answer'))
+            }
+            if (path.endsWith('/answer')) {
               return (
                 status: 200,
                 body: {'number': '123456', 'expiresAt': 500000},
               );
+            }
             tickets++;
             return (
               status: 200,
@@ -90,4 +93,5 @@ void main() {
         stop();
       },
     );
+  }
 }

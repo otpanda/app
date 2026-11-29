@@ -87,7 +87,7 @@ void main() {
       expect(find.text('123456'), findsOneWidget);
       expect(find.text('654321'), findsOneWidget);
       expect(find.text('345678'), findsOneWidget);
-      if (Platform.environment['PHONE_PROOF_DIR'] != null)
+      if (Platform.environment['PHONE_PROOF_DIR'] != null) {
         await t.runAsync(() async {
           final image =
               await (key.currentContext!.findRenderObject()
@@ -98,6 +98,7 @@ void main() {
             '${Platform.environment['PHONE_PROOF_DIR']}/phone-settings-three-choice.png',
           ).writeAsBytesSync(data!.buffer.asUint8List());
         });
+      }
       await t.tap(find.text('654321'));
       await t.pumpAndSettle();
       expect(decisions, 1);
@@ -157,7 +158,7 @@ void main() {
           find.text('Sign-in approved. Continue on the other device.'),
           findsNothing,
         );
-        if (Platform.environment['PHONE_PROOF_DIR'] != null)
+        if (Platform.environment['PHONE_PROOF_DIR'] != null) {
           await t.runAsync(() async {
             final image =
                 await (key.currentContext!.findRenderObject()
@@ -168,6 +169,7 @@ void main() {
               '${Platform.environment['PHONE_PROOF_DIR']}/phone-result-${deny ? 'denied' : 'mismatch'}.png',
             ).writeAsBytesSync(data!.buffer.asUint8List());
           });
+        }
       },
     );
   }
