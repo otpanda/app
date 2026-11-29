@@ -26,6 +26,7 @@ import 'tile_display_preference.dart';
 import 'tile_display_store.dart';
 import 'about_page.dart';
 import 'auth_entry.dart';
+import 'phone_signin_requester_page.dart';
 import 'product_shell.dart';
 import 'detail_routes.dart';
 import 'totp_batch_contract.dart';
@@ -624,6 +625,37 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       unawaited(loadOrganizationSection());
     }
     setState(() {});
+  }
+
+  /// Web phone sign-in. The requester keeps the pending request, its key and
+  /// the claim in the browser; adoption happens inside the session consumer, and
+  /// this page then refreshes exactly as after any other sign-in.
+  void openPhoneSignIn() {
+    final session = bridge;
+    if (session is! PhoneRequesterBridge || busy || status == 'restored') {
+      return;
+    }
+    final PhoneRequesterBridge b = session as PhoneRequesterBridge;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (pageContext) => PhoneSigninRequesterPage(
+          start: b.phoneStart,
+          restart: b.phoneRestart,
+          watch: b.phoneWatch,
+          claim: () async {
+            if (!mounted) throw StateError('session_changed');
+            // A retry after a lost response finds the session already adopted.
+            if (bridge.status != 'restored') await b.phoneClaim();
+            if (!mounted) return;
+            await run(() async {});
+            if (status != 'restored') {
+              throw StateError('phone_sign_in_not_adopted');
+            }
+            if (pageContext.mounted) Navigator.of(pageContext).pop();
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> run(
@@ -2286,6 +2318,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           onLostAccess: widget.onNavigate == null
               ? null
               : () => navigated('recovery'),
+          onPhoneSignIn: switch (bridge) {
+            final PhoneRequesterBridge b when b.phoneAvailable =>
+              openPhoneSignIn,
+            _ => null,
+          },
           run: (action) => run(action),
         ),
       );

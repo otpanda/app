@@ -1,3 +1,4 @@
+import 'native/native_phone_requester.dart' show NativePhoneRequest;
 import 'session_contract.dart';
 
 abstract interface class BrowserSessionBridge {
@@ -193,4 +194,21 @@ abstract interface class BrowserImportBridge {
 abstract interface class AuthProgressBridge {
   String get authPendingAction;
   String get authFailure;
+}
+
+/// Web phone sign-in requester. Separate capability: the page only offers the
+/// button where the browser can keep the pending request durably (non-extractable
+/// key in IndexedDB plus a Web Lock). Access never reaches Dart: [phoneClaim]
+/// adopts the session inside the existing session consumer, then the caller
+/// refreshes the root as for any other sign-in.
+abstract interface class PhoneRequesterBridge {
+  bool get phoneAvailable;
+  Future<NativePhoneRequest> phoneStart();
+
+  /// Discards the pending request so the next [phoneStart] begins a new one.
+  Future<void> phoneRestart();
+  void Function() phoneWatch(
+    void Function(String status, NativePhoneRequest? request) changed,
+  );
+  Future<void> phoneClaim();
 }

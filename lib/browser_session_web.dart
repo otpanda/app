@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:js_interop';
 
 import 'browser_session_contract.dart';
+import 'native/native_phone_requester.dart' show NativePhoneRequest;
 import 'extension_connect.dart';
 import 'desktop_connect.dart';
 import 'extension_popup.dart';
@@ -29,7 +30,32 @@ extension type _Recovery(JSObject _) implements JSObject {
   external JSPromise<JSString> complete(JSString email, JSString code);
 }
 
+@JS('OTPandaPhoneRequester')
+external _PhoneRequesterFactory? get _phoneFactory;
+
+@JS('navigator.locks')
+external JSObject? get _webLocks;
+
+extension type _PhoneRequesterFactory(JSObject _) implements JSObject {
+  external _PhoneRequester create();
+}
+
+extension type _PhoneRequester(JSObject _) implements JSObject {
+  external JSPromise<JSObject> start();
+  external JSPromise<JSAny?> complete();
+  external JSFunction watch(JSFunction changed);
+}
+
+extension type _PhoneShown(JSObject _) implements JSObject {
+  external JSString? get status;
+  external JSString? get requestId;
+  external JSString? get number;
+  external JSNumber? get expiresAt;
+  external JSString? get qr;
+}
+
 extension type _Session(JSObject _) implements JSObject {
+  external JSPromise<JSAny?> phoneClaim();
   external _Recovery? get recovery;
   external JSPromise<JSString?> importFile();
   external JSPromise<_ReadResponse> exportPost(
@@ -198,7 +224,97 @@ class _Browser
         DesktopConnectBridge,
         ExtensionPopupBridge,
         SharingInviteBridge,
-        SharingManagementBridge {
+        SharingManagementBridge,
+        PhoneRequesterBridge {
+  // Each call builds its own requester. The pending key, request and claim live
+  // in the page's IndexedDB under one Web Lock, so instances share state.
+  _PhoneRequester _phone() {
+    final f = _phoneFactory;
+    if (f == null || _webLocks == null) {
+      throw StateError('Phone sign-in unavailable');
+    }
+    return f.create();
+  }
+
+  @override
+  bool get phoneAvailable => _phoneFactory != null && _webLocks != null;
+
+  static final _requestId = RegExp(r'^[A-Za-z0-9_-]{12}$'),
+      _rendezvous = RegExp(r'^otpda_[A-Za-z0-9_-]{55}$');
+
+  /// Rebuilds the shared request from the requester's shown object. The QR is
+  /// the requester's own string; the rendezvous is read back out of it so the
+  /// page encodes the identical payload.
+  NativePhoneRequest? _shown(_PhoneShown v) {
+    final id = v.requestId?.toDart, qr = v.qr?.toDart;
+    final exp = v.expiresAt?.toDartInt;
+    if (id == null || qr == null || exp == null || !_requestId.hasMatch(id)) {
+      return null;
+    }
+    final q = jsonDecode(qr);
+    if (q is! List ||
+        q.length != 4 ||
+        q[0] != 'otpanda-phone-signin' ||
+        q[1] != 1 ||
+        q[2] != id ||
+        q[3] is! String ||
+        !_rendezvous.hasMatch(q[3] as String)) {
+      return null;
+    }
+    final number = v.number?.toDart;
+    return NativePhoneRequest(
+      id,
+      q[3] as String,
+      number != null && RegExp(r'^\d{6}$').hasMatch(number) ? number : null,
+      exp,
+    );
+  }
+
+  @override
+  Future<NativePhoneRequest> phoneStart() async {
+    final shown = _shown(_PhoneShown(await _phone().start().toDart));
+    if (shown == null) throw StateError('Invalid phone sign-in response');
+    return shown;
+  }
+
+  @override
+  Future<void> phoneRestart() async {
+    await _phone().complete().toDart;
+  }
+
+  @override
+  void Function() phoneWatch(
+    void Function(String status, NativePhoneRequest? request) changed,
+  ) {
+    final stop = _phone().watch(
+      ((JSObject raw) {
+        final v = _PhoneShown(raw);
+        final status = v.status?.toDart;
+        if (status == null ||
+            ![
+              'pending',
+              'approved',
+              'denied',
+              'expired',
+              'unavailable',
+            ].contains(status)) {
+          return;
+        }
+        try {
+          changed(status, _shown(v));
+        } catch (_) {
+          changed('unavailable', null);
+        }
+      }).toJS,
+    );
+    return () => stop.callAsFunction();
+  }
+
+  @override
+  Future<void> phoneClaim() async {
+    await _session.phoneClaim().toDart;
+  }
+
   @override
   Future<SessionResponse> exportPost(
     String path,

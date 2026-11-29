@@ -934,3 +934,16 @@ for(const rejection of ['sync','async'])test('metadata '+rejection+' failure nev
  await e.context.OTPandaSession.ready;await new Promise(r=>setImmediate(r));
  assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.context.OTPandaSession.access(),token);
 });
+
+test('phone session renewal without a first-party cookie deadline accepts the next signed chain',async()=>{
+ const e=env();await e.context.OTPandaSession.ready;
+ const key=await e.context.crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+ const pub=Buffer.from(await e.context.crypto.subtle.exportKey('raw',key.publicKey)).toString('base64url');
+ e.context.OTPandaPhoneRequester={create:()=>({claim:async()=>({exchange:token,verifier:'v'.repeat(43)}),exchangeProfile:async()=>({key:key.privateKey,publicKey:pub}),complete:async()=>{}})};
+ e.context.fetch=async()=>({ok:true,text:async()=>JSON.stringify({access:token,accessExpiresAt:NOW+300000,renewal:{lineageId:'lineage_12345',handleId:token.slice(6,18),serverTime:NOW}})});
+ await e.context.OTPandaSession.phoneClaim();let clock=NOW+250000;e.context.Date={now:()=>clock};
+ const next='otpda_'+'b'.repeat(55);let renews=0;e.context.document={visibilityState:'visible'};
+ e.context.fetch=async()=>{renews++;return {ok:true,text:async()=>JSON.stringify({access:next,accessExpiresAt:clock+300000,renewal:{lineageId:'lineage_12345',handleId:next.slice(6,18),serverTime:clock}})}};
+ assert.equal(await e.context.OTPandaSession.maintain(),true);assert.equal(e.context.OTPandaSession.access(),next);
+ clock+=1;assert.equal(await e.context.OTPandaSession.maintain(),true);assert.equal(renews,1);assert.equal(e.context.location.assigned,undefined);
+});

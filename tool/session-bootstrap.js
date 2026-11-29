@@ -379,7 +379,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
         if(response.status===429){renewalRetryAt=Date.now()+60000;return serverNow()<expires;}
         if(!response.ok)throw Error('Renewal refused');
         const result=JSON.parse(renewalRead.body);const nextOffset=validateAccess(result,true);
-        if(!result.renewal||result.renewal.lineageId!==oldRenewal.lineageId||result.renewal.handleId===oldRenewal.handleId||(result.renewal.firstPartyExpiresAt===undefined||result.renewal.firstPartyExpiresAt<oldRenewal.firstPartyExpiresAt))throw Error('Invalid successor');
+        if(!result.renewal||result.renewal.lineageId!==oldRenewal.lineageId||result.renewal.handleId===oldRenewal.handleId||(oldRenewal.firstPartyExpiresAt!==undefined&&(result.renewal.firstPartyExpiresAt===undefined||result.renewal.firstPartyExpiresAt<oldRenewal.firstPartyExpiresAt)))throw Error('Invalid successor');
         if(attempt!==generation||oldAccess!==access)return false;
         serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;renewal=result.renewal;status='restored';describeSession();return true;
       } catch {
