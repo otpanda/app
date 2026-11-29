@@ -9,7 +9,7 @@ SCOPE = ('REAL AppLockHost/BiometricPrompt with a throwaway PIN on a disposable 
 def marks(e, name): return [x for x in e if x['ev'] == 'mark' and x.get('name') == name]
 def analyze(sc):
     errs, facts = [], []
-    for name in ('secure_cancel', 'secure_success_resume'):
+    for name in ('secure_cancel', 'secure_grace_quick', 'secure_grace_expired'):
         e = sc.get(name)
         if not e: errs.append(f'{name}: scenario missing'); continue
         evs = [x['ev'] for x in e]
@@ -53,10 +53,21 @@ def analyze(sc):
             if done.get('locked') != 'false' or done.get('verifies') != '1': errs.append(f'{name}: after PIN expected unlocked with exactly 1 prompt request, got {done}')
             if not marks(e, 'HOME') or not marks(e, 'RETURN'): errs.append(f'{name}: no HOME/RETURN marks')
             d2 = next((x for x in e if x['ev'] == 'dart_auto_done2'), {})
-            if d2.get('verifies') != '2' or d2.get('locked') != 'true' or d2.get('failed') != 'true': errs.append(f'{name}: after HOME+return expected a NEW lock entry with exactly ONE new prompt (verifies=2, then BACK -> failed), got {d2}')
             p2 = marks(e, 'PROMPT_P2')
-            if not p2 or p2[0].get('value') != 'yes': errs.append(f'{name}: the second real OS prompt was not on screen after return')
-            if len(v) != 2: errs.append(f'{name}: expected exactly 2 prompt requests in total, got {len(v)}')
+            if d2.get('returns') != '1': errs.append(f'{name}: the fixture did not see exactly one real leave-and-return, got {d2}')
+            if name == 'secure_grace_quick':
+                # Inside the one-minute grace: no new lock entry, no new prompt.
+                if d2.get('verifies') != '1' or d2.get('locked') != 'false' or d2.get('busy') != 'false' or d2.get('failed') != 'false': errs.append(f'{name}: a quick return must stay unlocked with NO new prompt (verifies=1), got {d2}')
+                if not p2 or p2[0].get('value') != 'no': errs.append(f'{name}: the OS prompt must NOT be on screen after a quick return')
+                if marks(e, 'TAP_CANCEL'): errs.append(f'{name}: nothing should have needed cancelling')
+                if len(v) != 1: errs.append(f'{name}: expected exactly 1 prompt request in total, got {len(v)}')
+                if g and (g.get('locked'), g.get('busy')) != ('false', 'false'): errs.append(f'{name}: settled must be unlocked, got {g}')
+            else:
+                # More than a minute away: a new lock entry with exactly ONE new prompt.
+                if d2.get('verifies') != '2' or d2.get('locked') != 'true' or d2.get('failed') != 'true': errs.append(f'{name}: after >60 s away expected a NEW lock entry with exactly ONE new prompt (verifies=2, then cancel -> failed), got {d2}')
+                if not p2 or p2[0].get('value') != 'yes': errs.append(f'{name}: the second real OS prompt was not on screen after returning past the grace')
+                if not marks(e, 'TAP_CANCEL'): errs.append(f'{name}: no OS cancel tap for the second prompt')
+                if len(v) != 2: errs.append(f'{name}: expected exactly 2 prompt requests in total, got {len(v)}')
         facts.append(f'{name}: prompts={len(v)} outcomes={[x.get("result") or x.get("code") for x in e if x["ev"]=="dart_app_lock_verify" and x.get("phase")=="done"]} focus_p1={ (marks(e,"FOCUS_P1") or [{}])[0].get("value")}')
     return errs, facts
 def main():

@@ -1807,7 +1807,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   Widget accountSecurityPage() {
     final r = _recovery;
-    final items = protectionItems();
+    final items = [
+      if (widget.localSecuritySetting != null) widget.localSecuritySetting!,
+      ...protectionItems(),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2011,15 +2014,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       },
                       child: passkeysOpen
                           ? passkeysPage()
-                          : widget.localSecuritySetting == null
-                          ? accountSecurityPage()
-                          : Column(
-                              children: [
-                                if (widget.localSecuritySetting != null)
-                                  widget.localSecuritySetting!,
-                                accountSecurityPage(),
-                              ],
-                            ),
+                          : accountSecurityPage(),
                     ),
                     SettingsCategory.devices: devicesPage(),
                     SettingsCategory.sources: SourceSettings(

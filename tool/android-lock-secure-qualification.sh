@@ -2,7 +2,8 @@
 # Secure-lock runtime qualification of the AUTOMATIC device unlock (UNRUN until a booted API 34 emulator executes it). Debug only, disposable emulator only.
 # Sets a throwaway screen-lock PIN on the emulator so the REAL AppLockHost shows the REAL BiometricPrompt, then watches what the real NativeAppLock widget does:
 #   secure_cancel          : prompt appears by itself; the OS prompt's own cancel scrim is tapped (found in the uiautomator dump, never blind BACK) -> explicit choices, NO automatic passkey start, still exactly one prompt.
-#   secure_success_resume  : prompt appears by itself; the PIN is entered on the real OS prompt -> unlocked with no second prompt; HOME and return -> a NEW lock entry gets ONE new prompt (cancelled by tapping its scrim).
+#   secure_grace_quick     : prompt appears by itself; the PIN is entered on the real OS prompt -> unlocked; HOME, 5 s away, return -> still unlocked, NO new prompt (one-minute grace).
+#   secure_grace_expired   : same unlock; HOME, 66 s away, return -> a NEW lock entry gets exactly ONE new prompt (cancelled by tapping its scrim).
 # The PIN is a fixed synthetic value on a throwaway emulator and is cleared on exit. No real user device. The passkey provider is NOT involved (a passkey start here is a failure).
 # Usage (repo root, after tool/bootstrap.sh, one booted API 34 emulator): tool/android-lock-secure-qualification.sh OUT
 # Env: EXPECT_API (34), DEVICE, PKG (app.otpanda), APK (skip the build). Pass/fail only from tool/android-lock-prompt/verify-secure.py. Harness errors are never a pass.
@@ -84,7 +85,8 @@ run(){ # scenario steps...
   grep 'LOCKFX' "$OUT/logcat-$s.txt" | grep 'ev=' >> "$OUT/fixture.log"
 }
 run secure_cancel wait10 p1 cancel1 waitev:dart_auto_done wait4
-run secure_success_resume wait10 p1 pin waitev:dart_auto_done wait3 home wait3 return wait6 p2 cancel2 waitev:dart_auto_done2 wait4
+run secure_grace_quick wait10 p1 pin waitev:dart_auto_done wait3 home wait5 return wait8 p2 waitev:dart_auto_done2 wait4
+run secure_grace_expired wait10 p1 pin waitev:dart_auto_done wait3 home wait66 return wait6 p2 cancel2 waitev:dart_auto_done2 wait4
 "${A[@]}" logcat -d -b crash 2>&1 | tr -d '\r' > "$OUT/logcat-crash.txt"
 grep -qi 'FATAL\|ANR\|not responding' "$OUT/logcat-crash.txt" && echo 'CRASH=yes' >> "$OUT/fixture.log"
 python3 "$fx/verify-secure.py" "$OUT/fixture.log" "$EXPECT_API"

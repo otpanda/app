@@ -74,10 +74,20 @@ class _LoggingLock implements LocalLockPlatform {
 
 AppLifecycleState? _lifecycle;
 
+/// Real leave-and-return cycles seen by the fixture (non-resumed, then resumed).
+int _returns = 0;
+bool _left = false;
+
 class _Life with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycle = state;
+    if (state != AppLifecycleState.resumed) {
+      _left = true;
+    } else if (_left) {
+      _left = false;
+      _returns++;
+    }
     _log('lifecycle', {'state': state.name});
   }
 }
@@ -182,15 +192,22 @@ Future<void> main() async {
       'verifies': lockPlatform.verifies,
     });
     if (cfg['action'] == 'auto_secure' && !c.locked) {
-      // Unlocked by the real OS prompt. The harness now sends the app to the
-      // background and back: that must start a NEW lock entry with ONE new prompt.
-      for (var i = 0; i < 600 && !c.locked; i++) {
+      // Unlocked by the real OS prompt. The harness now leaves the app and
+      // comes back. Inside the one-minute grace (secure_grace_quick) there must
+      // be NO new lock entry and NO new prompt. After more than a minute away
+      // (secure_grace_expired) there must be exactly ONE new prompt.
+      final expired = cfg['scenario'] == 'secure_grace_expired';
+      for (var i = 0; i < 2400 && _returns < 1; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      for (var i = 0; i < 600; i++) {
-        if (c.locked && !c.busy && c.deviceAttempted && c.failed) break;
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (expired) {
+        for (var i = 0; i < 900; i++) {
+          if (c.locked && !c.busy && c.deviceAttempted && c.failed) break;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      } else {
+        // Give a wrongly started prompt time to show up before judging.
+        await Future<void>.delayed(const Duration(seconds: 6));
       }
       await _log('auto_done2', {
         'locked': c.locked,
@@ -198,6 +215,7 @@ Future<void> main() async {
         'failed': c.failed,
         'passkeyAttempted': c.passkeyAttempted,
         'verifies': lockPlatform.verifies,
+        'returns': _returns,
       });
     }
   }

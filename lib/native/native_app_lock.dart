@@ -29,7 +29,27 @@ class ChannelLocalLock implements LocalLockPlatform {
 }
 
 class LocalLockController extends ChangeNotifier {
-  LocalLockController(this.platform);
+  LocalLockController(
+    this.platform, {
+    Duration? Function()? monotonic,
+    DateTime Function()? wallClock,
+  }) : _monotonic = monotonic ?? _stopwatchNow(),
+       _wall = wallClock ?? DateTime.now;
+
+  /// How long the app may be away, after an unlock, before it locks again.
+  /// In memory only: a closed process always starts locked.
+  static const graceAfterLeaving = Duration(minutes: 1);
+  final Duration? Function() _monotonic;
+  final DateTime Function() _wall;
+  static Duration? Function() _stopwatchNow() {
+    final w = Stopwatch()..start();
+    return () => w.elapsed;
+  }
+
+  /// When the user left the app while it was unlocked. Cleared on resume,
+  /// lock, session change and dispose. Not sliding: set once per leave.
+  Duration? _leftAtMono;
+  DateTime? _leftAtWall;
   final LocalLockPlatform platform;
   NativeLocalLockRecovery? recovery;
   String lockGeneration = base64UrlEncode(
@@ -111,6 +131,8 @@ class LocalLockController extends ChangeNotifier {
 
   void sessionChanged() {
     recovery?.cancel().catchError((_) {});
+    _leftAtMono = null;
+    _leftAtWall = null;
     _rotate();
     _verifiedAwaitingResume = false;
     if (enabled) {
@@ -176,6 +198,8 @@ class LocalLockController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _leftAtMono = null;
+    _leftAtWall = null;
     recovery?.cancel().catchError((_) {});
     super.dispose();
   }
@@ -186,6 +210,11 @@ class LocalLockController extends ChangeNotifier {
 
   void resume() {
     foreground = true;
+    if (enabled && !locked && _graceExpired()) {
+      _lockNow();
+      _emit();
+      return;
+    }
     if (_verifiedAwaitingResume &&
         _elapsed.elapsedMilliseconds - _verifiedAt <= 5000) {
       _verifiedAwaitingResume = false;
@@ -211,15 +240,37 @@ class LocalLockController extends ChangeNotifier {
     _emit();
   }
 
+  /// Leaving the app. If it is unlocked the lock waits for the grace period,
+  /// judged on return by BOTH a monotonic and a wall clock (the longer wins),
+  /// because the monotonic one stops while the device sleeps.
   void background() {
     foreground = false;
     _verifiedAwaitingResume = false;
-    if (enabled && !locked) {
-      locked = true;
-      _newLockEntry();
-      _rotate();
-      _emit();
+    if (enabled && !locked && _leftAtMono == null) {
+      _leftAtMono = _monotonic();
+      _leftAtWall = _wall();
     }
+  }
+
+  bool _graceExpired() {
+    final m = _leftAtMono, w = _leftAtWall;
+    _leftAtMono = null;
+    _leftAtWall = null;
+    if (m == null || w == null) return false;
+    final mono = _monotonic();
+    final monoAway = mono == null ? graceAfterLeaving : mono - m;
+    final wallAway = _wall().difference(w);
+    // Exactly 60 s is still inside the grace. A clock set back counts as
+    // expired too (negative wall time is not trusted).
+    return monoAway > graceAfterLeaving ||
+        wallAway > graceAfterLeaving ||
+        wallAway.isNegative;
+  }
+
+  void _lockNow() {
+    locked = true;
+    _newLockEntry();
+    _rotate();
   }
 
   Future<void> unlock() async {
@@ -525,9 +576,10 @@ class LocalLockSetting extends StatelessWidget {
     builder: (context, _) => Column(
       children: [
         SwitchListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('Device unlock'),
           subtitle: const Text(
-            'Require biometrics or screen lock when opening or returning to OTPanda. Hide app-switcher contents and block screenshots while enabled.',
+            'Ask for your fingerprint, face or screen lock when OTPanda opens, or when you return after more than a minute away. Hides app-switcher contents and blocks screenshots while on.',
           ),
           value: controller.enabled,
           onChanged: controller.ready && !controller.busy
@@ -536,7 +588,7 @@ class LocalLockSetting extends StatelessWidget {
         ),
         if (controller.error != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.only(bottom: 8),
             child: Text(controller.error!),
           ),
         if (controller.passkeyDisableOffered)

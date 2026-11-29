@@ -251,6 +251,27 @@ void main() {
               await t.pump(const Duration(milliseconds: 100));
             }
             expect(find.text('Turn off with a passkey'), findsNothing);
+            final settingsShot = Platform.environment['OTPANDA_SETTINGS_SCREENSHOT'];
+            if (settingsShot != null) {
+              await t.runAsync(() async {
+                final image = await (pixels.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage();
+                final data = await image.toByteData(format: ui.ImageByteFormat.png);
+                await File(settingsShot).writeAsBytes(data!.buffer.asUint8List());
+                image.dispose();
+              });
+            }
+            // Placement: the toggle is inside the Protection card of
+            // Account & security, not above the page.
+            expect(
+              find.ancestor(
+                of: find.text('Device unlock'),
+                matching: find.ancestor(
+                  of: find.text('Protection'),
+                  matching: find.byType(Column),
+                ),
+              ),
+              findsWidgets,
+            );
             await t.tap(find.text('Device unlock'));
             for (var i = 0; i < 15; i++) {
               await t.pump(const Duration(milliseconds: 100));
