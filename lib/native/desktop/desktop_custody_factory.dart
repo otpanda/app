@@ -79,13 +79,18 @@ Future<DesktopKeyProtection> desktopSelfTest(
   return made.protection;
 }
 
-/// Opens custody for [os] under [stateDir] (the per-user app support
-/// directory, from path_provider by the caller). Does not enable sign-in:
+/// Opens custody for [os] in a dedicated `otpanda-desktop-custody` child of
+/// [parentDir] (the per-user app support directory from path_provider). Does not enable sign-in:
 /// `DesktopPlatform.authReady` stays the root's decision.
 Future<DesktopCustodyAvailability> openDesktopCustody(
   DesktopOs os,
-  Directory stateDir,
+  Directory parentDir,
 ) async {
+  // A dedicated child directory: it is chmod 0700 and swept for temp files, so
+  // it must never be a directory shared with anything else.
+  final stateDir = Directory(
+    '${parentDir.path}${Platform.pathSeparator}otpanda-desktop-custody',
+  );
   final cell = FileStateCell(stateDir, 'custody-v1.json');
   final List<_Candidate> candidates;
   switch (os) {

@@ -33,3 +33,15 @@ Limits, stated plainly:
   contract; whether the nonce and admission id are server capabilities is for
   the owner of that contract to confirm.
 - Windows and macOS code is compile-checked only until CI runs it.
+- State format v1 (manifest `v:1`, `phoneBase`) is private and unreleased, so
+  no migration exists or is needed; any released format change needs one.
+- Files are created empty, chmod 0600, then written. A chmod the OS refuses
+  throws `custody_permissions` and nothing is written. The state directory is a
+  dedicated `otpanda-desktop-custody` child of the app support directory.
+- macOS: file barrier needs fsync AND F_FULLFSYNC to succeed. Directory
+  F_FULLFSYNC is attempted but not required (support on a directory descriptor
+  is unproven); directory fsync is required. If the macOS CI shows the file
+  barrier never succeeds, key garbage collection simply never runs (keys are
+  retained, not lost).
+- Windows: no observable directory sync. Durability depends on the write-through
+  rename succeeding.

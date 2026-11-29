@@ -56,7 +56,7 @@ void main() {
     vault: vault,
     state: FileStateCell(dir, 'custody.json'),
   );
-  List<String> keys(MemVault v) =>
+  final keys = (MemVault v) =>
       v.m.keys.where((k) => k.startsWith('key/')).toList();
   Future<void> expectKind(Future<Object?> f, String kind) async {
     try {
@@ -332,6 +332,22 @@ void main() {
         (e.statSync().mode & 0x1ff).toRadixString(8);
     expect(mode(dir), '700');
     expect(mode(File('${dir.path}/custody.json')), '600');
+    expect(mode(File('${dir.path}/custody.json.lock')), '600');
+    final j = FileImportJournal(FileStateCell(dir, 'journal.json'));
+    final a = ImportAttempt(
+      ownerId: 'owner1',
+      deviceId: 'device1',
+      nonce: 'v2:${'a' * 22}',
+      admissionId: 'b' * 22,
+      count: 1,
+    );
+    expect(await j.claim(a), isTrue);
+    expect(mode(File('${dir.path}/journal.json')), '600');
+    expect(
+      dir.listSync().where((e) => e.path.contains('.tmp')),
+      isEmpty,
+      reason: 'no temp file left',
+    );
   });
 
   test(

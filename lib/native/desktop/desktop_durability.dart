@@ -19,6 +19,10 @@ typedef _MoveD = int Function(Pointer<Utf16>, Pointer<Utf16>, int);
 /// Windows. Every call reports success as a bool; a false means "durability
 /// not established" and callers must keep old keys instead of deleting them.
 ///
+/// Windows: there is no observable directory sync. Durability there depends
+/// on MoveFileExW write-through returning success; [syncPath] cannot add
+/// evidence.
+///
 /// What this does NOT prove: that a physical power cut keeps the rename. Only
 /// the OS call returning success is observed here.
 class Durability {
@@ -34,10 +38,14 @@ class Durability {
   late final _MoveD _move = DynamicLibrary.open('kernel32.dll')
       .lookupFunction<_MoveC, _MoveD>('MoveFileExW');
 
-  /// fsync [path] (a file or a directory). On macOS uses F_FULLFSYNC (51),
-  /// which asks the drive to flush its cache; plain fsync does not on macOS.
-  bool syncPath(String path) {
-    if (Platform.isWindows) return true; // see renameDurable
+  /// fsync [path]. [isDir] paths only need fsync. For a file on macOS plain
+  /// fsync does not flush the drive cache, so F_FULLFSYNC (51) must succeed
+  /// too. For a directory on macOS F_FULLFSYNC is attempted but its failure is
+  /// ignored: whether it is supported on a directory descriptor is not
+  /// established here, and fsync of the directory plus a full sync of the
+  /// file is what the barrier requires.
+  bool syncPath(String path, {bool isDir = false}) {
+    if (Platform.isWindows) return true; // see rename
     try {
       final p = path.toNativeUtf8();
       try {
@@ -45,7 +53,10 @@ class Durability {
         if (fd < 0) return false;
         try {
           var ok = _fsync(fd) == 0;
-          if (Platform.isMacOS) ok = _fcntl(fd, 51, 0) == 0 && ok;
+          if (Platform.isMacOS) {
+            final full = _fcntl(fd, 51, 0) == 0;
+            if (!isDir) ok = ok && full;
+          }
           return ok;
         } finally {
           _close(fd);

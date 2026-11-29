@@ -22,7 +22,8 @@ void main() {
   test(
     'host OS key facility: full phone custody flow',
     () async {
-      final dir = Directory.systemTemp.createTempSync('osc');
+      final parent = Directory.systemTemp.createTempSync("osc");
+      final dir = parent;
       addTearDown(() => dir.deleteSync(recursive: true));
       final a = await openDesktopCustody(os, dir);
       // ignore: avoid_print
