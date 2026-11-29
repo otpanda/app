@@ -65,6 +65,14 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
   bool done = false;
 
   void onText(String text) {
+    try {
+      _onText(text);
+    } catch (_) {
+      _say('That QR code could not be processed. Try again.');
+    }
+  }
+
+  void _onText(String text) {
     if (done) return;
     switch (detectImportQr(text)) {
       case ImportQrKind.sharingInvite:

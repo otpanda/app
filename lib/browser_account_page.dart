@@ -854,6 +854,69 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  Timer? identityRetry;
+  int identityRetries = 0, identityRetryGen = 0;
+  (String, int)? identityRetryFor;
+
+  void stopIdentityRetry() {
+    identityRetry?.cancel();
+    identityRetry = null;
+    identityRetryGen++;
+    identityRetries = 0;
+    identityRetryFor = null;
+  }
+
+  /// The session identity view is optional, but the browser import needs it:
+  /// without it the Add key dialog says Google export import is unavailable
+  /// for the rest of the session. A single failed read (network, 5xx, a
+  /// token renewal in flight) must not decide that, so re-read it a few times
+  /// (2s, 6s, 15s per owner and sign-in revision). Only a MISSING key is
+  /// filled, only for the same owner, revision and retry generation, only from
+  /// a fresh, well-formed answer; it never replaces an identity. Any reset,
+  /// sign-out, owner or revision change cancels it and restarts the budget.
+  void scheduleIdentityRetry(String owner, int attempt) {
+    identityRetry?.cancel();
+    if (identityRetryFor != (owner, attempt)) {
+      identityRetryFor = (owner, attempt);
+      identityRetries = 0;
+      identityRetryGen++;
+    }
+    if (identityRetries >= 3) return;
+    final gen = identityRetryGen;
+    final wait = const [2, 6, 15][identityRetries++];
+    bool current() =>
+        mounted &&
+        gen == identityRetryGen &&
+        attempt == revision &&
+        status == 'restored' &&
+        sessionOwner == owner &&
+        sessionKey == null;
+    identityRetry = Timer(Duration(seconds: wait), () async {
+      if (!current()) return;
+      String? sid;
+      try {
+        final r = await bridge.read('/v1/manage/session?view=cache-v1');
+        final v = r.status == 200 ? jsonDecode(r.body) : null;
+        if (v is Map<String, dynamic> &&
+            v.keys.length == 3 &&
+            v['ownerId'] == owner &&
+            v['expiresAt'] is int &&
+            (v['expiresAt'] as int) > now() &&
+            v['sessionId'] is String &&
+            sessionIdPattern.hasMatch(v['sessionId'] as String)) {
+          sid = v['sessionId'] as String;
+        }
+      } catch (_) {}
+      if (!current()) return;
+      if (sid == null) {
+        scheduleIdentityRetry(owner, attempt);
+        return;
+      }
+      identityRetries = 0;
+      setState(() => sessionKey = sid);
+    });
+  }
+
   Future<void> loadAccount(int attempt) async {
     if (widget.workspaceEnabled && !accountOpen) {
       await workspace.refresh();
@@ -917,6 +980,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     sessionOwner = owner;
     sessionKey = sid;
+    if (sid != null) stopIdentityRetry();
+    if (cache != null && sid == null) scheduleIdentityRetry(owner, attempt);
     if (cache != null && sessionKey != null && cachedProfile == null) {
       cachedProfile = cache.profileRevoked
           ? null
@@ -1228,6 +1293,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     overviewPreparedRevision = null;
     cachedProfile = null;
     overview = null;
+    stopIdentityRetry();
     sessionOwner = null;
     sessionKey = null;
     overviewAttempted = false;
@@ -1341,6 +1407,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void dispose() {
     revision++;
+    stopIdentityRetry();
     workspace.removeListener(workspaceChanged);
     workspace.dispose();
     expiryTick?.cancel();
