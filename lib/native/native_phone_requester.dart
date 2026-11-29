@@ -135,6 +135,11 @@ class NativePhoneRequester {
     };
   }
 
+  /// Explicit restart discards only this request's record. It never deletes or
+  /// promotes any pending key, which another sign-in may now own.
+  Future<void> restart() => _run(() async {
+    await custody.clear();
+  });
   Future<NativePhoneRequest> start() => _run(() async {
     final old = await _read();
     if (old != null) {

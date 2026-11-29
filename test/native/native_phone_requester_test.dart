@@ -126,4 +126,20 @@ void main() {
     expect(key.pending, isFalse);
     expect(custody.record, 'broken');
   });
+  test('explicit restart clears unreadable or expired custody without deleting keys', () async {
+    final custody = Custody()..record = 'broken', key = FakeKeystore();
+    final c = NativePhoneRequester(
+      post: (_, _) async => throw StateError('must not call'),
+      key: key,
+      custody: custody,
+      deviceStore: Store(),
+    );
+    await c.restart();
+    expect(custody.record, isNull);
+    expect(key.discarded, isFalse);
+    expect(key.deleted, isFalse);
+    custody.record = '{"expired":true}';
+    await c.restart();
+    expect(custody.record, isNull);
+  });
 }

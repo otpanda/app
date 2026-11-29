@@ -30,6 +30,7 @@
   let view = 0;
   try { const stored=sessionStorage.getItem(VIEW_KEY);if(stored!==null&&/^[0-5]$/.test(stored))view=Number(stored); } catch {}
   const forgetView=()=>{view=0;try{sessionStorage.removeItem(VIEW_KEY);}catch{}};
+  let phoneClaimFlight;
   let signingKey, renewal, renewing, restoring, serverOffset=0, renewalRetryAt=0;
   const serverNow=()=>Date.now()+serverOffset;
   let authPendingAction='',authFailure='',authFailureStage='invalid-return';
@@ -432,7 +433,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     recovery,
     // Inactive until requester UI qualification. Reuse the existing exchange
     // consumer and validators. Never receive raw access from the requester.
-    phoneClaim:async()=>{
+    phoneClaim:()=>phoneClaimFlight??=(async()=>{
       await ready;
       if(access)throw Error('Already signed in');
       const requester=globalThis.OTPandaPhoneRequester?.create();
@@ -451,7 +452,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       try{localStorage.setItem('otpanda-session-present','yes');}catch{}
       realtime?.nudge();
       await requester.complete();
-    },
+    })().finally(()=>phoneClaimFlight=undefined),
     readRules:async()=>{
       if(!await maintainSession(true))throw Error('Sign in required');const attempt=generation,token=access,rows=[],seen=new Set();let cursor='';
       for(let page=0;page<10;page++){
