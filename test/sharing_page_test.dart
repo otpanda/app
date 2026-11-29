@@ -1156,6 +1156,156 @@ void shareByEmailTests() {
       );
     });
 
+    testWidgets(
+      'suggestion shows the contact name first and the address below it',
+      (t) async {
+        final source = FakeContacts(
+          results: const [
+            ContactEmailSuggestion('dana@example.test', 'Dana Levi'),
+            ContactEmailSuggestion('plain@example.test', 'plain@example.test'),
+            ContactEmailSuggestion('blank@example.test', '  '),
+            ContactEmailSuggestion('none@example.test', null),
+          ],
+        );
+        await openEmail(t, source);
+        await t.tap(find.byKey(const Key('share-email-button')));
+        await t.pumpAndSettle();
+        final dana = find.byKey(const Key('suggestion-dana@example.test'));
+        final primary = find.descendant(
+          of: dana,
+          matching: find.byKey(const Key('suggestion-primary')),
+        );
+        final secondary = find.descendant(
+          of: dana,
+          matching: find.byKey(const Key('suggestion-secondary')),
+        );
+        expect(t.widget<Text>(primary).data, 'Dana Levi');
+        expect(t.widget<Text>(secondary).data, 'dana@example.test');
+        expect(t.getTopLeft(primary).dy, lessThan(t.getTopLeft(secondary).dy));
+        // A contact with no name (Android reports the address as its name, or
+        // nothing) shows the address once, never twice.
+        for (final e in ['plain', 'blank', 'none']) {
+          final row = find.byKey(Key('suggestion-$e@example.test'));
+          expect(
+            find.descendant(of: row, matching: find.text('$e@example.test')),
+            findsOneWidget,
+            reason: e,
+          );
+          expect(
+            find.descendant(
+              of: row,
+              matching: find.byKey(const Key('suggestion-secondary')),
+            ),
+            findsNothing,
+            reason: e,
+          );
+        }
+        // Tapping any row still fills the address, not the name.
+        await t.tap(dana);
+        await t.pumpAndSettle();
+        expect(
+          t
+              .widget<TextField>(find.byKey(const Key('share-email-field')))
+              .controller!
+              .text,
+          'dana@example.test',
+        );
+      },
+    );
+
+    for (final dark in [false, true]) {
+      for (final w in [320.0, 390.0]) {
+        testWidgets('suggestion pixels ${dark ? 'dark' : 'light'} $w', (
+          t,
+        ) async {
+          for (final f in [
+            ('Figtree', [400, 500, 600, 700]),
+            ('BricolageGrotesque', [700, 800]),
+          ]) {
+            final l = FontLoader(f.$1);
+            for (final n in f.$2) {
+              l.addFont(
+                Future.value(
+                  ByteData.sublistView(
+                    File('assets/fonts/${f.$1}-$n.ttf').readAsBytesSync(),
+                  ),
+                ),
+              );
+            }
+            await l.load();
+          }
+          var root = File(Platform.resolvedExecutable).parent;
+          const rel =
+              'bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+          while (!File('${root.path}/$rel').existsSync()) {
+            root = root.parent;
+          }
+          final icons = FontLoader('MaterialIcons')
+            ..addFont(
+              Future.value(
+                ByteData.sublistView(
+                  File('${root.path}/$rel').readAsBytesSync(),
+                ),
+              ),
+            );
+          await icons.load();
+          final source = FakeContacts(
+            results: const [
+              ContactEmailSuggestion('dana.levi@example.test', 'Dana Levi'),
+              ContactEmailSuggestion(
+                'a-very-long-address-for-wrapping@example.test',
+                'A Contact With A Rather Long Display Name',
+              ),
+              ContactEmailSuggestion(
+                'plain@example.test',
+                'plain@example.test',
+              ),
+            ],
+          );
+          final rec = Recording({});
+          t.view.physicalSize = Size(w * 2, 760 * 2);
+          t.view.devicePixelRatio = 2;
+          addTearDown(t.view.reset);
+          await t.pumpWidget(
+            RepaintBoundary(
+              key: const Key('shot'),
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: dark ? otpandaDarkTheme() : otpandaTheme(),
+                home: Scaffold(
+                  body: SharingPage(
+                    client: SharingClient(rec),
+                    entries: entries,
+                    copy: (s) async {},
+                    contacts: source,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const Key('share-email-button')));
+          await t.pumpAndSettle();
+          await t.enterText(find.byKey(const Key('share-email-field')), 'd');
+          await t.pump(const Duration(seconds: 1));
+          await t.pumpAndSettle();
+          expect(find.byKey(const Key('suggestion-primary')), findsNWidgets(3));
+          await t.runAsync(() async {
+            final img = await t
+                .renderObject<RenderRepaintBoundary>(
+                  find.byKey(const Key('shot')),
+                )
+                .toImage(pixelRatio: 1);
+            final d = await img.toByteData(format: ui.ImageByteFormat.png);
+            Directory('build/test-evidence').createSync(recursive: true);
+            File(
+              'build/test-evidence/contact-suggestions-${dark ? 'dark' : 'light'}-${w.toInt()}.png',
+            ).writeAsBytesSync(d!.buffer.asUint8List());
+          });
+        });
+      }
+    }
+
     testWidgets('bridge failure leaves manual entry without suggestions', (
       t,
     ) async {

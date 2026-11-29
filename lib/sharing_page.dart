@@ -934,16 +934,10 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
               label: const Text('Suggest from my contacts'),
             ),
           for (final s in suggestions.take(6))
-            ListTile(
-              key: Key('suggestion-${s.email}'),
-              dense: true,
-              title: Text(s.name ?? s.email),
-              subtitle: s.name == null ? null : Text(s.email),
-              onTap: () {
-                controller.text = s.email;
-                setState(() => suggestions = const []);
-              },
-            ),
+            _suggestionTile(s, () {
+              controller.text = s.email;
+              setState(() => suggestions = const []);
+            }),
         ],
       ),
     ),
@@ -961,6 +955,50 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
         child: const Text('Next'),
       ),
     ],
+  );
+}
+
+/// The contact's name is the primary line and the address sits under it as the
+/// secondary line. Android reports the address itself as the "name" of a
+/// contact that has none, so a name that only repeats the address is dropped
+/// and the address is shown once.
+@visibleForTesting
+String? suggestionName(ContactEmailSuggestion s) {
+  final n = s.name?.trim();
+  if (n == null ||
+      n.isEmpty ||
+      n.toLowerCase() == s.email.trim().toLowerCase()) {
+    return null;
+  }
+  return n;
+}
+
+Widget _suggestionTile(ContactEmailSuggestion s, VoidCallback onPick) {
+  final name = suggestionName(s);
+  return Builder(
+    builder: (context) {
+      final t = Theme.of(context);
+      return ListTile(
+        key: Key('suggestion-${s.email}'),
+        title: Text(
+          name ?? s.email,
+          key: const Key('suggestion-primary'),
+          style: t.textTheme.titleMedium,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: name == null
+            ? null
+            : Text(
+                s.email,
+                key: const Key('suggestion-secondary'),
+                style: t.textTheme.bodyMedium?.copyWith(
+                  color: t.colorScheme.onSurfaceVariant,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+        onTap: onPick,
+      );
+    },
   );
 }
 
