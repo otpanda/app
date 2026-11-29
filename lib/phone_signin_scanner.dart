@@ -13,7 +13,9 @@ class PhoneSigninScanner extends StatefulWidget {
     required this.onScan,
     required this.onDecide,
     this.cameraBuilder,
+    this.initialRequest,
   });
+  final PhoneSigninQr? initialRequest;
   final Future<List<String>> Function(PhoneSigninQr) onScan;
   final Future<String> Function(PhoneSigninQr, String?) onDecide;
   final Widget Function(void Function(String), void Function(QrCameraProblem))?
@@ -28,6 +30,13 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
   bool busy = false, done = false;
   String? error, result;
   QrCameraProblem? cameraProblem;
+  @override
+  void initState() {
+    super.initState();
+    final pending = widget.initialRequest;
+    if (pending != null) unawaited(scanRequest(pending));
+  }
+
   Future<void> scan(String text) async {
     if (busy || request != null || done) return;
     final qr = PhoneSigninQr.parse(text);
@@ -37,6 +46,10 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
       );
       return;
     }
+    await scanRequest(qr);
+  }
+
+  Future<void> scanRequest(PhoneSigninQr qr) async {
     setState(() {
       busy = true;
       error = null;

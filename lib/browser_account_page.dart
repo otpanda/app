@@ -85,7 +85,7 @@ class BrowserAccountPage extends StatefulWidget {
   final bool accountOnly;
   final bool workspaceEnabled;
   final int Function()? clock;
-  final Widget? localSecuritySetting;
+  final Widget? localSecuritySetting, pendingSignIns;
 
   /// Optional entry shown at the top of Settings > Devices (the native app's
   /// phone sign-in). Never a floating action.
@@ -118,6 +118,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.workspaceEnabled = false,
     this.clock,
     this.localSecuritySetting,
+    this.pendingSignIns,
     this.phoneSignIn,
     this.sharingClient,
     this.sharingIdentity,
@@ -2153,6 +2154,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
       return ProductShell(
+        pendingSignIns: widget.pendingSignIns,
         onShareEntries: sharingClient == null
             ? null
             : (ids) {

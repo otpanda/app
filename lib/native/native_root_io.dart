@@ -20,6 +20,7 @@ import 'package:material_ui/material_ui.dart';
 import '../browser_account_page.dart';
 import '../phone_signin_requester_page.dart';
 import '../phone_signin_scanner.dart';
+import '../phone_signin_pending.dart';
 import 'native_phone_requester.dart';
 import 'native_phone_approver.dart';
 import 'native_realtime.dart';
@@ -357,8 +358,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       controller.adoptPhoneSession(session);
                     } catch (_) {
                       if (controller.identityEpoch != epoch ||
-                          controller.phase == NativeSessionPhase.signedIn)
+                          controller.phase == NativeSessionPhase.signedIn) {
                         rethrow;
+                      }
                       // An atomic OS commit can succeed before record cleanup
                       // fails. Renew with the actual active key before calling
                       // this an interrupted sign-in. Never start a second one.
@@ -404,6 +406,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 );
               }
               final page = BrowserAccountPage(
+                pendingSignIns: PhoneSigninPending(
+                  key: ValueKey(identityEpoch),
+                  approver: phoneApprover,
+                  realtime: bridge,
+                ),
                 bridge: bridge,
                 sharingIdentity: (identityEpoch, lockGeneration),
                 sharingClient: session == null
