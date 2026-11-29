@@ -456,7 +456,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         ),
                       ),
                 localSecuritySetting: LocalLockSetting(controller: localLock),
-                // Planned phone sign-in lives in Settings > Devices; missing
+                // Planned phone sign-in lives in Settings > Sign-in methods; missing
                 // adapters fail honestly on its page.
                 phoneSignIn: Column(
                   children: [

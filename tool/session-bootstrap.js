@@ -18,8 +18,8 @@
   // Another tab ended or replaced the sign-in: this tab stops using and showing
   // the cached identity until it starts a sign-in itself.
   let profileRevoked=false;const revokeListeners=new Set();
-  const revokeProfile=()=>{if(profileRevoked)return;profileRevoked=true;dropInvite();forgetProfile();for(const f of [...revokeListeners]){try{f();}catch{}}};
-  try{globalThis.addEventListener?.('storage',e=>{if(e.key===null||(e.key==='otpanda-session-present'&&e.newValue!=='yes')||(e.key===PROFILE_KEY&&e.newValue===null))revokeProfile();});}catch{}
+  const revokeProfile=()=>{if(profileRevoked)return;profileRevoked=true;clearPhoneProfile();dropInvite();forgetProfile();for(const f of [...revokeListeners]){try{f();}catch{}}};
+  try{globalThis.addEventListener?.('storage',e=>{if(e.key==='otpanda-phone-epoch-v1'){clear();status='sign-in-required';return;}if(e.key===null||(e.key==='otpanda-session-present'&&e.newValue!=='yes')||(e.key===PROFILE_KEY&&e.newValue===null))revokeProfile();});}catch{}
   const resetReadRestore=()=>{try{sessionStorage.removeItem(READ_RESTORE_KEY);}catch{}};
   const VIEW_KEY = 'otpanda.view.tab.v1';
   // Signed-in "Connect Google": one tab-scoped marker holding only an opaque
@@ -30,7 +30,9 @@
   let view = 0;
   try { const stored=sessionStorage.getItem(VIEW_KEY);if(stored!==null&&/^[0-5]$/.test(stored))view=Number(stored); } catch {}
   const forgetView=()=>{view=0;try{sessionStorage.removeItem(VIEW_KEY);}catch{}};
-  let phoneClaimFlight;
+  let phoneClaimFlight,phoneSession=false,memoryPhoneProfile,phoneActiveEpoch,phoneLoggingOut=false;
+  const phoneEpoch=()=>{try{return localStorage.getItem('otpanda-phone-epoch-v1')??'';}catch{return '';}};
+  const clearPhoneProfile=()=>{try{localStorage.setItem('otpanda-phone-epoch-v1',random());}catch{}const p=globalThis.OTPandaPhoneRequester?.create();if(p?.withSession)void p.withSession(c=>c.clear()).catch(()=>{});if(p?.complete)void p.complete().catch(()=>{});};
   let signingKey, renewal, renewing, restoring, serverOffset=0, renewalRetryAt=0;
   const serverNow=()=>Date.now()+serverOffset;
   let authPendingAction='',authFailure='',authFailureStage='invalid-return';
@@ -53,7 +55,7 @@
   const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
   const random = () => encode(crypto.getRandomValues(new Uint8Array(32)));
   let realtime;const watchers=new Set();
-  const clear = () => { authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
+  const clear = () => { authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++;phoneSession=false;memoryPhoneProfile=undefined; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
   // Bound bytes as they arrive. A post-buffer string length check is too late.
   const readBounded = async (response, limit) => {
     const advertised=response.headers?.get('content-length');
@@ -207,6 +209,7 @@
   };
   const ready = (async () => {
     if (!pending) {
+      if(!route?.startsWith('recovery')&&route!=='demo'){if(await restorePhoneSession())return;if(phoneSession)return;}
       // This hint describes an active session, not remembered-device recognition.
       let sessionPresent=false;try{sessionPresent=localStorage.getItem('otpanda-session-present')==='yes';}catch{}
       if(sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'){const verifier=random(),state=random(),attempt=generation;status='restoring';const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));if(attempt!==generation)return;sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now()}));inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));}
@@ -290,7 +293,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       const nextOffset=validateAccess(result);
       if(attempt!==generation)return;
       try{localStorage.setItem('otpanda-session-present','yes');}catch{}
-      serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';describeSession();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
+      clearPhoneProfile();serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';describeSession();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
       if(candidateKey&&validRenewal(result.renewal,result.access)&&result.renewal.firstPartyExpiresAt!==undefined) {signingKey=candidateKey;renewal=result.renewal;}
       const grant=values.get('enrollment');if(grant&&/^otpda_[A-Za-z0-9_-]{55}$/.test(grant))enrollment=grant;
       continueNative();
@@ -310,7 +313,50 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
   function validRenewal(value,token,now=serverNow(),tabKey=false) {
     return value&&Number.isSafeInteger(value.serverTime)&&value.serverTime>=0&&['firstPartyExpiresAt,handleId,lineageId,serverTime','handleId,lineageId,serverTime'].includes(Object.keys(value).sort().join(','))&&/^[A-Za-z0-9_-]{8,64}$/.test(value.lineageId)&&/^[A-Za-z0-9_-]{8,64}$/.test(value.handleId)&&token.slice(6,18)===value.handleId&&(value.firstPartyExpiresAt===undefined||(Number.isSafeInteger(value.firstPartyExpiresAt)&&(tabKey?value.firstPartyExpiresAt>0:value.firstPartyExpiresAt>now)&&value.firstPartyExpiresAt<=now+30*86400000));
   }
+  function ordinaryLogout(){clearPhoneProfile();phoneSession=false;dropHandoffIntents();showRoute('codes',true);resetReadRestore();forgetView();forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();status='idle';try{sessionStorage.removeItem(KEY);}catch{}location.assign(API+'/auth/device/logout');}
+  async function finishPhoneLogout(){
+    if(!phoneSession){ordinaryLogout();return true;}
+    generation++;phoneLoggingOut=true;let confirmed=false;
+    // Bound renewal and logout together. Always clear local custody, including offline.
+    const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),8000);
+    try{
+      await Promise.race([restorePhoneSession(true),new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(Error('timeout')),{once:true}))]);
+      if(access&&serverNow()<expires){const r=await fetch(API+'/auth/phone-session/logout',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',signal:controller.signal,headers:{Authorization:'Bearer '+access}});confirmed=r.status===204;}
+    }catch{}finally{clearTimeout(timeout);clearPhoneProfile();dropHandoffIntents();showRoute('codes',true);resetReadRestore();forgetView();forgetProfile();try{localStorage.removeItem('otpanda-session-present');sessionStorage.removeItem(KEY);}catch{}clear();phoneLoggingOut=false;status=confirmed?'signed-out':'logout-incomplete';}
+    return confirmed;
+  }
+  async function resumePhoneLocked(cell,p,attempt,epoch){
+    if(p?.v!==1||p.epoch!==epoch||p.key?.type!=='private'||p.key.extractable!==false||!p.renewal?.lineageId||!p.renewal?.handleId){await cell.clear();return false;}
+    if(attempt!==generation||epoch!==phoneEpoch())return false;
+    if(Number.isFinite(p.clockOffset)&&Math.abs(p.clockOffset)<=300000)serverOffset=p.clockOffset;
+    for(let retry=0;retry<2;retry++){
+      const deadline=serverNow()+30000,head=p.renewal.handleId;
+      const message=new TextEncoder().encode(['otpanda-renew-resume-v1','POST /auth/renew',p.renewal.lineageId,head,String(deadline)].join('\n'));
+      const signature=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},p.key,message)));
+      if(attempt!==generation||epoch!==phoneEpoch())return false;
+      const {response,body}=await boundedRead(API+'/auth/renew',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({lineage_id:p.renewal.lineageId,handle_id:head,expires_at:deadline,signature,access_window:900})},4096);
+      if(attempt!==generation||epoch!==phoneEpoch())return false;
+      const result=JSON.parse(body);
+      if(response.status===409&&retry===0&&result.error==='renewed_elsewhere'&&/^[A-Za-z0-9_-]{8,64}$/.test(result.handleId)&&result.handleId!==head){p.renewal={...p.renewal,handleId:result.handleId};await cell.write(p);continue;}
+      if(response.status===401||response.status===403){await cell.clear();phoneSession=false;clear();status='sign-in-required';return false;}
+      if(response.status!==200)return false;
+      const offset=validateAccess(result,true);
+      if(!result.renewal||result.renewal.lineageId!==p.renewal.lineageId||result.renewal.handleId===head)throw Error('Invalid phone successor');
+      p.renewal=result.renewal;p.clockOffset=offset;await cell.write(p);
+      if(attempt!==generation||epoch!==phoneEpoch())return false;
+      serverOffset=offset;access=result.access;expires=result.accessExpiresAt;signingKey=p.key;renewal=result.renewal;phoneSession=true;phoneActiveEpoch=epoch;status='restored';describeSession();return true;
+    }return false;
+  }
+  async function restorePhoneSession(userRequest=false){
+    const requester=globalThis.OTPandaPhoneRequester?.create();if(!requester?.withSession)return false;
+    if(phoneSession&&phoneActiveEpoch!==phoneEpoch()){clear();status='sign-in-required';return false;}
+    if(phoneSession&&access&&serverNow()<expires-60000)return true;
+    const attempt=generation,epoch=phoneEpoch();
+    try{return await requester.withSession(async cell=>{const p=memoryPhoneProfile??await cell.read();if(!p)return false;phoneSession=true;const target=memoryPhoneProfile?{write:async v=>{memoryPhoneProfile=v;},clear:async()=>{memoryPhoneProfile=undefined;}}:cell;return resumePhoneLocked(target,p,attempt,epoch);});}
+    catch{if(phoneSession)status=access&&serverNow()<expires?'restored':'session-paused';return false;}
+  }
   async function restoreAfterUnauthorized() {
+    if(phoneSession){access=undefined;expires=0;await restorePhoneSession(true);return;}
     dropHandoffIntents();clear();status='session-paused';
     // Persist only a cooldown timestamp across the first-party redirect, never access.
     try {
@@ -355,6 +401,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
   async function maintainSession(userRequest=false) {
     if(!access||!['restored','session-paused','restoring'].includes(status))return false;
     if(restoring)return restoring;
+    if(phoneSession)return restorePhoneSession(userRequest);
     const now=serverNow(),visible=globalThis.document?.visibilityState==='visible',active=userRequest||visible;
     const lapsed=now>=expires;
     // Returning after the 5-minute access life: the tab's memory-only key signs the lineage head (no bearer, no
@@ -435,25 +482,27 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     recovery,
     // Inactive until requester UI qualification. Reuse the existing exchange
     // consumer and validators. Never receive raw access from the requester.
-    phoneClaim:()=>phoneClaimFlight??=(async()=>{
-      await ready;
-      if(access)throw Error('Already signed in');
-      const requester=globalThis.OTPandaPhoneRequester?.create();
-      if(!requester)throw Error('Phone sign-in unavailable');
-      const attempt=generation,grant=await requester.claim();
-      if(attempt!==generation)throw Error('Phone sign-in changed');
-      const profile=await requester.exchangeProfile();
-      const publicKey=profile.publicKey;
-      const response=await fetch(API+'/auth/exchange',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:grant.exchange,verifier:grant.verifier,redirect_uri:REDIRECT,access_window:900,renewal_key:publicKey})});
-      if(!response.ok)throw Error('Phone sign-in could not finish. Try restoring this session.');
-      const result=JSON.parse(await readBounded(response,4096)),offset=validateAccess(result);
-      if(attempt!==generation)throw Error('Phone sign-in changed');
-      // Require the same signed-renewal profile as current browser sessions.
-      if(!validRenewal(result.renewal,result.access))throw Error('Invalid phone session');
-      serverOffset=offset;access=result.access;expires=result.accessExpiresAt;signingKey=profile.key;renewal=result.renewal;status='restored';describeSession();
-      try{localStorage.setItem('otpanda-session-present','yes');}catch{}
-      realtime?.nudge();
-      await requester.complete();
+    phoneClaim:(remember=true)=>phoneClaimFlight??=(async()=>{
+      await ready;if(access){if(phoneSession){await globalThis.OTPandaPhoneRequester?.create()?.complete();return;}throw Error('Already signed in');}
+      const requester=globalThis.OTPandaPhoneRequester?.create();if(!requester?.withSession)throw Error('Phone sign-in unavailable');
+      const attempt=generation,epoch=phoneEpoch();
+      await requester.withSession(async cell=>{
+        if(attempt!==generation||epoch!==phoneEpoch())throw Error('Phone sign-in changed');
+        const existing=await cell.read();
+        if(existing){if(!await resumePhoneLocked(cell,existing,attempt,epoch))throw Error('Phone session unavailable');return;}
+        const grant=await requester.claim(),profile=await requester.exchangeProfile();
+        const response=await fetch(API+'/auth/exchange',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:grant.exchange,verifier:grant.verifier,redirect_uri:REDIRECT,access_window:900,renewal_key:profile.publicKey})});
+        if(!response.ok)throw Error('Phone sign-in could not finish. Try restoring this session.');
+        const result=JSON.parse(await readBounded(response,4096)),offset=validateAccess(result);
+        if(attempt!==generation||epoch!==phoneEpoch())throw Error('Phone sign-in changed');
+        if(!validRenewal(result.renewal,result.access))throw Error('Invalid phone session');
+        const durable={v:1,key:profile.key,publicKey:profile.publicKey,renewal:result.renewal,clockOffset:offset,epoch};
+        if(remember)await cell.write(durable);else{memoryPhoneProfile=durable;await cell.clear();}
+        if(attempt!==generation||epoch!==phoneEpoch())throw Error('Phone sign-in changed');
+        serverOffset=offset;access=result.access;expires=result.accessExpiresAt;signingKey=profile.key;renewal=result.renewal;phoneSession=true;phoneActiveEpoch=epoch;status='restored';describeSession();
+        try{if(remember)localStorage.setItem('otpanda-session-present','yes');}catch{}
+        realtime?.nudge();await requester.complete();
+      });
     })().finally(()=>phoneClaimFlight=undefined),
     readRules:async()=>{
       if(!await maintainSession(true))throw Error('Sign in required');const attempt=generation,token=access,rows=[],seen=new Set();let cursor='';
@@ -567,9 +616,10 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(carry?{inviteContinuation:true,inviteAuto:true}:{}),created:Date.now(),email}));
       const u=new URL(API+'/auth/signup/app');u.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT});u.hash=new URLSearchParams({action:proof?'begin':'email',email,...(proof?{email_token:proof}:{})});location.assign(u.href);
     },
-    access:()=>{if(access!==undefined&&serverNow()>=expires){status='session-paused';return undefined;}return access;},
-    clear:()=>{if(access)dropHandoffIntents();showRoute('codes',true);resetReadRestore();forgetView();forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();status='idle';try{sessionStorage.removeItem(KEY);}catch{}},
-    logout:()=>{dropHandoffIntents();showRoute('codes',true);resetReadRestore();forgetView();forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();status='idle';try{sessionStorage.removeItem(KEY);}catch{}location.assign(API+'/auth/device/logout');},
+    access:()=>{if(phoneLoggingOut)return undefined;if(access!==undefined&&serverNow()>=expires){status='session-paused';return undefined;}return access;},
+    clear:()=>{clearPhoneProfile();if(access)dropHandoffIntents();showRoute('codes',true);resetReadRestore();forgetView();forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();status='idle';try{sessionStorage.removeItem(KEY);}catch{}},
+    logout:()=>{if(phoneSession)void finishPhoneLogout();else ordinaryLogout();},
+    logoutAndWait:()=>finishPhoneLogout(),
     read:async path=>{
       if(!['/v1/manage/account','/v1/manage/session','/v1/manage/session?view=cache-v1','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/sources','/v1/manage/unassigned','/v1/manage/unassigned-context'].includes(path))throw Error('Read path required');
       if(!await maintainSession(true))return {status:access||status==='restoring'||status==='session-paused'?503:401,body:'{}'};

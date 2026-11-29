@@ -55,7 +55,7 @@ extension type _PhoneShown(JSObject _) implements JSObject {
 }
 
 extension type _Session(JSObject _) implements JSObject {
-  external JSPromise<JSAny?> phoneClaim();
+  external JSPromise<JSAny?> phoneClaim(JSBoolean remember);
   external _Recovery? get recovery;
   external JSPromise<JSString?> importFile();
   external JSPromise<_ReadResponse> exportPost(
@@ -160,6 +160,7 @@ extension type _Session(JSObject _) implements JSObject {
   external void onProfileRevoked(JSFunction listener);
   external void clear();
   external void logout();
+  external JSPromise<JSBoolean> logoutAndWait();
   external JSPromise<_ReadResponse> gmailSourceStatus();
   external JSPromise<JSAny?> connectGmail();
   external JSPromise<JSString> takeGmailResult();
@@ -197,6 +198,7 @@ BrowserSessionBridge createBrowserSession() => _Browser();
 
 class _Browser
     implements
+        ConfirmedLogoutBridge,
         BrowserSessionBridge,
         BrowserImportBridge,
         SessionViewBridge,
@@ -311,8 +313,8 @@ class _Browser
   }
 
   @override
-  Future<void> phoneClaim() async {
-    await _session.phoneClaim().toDart;
+  Future<void> phoneClaim({bool remember = true}) async {
+    await _session.phoneClaim(remember.toJS).toDart;
   }
 
   @override
@@ -785,6 +787,9 @@ class _Browser
   void clear() => _session.clear();
   @override
   void logout() => _session.logout();
+  @override
+  Future<bool> logoutAndWait() async =>
+      (await _session.logoutAndWait().toDart).toDart;
   @override
   Future<SessionResponse> organize(String method, String body) async {
     final r = await _session.organize(method.toJS, body.toJS).toDart;

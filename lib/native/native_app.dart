@@ -156,7 +156,7 @@ class _State extends State<NativeSessionPage> {
             showRemember: false,
             onPhoneSignIn: widget.onPhoneSignIn == null
                 ? null
-                : () => widget.onPhoneSignIn!(context),
+                : (_) => widget.onPhoneSignIn!(context),
             onLostAccess:
                 shared is RecoveryBridge &&
                     (shared as RecoveryBridge).recoveryAvailable

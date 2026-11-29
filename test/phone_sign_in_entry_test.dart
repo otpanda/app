@@ -69,7 +69,7 @@ Widget _app(
 
 void main() {
   testWidgets(
-    'Account & security > Devices & sessions shows Phone sign-in as a tile; tapping opens it',
+    'Account & security > Sign-in methods shows Phone sign-in as a tile; tapping opens it',
     (t) async {
       var opened = 0;
       t.view.physicalSize = const Size(390, 800);
@@ -81,6 +81,14 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsOneWidget);
       expect(find.text('Phone sign-in'), findsOneWidget);
+      final card = find.ancestor(
+        of: find.byKey(const ValueKey('phone-sign-in-entry')),
+        matching: find.byType(Card),
+      );
+      expect(
+        find.descendant(of: card, matching: find.text('Sign-in methods')),
+        findsOneWidget,
+      );
       expect(find.byType(FloatingActionButton), findsNothing);
       await t.tap(find.byKey(const ValueKey('phone-sign-in-entry')));
       expect(opened, 1);
@@ -88,7 +96,7 @@ void main() {
   );
 
   testWidgets(
-    'the entry is only in the Devices & sessions section: not on the hub or the codes list, and never a floating action',
+    'the entry is only in the Sign-in methods section: not on the hub or the codes list, and never a floating action',
     (t) async {
       t.view.physicalSize = const Size(390, 800);
       t.view.devicePixelRatio = 1;

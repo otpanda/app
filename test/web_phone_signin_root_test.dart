@@ -42,7 +42,8 @@ class PhoneBridge extends Bridge implements PhoneRequesterBridge {
   }
 
   @override
-  Future<void> phoneClaim() async {
+  Future<void> phoneClaim({bool remember = true}) async {
+    if (status == 'restored') return;
     claims++;
     if (failClaim) {
       failClaim = false;

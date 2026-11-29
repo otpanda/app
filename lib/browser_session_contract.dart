@@ -210,5 +210,10 @@ abstract interface class PhoneRequesterBridge {
   void Function() phoneWatch(
     void Function(String status, NativePhoneRequest? request) changed,
   );
-  Future<void> phoneClaim();
+  Future<void> phoneClaim({bool remember = true});
+}
+
+/// Browser logout can report local-only completion when server confirmation fails.
+abstract interface class ConfirmedLogoutBridge {
+  Future<bool> logoutAndWait();
 }
