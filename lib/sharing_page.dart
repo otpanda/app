@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +8,7 @@ import 'app_theme.dart';
 import 'management_contract.dart';
 import 'transfer/qr_view.dart';
 import 'profile_header.dart';
+import 'sensitive_clipboard.dart';
 import 'session_contract.dart';
 import 'native/native_contacts.dart';
 import 'sharing_contract.dart';
@@ -45,7 +45,7 @@ class SharingPage extends StatefulWidget {
     required this.client,
     this.initialEntryIds,
     required this.entries,
-    this.copy = _clipboard,
+    this.copy = copySensitive,
     this.share = _platformShare,
     this.now = DateTime.now,
     this.contacts = const UnavailableContactEmails(),
@@ -53,9 +53,6 @@ class SharingPage extends StatefulWidget {
   @override
   State<SharingPage> createState() => _SharingPageState();
 }
-
-Future<void> _clipboard(String text) =>
-    Clipboard.setData(ClipboardData(text: text));
 
 Future<void> _platformShare(String text) async {
   // Linux uses an email composer, not a share sheet. Keep the promised copy
