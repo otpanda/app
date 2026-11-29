@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'otpauth.dart';
+import 'phone_signin_qr.dart';
 import 'qr_camera.dart';
 
 /// Opens a camera scanner and returns the first valid otpauth import, or null
@@ -27,6 +28,12 @@ class _ScannerState extends State<OtpauthScannerPage> {
 
   void onText(String text) {
     if (done) return;
+    if (PhoneSigninQr.belongsToFamily(text)) {
+      const message =
+          'This is an OTPanda phone sign-in code, not an authenticator setup code. To sign in another device, open Settings > Account & security > Devices > Sign in another device.';
+      if (mounted && error != message) setState(() => error = message);
+      return;
+    }
     try {
       final result = parseOtpauth(text);
       done = true;

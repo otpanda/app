@@ -430,6 +430,28 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
   Object.defineProperty(globalThis,'OTPandaSession',{value:Object.freeze({
     ready,
     recovery,
+    // Inactive until requester UI qualification. Reuse the existing exchange
+    // consumer and validators. Never receive raw access from the requester.
+    phoneClaim:async()=>{
+      await ready;
+      if(access)throw Error('Already signed in');
+      const requester=globalThis.OTPandaPhoneRequester?.create();
+      if(!requester)throw Error('Phone sign-in unavailable');
+      const attempt=generation,grant=await requester.claim();
+      if(attempt!==generation)throw Error('Phone sign-in changed');
+      const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+      const publicKey=encode(new Uint8Array(await crypto.subtle.exportKey('raw',pair.publicKey)));
+      const response=await fetch(API+'/auth/exchange',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:grant.exchange,verifier:grant.verifier,redirect_uri:REDIRECT,access_window:900,renewal_key:publicKey})});
+      if(!response.ok)throw Error('Phone sign-in could not finish. Try restoring this session.');
+      const result=JSON.parse(await readBounded(response,4096)),offset=validateAccess(result);
+      if(attempt!==generation)throw Error('Phone sign-in changed');
+      // Require the same signed-renewal profile as current browser sessions.
+      if(!validRenewal(result.renewal,result.access))throw Error('Invalid phone session');
+      serverOffset=offset;access=result.access;expires=result.accessExpiresAt;signingKey=pair.privateKey;renewal=result.renewal;status='restored';
+      try{localStorage.setItem('otpanda-session-present','yes');}catch{}
+      realtime?.nudge();
+      await requester.complete();
+    },
     readRules:async()=>{
       if(!await maintainSession(true))throw Error('Sign in required');const attempt=generation,token=access,rows=[],seen=new Set();let cursor='';
       for(let page=0;page<10;page++){

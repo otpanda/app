@@ -40,6 +40,10 @@ open class MainActivity : FlutterActivity() {
         ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "phonePendingRead" -> result.success(readPhonePending())
+                    "phonePendingWrite" -> { writePhonePending(call.argument<String>("value")!!); result.success(null) }
+                    "phonePendingClear" -> { clearPhonePending(); result.success(null) }
+                    "phonePendingKey" -> { require(store().containsAlias(pendingAlias())); result.success(publicPoint(pendingAlias())) }
                     "ensureKey" -> result.success(ensureActive())
                     "beginNewKey" -> result.success(beginNew())
                     "commitNewKey" -> { commitNew(); result.success(null) }
@@ -73,6 +77,43 @@ open class MainActivity : FlutterActivity() {
         ExportFileHost.register(flutterEngine)
         captureLink(intent)
     }
+
+    // Separate authenticated encryption and no-backup file for requester PKCE,
+    // one operation nonce and rendezvous. No access token may be stored here.
+    private val phonePendingAlias = "otpanda_phone_pending_v1"
+    private val phonePendingFile get() = android.util.AtomicFile(java.io.File(noBackupFilesDir, "phone-pending-v1.bin"))
+    private fun phonePendingKey(): javax.crypto.SecretKey {
+        (store().getKey(phonePendingAlias, null) as? javax.crypto.SecretKey)?.let { return it }
+        val gen = javax.crypto.KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(phonePendingAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+        return gen.generateKey()
+    }
+    private fun writePhonePending(value: String) {
+        require(value.toByteArray(Charsets.UTF_8).size <= 4096)
+        val o=org.json.JSONObject(value)
+        require(o.keys().asSequence().toSet()==setOf("v","id","rendezvous","number","expiresAt","verifier","nonce","public"))
+        val c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE,phonePendingKey())
+        c.updateAAD("otpanda-phone-pending-v1".toByteArray(Charsets.UTF_8))
+        val bytes=byteArrayOf(c.iv.size.toByte())+c.iv+c.doFinal(value.toByteArray(Charsets.UTF_8))
+        val file=phonePendingFile;val out=file.startWrite()
+        try { out.write(bytes);file.finishWrite(out) } catch(e:Exception) {file.failWrite(out);throw e}
+    }
+    private fun readPhonePending(): String? {
+        val file=phonePendingFile
+        if(!file.baseFile.exists())return null
+        val bytes=file.openRead().use { it.readBytes() }
+        require(bytes.size in 30..8192 && bytes[0].toInt()==12)
+        // Missing key or failed authentication must be distinguishable from no
+        // record. Never silently overwrite pending custody on a storage fault.
+        val key=store().getKey(phonePendingAlias,null) as? javax.crypto.SecretKey ?: error("phone pending key unavailable")
+        val c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE,key,javax.crypto.spec.GCMParameterSpec(128,bytes.copyOfRange(1,13)))
+        c.updateAAD("otpanda-phone-pending-v1".toByteArray(Charsets.UTF_8))
+        return String(c.doFinal(bytes.copyOfRange(13,bytes.size)),Charsets.UTF_8)
+    }
+    private fun clearPhonePending() { phonePendingFile.delete();store().deleteEntry(phonePendingAlias) }
 
     // Google recognition secret: AES-GCM under a non-exportable AndroidKeyStore
     // key. Only ciphertext and IV reach a no-backup file. Never logged. Any
