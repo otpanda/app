@@ -9,6 +9,7 @@ import 'package:otpanda_client/transfer/export_seal.dart';
 import 'package:otpanda_client/transfer/sealed_export_source.dart';
 import 'package:otpanda_client/transfer/export_pages.dart';
 import 'package:otpanda_client/transfer/export_plan.dart';
+import 'package:otpanda_client/transfer/qr_view.dart';
 
 // Widget proof with the REAL SealedSeedExportSource and opener; only the
 // network transport is faked. Secrets and keys are synthetic fixtures made by
@@ -360,6 +361,91 @@ void main() {
     expect(find.textContaining('File saved.'), findsNothing);
     expect(find.text('Aegis'), findsOneWidget);
   });
+
+  Future<(_Transport, List<String>)> pending(
+    WidgetTester t,
+    String tile,
+  ) async {
+    final tr = _Transport(s)..finishGate = Completer<void>();
+    final saved = <String>[];
+    await t.pumpWidget(
+      _app(
+        ExportCodesPage(
+          entries: SealedSeedExportSource(tr, newKey: key),
+          saveFile: (n, x) async {
+            saved.add(n);
+            return true;
+          },
+          newUuid: () => '00000000-0000-4000-8000-000000000000',
+        ),
+      ),
+    );
+    await t.tap(find.text(tile));
+    await t.pump();
+    await t.pump();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    return (tr, saved);
+  }
+
+  testWidgets(
+    'passkey success arrives WHILE inactive: nothing saved until resumed, then saved once',
+    (t) async {
+      final (tr, saved) = await pending(t, 'Aegis');
+      tr.finishGate!.complete();
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(saved, isEmpty, reason: 'not adopted while only inactive');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(saved, ['otpanda-aegis.json']);
+      expect(find.textContaining('Hidden.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'passkey success arrives WHILE inactive: QR not rendered until resumed',
+    (t) async {
+      final (tr, _) = await pending(t, 'Google Authenticator');
+      tr.finishGate!.complete();
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(QrView), findsNothing);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.byType(QrView), findsWidgets);
+      expect(find.textContaining('Hidden.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'inactive then paused before the result: the late result is discarded, nothing saved',
+    (t) async {
+      final (tr, saved) = await pending(t, 'Aegis');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      tr.finishGate!.complete();
+      await t.pumpAndSettle();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(saved, isEmpty);
+      expect(find.text('Aegis'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'inactive then resumed before the result (sheet closes first): saved once',
+    (t) async {
+      final (tr, saved) = await pending(t, 'Aegis');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      tr.finishGate!.complete();
+      await t.pumpAndSettle();
+      expect(saved, ['otpanda-aegis.json']);
+    },
+  );
 
   testWidgets('without a file saver only the QR tile is offered', (t) async {
     await t.pumpWidget(

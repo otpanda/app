@@ -72,6 +72,7 @@ class LockPromptHostActivity : MainActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine) // real registrations (production default LockApi)
         val deviceId = "fixture-device-not-real"
+        if (mode == "export") { configureExport(flutterEngine); return }
         if (mode == "dart") { configureDart(flutterEngine, deviceId); debugCaptureException(); return }
         val lockLoop = Loopback(); appLockLoop = lockLoop
         AppLockHost.register(this, lockLoop) // the REAL AppLockHost handler ("enabled" is read through it), before the flag exists
@@ -97,6 +98,26 @@ class LockPromptHostActivity : MainActivity() {
         log("secure_flag", "phase=before value=${(window.attributes.flags and secure) != 0}")
         window.clearFlags(secure)
         log("secure_flag", "phase=after value=${(window.attributes.flags and secure) != 0}")
+    }
+
+    /**
+     * Export lifecycle fixture (tool/android-export-lifecycle). Only the debug-only driver channel (config, log) is added on the REAL engine messenger. No lock host, flag file
+     * or fake API is set up. The real MainActivity registrations (including the real PasskeyHost) are unchanged. extra action = aegis | qr selects the tile the Dart fixture taps.
+     */
+    private fun configureExport(e: FlutterEngine) {
+        io.flutter.plugin.common.MethodChannel(e.dartExecutor.binaryMessenger, "lockfx/driver").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "config" -> result.success(mapOf("mode" to mode, "action" to action, "cancelMs" to cancelMs, "scenario" to scenario))
+                "log" -> {
+                    val name = call.argument<String>("name") ?: "unnamed"
+                    val kv = call.argument<Map<String, String>>("kv") ?: emptyMap()
+                    log("dart_" + name.filter { it.isLetterOrDigit() || it == '_' }, kv.entries.joinToString(" ") { (k, v) -> k.filter { c -> c.isLetterOrDigit() || c == '_' } + "=" + v.replace(Regex("\\s"), "_") })
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        log("export_host_ready", "realPasskeyHost=1 realMainActivity=1")
     }
 
     /** Dart mode: real Dart controller -> real engine channels -> real host (fake api). Seeds synthetic state BEFORE the Dart entrypoint runs (configureFlutterEngine precedes it). */
