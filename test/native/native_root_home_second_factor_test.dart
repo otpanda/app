@@ -206,7 +206,8 @@ void main() {
         );
         final image = await b.toImage();
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-        await File('/downloads/joined-home-number-match.png')
+        await Directory('build/test-evidence').create(recursive: true);
+        await File('build/test-evidence/joined-home-number-match.png')
             .writeAsBytes(bytes!.buffer.asUint8List());
         image.dispose();
       });
