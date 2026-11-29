@@ -112,8 +112,9 @@ final _shots = Platform.environment['GOLDENS'] == '1';
 
 Future<void> _fonts() async {
   if ((!_shots && Platform.environment['SCREENSHOT_DIR'] == null) ||
-      !Platform.isLinux)
+      !Platform.isLinux) {
     return;
+  }
   for (final family in ['Figtree', 'BricolageGrotesque', 'MaterialIcons']) {
     final loader = FontLoader(family);
     final files = family == 'MaterialIcons'
