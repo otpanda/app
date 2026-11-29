@@ -3,6 +3,7 @@ import 'dart:js_interop';
 
 import 'browser_session_contract.dart';
 import 'extension_connect.dart';
+import 'desktop_connect.dart';
 import 'extension_popup.dart';
 import 'google_link.dart';
 import 'gmail_source.dart';
@@ -106,6 +107,9 @@ extension type _Session(JSObject _) implements JSObject {
   external JSPromise<JSAny?> waitForAuthNavigation();
   external JSPromise<JSString> connectGoogle();
   external JSString googleLinkResult();
+  external JSString desktopIntent();
+  external JSPromise<JSString> desktopConnect();
+  external void desktopCancel();
   external JSString extensionIntent();
   external JSPromise<JSString> extensionConnect();
   external void extensionCancel();
@@ -188,6 +192,7 @@ class _Browser
         GoogleLinkBridge,
         GoogleConnectBridge,
         ExtensionConnectBridge,
+        DesktopConnectBridge,
         ExtensionPopupBridge,
         SharingInviteBridge,
         SharingManagementBridge {
@@ -275,6 +280,13 @@ class _Browser
 
   @override
   bool get extensionPopup => _session.extensionPopup != null;
+  @override
+  String get desktopIntent => _session.desktopIntent().toDart;
+  @override
+  Future<String> connectDesktop() async =>
+      (await _session.desktopConnect().toDart).toDart;
+  @override
+  void cancelDesktop() => _session.desktopCancel();
   @override
   String get extensionIntent => _session.extensionIntent().toDart;
   @override
