@@ -102,6 +102,7 @@ class DesktopTransport {
     required this.bearer,
     required this.header,
     this.realtime,
+    this.phoneRealtime,
   });
   factory DesktopTransport.live() => DesktopTransport(
     post: androidJsonPost(_desktopApiOrigin),
@@ -113,6 +114,9 @@ class DesktopTransport {
   final BearerRequest bearer;
   final HeaderRequest header;
   final RealtimeConnector? realtime;
+
+  /// Isolated phone rendezvous socket, never the account realtime endpoint.
+  final RealtimeConnector? phoneRealtime;
 }
 
 class _DesktopBoot extends StatefulWidget {
@@ -201,10 +205,12 @@ class _DesktopBootState extends State<_DesktopBoot>
           start: requester.start,
           restart: requester.restart,
           watch: (changed) => requester.watch(
-            connect: ioRealtimeConnector(
-              Uri.parse('$_desktopApiOrigin/auth/phone-signin/wait')
-                  .replace(scheme: 'wss'),
-            ),
+            connect:
+                widget.transport.phoneRealtime ??
+                ioRealtimeConnector(
+                  Uri.parse('$_desktopApiOrigin/auth/phone-signin/wait')
+                      .replace(scheme: 'wss'),
+                ),
             changed: changed,
           ),
           claim: () async {
