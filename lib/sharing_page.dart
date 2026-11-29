@@ -522,8 +522,6 @@ class _SharingPageState extends State<SharingPage> {
   }
 
   Widget _profile(BuildContext context, MachineProfileInfo p) {
-    final nowMs = widget.now().millisecondsSinceEpoch;
-    final active = p.tokens.where((t) => t.activeAt(nowMs)).length;
     return Card(
       key: Key('profile-${p.profileId}'),
       margin: const EdgeInsets.only(top: 10),
@@ -538,47 +536,62 @@ class _SharingPageState extends State<SharingPage> {
               '${p.mode == AccessMode.all ? '' : ', ${p.entryIds.length} listed'}',
               style: TextStyle(fontSize: 12, color: context.pal.muted),
             ),
-            Text(
-              p.revokedAt != null
-                  ? 'Revoked'
-                  : '$active active token${active == 1 ? '' : 's'}',
-              style: TextStyle(fontSize: 12, color: context.pal.muted),
-            ),
-            for (final t in p.tokens)
-              Row(
-                key: Key('token-${t.tokenId}'),
-                children: [
-                  Expanded(
-                    child: Text(
+            if (p.revokedAt != null)
+              Text(
+                'Revoked',
+                style: TextStyle(fontSize: 12, color: context.pal.muted),
+              ),
+            ExpansionTile(
+              key: PageStorageKey('profile-tokens-${p.profileId}'),
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: Text(
+                '${p.tokens.length} token${p.tokens.length == 1 ? '' : 's'}',
+              ),
+              children: [
+                for (final t in p.tokens)
+                  ListTile(
+                    key: Key('token-${t.tokenId}'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
                       _tokenLine(t),
                       style: const TextStyle(fontSize: 12),
                     ),
+                    trailing: p.revokedAt == null && t.revokedAt == null
+                        ? TextButton.icon(
+                            key: Key('token-revoke-${t.tokenId}'),
+                            onPressed: busy ? null : () => revokeToken(p, t),
+                            icon: const Icon(Icons.block, size: 18),
+                            label: const Text('Revoke'),
+                          )
+                        : null,
                   ),
-                  if (p.revokedAt == null && t.revokedAt == null)
-                    TextButton(
-                      key: Key('token-revoke-${t.tokenId}'),
-                      onPressed: busy ? null : () => revokeToken(p, t),
-                      child: const Text('Revoke token'),
-                    ),
-                ],
-              ),
+              ],
+            ),
             if (p.revokedAt == null)
-              Wrap(
-                spacing: 8,
-                children: [
-                  TextButton(
-                    key: Key('new-token-${p.profileId}'),
-                    onPressed: busy
-                        ? null
-                        : () => newToken(p.profileId, p.name),
-                    child: const Text('New token'),
-                  ),
-                  TextButton(
-                    key: Key('profile-revoke-${p.profileId}'),
-                    onPressed: busy ? null : () => revokeProfile(p),
-                    child: const Text('Revoke profile'),
-                  ),
-                ],
+              Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      key: Key('new-token-${p.profileId}'),
+                      onPressed: busy
+                          ? null
+                          : () => newToken(p.profileId, p.name),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('New token'),
+                    ),
+                    OutlinedButton.icon(
+                      key: Key('profile-revoke-${p.profileId}'),
+                      onPressed: busy ? null : () => revokeProfile(p),
+                      icon: const Icon(Icons.block, size: 18),
+                      label: const Text('Revoke profile'),
+                    ),
+                  ],
+                ),
               ),
           ],
         ),

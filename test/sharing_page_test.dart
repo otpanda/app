@@ -697,6 +697,58 @@ void main() {
     },
   );
 
+  for (final width in [320.0, 390.0]) {
+    testWidgets('machine token list expands at $width', (t) async {
+      await open(
+        t,
+        {
+          '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+          '/v1/manage/machine/profiles/list': '{"profiles":[{"profileId":"p1","name":"Synthetic machine","mode":"all","createdAt":1,"revokedAt":null,"entryIds":[],"tokens":[{"tokenId":"t1","createdAt":1700000000000,"expiresAt":null,"revokedAt":null},{"tokenId":"t2","createdAt":1700000000000,"expiresAt":1700000001000,"revokedAt":null},{"tokenId":"t3","createdAt":1700000000000,"expiresAt":null,"revokedAt":2}]}]}',
+        },
+        [],
+        dark: true,
+      );
+      t.view.physicalSize = Size(width, 1000);
+      await t.pumpAndSettle();
+      Future<void> capture(String state) async {
+        if (Platform.environment['SCREENSHOT_DIR'] == null) return;
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            '${Platform.environment['SCREENSHOT_DIR']}/tokens-$state-$width.png',
+          ).writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+
+      await t.ensureVisible(find.text('3 tokens'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('token-t1')), findsNothing);
+      expect(find.text('Revoke token'), findsNothing);
+      expect(find.byKey(const Key('new-token-p1')), findsOneWidget);
+      await capture('collapsed');
+      await t.tap(find.text('3 tokens'));
+      await t.pumpAndSettle();
+      for (final id in ['t1', 't2', 't3']) {
+        expect(find.byKey(Key('token-$id')), findsOneWidget);
+      }
+      expect(find.text('Revoke'), findsNWidgets(2));
+      expect(find.byKey(const Key('token-revoke-t3')), findsNothing);
+      await t.ensureVisible(find.byKey(const Key('profile-revoke-p1')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await capture('expanded');
+      await t.ensureVisible(find.text('3 tokens'));
+      await t.tap(find.text('3 tokens'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('token-t1')), findsNothing);
+    });
+  }
+
   testWidgets(
     'existing profiles hydrate from the API; token and profile revoke are separate',
     (t) async {
@@ -704,9 +756,12 @@ void main() {
         '/v1/manage/machine/profiles/list': '{"profiles":[{"profileId":"p1","name":"ci box","mode":"all","createdAt":1700000000000,"revokedAt":null,"entryIds":[],"tokens":[{"tokenId":"t1","createdAt":1700000000000,"expiresAt":null,"revokedAt":null},{"tokenId":"t2","createdAt":1700000000000,"expiresAt":1700000001000,"revokedAt":null}]},{"profileId":"p2","name":"old","mode":"all","createdAt":1,"revokedAt":5,"entryIds":[],"tokens":[]}]}',
       }, []);
       expect(find.byKey(const Key('profile-p1')), findsOneWidget);
+      expect(find.text('2 tokens'), findsOneWidget);
+      expect(find.byKey(const Key('token-t1')), findsNothing);
+      await t.tap(find.text('2 tokens'));
+      await t.pumpAndSettle();
       expect(find.textContaining('never expires'), findsOneWidget);
       expect(find.textContaining('Expired'), findsOneWidget);
-      expect(find.text('1 active token'), findsOneWidget);
       expect(
         find.byKey(const Key('new-token-p2')),
         findsNothing,
