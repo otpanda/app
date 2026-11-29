@@ -82,9 +82,10 @@ class _Life with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycle = state;
-    if (state != AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
       _left = true;
-    } else if (_left) {
+    } else if (state == AppLifecycleState.resumed && _left) {
       _left = false;
       _returns++;
     }
@@ -197,6 +198,8 @@ Future<void> main() async {
       // be NO new lock entry and NO new prompt. After more than a minute away
       // (secure_grace_expired) there must be exactly ONE new prompt.
       final expired = cfg['scenario'] == 'secure_grace_expired';
+      _returns = 0;
+      _left = false;
       for (var i = 0; i < 2400 && _returns < 1; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
