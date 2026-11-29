@@ -2095,25 +2095,22 @@ class _ProductShellState extends State<ProductShell>
         ),
       );
     }
-    Widget slot(Widget child) => Expanded(child: Center(child: child));
     Widget mobileAction(
       String label,
       Widget icon,
       VoidCallback? callback, {
       Key? key,
-    }) => slot(
-      SizedBox(
-        height: 48,
-        width: double.infinity,
-        child: IconButton(
-          key: key,
-          tooltip: label,
-          iconSize: 24,
-          constraints: const BoxConstraints(minHeight: 48),
-          padding: EdgeInsets.zero,
-          onPressed: callback,
-          icon: icon,
-        ),
+    }) => SizedBox(
+      height: 48,
+      width: 44,
+      child: IconButton(
+        key: key,
+        tooltip: label,
+        iconSize: 24,
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: EdgeInsets.zero,
+        onPressed: callback,
+        icon: icon,
       ),
     );
     return SizedBox(
@@ -2128,12 +2125,19 @@ class _ProductShellState extends State<ProductShell>
             const Icon(Icons.close),
             () => setState(() => selectedAccounts.clear()),
           ),
-          slot(SizedBox(height: 48, child: Center(child: count))),
+          count,
+          const Spacer(),
           mobileAction(pinLabel, pinIcon, canEdit ? pin : null),
           mobileAction(
             'Tags',
             const Icon(Icons.sell_outlined),
             canEdit ? tags : null,
+          ),
+          mobileAction(
+            'Share',
+            const Icon(Icons.people_outline),
+            canShare ? share : null,
+            key: const Key('selection-share'),
           ),
           if (widget.controller.bridge is EntryRemovalBridge)
             mobileAction(
@@ -2142,12 +2146,6 @@ class _ProductShellState extends State<ProductShell>
               canRemove ? removeSelection : null,
               key: const Key('selection-delete'),
             ),
-          mobileAction(
-            'Share',
-            const Icon(Icons.people_outline),
-            canShare ? share : null,
-            key: const Key('selection-share'),
-          ),
           mobileAction(
             'Details',
             const Icon(Icons.info_outline),

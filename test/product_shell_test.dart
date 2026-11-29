@@ -207,25 +207,21 @@ void main() {
             find.byTooltip('Clear selection'),
             find.byTooltip('Pin'),
             find.byTooltip('Tags'),
-            find.byTooltip('Delete'),
             find.byTooltip('Share'),
+            find.byTooltip('Delete'),
             find.byTooltip('Details'),
           ];
           final rects = controls.map(t.getRect).toList();
           for (final r in rects) {
             expect(r.center.dy, closeTo(rects.first.center.dy, 0.01));
             expect(r.height, 48);
+            expect(r.width, 44);
           }
-          final slot = (width - 32) / 7;
-          expect(
-            rects[1].center.dx - rects[0].center.dx,
-            closeTo(slot * 2, 0.01),
-          );
+          final count = t.getRect(find.text('1'));
+          expect(count.left, closeTo(rects.first.right, 0.01));
+          expect(rects[1].left, greaterThan(count.right));
           for (var i = 2; i < rects.length; i++) {
-            expect(
-              rects[i].center.dx - rects[i - 1].center.dx,
-              closeTo(slot, 0.01),
-            );
+            expect(rects[i].left, closeTo(rects[i - 1].right, 0.01));
           }
         }
 
@@ -649,7 +645,7 @@ void main() {
     ) async {
       final org = OrganizationStore()..reconcileEntries(['a', 'b']);
       org.setPinned('a', true);
-      final tr = ManagedFake(
+      final tr = RemovalFake(
         routes(
           entries: [
             {
@@ -735,6 +731,26 @@ void main() {
         expect(find.byTooltip('Unpin'), findsOneWidget);
         expect(find.text('Tags'), findsNothing);
         expect(find.byType(TextButton), findsNothing);
+        final clear = t.getRect(find.byTooltip('Clear selection'));
+        final countRect = t.getRect(find.text('1'));
+        final pinRect = t.getRect(find.byTooltip('Unpin'));
+        final tagsRect = t.getRect(find.byTooltip('Tags'));
+        final shareRect = t.getRect(find.byTooltip('Share'));
+        final deleteRect = t.getRect(find.byTooltip('Delete'));
+        final detailsRect = t.getRect(find.byTooltip('Details'));
+        expect((countRect.left - clear.right).abs(), lessThan(1));
+        expect(pinRect.left, greaterThan(countRect.right));
+        expect(tagsRect.left, closeTo(pinRect.right, 0.5));
+        expect(shareRect.left, closeTo(tagsRect.right, 0.5));
+        expect(deleteRect.left, closeTo(shareRect.right, 0.5));
+        expect(detailsRect.left, closeTo(deleteRect.right, 0.5));
+        expect(
+          detailsRect.right,
+          closeTo(
+            t.getRect(find.byKey(const Key('selection-toolbar'))).right,
+            0.5,
+          ),
+        );
       }
       await capture('selected');
       await t.tap(desktop ? find.text('Unpin') : find.byTooltip('Unpin'));
