@@ -171,7 +171,7 @@ Future<void> pump(
 }
 
 void main() {
-  for (final width in [390.0, 1100.0]) {
+  for (final width in [320.0, 360.0, 390.0, 391.0, 412.0, 430.0, 1100.0]) {
     testWidgets(
       'Share remains beside Delete at $width and preserves exact selection',
       (t) async {
@@ -194,14 +194,41 @@ void main() {
             ],
           ),
         );
-        await pump(t, tr, onShareEntries: selected.add);
+        await pump(t, tr, dark: width == 391, onShareEntries: selected.add);
         t.view.physicalSize = Size(width, 800);
         await t.pumpAndSettle();
         await t.longPress(find.text('Alpha'));
         await t.pumpAndSettle();
         expect(find.byKey(const Key('selection-share')), findsOneWidget);
         expect(find.byKey(const Key('selection-delete')), findsOneWidget);
-        expect(find.byIcon(Icons.share_outlined), findsOneWidget);
+        expect(find.byIcon(Icons.people_outline), findsOneWidget);
+        if (width < 700) {
+          final controls = [
+            find.byTooltip('Clear selection'),
+            find.byTooltip('Pin'),
+            find.byTooltip('Tags'),
+            find.byTooltip('Delete'),
+            find.byTooltip('Share'),
+            find.byTooltip('Details'),
+          ];
+          final rects = controls.map(t.getRect).toList();
+          for (final r in rects) {
+            expect(r.center.dy, closeTo(rects.first.center.dy, 0.01));
+            expect(r.height, 48);
+          }
+          final slot = (width - 32) / 7;
+          expect(
+            rects[1].center.dx - rects[0].center.dx,
+            closeTo(slot * 2, 0.01),
+          );
+          for (var i = 2; i < rects.length; i++) {
+            expect(
+              rects[i].center.dx - rects[i - 1].center.dx,
+              closeTo(slot, 0.01),
+            );
+          }
+        }
+
         if (Platform.environment['SCREENSHOT_DIR'] != null) {
           final boundary = t.renderObject<RenderRepaintBoundary>(
             find.byType(RepaintBoundary).first,
@@ -828,8 +855,8 @@ void main() {
             .onPressed,
         isNull,
       );
-      expect(find.byIcon(Icons.people_outline), findsNothing);
-      expect(find.byIcon(Icons.share_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.share_outlined), findsNothing);
+      expect(find.byIcon(Icons.people_outline), findsOneWidget);
       expect(find.byTooltip('Pin'), findsOneWidget);
       await t.tap(find.byTooltip('Pin'));
       await t.pumpAndSettle();

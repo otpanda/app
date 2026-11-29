@@ -2069,7 +2069,7 @@ class _ProductShellState extends State<ProductShell>
                     ),
                     action(
                       'Share',
-                      const Icon(Icons.share_outlined),
+                      const Icon(Icons.people_outline),
                       canShare ? share : null,
                       key: const Key('selection-share'),
                     ),
@@ -2095,68 +2095,68 @@ class _ProductShellState extends State<ProductShell>
         ),
       );
     }
+    Widget slot(Widget child) => Expanded(child: Center(child: child));
+    Widget mobileAction(
+      String label,
+      Widget icon,
+      VoidCallback? callback, {
+      Key? key,
+    }) => slot(
+      SizedBox(
+        height: 48,
+        width: double.infinity,
+        child: IconButton(
+          key: key,
+          tooltip: label,
+          iconSize: 24,
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: EdgeInsets.zero,
+          onPressed: callback,
+          icon: icon,
+        ),
+      ),
+    );
     return SizedBox(
       width: double.infinity,
       height: 48,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.centerLeft,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          key: const Key('selection-toolbar'),
-          children: [
-            IconButton(
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
-              padding: EdgeInsets.zero,
-              tooltip: 'Clear selection',
-              onPressed: () => setState(() => selectedAccounts.clear()),
-              icon: const Icon(Icons.close),
+      child: Row(
+        key: const Key('selection-toolbar'),
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          mobileAction(
+            'Clear selection',
+            const Icon(Icons.close),
+            () => setState(() => selectedAccounts.clear()),
+          ),
+          slot(SizedBox(height: 48, child: Center(child: count))),
+          mobileAction(pinLabel, pinIcon, canEdit ? pin : null),
+          mobileAction(
+            'Tags',
+            const Icon(Icons.sell_outlined),
+            canEdit ? tags : null,
+          ),
+          if (widget.controller.bridge is EntryRemovalBridge)
+            mobileAction(
+              'Delete',
+              const Icon(Icons.delete_outline),
+              canRemove ? removeSelection : null,
+              key: const Key('selection-delete'),
             ),
-            count,
-            const SizedBox(width: 8),
-            IconButton(
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
-              padding: EdgeInsets.zero,
-              tooltip: pinLabel,
-              onPressed: canEdit ? pin : null,
-              icon: pinIcon,
-            ),
-            IconButton(
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
-              padding: EdgeInsets.zero,
-              tooltip: 'Tags',
-              onPressed: canEdit ? tags : null,
-              icon: const Icon(Icons.sell_outlined),
-            ),
-            if (widget.controller.bridge is EntryRemovalBridge)
-              IconButton(
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
-                padding: EdgeInsets.zero,
-                key: const Key('selection-delete'),
-                tooltip: 'Delete',
-                onPressed: canRemove ? removeSelection : null,
-                icon: const Icon(Icons.delete_outline),
-              ),
-            IconButton(
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
-              padding: EdgeInsets.zero,
-              key: const Key('selection-share'),
-              tooltip: 'Share',
-              onPressed: canShare ? share : null,
-              icon: const Icon(Icons.share_outlined),
-            ),
-            IconButton(
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 48),
-              padding: EdgeInsets.zero,
-              key: selectedAccounts.length == 1
-                  ? Key('edit-${selectedAccounts.single}')
-                  : null,
-              tooltip: 'Details',
-              onPressed: canDetails ? details : null,
-              icon: const Icon(Icons.info_outline),
-            ),
-          ],
-        ),
+          mobileAction(
+            'Share',
+            const Icon(Icons.people_outline),
+            canShare ? share : null,
+            key: const Key('selection-share'),
+          ),
+          mobileAction(
+            'Details',
+            const Icon(Icons.info_outline),
+            canDetails ? details : null,
+            key: selectedAccounts.length == 1
+                ? Key('edit-${selectedAccounts.single}')
+                : null,
+          ),
+        ],
       ),
     );
   }

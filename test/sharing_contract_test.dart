@@ -22,7 +22,7 @@ void main() {
         expect(p, '/v1/manage/sharing/invite/create');
         expect(m, 'POST');
         expect(b, {
-          'mode': 'deny',
+          'mode': 'allow',
           'entryIds': ['e3'],
           'canDelegate': true,
           'ttlSeconds': 3600,
@@ -34,7 +34,7 @@ void main() {
       }),
     );
     final r = await c.createInvite(
-      mode: AccessMode.deny,
+      mode: AccessMode.allow,
       entryIds: ['e3'],
       canDelegate: true,
       ttlSeconds: 3600,
@@ -44,6 +44,18 @@ void main() {
     expect(r.toString(), isNot(contains('tok_abc')));
   });
 
+  test('new exclusion writes are rejected before transport', () async {
+    final c = SharingClient(Fake((p, m, b) async => fail('no request')));
+    await expectLater(
+      c.createInvite(
+        mode: AccessMode.deny,
+        entryIds: ['e3'],
+        canDelegate: false,
+        ttlSeconds: 3600,
+      ),
+      throwsArgumentError,
+    );
+  });
   test('invalid entry lists are rejected before any request', () {
     final c = SharingClient(
       Fake((p, m, b) async => fail('no request expected')),

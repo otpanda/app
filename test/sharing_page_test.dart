@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/main.dart' show otpandaTheme, otpandaDarkTheme;
 import 'package:otpanda_client/native/native_contacts.dart';
 import 'package:otpanda_client/management_contract.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -19,6 +22,7 @@ class Recording implements ManagementTransport {
   final calls = <(String, Map<String, Object?>?)>[];
   final Map<String, String> replies;
   Recording(this.replies);
+  int inviteStatus = 200;
   @override
   Future<SessionResponse> request(
     String path,
@@ -27,7 +31,7 @@ class Recording implements ManagementTransport {
   ) async {
     calls.add((path, body));
     return SessionResponse(
-      200,
+      path.endsWith('invite/create') ? inviteStatus : 200,
       replies[path] ??
           (path.endsWith('invite/list')
               ? '{"invites":[]}'
@@ -79,6 +83,7 @@ Future<Recording> open(
   Map<String, String> replies,
   List<String> copied, {
   Future<void> Function(String)? share,
+  bool dark = false,
 }) async {
   final rec = Recording(replies);
   t.view.physicalSize = const Size(900, 1600);
@@ -86,7 +91,7 @@ Future<Recording> open(
   addTearDown(t.view.reset);
   await t.pumpWidget(
     MaterialApp(
-      theme: otpandaTheme(),
+      theme: dark ? otpandaDarkTheme() : otpandaTheme(),
       home: Scaffold(
         body: SharingPage(
           client: SharingClient(rec),
@@ -106,7 +111,10 @@ Future<Recording> open(
 final _shots = Platform.environment['GOLDENS'] == '1';
 
 Future<void> _fonts() async {
-  if (!_shots || !Platform.isLinux) return;
+  if ((!_shots && Platform.environment['SCREENSHOT_DIR'] == null) ||
+      !Platform.isLinux) {
+    return;
+  }
   for (final family in ['Figtree', 'BricolageGrotesque', 'MaterialIcons']) {
     final loader = FontLoader(family);
     final files = family == 'MaterialIcons'
@@ -126,6 +134,110 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  for (final width in [320.0, 360.0, 390.0]) {
+    testWidgets(
+      'mobile scope uses radios at $width, preserves picks, never offers exclusions',
+      (t) async {
+        final rec = await open(
+          t,
+          {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'},
+          [],
+          dark: width == 390,
+        );
+        t.view.physicalSize = Size(width, width == 320 ? 640 : 800);
+        await t.tap(find.byKey(const Key('invite-button')));
+        await t.pumpAndSettle();
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byType(RadioListTile<AccessMode>), findsNWidgets(2));
+        expect(find.byKey(const Key('mode-deny')), findsNothing);
+        await t.tap(find.byKey(const Key('mode-allow')));
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.byKey(const Key('pick-e1')));
+        await t.tap(find.byKey(const Key('pick-e1')));
+        await t.ensureVisible(find.byKey(const Key('mode-all')));
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('mode-allow')));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).value,
+          isTrue,
+        );
+        if (Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).last,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/sharing-radio-$width.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await t.tap(find.byKey(const Key('terms-confirm')));
+        await t.pumpAndSettle();
+        expect(
+          rec.calls
+              .where((c) => c.$1.endsWith('invite/create'))
+              .single
+              .$2?['entryIds'],
+          ['e1'],
+        );
+      },
+    );
+  }
+  testWidgets(
+    'legacy exclusions require explicit replacement and do not mutate on open',
+    (t) async {
+      final rec = await open(t, {
+        '/v1/manage/sharing/contacts/list': contactsJson(
+          grant: {'mode': 'deny', 'canDelegate': false},
+        ),
+      }, []);
+      await t.tap(find.byKey(Key('share-again-$ref')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('terms-error')), findsOneWidget);
+      expect(rec.calls.where((c) => c.$1.endsWith('grant/update')), isEmpty);
+    },
+  );
+
+  for (final status in [404, 503, 200]) {
+    testWidgets('invite failure $status stays visible and does not retry', (
+      t,
+    ) async {
+      final rec = await open(t, {
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      }, []);
+      rec.inviteStatus = status;
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('sharing-change-failure')), findsOneWidget);
+      expect(find.text('Could not create invite link'), findsOneWidget);
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+      expect(find.byKey(const Key('invite-link')), findsNothing);
+      if (status == 404) {
+        expect(
+          find.textContaining('server does not support').hitTestable(),
+          findsOneWidget,
+        );
+      } else {
+        expect(
+          find.textContaining('may already have happened').hitTestable(),
+          findsOneWidget,
+        );
+      }
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+    });
+  }
+
   testWidgets(
     'toolbar share defaults to exact owned selection, not all accounts',
     (t) async {
@@ -338,7 +450,10 @@ void main() {
         grant: {'mode': 'all', 'canDelegate': false},
       ),
     }, []);
-    expect(find.text('All accounts'), findsOneWidget);
+    expect(
+      find.text('All accounts, including future accounts'),
+      findsOneWidget,
+    );
     await t.tap(find.byKey(Key('revoke-$ref')));
     await t.pumpAndSettle();
     expect(rec.calls.where((c) => c.$1.endsWith('grant/revoke')), isEmpty);
@@ -369,7 +484,7 @@ void main() {
         reason: 'name required',
       );
       await t.enterText(find.byKey(const Key('profile-name')), 'ci box');
-      await t.tap(find.byKey(const Key('mode-deny')));
+      await t.tap(find.byKey(const Key('mode-allow')));
       await t.pumpAndSettle();
       expect(
         find.text('Shared with you'),
@@ -382,7 +497,7 @@ void main() {
       expect(find.byKey(const Key('delegate-switch')), findsNothing);
       expect(rec.calls.firstWhere((c) => c.$1.endsWith('profile/create')).$2, {
         'name': 'ci box',
-        'mode': 'deny',
+        'mode': 'allow',
         'entryIds': ['d1'],
       });
       expect(find.byKey(const Key('expiry-365')), findsOneWidget);
