@@ -108,7 +108,7 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(a.calls, 1);
-      if (Platform.environment['PHONE_PROOF_DIR'] != null)
+      if (Platform.environment['PHONE_PROOF_DIR'] != null) {
         await t.runAsync(() async {
           final img =
               await (pixels.currentContext!.findRenderObject()
@@ -119,6 +119,7 @@ void main() {
             '${Platform.environment['PHONE_PROOF_DIR']}/phone-home-pending.png',
           ).writeAsBytesSync(data!.buffer.asUint8List());
         });
+      }
       expect(find.text('A device is waiting to sign in'), findsOneWidget);
       await t.tap(find.text('A device is waiting to sign in'));
       await t.pumpAndSettle();
