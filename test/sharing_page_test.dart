@@ -134,6 +134,31 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  test('invitation times use viewer local fields without timezone label', () {
+    final utc = DateTime.utc(2026, 11, 29, 23, 48, 55);
+    final local = utc.toLocal();
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    String two(int n) => n.toString().padLeft(2, '0');
+    expect(
+      invitationTime(utc.millisecondsSinceEpoch),
+      '${local.day} ${months[local.month - 1]} ${local.year}, ${two(local.hour)}:${two(local.minute)}:${two(local.second)}',
+    );
+    expect(invitationTime(utc.millisecondsSinceEpoch), isNot(contains('UTC')));
+  });
+
   for (final width in [320.0, 360.0, 390.0]) {
     testWidgets(
       'mobile scope uses radios at $width, preserves picks, never offers exclusions',

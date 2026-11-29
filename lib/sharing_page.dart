@@ -103,13 +103,9 @@ String invitationTime(int milliseconds) {
     'Nov',
     'Dec',
   ];
-  final offset = d.timeZoneOffset, sign = offset.isNegative ? '-' : '+';
-  final minutes = offset.inMinutes.abs();
-  final zone =
-      'UTC$sign${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
   final time =
       '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}:${d.second.toString().padLeft(2, '0')}';
-  return '${d.day} ${months[d.month - 1]} ${d.year}, $time $zone';
+  return '${d.day} ${months[d.month - 1]} ${d.year}, $time';
 }
 
 String grantSummary(ContactGrant g) =>
