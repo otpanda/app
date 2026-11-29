@@ -142,9 +142,9 @@ class _SharingPageState extends State<SharingPage> {
           machineEntries = entries;
         });
       }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        setState(() => machineError = 'Could not load machine access.');
+        setState(() => machineError = _loadFailure('machine access', e));
       }
     }
   }
@@ -160,13 +160,27 @@ class _SharingPageState extends State<SharingPage> {
           invites = pending;
         });
       }
-    } catch (_) {
-      if (mounted) setState(() => loadError = 'Could not load people.');
+    } catch (e) {
+      if (mounted) setState(() => loadError = _loadFailure('people', e));
     }
+  }
+
+  String _loadFailure(String section, Object e) {
+    if (e is ClientFailure && e.status == 401) {
+      return 'Could not load $section. Sign in again, then refresh.';
+    }
+    if (e is ClientFailure && e.status == 404) {
+      return 'Could not load $section. The server does not support this request yet. Try again after the server update.';
+    }
+    return 'Could not load $section. Check your connection and try again.';
   }
 
   String _failure(Object e) => e is MutationUnconfirmed
       ? e.toString()
+      : e is ClientFailure && e.status == 401
+      ? 'The request was rejected. Sign in again, then refresh before trying again.'
+      : e is ClientFailure && e.status == 404
+      ? 'The server does not support this request yet. No link was returned. Try again after the server update.'
       : e is ClientFailure && e.status == 429
       ? 'Too many changes. Try again in a minute.'
       : e is ArgumentError
@@ -174,7 +188,10 @@ class _SharingPageState extends State<SharingPage> {
       : 'That did not work. Check the choices and try again.';
 
   /// Runs one change. Never retries. Reloads people afterwards whatever happened.
-  Future<T?> _run<T>(Future<T> Function() change) async {
+  Future<T?> _run<T>(
+    Future<T> Function() change, {
+    String? failureTitle,
+  }) async {
     setState(() {
       busy = true;
       notice = '';
@@ -182,7 +199,25 @@ class _SharingPageState extends State<SharingPage> {
     try {
       return await change();
     } catch (e) {
-      if (mounted) setState(() => notice = _failure(e));
+      if (mounted) {
+        setState(() => notice = _failure(e));
+        if (failureTitle != null) {
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              key: const Key('sharing-change-failure'),
+              title: Text(failureTitle),
+              content: Text(_failure(e)),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Close'),
+                ),
+              ],
+            ),
+          );
+        }
+      }
       return null;
     } finally {
       if (mounted) setState(() => busy = false);
@@ -227,6 +262,7 @@ class _SharingPageState extends State<SharingPage> {
         canDelegate: terms.canDelegate,
         ttlSeconds: const Duration(days: 3).inSeconds,
       ),
+      failureTitle: 'Could not create invite link',
     );
     if (created == null || !mounted) return;
     await showDialog<void>(

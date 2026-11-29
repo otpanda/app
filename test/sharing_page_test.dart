@@ -19,6 +19,7 @@ class Recording implements ManagementTransport {
   final calls = <(String, Map<String, Object?>?)>[];
   final Map<String, String> replies;
   Recording(this.replies);
+  int inviteStatus = 200;
   @override
   Future<SessionResponse> request(
     String path,
@@ -27,7 +28,7 @@ class Recording implements ManagementTransport {
   ) async {
     calls.add((path, body));
     return SessionResponse(
-      200,
+      path.endsWith('invite/create') ? inviteStatus : 200,
       replies[path] ??
           (path.endsWith('invite/list')
               ? '{"invites":[]}'
@@ -126,6 +127,38 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  for (final status in [404, 503, 200]) {
+    testWidgets('invite failure $status stays visible and does not retry', (
+      t,
+    ) async {
+      final rec = await open(t, {
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      }, []);
+      rec.inviteStatus = status;
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('sharing-change-failure')), findsOneWidget);
+      expect(find.text('Could not create invite link'), findsOneWidget);
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+      expect(find.byKey(const Key('invite-link')), findsNothing);
+      if (status == 404)
+        expect(
+          find.textContaining('server does not support').hitTestable(),
+          findsOneWidget,
+        );
+      else
+        expect(
+          find.textContaining('may already have happened').hitTestable(),
+          findsOneWidget,
+        );
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+    });
+  }
+
   testWidgets(
     'toolbar share defaults to exact owned selection, not all accounts',
     (t) async {
