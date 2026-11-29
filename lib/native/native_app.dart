@@ -109,6 +109,7 @@ class _State extends State<NativeSessionPage> {
         'code-invalid',
         'signup-ready',
         'google-link',
+        'extra-verification',
       }.contains(s)
       ? s
       : 'sign-in-required';
@@ -125,6 +126,7 @@ class _State extends State<NativeSessionPage> {
     'network' => 'No connection. Check your network and try again.',
     'busy' => null,
     'continue_required' => null,
+    'verification_required' => null,
     'google_link_unconfirmed' =>
       'Google may now be connected. Sign in with your passkey.',
     'platform_unsupported' => 'Signing in is not available in the OTPanda desktop app yet. Use the web app or the Android app.',

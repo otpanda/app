@@ -241,7 +241,7 @@ void main() {
   );
 
   testWidgets(
-    'background on the QR hides it and shows the tiles; background mid-save-passkey saves nothing',
+    'background mid-save-passkey (no secret yet) keeps the attempt; nothing written until resumed',
     (t) async {
       final tr = _Transport(s)..finishGate = Completer<void>();
       final saved = <String>[];
@@ -263,15 +263,17 @@ void main() {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
       tr.finishGate!.complete();
-      await t.pumpAndSettle();
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await t.pumpAndSettle();
+      await t.pump(const Duration(milliseconds: 200));
       expect(
         saved,
         isEmpty,
-        reason: 'late reply after backgrounding is never written',
+        reason: 'nothing is written while the app is still backgrounded',
       );
-      expect(find.text('Aegis'), findsOneWidget);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      // No secret existed when the app left, so the attempt was kept behind
+      // the busy state and completes once, only after resume.
+      expect(saved, ['otpanda-aegis.json']);
     },
   );
 
@@ -357,6 +359,8 @@ void main() {
     await t.pump();
     result.complete(true);
     await t.pumpAndSettle();
+    // The plain (non-live) saver cannot be told about the chooser, so an
+    // app that left drops the attempt (older behaviour, kept for this API).
     expect(find.textContaining('Hidden.'), findsOneWidget);
     expect(find.textContaining('File saved.'), findsNothing);
     expect(find.text('Aegis'), findsOneWidget);
@@ -421,13 +425,119 @@ void main() {
   );
 
   testWidgets(
-    'inactive then paused before the result: the late result is discarded, nothing saved',
+    'inactive then paused before the result (no secret yet): kept, nothing written until resumed, then saved once',
     (t) async {
       final (tr, saved) = await pending(t, 'Aegis');
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
       tr.finishGate!.complete();
+      await t.pump(const Duration(milliseconds: 200));
+      expect(saved, isEmpty, reason: 'nothing written while backgrounded');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpAndSettle();
+      expect(saved, ['otpanda-aegis.json']);
+    },
+  );
+
+  // ---- operation-bound saver (ExportFileSaverLive) ----
+  Future<(Completer<bool>, List<String>, List<bool>)> liveSave(
+    WidgetTester t,
+  ) async {
+    final tr = _Transport(s);
+    final result = Completer<bool>();
+    final writes = <String>[];
+    final liveAtReturn = <bool>[];
+    var entered = false;
+    await t.pumpWidget(
+      _app(
+        ExportCodesPage(
+          entries: SealedSeedExportSource(tr, newKey: key),
+          saveFileLive: (name, text, live) async {
+            entered = true;
+            final ok = await result.future; // the chooser
+            liveAtReturn.add(live());
+            if (!live()) return false; // a real saver cancels its ticket
+            writes.add(name);
+            return ok;
+          },
+          newUuid: () => '00000000-0000-4000-8000-000000000000',
+        ),
+      ),
+    );
+    await t.tap(find.text('Aegis'));
+    for (var i = 0; i < 100 && !entered; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(entered, isTrue);
+    return (result, writes, liveAtReturn);
+  }
+
+  testWidgets(
+    'normal chooser: app goes inactive/hidden/paused and back, save commits once, "File saved." with no Hidden',
+    (t) async {
+      final (result, writes, live) = await liveSave(t);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      result.complete(true);
+      await t.pumpAndSettle();
+      expect(live, [true]);
+      expect(writes, ['otpanda-aegis.json']);
+      expect(find.textContaining('File saved.'), findsOneWidget);
+      expect(find.textContaining('Hidden.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'chooser result before resumed: saved, but the message waits for resume (nothing rendered in background)',
+    (t) async {
+      final (result, writes, _) = await liveSave(t);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      result.complete(true);
+      await t.pump(const Duration(milliseconds: 200));
+      expect(writes, ['otpanda-aegis.json']);
+      expect(find.textContaining('File saved.'), findsNothing);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.textContaining('File saved.'), findsOneWidget);
+    },
+  );
+
+  testWidgets('page disposed while the chooser is open: no write, no message', (
+    t,
+  ) async {
+    final (result, writes, live) = await liveSave(t);
+    await t.pumpWidget(const SizedBox());
+    result.complete(true);
+    await t.pump(const Duration(seconds: 1));
+    expect(live, [false]);
+    expect(writes, isEmpty);
+  });
+
+  testWidgets('detach during the chooser ends the save: no write', (t) async {
+    final (result, writes, live) = await liveSave(t);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    await t.pump();
+    result.complete(true);
+    await t.pump(const Duration(seconds: 1));
+    expect(live, [false]);
+    expect(writes, isEmpty);
+  });
+
+  testWidgets(
+    'secrets opened while still inactive, then hidden before resume: wiped, never saved or shown',
+    (t) async {
+      final (tr, saved) = await pending(t, 'Aegis');
+      // `pending` leaves the app inactive. The result opens now (secrets exist
+      // only in the attempt's local list), then the app goes hidden.
+      tr.finishGate!.complete();
+      await t.pump(const Duration(milliseconds: 100));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await t.pump();
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpAndSettle();
       expect(saved, isEmpty);

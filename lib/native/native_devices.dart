@@ -449,7 +449,7 @@ class PhoneSignInScannerEntry extends StatelessWidget {
       'Sign in another device',
       style: TextStyle(fontWeight: FontWeight.w700),
     ),
-    subtitle: const Text('Scan its phone sign-in code.'),
+    subtitle: const Text('Scan its sign-in code to sign it in.'),
     onTap: onOpen,
   );
 }

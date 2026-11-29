@@ -1092,14 +1092,24 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     unawaited(refreshSecurity().then((_) => drainSecurityHint()));
   }
 
-  /// Rows of the security status that have not reached their own expiresAt. The
-  /// server writes nothing at expiry, so the page hides them by the clock.
+  /// Rows of the security status. The server already returns only unexpired
+  /// rows for this session; this never hides one by comparing a server time to
+  /// the device clock (clock skew would hide valid requests).
   List<Map> liveSecurityRows(String key) => [
     for (final raw in (securityInfo?[key] as List? ?? const []))
-      if (raw is Map &&
-          (raw['expiresAt'] is! int || (raw['expiresAt'] as int) > now()))
-        raw,
+      if (raw is Map) raw,
   ];
+
+  List<String>? approvalChoices(Map raw) {
+    final c = raw['choices'];
+    if (c is! List ||
+        c.length != 3 ||
+        c.any((n) => n is! String || !RegExp(r'^[1-9][0-9]$').hasMatch(n)) ||
+        c.toSet().length != 3) {
+      return null;
+    }
+    return c.cast<String>();
+  }
 
   Future<void> refreshSecurity() async {
     try {
@@ -1810,62 +1820,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   }),
             child: const Text('Check approval for security change'),
           ),
-        for (final raw in liveSecurityRows('pending'))
-          if (raw['pendingId'] is String)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('New-device sign-in request'),
-                    Text(
-                      'Match code: ${(raw['pendingId'] as String).substring(0, (raw['pendingId'] as String).length < 6 ? (raw['pendingId'] as String).length : 6).toUpperCase()}',
-                    ),
-                    Text(
-                      'Requested at ${DateTime.fromMillisecondsSinceEpoch(raw['createdAt'] as int).toLocal()}',
-                    ),
-                    const Text(
-                      'Approve with a passkey on the device where you started this sign-in. Approval here from an enrolled device is not available yet.',
-                    ),
-                    Wrap(
-                      spacing: 12,
-                      children: [
-                        if (clientApprovalAvailable)
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                    await (bridge as AuthEntryBridge).security(
-                                      'approve',
-                                      false,
-                                      raw['pendingId'] as String,
-                                    );
-                                    await loadSecurity();
-                                  }),
-                            icon: const Icon(Icons.check),
-                            label: const Text('Approve sign-in'),
-                          ),
-                        OutlinedButton.icon(
-                          onPressed: busy
-                              ? null
-                              : () => run(() async {
-                                  await (bridge as AuthEntryBridge).security(
-                                    'deny',
-                                    false,
-                                    raw['pendingId'] as String,
-                                  );
-                                  await loadSecurity();
-                                }),
-                          icon: const Icon(Icons.close),
-                          label: const Text('Deny'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
+        // New-device sign-in requests show on Home only (number match).
         if (clientApprovalAvailable)
           for (final raw in liveSecurityRows('changes'))
             if (raw['changeId'] is String)

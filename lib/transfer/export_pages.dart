@@ -19,6 +19,13 @@ class ExportSaveUnavailable implements Exception {
 
 typedef ExportFileSaver = Future<bool> Function(String fileName, String text);
 
+/// Like [ExportFileSaver], plus [live]: a non-secret operation check. It turns
+/// false only on an explicit end (Back, dispose, a new attempt, detach). The
+/// chooser taking the app to inactive/hidden/paused does NOT end it. The saver
+/// must not write after [live] is false.
+typedef ExportFileSaverLive =
+    Future<bool> Function(String fileName, String text, bool Function() live);
+
 /// What the person picks on the first screen. QR codes are for Google
 /// Authenticator; the rest are files.
 enum _Choice {
@@ -75,6 +82,7 @@ class ExportCodesPage extends StatefulWidget {
     this.entries,
     this.batchId = 1,
     this.saveFile,
+    this.saveFileLive,
     this.newUuid,
     this.savedText = 'File saved.',
     this.saveFailureText = 'Not saved.',
@@ -100,6 +108,9 @@ class ExportCodesPage extends StatefulWidget {
   /// platform yet).
   final ExportFileSaver? saveFile;
 
+  /// Preferred over [saveFile] when given.
+  final ExportFileSaverLive? saveFileLive;
+
   /// Fresh version-4 UUID per call, for Aegis and Bitwarden files.
   final String Function()? newUuid;
   @override
@@ -119,6 +130,16 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   String message = '';
   int exportGeneration = 0;
   bool foreground = true;
+
+  /// True from the moment opened secrets exist only in this attempt's local
+  /// list (before they are held on screen or encoded) until they are held,
+  /// handed to the encoder, or released. Leaving the foreground then wipes.
+  bool _inFlightSecrets = false;
+
+  /// Non-secret token of the file save in progress (the chooser is open or the
+  /// commit is pending). The raw entries are already released then; only the
+  /// saver holds the encoded text. Cleared by every explicit end.
+  Object? _saveToken;
 
   @override
   void initState() {
@@ -158,7 +179,19 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
       return;
     }
     foreground = false;
+    // The file chooser always takes the app away: that is the expected
+    // privacy transition, not a cancel. Nothing secret is held then. The saver
+    // itself decides, after the chooser, whether the app came back (bounded)
+    // for the same owner; only detach is an explicit end.
+    if (_saveToken != null && s != AppLifecycleState.detached) return;
     if (s == AppLifecycleState.inactive && held == null) return;
+    // No secret exists yet (the system passkey sheet may take the app to
+    // hidden or paused): the attempt stays behind the busy state, and nothing
+    // is posted, adopted, shown or saved until resumed (the transport and
+    // [settle] wait). Once a secret exists, or on detach, leaving wipes.
+    if (held == null && !_inFlightSecrets && s != AppLifecycleState.detached) {
+      return;
+    }
     _drop();
   }
 
@@ -179,6 +212,8 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
 
   void _drop({bool quiet = false}) {
     ++exportGeneration;
+    _saveToken = null;
+    _inFlightSecrets = false;
     _wakeWaiter();
     _endSourceAttempt();
     _release();
@@ -199,6 +234,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     ++exportGeneration;
+    _saveToken = null;
     _wakeWaiter();
     _endSourceAttempt();
     _release();
@@ -212,6 +248,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   Future<void> start(_Choice choice) async {
     if (busy || !foreground) return;
     final generation = ++exportGeneration;
+    _saveToken = null;
     bool active() => mounted && foreground && generation == exportGeneration;
     Future<void> settle() => _untilResumed(generation);
     setState(() {
@@ -231,6 +268,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
             ExportedEntry.fromAccount(accounts[i], 'a$i'),
         ];
       }
+      _inFlightSecrets = true;
       await settle();
       if (!active()) {
         // A late result is never shown and its secrets are overwritten.
@@ -251,13 +289,20 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         // secrets. Nothing stays on screen.
         final owned = all;
         all = null; // the saver path releases them in every outcome
+        // _inFlightSecrets stays set while the saver runs, so leaving the
+        // foreground there keeps the prior behaviour (drop + Hidden message).
         final text = await _encodeAndSave(
           file,
           choice.fileName!,
           owned,
           unavailableNow,
         );
-        if (active() && text != null) setState(() => message = text);
+        // The chooser may have returned before Flutter reports `resumed`:
+        // render the (non-secret) result only when foreground again.
+        if (text != null) {
+          await settle();
+          if (active()) setState(() => message = text);
+        }
         return;
       }
       final g = googleAccountsOf(all);
@@ -286,6 +331,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
       }
       final keep = all;
       all = null;
+      _inFlightSecrets = false;
       setState(() {
         held = keep;
         blocked = const [];
@@ -344,6 +390,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         setState(() => message = 'Export failed. Nothing was shown.');
       }
     } finally {
+      if (generation == exportGeneration) _inFlightSecrets = false;
       if (all != null) {
         for (final e in all) {
           e.dispose();
@@ -366,9 +413,11 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     List<ExportedEntry> all,
     int unavailableCount,
   ) async {
-    final saver = widget.saveFile, uuid = widget.newUuid;
+    final plain = widget.saveFile, liveSaver = widget.saveFileLive;
+    final uuid = widget.newUuid;
+    final token = Object();
     try {
-      if (saver == null || uuid == null) {
+      if ((plain == null && liveSaver == null) || uuid == null) {
         return 'Saving files is not available in this app yet. Nothing was saved.';
       }
       final enc = encodeExportEntries(f, all, newUuid: uuid);
@@ -381,7 +430,19 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
       for (final e in all) {
         e.dispose();
       }
-      final ok = await saver(name, text);
+      bool live() => identical(_saveToken, token) && mounted;
+      final bool ok;
+      if (liveSaver != null) {
+        _inFlightSecrets = false; // raw entries are gone; no secret is held
+        _saveToken = token;
+        ok = await liveSaver(name, text, live);
+        // Explicitly ended (Back, dispose, new attempt, detach): say nothing.
+        if (!live()) return null;
+      } else {
+        // A plain saver cannot be told about the chooser: leaving the app
+        // still drops the attempt (older behaviour).
+        ok = await plain!(name, text);
+      }
       final extra = [
         if (enc.notCarried.contains(ExportNotCarried.displayName)) 'Display names that differ from the account name are not in this format.',
         if (enc.notCarried.contains(ExportNotCarried.catalogId))
@@ -397,6 +458,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     } catch (_) {
       return 'Could not save the file.';
     } finally {
+      if (identical(_saveToken, token)) _saveToken = null;
       for (final e in all) {
         e.dispose();
       }
@@ -412,6 +474,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     // result is never shown.
     if (busy) {
       ++exportGeneration;
+      _saveToken = null;
       _wakeWaiter();
       _endSourceAttempt();
     }
@@ -452,7 +515,9 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final u = uris;
-    final files = widget.saveFile != null && widget.newUuid != null;
+    final files =
+        (widget.saveFile != null || widget.saveFileLive != null) &&
+        widget.newUuid != null;
     final atQr = held != null;
     return PopScope(
       canPop: !atQr && widget.onBack == null,

@@ -79,7 +79,7 @@ class ActionSecurityBridge extends SecurityBridge {
     bool enabled = false,
     String pendingId = '',
   ]) async {
-    if (kind == 'deny') {
+    if (kind == 'toggle') {
       await action?.future;
       pending = [];
       return '{}';
@@ -169,13 +169,19 @@ void main() {
       b.hint();
       await t.pumpAndSettle();
       expect(b.checks, base + 1);
-      expect(find.text('New-device sign-in request'), findsOneWidget);
+      expect(
+        find.text('New-device sign-in request'),
+        findsNothing,
+      ); // Home only
       expect(find.text('Approve sign-in'), findsNothing);
       b.fail = true;
       b.hint();
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      expect(find.text('New-device sign-in request'), findsOneWidget);
+      expect(
+        find.text('New-device sign-in request'),
+        findsNothing,
+      ); // Home only
       expect(
         find.text('Verification settings could not refresh.'),
         findsOneWidget,
@@ -245,7 +251,7 @@ void main() {
         {'pendingId': 'abcdef123', 'createdAt': 100000, 'expiresAt': 130000},
       ];
     await open(t, b, () => now);
-    expect(find.text('New-device sign-in request'), findsOneWidget);
+    expect(find.text('New-device sign-in request'), findsNothing); // Home only
     now = 130001;
     await t.pump(const Duration(seconds: 2));
     expect(find.text('New-device sign-in request'), findsNothing);
@@ -350,8 +356,10 @@ void main() {
       await open(t, b);
       final before = b.overviewReads;
       b.action = Completer<void>();
-      await t.ensureVisible(find.text('Deny'));
-      await t.tap(find.text('Deny'));
+      await t.ensureVisible(find.byType(SwitchListTile));
+      await t.tap(find.byType(SwitchListTile));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Turn off'));
       await t.pump();
       b.hint();
       await t.pump(const Duration(milliseconds: 100));

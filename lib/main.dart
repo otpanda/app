@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 
 import 'app_theme.dart';
+import 'client_second_factor_pending.dart';
 import 'theme_controller.dart';
 import 'models.dart';
 import 'app_navigation_stub.dart'
@@ -134,6 +135,14 @@ class _AccountEntryRouterState extends State<AccountEntryRouter>
       ? ClientHome(fictionalCatalog: true, onExit: () => navigation.go('codes'))
       : BrowserAccountPage(
           bridge: widget.bridge,
+          pendingSignIns:
+              widget.bridge is ClientApprovalBridge &&
+                  widget.bridge is RealtimeBridge
+              ? ClientSecondFactorPending(
+                  approver: widget.bridge as ClientApprovalBridge,
+                  realtime: widget.bridge as RealtimeBridge,
+                )
+              : null,
           navigation: navigation.current,
           onNavigate: navigation.go,
           loginEnabled: true,

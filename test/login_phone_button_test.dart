@@ -12,7 +12,7 @@ import 'browser_account_test.dart' show Bridge;
 
 bool _fonts = false;
 Future<void> _loadFonts() async {
-  if (_fonts || !Platform.isLinux) return;
+  if (_fonts) return;
   for (final f in [
     ('Figtree', [400, 500, 600, 700]),
     ('BricolageGrotesque', [700, 800]),

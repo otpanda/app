@@ -292,13 +292,27 @@ class NativeAuth {
       } catch (_) {
         known = null;
       }
-      final r = await _post('/auth/native/google/complete', {
+      Map<String, dynamic> body({required bool verify}) => {
         'id_token': token,
         'renewal_key': key,
         'remember': true,
+        if (verify) 'verify': true,
         if (known != null && known.isNotEmpty && known.length <= 200)
           'recognition': known,
-      });
+      };
+      var r = await _post('/auth/native/google/complete', body(verify: true));
+      // An API that predates the second factor rejects the unknown key with a
+      // 400 before it reads the token, so the same call without it is safe and
+      // gives the old behavior (409 browser_required). Deploy the API first.
+      if (r.status == 400) {
+        r = await _post('/auth/native/google/complete', body(verify: false));
+      }
+      if (r.status == 200 && r.body?['status'] == 'verification_required') {
+        if (!_holdGoogleVerify(r.body!, key)) {
+          throw const NativeAuthException('protocol');
+        }
+        throw const NativeAuthException('verification_required');
+      }
       if (r.status == 200 && r.body?['status'] == 'continue_required') {
         if (!_holdGoogleLink(r.body!, key)) {
           throw const NativeAuthException('protocol');
@@ -353,6 +367,196 @@ class NativeAuth {
     _glExpires = x;
     _keepPending = true;
     return true;
+  }
+
+  // ---- Google sign-in on a protected account: a signed-in client approves by
+  // number. Install-bound like the link continuation: the renewal key stays
+  // pending (sign-in 'busy') until the session is issued or the attempt ends.
+  String? _gvKey, _gvPending;
+  int _gvExpires = 0;
+  String _gvNumber = '';
+
+  /// 'extra-verification' (the shared screen's waiting state) while held.
+  String? get googleVerifyStage => _gvKey == null ? null : 'extra-verification';
+
+  /// The number to show; empty until the server has provided it.
+  String get googleVerifyNumber => _gvNumber;
+
+  bool _holdGoogleVerify(Map<String, dynamic> b, String key) {
+    final p = b['pending'], x = b['expires_at'];
+    if (p is! String ||
+        !_glToken.hasMatch(p) ||
+        x is! int ||
+        x <= _now() ||
+        x > _now() + 660000) {
+      return false;
+    }
+    _gvKey = key;
+    _gvPending = p;
+    _gvExpires = x;
+    _gvNumber = '';
+    _gvApproved = false;
+    _keepPending = true;
+    return true;
+  }
+
+  Future<void> googleVerifyAbort() async {
+    final held = _gvKey != null;
+    _gvKey = null;
+    _gvPending = null;
+    _gvExpires = 0;
+    _gvNumber = '';
+    _gvApproved = false;
+    if (held) {
+      _keepPending = false;
+      try {
+        await keystore.discardNewKey();
+      } finally {
+        _signingIn = false;
+      }
+    }
+  }
+
+  bool _gvApproved = false;
+
+  /// True once the server said approved and completion has not finished yet.
+  /// The bridge uses it to retry completion on a bounded backoff (the socket
+  /// will not send another hint after the decision).
+  bool get googleVerifyApproved => _gvKey != null && _gvApproved;
+
+  static final _gvTicket = RegExp(r'^pw1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$');
+
+  /// One-use ticket for the requester wait socket, or null when it cannot be
+  /// had right now (no hub, rate limited, server trouble, attempt over). Null
+  /// never ends the attempt: the caller backs off and re-reads status.
+  Future<String?> googleVerifyWaitTicket() async {
+    final key = _gvKey, pending = _gvPending;
+    if (key == null || pending == null || _gvExpires <= _now()) return null;
+    try {
+      final r = await post('/auth/native/google/verify/wait-ticket', {
+        'pending': pending,
+        'renewal_key': key,
+      });
+      final t = r.body?['ticket'];
+      if (r.status == 200 && t is String && _gvTicket.hasMatch(t)) return t;
+    } catch (_) {}
+    return null;
+  }
+
+  /// One status read. Null means keep waiting (still waiting, or a transient
+  /// failure: nothing changed). Approved completes once and returns the
+  /// session. Denied, expired or refused ends the attempt with invalid_grant.
+  /// A wrong number picked on the approving device denies for good.
+  ///
+  /// Completion is idempotent on the server: the approval is consumed in the
+  /// same write that creates the device, and an identical repeat from the same
+  /// install key answers with only the device id (outcome "existing"). So a
+  /// lost response, a timeout, a 429 or a 5xx is never a reason to abort: the
+  /// same request is simply repeated on the next hint or backoff tick, and the
+  /// pending key stays held until the attempt really ends.
+  Future<NativeSession?> googleVerifyCheck() async {
+    final key = _gvKey, pending = _gvPending;
+    if (key == null || pending == null) {
+      throw const NativeAuthException('protocol');
+    }
+    if (_gvExpires <= _now()) {
+      await googleVerifyAbort();
+      throw const NativeAuthException('invalid_grant');
+    }
+    ({int status, Map<String, dynamic>? body}) s;
+    try {
+      s = await post('/auth/native/google/verify/status', {
+        'pending': pending,
+        'renewal_key': key,
+      });
+    } catch (_) {
+      return null;
+    }
+    if (s.status == 429 || s.status >= 500) return null;
+    if (s.status != 200 || s.body == null) {
+      await googleVerifyAbort();
+      throw const NativeAuthException('invalid_grant');
+    }
+    final state = s.body!['status'];
+    if (state == 'waiting') {
+      final n = s.body!['number'];
+      if (n is String && RegExp(r'^[1-9][0-9]$').hasMatch(n)) _gvNumber = n;
+      return null;
+    }
+    // A consumed attempt reads as denied. After an approval was seen, that is
+    // the lost-response case: go on to the idempotent completion below.
+    if (state != 'approved' && !(_gvApproved && state == 'denied')) {
+      await googleVerifyAbort();
+      throw const NativeAuthException('invalid_grant');
+    }
+    _gvApproved = true;
+    String? known;
+    try {
+      known = await recognition?.read();
+    } catch (_) {
+      known = null;
+    }
+    ({int status, Map<String, dynamic>? body}) r;
+    try {
+      r = await post('/auth/native/google/verify/complete', {
+        'pending': pending,
+        'renewal_key': key,
+        if (known != null && known.isNotEmpty && known.length <= 200)
+          'recognition': known,
+      });
+    } catch (_) {
+      return null; // outcome unknown: repeat the identical request later
+    }
+    if (r.status == 409 || r.status == 429 || r.status >= 500) return null;
+    if (r.status != 200) {
+      await googleVerifyAbort();
+      throw const NativeAuthException('invalid_grant');
+    }
+    NativeSession session;
+    if (r.body?['outcome'] == 'existing') {
+      // The earlier attempt did create this install's device but its response
+      // never arrived. No secret is replayed: store the id and recover access
+      // with the signed renewal under the still-pending key (the same step an
+      // interrupted sign-in uses), then promote that key.
+      final id = r.body?['device_id'];
+      if (id is! String || id.isEmpty || id.length > 64) {
+        throw const NativeAuthException('protocol');
+      }
+      // The id is stored only after the signed renew succeeds (below, with
+      // the session), so a failed or abandoned attempt leaves the prior id.
+      ({int status, Map<String, dynamic>? body}) p;
+      try {
+        p = await _post(
+          '/auth/native/renew',
+          await _signed(NativePurpose.renew, id, pending: true),
+        );
+      } catch (_) {
+        return null; // nothing stored yet; the next tick repeats this branch
+      }
+      if (p.status == 429 || p.status >= 500) return null;
+      if (p.status != 200) {
+        await googleVerifyAbort();
+        throw const NativeAuthException('invalid_grant');
+      }
+      session = _session(p.body, id);
+    } else {
+      session = _session(r.body, null, false);
+    }
+    final n = r.body?['recognition'];
+    await store.writeDeviceId(session.deviceId);
+    await keystore.commitNewKey();
+    _gvKey = null;
+    _gvPending = null;
+    _gvNumber = '';
+    _gvApproved = false;
+    _keepPending = false;
+    _signingIn = false;
+    if (n is String && n.isNotEmpty && n.length <= 200) {
+      try {
+        await recognition?.write(n);
+      } catch (_) {}
+    }
+    return session;
   }
 
   /// Drops the continuation and its pending key. Nothing was created.

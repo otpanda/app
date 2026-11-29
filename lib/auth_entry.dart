@@ -195,7 +195,9 @@ class _AuthEntryState extends State<AuthEntry> {
             const SizedBox(height: 12),
             Text(
               protected
-                  ? 'Use a passkey, or open Security on your other signed-in device and tap Check for sign-in requests. Compare the match code before approving.'
+                  ? (widget.bridge is PasskeyVerifyUnavailable
+                        ? 'Open OTPanda on a device you are already signed in on. A sign-in request appears on its home screen. Pick the number shown below.'
+                        : 'Use a passkey, or open OTPanda on a device you are already signed in on. A sign-in request appears on its home screen. Pick the number shown below.')
                   : google
                   ? (status == 'google-email'
                         ? 'One more check: verify ${email.text} to finish signing in with Google.'
@@ -466,7 +468,9 @@ class _AuthEntryState extends State<AuthEntry> {
             ],
             if (protected && widget.bridge is AuthEntryBridge) ...[
               Text(
-                'Match code: ${(widget.bridge as AuthEntryBridge).pendingLabel}',
+                (widget.bridge as AuthEntryBridge).pendingLabel.isEmpty
+                    ? 'Getting your code...'
+                    : 'Pick this number on a device you are already signed in on: ${(widget.bridge as AuthEntryBridge).pendingLabel}',
               ),
               if (widget.bridge is ProtectionWatchBridge)
                 _ProtectionWatcher(
@@ -475,16 +479,18 @@ class _AuthEntryState extends State<AuthEntry> {
                   onNudge: nudge,
                 ),
               const SizedBox(height: 12),
-              FilledButton(
-                onPressed: widget.busy
-                    ? null
-                    : () => widget.run(() async {
-                        await (widget.bridge as AuthEntryBridge)
-                            .protectionContinue('passkey');
-                      }),
-                child: const Text('Verify with passkey'),
-              ),
-              const SizedBox(height: 12),
+              if (widget.bridge is! PasskeyVerifyUnavailable) ...[
+                FilledButton(
+                  onPressed: widget.busy
+                      ? null
+                      : () => widget.run(() async {
+                          await (widget.bridge as AuthEntryBridge)
+                              .protectionContinue('passkey');
+                        }),
+                  child: const Text('Verify with passkey'),
+                ),
+                const SizedBox(height: 12),
+              ],
               OutlinedButton(
                 onPressed: widget.busy
                     ? null
@@ -498,7 +504,7 @@ class _AuthEntryState extends State<AuthEntry> {
                         }
                         if (result == 'waiting' && mounted) {
                           setState(
-                            () => error = 'Waiting for approval. Open Security on your other signed-in device, then check again.',
+                            () => error = 'Waiting for approval. Open OTPanda on a device you are already signed in on and pick the number shown here.',
                           );
                         }
                       }),

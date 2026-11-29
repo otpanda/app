@@ -130,6 +130,11 @@ extension type _Session(JSObject _) implements JSObject {
     JSBoolean enabled,
     JSString pendingId,
   );
+  external JSPromise<JSString> clientApproval(
+    JSString action,
+    JSString pendingId,
+    JSString number,
+  );
   external JSPromise<JSAny?> googleContinue(JSString action, JSString proof);
   external JSPromise<JSAny?> googleStart(JSBoolean remember);
   external JSPromise<JSAny?> waitForAuthNavigation();
@@ -205,6 +210,7 @@ class _Browser
         SessionContinuityBridge,
         RealtimeBridge,
         ProtectionWatchBridge,
+        ClientApprovalBridge,
         AssignmentBridge,
         RuleBridge,
         EntryManagementBridge,
@@ -654,6 +660,16 @@ class _Browser
   ]) async =>
       (await _session
               .security(action.toJS, enabled.toJS, pendingId.toJS)
+              .toDart)
+          .toDart;
+  @override
+  Future<String> clientApproval(
+    String action, [
+    String pendingId = '',
+    String number = '',
+  ]) async =>
+      (await _session
+              .clientApproval(action.toJS, pendingId.toJS, number.toJS)
               .toDart)
           .toDart;
   @override

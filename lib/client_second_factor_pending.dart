@@ -1,0 +1,275 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'browser_session_contract.dart';
+
+/// One request a signed-in client may decide. The server decides eligibility
+/// and expiry; this client never hides a row by comparing an absolute time to
+/// the device clock. [expiresInMs] is server-relative, used only to schedule a
+/// refetch.
+class ClientApprovalRequest {
+  const ClientApprovalRequest(this.pendingId, this.choices, this.expiresInMs);
+  final String pendingId;
+  final List<String> choices;
+  final int expiresInMs;
+
+  static List<ClientApprovalRequest> parse(String body) {
+    final v = jsonDecode(body);
+    final rows = v is Map ? v['pending'] : null;
+    if (rows is! List) return const [];
+    final out = <ClientApprovalRequest>[];
+    for (final r in rows) {
+      if (r is! Map) continue;
+      final id = r['pendingId'], c = r['choices'], ms = r['expiresInMs'];
+      if (id is! String ||
+          id.isEmpty ||
+          id.length > 128 ||
+          c is! List ||
+          c.length != 3 ||
+          c.any((n) => n is! String || !RegExp(r'^[1-9][0-9]$').hasMatch(n)) ||
+          c.toSet().length != 3 ||
+          ms is! int) {
+        continue;
+      }
+      out.add(ClientApprovalRequest(id, c.cast<String>(), ms));
+    }
+    return out;
+  }
+}
+
+/// Home card above everything else (same slot as phone sign-in requests):
+/// "Someone is signing in", Approve or Deny, then pick the number shown on the
+/// requesting screen. Refetches on realtime 'changed'/'connect', app resume and
+/// a timer at the earliest server-relative expiry. In-app only: no claim is made
+/// about delivery while the app is closed.
+class ClientSecondFactorPending extends StatefulWidget {
+  const ClientSecondFactorPending({
+    super.key,
+    required this.approver,
+    required this.realtime,
+  });
+  final ClientApprovalBridge approver;
+  final RealtimeBridge realtime;
+  @override
+  State<ClientSecondFactorPending> createState() => _State();
+}
+
+class _State extends State<ClientSecondFactorPending>
+    with WidgetsBindingObserver {
+  List<ClientApprovalRequest> requests = [];
+  void Function()? stop;
+  Timer? refetch;
+  bool loading = false, disposed = false, again = false, foreground = true;
+  int generation = 0;
+  String? notice;
+  bool refreshFailed = false;
+  @override
+  void didUpdateWidget(ClientSecondFactorPending old) {
+    super.didUpdateWidget(old);
+    // A replaced approver (account switch, new session) must never keep the old
+    // account's rows or callbacks: drop rows, invalidate in-flight loads, resubscribe.
+    if (!identical(old.approver, widget.approver) ||
+        !identical(old.realtime, widget.realtime)) {
+      generation++;
+      refetch?.cancel();
+      requests = [];
+      notice = null;
+      refreshFailed = false;
+      loading = false;
+      again = false;
+      listen();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    listen();
+  }
+
+  void listen() {
+    stop?.call();
+    stop = widget.realtime.realtimeSubscribe((reason) {
+      if (reason == 'changed' || reason == 'connect') unawaited(load());
+    });
+    unawaited(load());
+  }
+
+  Future<void> load() async {
+    if (disposed || !foreground) return;
+    if (loading) {
+      again = true;
+      return;
+    }
+    final current = generation;
+    loading = true;
+    try {
+      final rows = ClientApprovalRequest.parse(
+        await widget.approver.clientApproval('status'),
+      );
+      if (mounted && foreground && generation == current) {
+        setState(() {
+          requests = rows;
+          refreshFailed = false;
+        });
+        refetch?.cancel();
+        if (rows.isNotEmpty) {
+          final soonest = rows.map((r) => r.expiresInMs).reduce(
+            (a, b) => a < b ? a : b,
+          );
+          refetch = Timer(
+            Duration(milliseconds: soonest < 1000 ? 1000 : soonest + 500),
+            () => unawaited(load()),
+          );
+        }
+      }
+    } catch (_) {
+      // Keep the rows already shown: a failed refresh must not silently drop a
+      // live request. Mark it, and retry soon without changing anything.
+      if (mounted && generation == current) {
+        setState(() => refreshFailed = true);
+        refetch?.cancel();
+        refetch = Timer(const Duration(seconds: 15), () => unawaited(load()));
+      }
+    } finally {
+      if (generation == current) loading = false;
+      if (again && !disposed && foreground) {
+        again = false;
+        unawaited(load());
+      }
+    }
+  }
+
+  Future<void> decide(ClientApprovalRequest r, String? number) async {
+    final current = generation;
+    String result;
+    try {
+      result = await widget.approver.clientApproval(
+        number == null ? 'deny' : 'approve',
+        r.pendingId,
+        number ?? '',
+      );
+    } catch (_) {
+      result = 'error';
+    }
+    if (!mounted || generation != current) return;
+    // An unknown outcome is never presented as expired or denied: refetch and
+    // say only what the server shows.
+    setState(
+      () => notice = switch (result) {
+        'approved' => 'Approved. The other device will sign in.',
+        'denied' => number == null
+            ? 'Request denied.'
+            : 'Wrong number. The request was denied.',
+        _ => null,
+      },
+    );
+    await load();
+    if (!mounted || generation != current) return;
+    if (result == 'error') {
+      final still = requests.any((q) => q.pendingId == r.pendingId);
+      setState(
+        () => notice = still
+            ? 'Could not reach the server. The request is still waiting; try again.'
+            : refreshFailed
+            ? 'Could not confirm the result. Check your connection.'
+            : 'This request is no longer pending.',
+      );
+    }
+  }
+
+  Future<void> open(ClientApprovalRequest r) async {
+    final pick = await showDialog<String?>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Which number is on the other screen?'),
+        content: Wrap(
+          spacing: 12,
+          children: [
+            for (final n in r.choices)
+              FilledButton(
+                key: ValueKey('choice-$n'),
+                onPressed: () => Navigator.of(c).pop(n),
+                child: Text(n),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('deny-request'),
+            onPressed: () => Navigator.of(c).pop(''),
+            child: const Text('Deny'),
+          ),
+        ],
+      ),
+    );
+    if (pick == null) return;
+    await decide(r, pick.isEmpty ? null : pick);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      foreground = true;
+      listen();
+    } else if (state != AppLifecycleState.inactive) {
+      foreground = false;
+      generation++;
+      refetch?.cancel();
+      stop?.call();
+      stop = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    refetch?.cancel();
+    stop?.call();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      if (refreshFailed)
+        const ListTile(
+          key: ValueKey('client-approval-refresh-failed'),
+          leading: Icon(Icons.sync_problem),
+          title: Text('Could not refresh sign-in requests. Retrying.'),
+        ),
+      if (notice != null)
+        ListTile(
+          leading: const Icon(Icons.info_outline),
+          title: Text(notice!),
+          onTap: () => setState(() => notice = null),
+        ),
+      for (final r in requests)
+        ListTile(
+          key: ValueKey('client-approval-${r.pendingId}'),
+          leading: const Icon(Icons.login),
+          title: const Text('Someone is signing in to your account'),
+          subtitle: const Text('Approve only if you started it.'),
+          trailing: Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                key: const ValueKey('card-deny'),
+                onPressed: () => decide(r, null),
+                child: const Text('Deny'),
+              ),
+              FilledButton(
+                key: const ValueKey('card-approve'),
+                onPressed: () => open(r),
+                child: const Text('Approve'),
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
+}

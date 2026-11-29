@@ -29,6 +29,7 @@ class ExportSelectionPage extends StatefulWidget {
     required this.loadCandidates,
     required this.makeSource,
     this.saveFile,
+    this.saveFileLive,
     this.newUuid,
     this.savedText = 'File saved.',
     this.saveFailureText = 'Not saved.',
@@ -36,6 +37,7 @@ class ExportSelectionPage extends StatefulWidget {
   final Future<List<ExportCandidate>> Function() loadCandidates;
   final ExportSourceFactory makeSource;
   final ExportFileSaver? saveFile;
+  final ExportFileSaverLive? saveFileLive;
   final String Function()? newUuid;
   final String savedText;
   final String saveFailureText;
@@ -130,6 +132,7 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
         key: ValueKey(run),
         entries: widget.makeSource(ids),
         saveFile: widget.saveFile,
+        saveFileLive: widget.saveFileLive,
         newUuid: widget.newUuid,
         savedText: widget.savedText,
         saveFailureText: widget.saveFailureText,

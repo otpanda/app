@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/phone_signin_requester_page.dart';
+import 'package:otpanda_client/native/native_auth.dart'
+    show NativeAuthException;
 import 'package:otpanda_client/native/native_phone_requester.dart';
 import 'package:otpanda_client/native/native_auth.dart';
 
@@ -97,4 +99,29 @@ void main() {
       expect(find.text('Start again'), findsNothing);
     },
   );
+
+  for (final kind in [
+    'phone_update_required',
+    'phone_server_update_required',
+  ]) {
+    testWidgets(
+      'begin $kind shows the update message, not the generic restart text',
+      (t) async {
+        await t.pumpWidget(
+          MaterialApp(
+            home: PhoneSigninRequesterPage(
+              start: () async => throw NativeAuthException(kind),
+              restart: () async {},
+              claim: () async {},
+              watch: (f) => () {},
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.textContaining('needs an update'), findsOneWidget);
+        expect(find.textContaining('could not be resumed'), findsNothing);
+        expect(find.text('Start again'), findsOneWidget);
+      },
+    );
+  }
 }

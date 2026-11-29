@@ -59,6 +59,8 @@ class _State extends State<PhoneSigninRequesterPage>
       if (mounted) {
         setState(() {
           const known = {
+            'phone_update_required',
+            'phone_server_update_required',
             'phone_clock_unavailable',
             'phone_request_refused',
             'protocol',
@@ -71,9 +73,14 @@ class _State extends State<PhoneSigninRequesterPage>
               : 'phone_start_unavailable';
           status =
               const {
-                'phone_clock_unavailable',
-                'phone_request_refused',
+                'phone_update_required',
+                'phone_server_update_required',
               }.contains(e.kind)
+              ? 'update-required'
+              : const {
+                  'phone_clock_unavailable',
+                  'phone_request_refused',
+                }.contains(e.kind)
               ? 'begin-retry'
               : 'restart-required';
         });
@@ -174,7 +181,12 @@ class _State extends State<PhoneSigninRequesterPage>
   @override
   Widget build(BuildContext context) {
     final p = request;
-    final terminal = ['denied', 'expired', 'restart-required'].contains(status);
+    final terminal = [
+      'denied',
+      'expired',
+      'restart-required',
+      'update-required',
+    ].contains(status);
     return Scaffold(
       appBar: AppBar(title: const Text('Sign in with your phone')),
       body: SafeArea(
@@ -191,14 +203,12 @@ class _State extends State<PhoneSigninRequesterPage>
                 'This sign-in was denied. This device was not signed in.',
               'expired' =>
                 'This sign-in has expired. Start again for a new code.',
+              'update-required' => 'This sign-in method needs an update. Update OTPanda on both devices, then try again.',
               'restart-required' => 'This sign-in could not be resumed. Start again for a new code.',
               'begin-retry' => 'Sign-in is temporarily unavailable. Your pending request is kept. Try again.',
               'claim-retry' => 'Sign-in was approved but could not finish. Try again to resume the same sign-in.',
               'unavailable' => 'Sign-in is temporarily unavailable. Your request is kept and will retry automatically.',
-              _ =>
-                p?.number == null
-                    ? 'On your signed-in phone, open Account & security, then Sign in another device and scan this code.'
-                    : 'On your phone, choose the number shown below. Never approve a request you did not start.',
+              _ => 'On a device where you are signed in, open Settings, Accounts, Sign-in methods, then scan this code.',
             }),
             if (failureCode != null) ...[
               const SizedBox(height: 8),
@@ -223,15 +233,6 @@ class _State extends State<PhoneSigninRequesterPage>
                 ].contains(status)) ...[
               const SizedBox(height: 24),
               Center(child: QrView(p.qr, size: 264)),
-              if (p.number != null) ...[
-                const SizedBox(height: 24),
-                Center(
-                  child: Text(
-                    p.number!,
-                    style: Theme.of(context).textTheme.headlineLarge,
-                  ),
-                ),
-              ],
             ],
             if (terminal) ...[
               const SizedBox(height: 24),

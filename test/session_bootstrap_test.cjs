@@ -85,7 +85,7 @@ test('unknown app redirect status and duplicate fields fail closed',async()=>{fo
 
 test('reload hint restores through first-party navigation only, failed restore keeps hint and logout prevents loops',async()=>{const e=env({hint:true});await e.context.OTPandaSession.ready;assert.equal(e.calls,0);assert.match(e.context.location.assigned,/^https:\/\/otpanda-api.*\/auth\/restore\?/);assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(Object.keys(JSON.parse(e.stored)).sort().join(','),'created,restore,state,verifier');const saved=JSON.parse(e.stored),failed=env({hint:true,hash:'#auth=restart&state='+saved.state,saved:JSON.stringify({...saved,restoreRetried:true})});await failed.context.OTPandaSession.ready;assert.equal(failed.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(failed.context.location.assigned,undefined);const ok=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await ok.context.OTPandaSession.ready;assert.equal(ok.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(JSON.stringify([...Object.values(ok.context.localStorage)]).includes(token),false);ok.context.OTPandaSession.logout();assert.equal(ok.context.localStorage.getItem('otpanda-session-present'),undefined);});
 function flowEnv(key,value){return env({hash:'#'+key+'='+encodeURIComponent(JSON.stringify(value))+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});}
-test('protection pending has no access and polling preserves bound state until approved, then fragment-only completion',async()=>{const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'extra-verification');assert.equal(e.context.OTPandaSession.pendingLabel(),p.pendingId.slice(0,6).toUpperCase());assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.stored,undefined);let approved=false;e.context.fetch=async(url,o)=>{assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/status');assert.equal(o.headers['X-OTPanda-Pending'],token);assert.equal(o.credentials,'omit');return {ok:true,text:async()=>JSON.stringify({status:approved?'approved':'waiting'})};};assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'waiting');assert.equal(e.context.location.assigned,undefined);approved=true;await e.context.OTPandaSession.protectionContinue('check');assert.equal(e.context.location.assigned,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/complete#token='+token);assert.ok(!e.stored.includes(token));});
+test('protection pending has no access and polling preserves bound state until approved, then fragment-only completion',async()=>{const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'extra-verification');assert.equal(e.context.OTPandaSession.pendingLabel(),'');assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.stored,undefined);let approved=false;e.context.fetch=async(url,o)=>{assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/status');assert.equal(o.headers['X-OTPanda-Pending'],token);assert.equal(o.credentials,'omit');return {ok:true,text:async()=>JSON.stringify({status:approved?'approved':'waiting'})};};assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'waiting');assert.equal(e.context.location.assigned,undefined);approved=true;await e.context.OTPandaSession.protectionContinue('check');assert.equal(e.context.location.assigned,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/complete#token='+token);assert.ok(!e.stored.includes(token));});
 test('Google email continuation binds bearer header, typed short code and fragment-only completion',async()=>{const e=flowEnv('google',{email:'one@example.test',kind:'email',token,expiresAt:NOW+600000});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'google-email');assert.equal(e.context.OTPandaSession.email(),'one@example.test');assert.equal(e.context.OTPandaSession.access(),undefined);let calls=[];e.context.fetch=async(url,o)=>{calls.push({url,o});assert.equal(o.headers['X-OTPanda-Continuation'],token);assert.equal(o.credentials,'omit');return{ok:true,text:async()=>'{}'};};await e.context.OTPandaSession.googleContinue('email');await e.context.OTPandaSession.googleContinue('verify-email','ABCD2345');assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].o.body).emailProof,'ABCD2345');assert.ok(e.context.location.assigned.endsWith('/continue/complete#token='+token));assert.ok(!e.stored.includes(token));});
 test('invalid or expired continuation/pending never enables new-flow methods',async()=>{for(const [key,value]of [['protection',{token,pendingId:'id',expiresAt:NOW}],['google',{token,kind:'email',email:'one@example.test',expiresAt:NOW+600001}],['google',{token,kind:'link',email:'one@example.test',expiresAt:NOW+600000,extra:true}]]){const e=flowEnv(key,value);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.calls,0);assert.equal(e.context.OTPandaSession.access(),undefined);}});
 test('signup accepts a dashed short code, carries proof only in fragment and not storage',async()=>{const e=env();await e.context.OTPandaSession.ready;await e.context.OTPandaSession.signupEmail('one@example.test','ABCD-2345');const url=new URL(e.context.location.assigned);assert.equal(url.pathname,'/auth/signup/app');assert.equal(url.searchParams.has('email_token'),false);assert.equal(new URLSearchParams(url.hash.slice(1)).get('email_token'),'ABCD-2345');assert.equal(e.stored.includes('ABCD'),false);});
@@ -721,17 +721,17 @@ test('protection completion: navigation is repeated if the page is still here af
   assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');const url=e.context.location.assigned;assert.ok(url);
   e.context.location.assigned=undefined;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,undefined);
   t+=11000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,undefined);t+=35000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,url,'one repeat after45s');e.context.location.assigned=undefined;t+=46000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,undefined,'no third navigation');
-  assert.equal(e.context.OTPandaSession.pendingLabel(),p.pendingId.slice(0,6).toUpperCase(),'pending kept until the page actually leaves');
+  assert.equal(e.context.OTPandaSession.pendingLabel(),p.pendingId.slice(0,0),'pending kept until the page actually leaves');
  }finally{D.now=realNow;}
 });
 
 test('slow protection completion consumed status403 remains quiet after recent navigation',async()=>{const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;e.context.fetch=async()=>({ok:true,status:200,text:async()=>'\{"status":"approved"\}'});let t=NOW;e.context.Date.now=()=>t;await e.context.OTPandaSession.protectionContinue('check');e.context.fetch=async()=>({ok:false,status:403,text:async()=>'{}'});t+=46000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');});
 
 
-test('poll-only waiting: immediate visible catchup, automatic approval, no socket, transient backoff and terminal cleanup',async()=>{
+test('no-WebSocket fallback: immediate visible catchup, automatic approval, transient backoff and terminal cleanup',async()=>{
  const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
  const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
- e.context.WebSocket=function(){assert.fail('web-only release must not create sockets');};
+ e.context.WebSocket=undefined;// environment without WebSocket: the 30 s poll is the whole mechanism
  let mode='waiting',reads=0;e.context.fetch=async(url,o)=>{reads++;assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/status');assert.equal(o.credentials,'omit');assert.equal(o.headers['X-OTPanda-Pending'],token);return {ok:mode!=='429'&&mode!=='403',status:mode==='429'?429:mode==='403'?403:200,text:async()=>JSON.stringify({status:mode})};};
  const seen=[],stop=e.context.OTPandaSession.protectionWatch(r=>seen.push(r));await new Promise(r=>setImmediate(r));assert.equal(reads,1);
  const next=()=>timers.at(-1);assert.ok(next().ms>=24000&&next().ms<=36000);
@@ -1084,4 +1084,100 @@ test('a missing lease readback retries once; repeated non-persistence fails clos
   if(misses===1){assert.equal(writes,2);assert.ok(e.context.location.assigned.includes('/auth/restore?'));}
   else {assert.equal(writes,3);assert.equal(e.context.location.assigned,undefined);assert.equal(e.context.OTPandaSession.status(),'session-paused');}
  }
+});
+
+test('client second factor: requester shows the server number only, never a pendingId slice; number clears on clear()',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ assert.equal(e.context.OTPandaSession.pendingLabel(),'','no number before the server provides one, and never a pendingId prefix');
+ e.context.setTimeout=()=>1;e.context.clearTimeout=()=>{};
+ e.context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({status:'waiting',number:'47'})});
+ const seen=[];e.context.OTPandaSession.protectionWatch(r=>seen.push(r));await new Promise(r=>setImmediate(r));
+ assert.equal(e.context.OTPandaSession.pendingLabel(),'47');assert.deepEqual(seen,['changed']);
+ e.context.OTPandaSession.clear();assert.equal(e.context.OTPandaSession.pendingLabel(),'');
+ const f=flowEnv('protection',p);await f.context.OTPandaSession.ready;f.context.setTimeout=()=>1;f.context.clearTimeout=()=>{};
+ f.context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({status:'waiting',number:'<b>9</b>'})});
+ f.context.OTPandaSession.protectionWatch(()=>{});await new Promise(r=>setImmediate(r));assert.equal(f.context.OTPandaSession.pendingLabel(),'','malformed number is ignored');
+});
+test('client second factor: clientApproval status/approve/deny use bearer, no cookies, exact bodies; wrong number maps to denied',async()=>{
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await e.context.OTPandaSession.ready;
+ const calls=[];let mode='ok';e.context.fetch=async(url,o)=>{calls.push({url,o});assert.equal(o.credentials,'omit');assert.equal(o.headers.Authorization,'Bearer '+token);
+  if(url.endsWith('/status'))return{ok:true,status:200,text:async()=>JSON.stringify({enabled:true,pending:[{pendingId:'p1',choices:['11','22','33'],expiresInMs:1000}],changes:[]})};
+  if(mode==='wrong')return{ok:false,status:403,text:async()=>JSON.stringify({error:'wrong_number',status:'denied'})};
+  if(mode==='restart')return{ok:false,status:403,text:async()=>JSON.stringify({error:'restart'})};
+  return{ok:true,status:200,text:async()=>'{"status":"ok"}'};};
+ const S=e.context.OTPandaSession,B='https://otpanda-api.abrahammurciano.workers.dev/v1/manage/security/';
+ const st=JSON.parse(await S.clientApproval('status'));assert.equal(st.pending[0].choices.length,3);assert.equal(calls[0].url,B+'status');assert.equal(calls[0].o.method,'GET');
+ assert.equal(await S.clientApproval('approve','p1','22'),'approved');assert.equal(calls[1].url,B+'approve');assert.equal(calls[1].o.body,JSON.stringify({pendingId:'p1',number:'22'}));
+ assert.equal(await S.clientApproval('deny','p1'),'denied');assert.equal(calls[2].o.body,JSON.stringify({pendingId:'p1'}));
+ mode='wrong';assert.equal(await S.clientApproval('approve','p1','11'),'denied');
+ mode='restart';await assert.rejects(()=>S.clientApproval('approve','p1','11'));
+ const n=calls.length;for(const bad of [['approve','p1','7'],['approve','p1','100'],['approve','','22'],['approve','p1',''],['nope','p1','22']])await assert.rejects(()=>S.clientApproval(...bad));assert.equal(calls.length,n,'invalid input never reaches the network');
+});
+
+test('requester wait socket: one ticket, one socket, no periodic polling while connected; hints read immediately; backoff only when disconnected',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
+ const sockets=[];e.context.WebSocket=function(url,protocols){this.url=url;this.protocols=protocols;this.closed=false;this.close=()=>{this.closed=true;};sockets.push(this);};
+ const calls=[];let status={status:'waiting',number:'47'},ticketMode='ok',inflight;
+ const T='pw1.'+'A'.repeat(16)+'.'+'B'.repeat(43);
+ e.context.fetch=async(url,o)=>{
+  calls.push(url.replace('https://otpanda-api.abrahammurciano.workers.dev',''));assert.equal(o.credentials,'omit');assert.equal(o.headers['X-OTPanda-Pending'],token);assert.equal(o.method,'POST');assert.equal(o.body,'{}');
+  if(url.endsWith('/wait-ticket')){if(ticketMode==='403')return{ok:false,status:403,text:async()=>'{}'};if(ticketMode==='404')return{ok:false,status:404,text:async()=>'{}'};return{ok:true,status:200,text:async()=>JSON.stringify({ticket:T,expires_at:1,close_at:2,serverTime:3})};}
+  assert.ok(url.endsWith('/status'));if(inflight)await inflight;const v=status;return{ok:true,status:200,text:async()=>JSON.stringify(v)};};
+ const seen=[],stop=e.context.OTPandaSession.protectionWatch(r=>seen.push(r));
+ for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ assert.equal(sockets.length,1);assert.equal(sockets[0].url,'wss://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/wait');assert.deepEqual(Array.from(sockets[0].protocols),['otpanda.v1',T]);
+ assert.equal(timers.filter(t=>t.ms<600000).length,0,'no 30 s poll timer exists while the socket is up');
+ const reads=()=>calls.filter(c=>c.endsWith('/status')).length,r0=reads();
+ sockets[0].onopen();await new Promise(r=>setImmediate(r));assert.equal(reads(),r0+1,'open re-reads status');
+ assert.equal(e.context.OTPandaSession.pendingLabel(),'47');
+ sockets[0].onmessage({data:'garbage'});await new Promise(r=>setImmediate(r));assert.equal(reads(),r0+1,'only the exact hint reads');
+ status={status:'approved'};sockets[0].onmessage({data:'{"v":1,"t":"changed"}'});await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+ assert.equal(reads(),r0+2,'a hint reads at once (no 10 s coalescing)');assert.ok(seen.includes('changed'));
+ stop();assert.equal(sockets[0].closed,true,'stop closes the socket');
+ // a hint during an in-flight read is not lost
+ const f=flowEnv('protection',p);await f.context.OTPandaSession.ready;const ft=[];f.context.setTimeout=(fn,ms)=>{ft.push({fn,ms});return ft.length;};f.context.clearTimeout=()=>{};
+ const fs=[];f.context.WebSocket=function(){this.close=()=>{};fs.push(this);};let n=0,release;
+ f.context.fetch=async url=>{if(url.endsWith('/wait-ticket'))return{ok:true,status:200,text:async()=>JSON.stringify({ticket:T})};n++;const mine=n;if(mine===2){await new Promise(r=>release=r);}return{ok:true,status:200,text:async()=>JSON.stringify({status:'waiting'})};};
+ f.context.OTPandaSession.protectionWatch(()=>{});for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ fs[0].onopen();await new Promise(r=>setImmediate(r));assert.equal(n,2,'open read in flight');
+ fs[0].onmessage({data:'{"v":1,"t":"changed"}'});release();for(let i=0;i<6;i++)await new Promise(r=>setImmediate(r));assert.equal(n,3,'the hint that arrived mid-read caused one more read');
+});
+test('requester wait socket: close reads status then reconnects on a 1 s doubling jittered backoff capped at 30 s; ticket 403 ends; ticket 404 keeps only backoff reads',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
+ const sockets=[];e.context.WebSocket=function(){this.close=()=>{};sockets.push(this);};
+ const T='pw1.'+'A'.repeat(16)+'.'+'B'.repeat(43);let ticket='ok',reads=0,tickets=0;
+ e.context.fetch=async url=>{if(url.endsWith('/wait-ticket')){tickets++;return ticket==='ok'?{ok:true,status:200,text:async()=>JSON.stringify({ticket:T})}:{ok:false,status:ticket==='404'?404:403,text:async()=>'{}'};}reads++;return{ok:true,status:200,text:async()=>JSON.stringify({status:'waiting'})};};
+ const closed=[];e.context.OTPandaSession.protectionWatch(r=>closed.push(r));for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ const last=()=>timers.filter(t=>t.ms<600000).at(-1);
+ const tick=async()=>{for(let i=0;i<6;i++)await new Promise(r=>setImmediate(r));};
+ // quick close after open (<10 s) counts as a failure: delays climb 1,2,4,8,16,30,30
+ const want=[1000,2000,4000,8000,16000,30000,30000];
+ for(const w of want){const s=sockets.at(-1);s.onopen();await tick();timers.length=0;s.onclose();await tick();const t=last();assert.ok(t.ms>=Math.round(w*0.8)-1&&t.ms<=Math.round(w*1.2)+1,w+' got '+t.ms);const before=sockets.length;t.f();await tick();assert.equal(sockets.length,before+1);}
+ assert.ok(reads>=want.length*2,'each close reads status once; each open reads once');
+ ticket='404';const s=sockets.at(-1);timers.length=0;s.onclose();await tick();const r1=reads,t1=tickets;last().f();await tick();assert.equal(tickets,t1+1);assert.ok(reads>r1,'a failed attempt reads status once');assert.ok(last().ms>=24000-1,'backoff stays capped, no 30 s poll plus reconnect storm');
+ ticket='403';const r2=reads;last().f();await tick();assert.deepEqual(closed.filter(x=>x==='closed'),[],'ticket 403 alone is not terminal');assert.ok(reads>r2,'ticket 403 forces one status read');
+});
+test('requester wait socket: ticket 403 while still waiting bumps failure and schedules a reconnect (no silent wait)',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
+ e.context.WebSocket=function(){this.close=()=>{};};let tickets=0,reads=0;
+ e.context.fetch=async url=>{if(url.endsWith('/wait-ticket')){tickets++;return{ok:false,status:403,text:async()=>'{}'};}reads++;return{ok:true,status:200,text:async()=>JSON.stringify({status:'waiting'})};};
+ const got=[];e.context.OTPandaSession.protectionWatch(r=>got.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
+ assert.ok(!got.includes('closed'));assert.equal(tickets,1);
+ const rt=timers.filter(t=>t.ms<600000&&t.ms<=40000);assert.ok(rt.length>=1,'a reconnect timer is armed');
+ const before=tickets;rt.at(-1).f();for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));assert.equal(tickets,before+1,'the reconnect retries the ticket');
+});
+test('requester wait socket: ticket 403 racing an approval reads status, sees approved and completes; a terminal status 403 ends',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ e.context.setTimeout=()=>1;e.context.clearTimeout=()=>{};e.context.WebSocket=function(){this.close=()=>{};};
+ let st='approved';
+ e.context.fetch=async url=>{if(url.endsWith('/wait-ticket'))return{ok:false,status:403,text:async()=>'{}'};return st==='terminal'?{ok:false,status:403,text:async()=>'{}'}:{ok:true,status:200,text:async()=>JSON.stringify({status:st})};};
+ const got=[];e.context.OTPandaSession.protectionWatch(r=>got.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
+ assert.ok(got.includes('changed'),'approved was surfaced so the screen completes');assert.ok(!got.includes('closed'));
+ const f=flowEnv('protection',{token,pendingId:'match-request',expiresAt:NOW+600000});await f.context.OTPandaSession.ready;f.context.setTimeout=()=>1;f.context.clearTimeout=()=>{};f.context.WebSocket=function(){this.close=()=>{};};
+ st='terminal';f.context.fetch=async url=>url.endsWith('/wait-ticket')?{ok:false,status:403,text:async()=>'{}'}:{ok:false,status:403,text:async()=>'{}'};
+ const g=[];f.context.OTPandaSession.protectionWatch(r=>g.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
+ assert.deepEqual(g.filter(x=>x==='closed'),['closed']);
 });

@@ -75,6 +75,14 @@ final class ExportRejectedException implements Exception {
   String toString() => 'ExportRejectedException';
 }
 
+/// Optional: a transport that wants to know whether the attempt it serves is
+/// still live (not cancelled by Back, leaving the foreground with a secret, or
+/// dispose). The source calls [attempt] before begin. A transport must not post
+/// the passkey proof (export-finish) for an ended attempt.
+abstract interface class ExportAttemptAware {
+  void attempt(bool Function() live);
+}
+
 /// Implemented by sources that hold an in-flight attempt, so the page can end
 /// it when the app leaves the foreground or the page closes.
 /// Sources that can say how many of the owner's accounts the server could not
@@ -279,6 +287,8 @@ final class SealedSeedExportSource
     bool live() => mine == _attempt;
     final key = newKey();
     _key = key;
+    final t = transport;
+    if (t is ExportAttemptAware) (t as ExportAttemptAware).attempt(live);
     try {
       final begin = await transport.begin(
         ephemeralKey: key.publicBase64Url,

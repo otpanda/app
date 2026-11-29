@@ -197,6 +197,9 @@ class NativePhoneRequester {
     Map<String, dynamic> b,
   ) async {
     final r = await post('/auth/phone-signin/$path', b);
+    if (r.status == 426) {
+      throw const NativeAuthException('phone_update_required');
+    }
     if (r.status != 200 || r.body == null) {
       throw const NativeAuthException('phone_request_refused');
     }
@@ -232,6 +235,15 @@ class NativePhoneRequester {
   Future<void> restart() => _run(() async {
     await custody.clear();
   });
+  Future<bool> _isLegacyRecord(Map<String, dynamic> p) async {
+    try {
+      final b = await _post('status', await _signed(p, 'status'));
+      return b['instant'] == false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<NativePhoneRequest> start() => _run(() async {
     final old = await _read();
     if (old != null) {
@@ -241,7 +253,15 @@ class NativePhoneRequester {
       if (await _expired(old['expiresAt']) == true) {
         throw const NativeAuthException('phone_expired');
       }
-      return _shown(old);
+      // A record persisted by an older app is a legacy number request: a new approver refuses it, so
+      // showing its QR would be unusable and the 'update the other app' hint would be wrong. Only this
+      // record is discarded, and only on an explicit signed answer that it is not an instant request.
+      // Any failure or unknown answer keeps the record untouched.
+      if (await _isLegacyRecord(old)) {
+        await custody.clear();
+      } else {
+        return _shown(old);
+      }
     }
     final point = await key.beginNewKey();
     if (point.length != 65 || point.first != 4) {
@@ -249,15 +269,29 @@ class NativePhoneRequester {
     }
     final pkce = PkcePair.generate(), nonce = generateState();
     final sent = _mono();
-    final b = await _post('begin', {
-      'request_key_jwk': {
-        'kty': 'EC',
-        'crv': 'P-256',
-        'x': base64UrlNoPad(point.sublist(1, 33)),
-        'y': base64UrlNoPad(point.sublist(33)),
-      },
-      'challenge': pkce.challenge,
-    });
+    final Map<String, dynamic> b;
+    try {
+      b = await _post('begin', {
+        'request_key_jwk': {
+          'kty': 'EC',
+          'crv': 'P-256',
+          'x': base64UrlNoPad(point.sublist(1, 33)),
+          'y': base64UrlNoPad(point.sublist(33)),
+        },
+        'challenge': pkce.challenge,
+        'instant': true,
+      });
+    } on NativeAuthException catch (e) {
+      // An API without the instant contract rejects the begin body. Clients on a legacy API (no /time route)
+      // get a typed answer so the UI can ask for a server update instead of a generic failure.
+      if (e.kind == 'phone_request_refused') {
+        await _ensureSync();
+        if (_legacyApi) {
+          throw const NativeAuthException('phone_server_update_required');
+        }
+      }
+      rethrow;
+    }
     final recv = _mono();
     if (b['requestId'] is! String ||
         !_id.hasMatch(b['requestId']) ||
@@ -289,19 +323,6 @@ class NativePhoneRequester {
       'nonce': nonce,
       'public': base64UrlNoPad(point),
     };
-    await custody.write(jsonEncode(p));
-    return _shown(p);
-  });
-  Future<NativePhoneRequest> answer() => _run(() async {
-    final p = await _read();
-    if (p == null) throw const NativeAuthException('phone_expired');
-    final b = await _post('answer', await _signed(p, 'answer'));
-    if (b['number'] is! String ||
-        !RegExp(r'^\d{6}$').hasMatch(b['number']) ||
-        b['expiresAt'] != p['expiresAt']) {
-      throw const NativeAuthException('protocol');
-    }
-    p['number'] = b['number'];
     await custody.write(jsonEncode(p));
     return _shown(p);
   });
@@ -344,11 +365,8 @@ class NativePhoneRequester {
         socket?.close();
         changed(state == 'none' ? 'expired' : state, null);
       } else {
-        NativePhoneRequest? value;
-        try {
-          value = await answer();
-        } catch (_) {}
-        if (!stopped) changed(state, value);
+        // Instant QR sign-in: nothing but status to wait for, no number.
+        if (!stopped) changed(state, null);
       }
       return state;
     }

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/transfer/qr_view.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
@@ -91,7 +92,11 @@ void main() {
       await t.tap(find.text('Sign in with your phone'));
       await t.pumpAndSettle();
       expect(b.starts, 1);
-      expect(find.text('482916'), findsOneWidget);
+      // Instant QR: the request page shows the QR and one instruction, and
+      // never a number even if the request object carries one.
+      expect(find.text('482916'), findsNothing);
+      expect(find.byType(QrView), findsOneWidget);
+      expect(find.textContaining('scan this code'), findsOneWidget);
       b.changed!('approved', null);
       await t.pumpAndSettle();
       expect(b.claims, 1);
