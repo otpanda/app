@@ -63,6 +63,7 @@ void main() {
               onDecide: (q, n) async {
                 decisions++;
                 selected = n;
+                return 'approved';
               },
             ),
           ),
@@ -100,9 +101,70 @@ void main() {
       expect(decisions, 1);
       expect(selected, '654321');
       expect(
-        find.text('Request handled. Check the other device.'),
+        find.text('Sign-in approved. Continue on the other device.'),
         findsOneWidget,
       );
     },
   );
+  for (final deny in [false, true]) {
+    testWidgets(
+      deny ? 'explicit deny is distinct' : 'wrong number stays denied',
+      (t) async {
+        t.view.physicalSize = const Size(390, 844);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        late void Function(String) feed;
+        final key = GlobalKey();
+        await t.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(fontFamily: 'Figtree'),
+            home: RepaintBoundary(
+              key: key,
+              child: PhoneSigninScanner(
+                cameraBuilder: (onText, onError) {
+                  feed = onText;
+                  return const SizedBox();
+                },
+                onScan: (_) async => ['123456', '654321', '345678'],
+                onDecide: (_, number) async => 'denied',
+              ),
+            ),
+          ),
+        );
+        feed(
+          jsonEncode([
+            'otpanda-phone-signin',
+            1,
+            'abcdefghijkl',
+            'otpda_${'A' * 55}',
+          ]),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text(deny ? 'Deny request' : '123456'));
+        await t.pumpAndSettle();
+        expect(
+          find.text(
+            deny
+                ? 'Sign-in denied. The other device was not signed in.'
+                : 'The number did not match. Sign-in was denied.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Sign-in approved. Continue on the other device.'),
+          findsNothing,
+        );
+        await t.runAsync(() async {
+          final image =
+              await (key.currentContext!.findRenderObject()
+                      as RenderRepaintBoundary)
+                  .toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          File('/downloads/phone-result-${deny ? 'denied' : 'mismatch'}.png')
+              .writeAsBytesSync(data!.buffer.asUint8List());
+        });
+      },
+    );
+  }
 }

@@ -57,16 +57,26 @@ class NativePhoneApprover {
     return choices.cast<String>();
   }
 
-  Future<void> decide(PhoneSigninQr qr, String? number) async {
+  String _decision(Map<String, dynamic> result) {
+    final status = result['status'];
+    if (status != 'approved' && status != 'denied') {
+      throw const FormatException();
+    }
+    return status as String;
+  }
+
+  Future<String> decide(PhoneSigninQr qr, String? number) async {
     final epoch = identity();
     if (number == null) {
-      await _post('decide', {
+      final result = await _post('decide', {
         'request_id': qr.requestId,
         'number': null,
         'proof': null,
         'deny': true,
       }, epoch);
-      return;
+      final status = _decision(result);
+      if (status != 'denied') throw const FormatException();
+      return status;
     }
     if (!passkeys.available || !RegExp(r'^\d{6}$').hasMatch(number)) {
       throw StateError('passkey unavailable');
@@ -90,12 +100,14 @@ class NativePhoneApprover {
     if (identity() != epoch || response == null) throw StateError('cancelled');
     final parsed = jsonDecode(response);
     if (parsed is! Map<String, dynamic>) throw const FormatException();
-    await _post('decide', {
-      'request_id': qr.requestId,
-      'number': number,
-      'proof': {'kind': 'passkey', 'token': token, 'response': parsed},
-      'deny': false,
-    }, epoch);
+    return _decision(
+      await _post('decide', {
+        'request_id': qr.requestId,
+        'number': number,
+        'proof': {'kind': 'passkey', 'token': token, 'response': parsed},
+        'deny': false,
+      }, epoch),
+    );
   }
 
   Future<List<String>> presentation(String requestId) async {

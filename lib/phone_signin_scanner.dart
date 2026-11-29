@@ -15,7 +15,7 @@ class PhoneSigninScanner extends StatefulWidget {
     this.cameraBuilder,
   });
   final Future<List<String>> Function(PhoneSigninQr) onScan;
-  final Future<void> Function(PhoneSigninQr, String?) onDecide;
+  final Future<String> Function(PhoneSigninQr, String?) onDecide;
   final Widget Function(void Function(String), void Function(QrCameraProblem))?
   cameraBuilder;
   @override
@@ -26,7 +26,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
   PhoneSigninQr? request;
   List<String>? choices;
   bool busy = false, done = false;
-  String? error;
+  String? error, result;
   QrCameraProblem? cameraProblem;
   Future<void> scan(String text) async {
     if (busy || request != null || done) return;
@@ -73,8 +73,19 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
       error = null;
     });
     try {
-      await widget.onDecide(request!, number);
-      if (mounted) setState(() => done = true);
+      final status = await widget.onDecide(request!, number);
+      if (status != 'approved' && status != 'denied') {
+        throw const FormatException();
+      }
+      if (mounted)
+        setState(() {
+          done = true;
+          result = status == 'approved'
+              ? 'Sign-in approved. Continue on the other device.'
+              : number == null
+              ? 'Sign-in denied. The other device was not signed in.'
+              : 'The number did not match. Sign-in was denied.';
+        });
     } catch (_) {
       if (mounted) {
         setState(
@@ -93,10 +104,10 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
       appBar: AppBar(title: const Text('Sign in another device')),
       body: SafeArea(
         child: done
-            ? const Center(
+            ? Center(
                 child: Padding(
                   padding: EdgeInsets.all(24),
-                  child: Text('Request handled. Check the other device.'),
+                  child: Text(result!),
                 ),
               )
             : values != null
