@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 
 import 'package:flutter/rendering.dart';
@@ -11,9 +12,19 @@ import 'package:otpanda_client/phone_signin_scanner.dart';
 
 void main() {
   setUpAll(() async {
-    final font=FontLoader('Figtree')..addFont(File('assets/fonts/Figtree-400.ttf').readAsBytes().then((b)=>ByteData.sublistView(b)));
+    final font = FontLoader('Figtree')
+      ..addFont(
+        File('assets/fonts/Figtree-400.ttf')
+            .readAsBytes()
+            .then((b) => ByteData.sublistView(b)),
+      );
     await font.load();
-    final icons=FontLoader('MaterialIcons')..addFont(File('/downloads/otpanda/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf').readAsBytes().then((b)=>ByteData.sublistView(b)));
+    final icons = FontLoader('MaterialIcons')
+      ..addFont(
+        File(
+          '/downloads/otpanda/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+        ).readAsBytes().then((b) => ByteData.sublistView(b)),
+      );
     await icons.load();
   });
   testWidgets(
@@ -68,11 +79,15 @@ void main() {
       expect(find.text('654321'), findsOneWidget);
       expect(find.text('345678'), findsOneWidget);
       await t.runAsync(() async {
-    final image = await (key.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage();
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    File('/downloads/phone-settings-three-choice.png').writeAsBytesSync(data!.buffer.asUint8List());
-    });
-    await t.tap(find.text('654321'));
+        final image =
+            await (key.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary)
+                .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        File('/downloads/phone-settings-three-choice.png')
+            .writeAsBytesSync(data!.buffer.asUint8List());
+      });
+      await t.tap(find.text('654321'));
       await t.pumpAndSettle();
       expect(decisions, 1);
       expect(selected, '654321');
