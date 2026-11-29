@@ -188,3 +188,9 @@ abstract interface class BrowserImportBridge {
   Future<SessionResponse> exportPost(String path, String body, int epoch);
   Future<bool> exportDownload(String name, String text, int epoch);
 }
+
+/// Presentation only. Never used as session or verification authority.
+abstract interface class AuthProgressBridge {
+  String get authPendingAction;
+  String get authFailure;
+}

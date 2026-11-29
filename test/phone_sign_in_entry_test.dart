@@ -51,7 +51,7 @@ Future<void> _loadFonts() async {
 Widget _app(
   Brightness b, {
   required Widget? entry,
-  String route = 'settings/devices',
+  String route = 'settings/account-security',
 }) => MaterialApp(
   theme: buildOtpandaTheme(b),
   home: RepaintBoundary(
@@ -69,7 +69,7 @@ Widget _app(
 
 void main() {
   testWidgets(
-    'Settings > Devices shows Phone sign-in as a tile; tapping opens it',
+    'Account & security > Devices & sessions shows Phone sign-in as a tile; tapping opens it',
     (t) async {
       var opened = 0;
       t.view.physicalSize = const Size(390, 800);
@@ -88,12 +88,12 @@ void main() {
   );
 
   testWidgets(
-    'the entry is only in Devices: not on the hub or the account page, and never a floating action',
+    'the entry is only in the Devices & sessions section: not on the hub or the codes list, and never a floating action',
     (t) async {
       t.view.physicalSize = const Size(390, 800);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
-      for (final r in ['settings', 'settings/account-security', 'codes']) {
+      for (final r in ['settings', 'codes']) {
         await t.pumpWidget(
           _app(
             Brightness.light,
@@ -119,16 +119,17 @@ void main() {
     },
   );
 
-  testWidgets('without the entry (not native) Devices shows nothing extra', (
-    t,
-  ) async {
-    t.view.physicalSize = const Size(390, 800);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    await t.pumpWidget(_app(Brightness.light, entry: null));
-    await t.pumpAndSettle();
-    expect(find.text('Phone sign-in'), findsNothing);
-  });
+  testWidgets(
+    'without the entry (not native) the account page shows no phone tile',
+    (t) async {
+      t.view.physicalSize = const Size(390, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(_app(Brightness.light, entry: null));
+      await t.pumpAndSettle();
+      expect(find.text('Phone sign-in'), findsNothing);
+    },
+  );
 
   test('the native root no longer builds a floating Phone sign-in button', () {
     final src = File('lib/native/native_root_io.dart').readAsStringSync();

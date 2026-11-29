@@ -258,8 +258,11 @@ void main() {
       final b = SecurityBridge()
         ..status = 'restored'
         ..clockNow = 100000;
+      t.view.physicalSize = const Size(800, 1400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       await open(t, b);
-      await t.tap(find.text('Devices & sessions'));
+      await t.tap(find.text('About'));
       await t.pumpAndSettle();
       expect(b.listeners, isEmpty);
       final before = b.checks;

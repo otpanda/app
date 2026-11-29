@@ -103,9 +103,10 @@ void main() {
       settingsCategoryForRoute('settings/account-security'),
       SettingsCategory.account,
     );
+    expect(settingsCategoryForRoute('settings/devices'), isNull);
     expect(
-      settingsCategoryForRoute('settings/devices'),
-      SettingsCategory.devices,
+      SettingsCategory.values.map((c) => c.title),
+      isNot(contains('Devices & sessions')),
     );
     expect(settingsCategoryForRoute('settings'), isNull);
     expect(settingsCategoryForRoute('settings/../x'), isNull);
@@ -184,7 +185,8 @@ void main() {
     final log = <String>[];
     await pump(t, restored(), log: log);
     expect(find.text('Account & security'), findsOneWidget);
-    expect(find.text('Devices & sessions'), findsOneWidget);
+    // Devices & sessions is no longer its own entry in the hub.
+    expect(find.text('Devices & sessions'), findsNothing);
     // The approved hub keeps its stable category even during a failed read.
     expect(find.text('Organization'), findsNothing);
     expect(find.text('Sign-in methods'), findsNothing);
@@ -227,15 +229,6 @@ void main() {
     await t.tap(find.byTooltip('Back to settings'));
     await t.pumpAndSettle();
     expect(log.last, 'settings');
-    await t.tap(find.text('Devices & sessions'));
-    await t.pumpAndSettle();
-    expect(log.last, 'settings/devices');
-    expect(find.text('This browser'), findsNothing);
-    expect(find.text('Signed-in devices'), findsNothing);
-    expect(find.text('Sign out'), findsNothing);
-    expect(find.text('Clear local access'), findsNothing);
-    await t.tap(find.byTooltip('Back to settings'));
-    await t.pumpAndSettle();
     await t.drag(find.byType(CustomScrollView).first, const Offset(0, -400));
     await t.pumpAndSettle();
     await t.tap(find.text('Sign out'));
@@ -249,7 +242,7 @@ void main() {
     await pump(t, restored(), navigation: 'settings/account-security');
     for (final page in [
       'settings/account-security',
-      'settings/devices',
+      'settings/account-security',
       'settings',
     ]) {
       await t.pumpWidget(const SizedBox.shrink());
@@ -270,12 +263,10 @@ void main() {
     final log = <String>[];
     await pump(t, restored(), log: log, size: const Size(1100, 800));
     expect(find.text('Sign-in methods'), findsOneWidget);
-    expect(find.text('Devices & sessions'), findsOneWidget);
-    await t.tap(find.text('Devices & sessions'));
-    await t.pumpAndSettle();
-    expect(find.text('This browser'), findsNothing);
-    expect(find.text('Sign-in methods'), findsNothing);
-    expect(log, ['settings/devices']);
+    // Not a list entry beside the page. Its section lives in the account page
+    // (see devices_section_test.dart, which has the recovery bridge).
+    expect(find.text('Devices & sessions'), findsNothing);
+    expect(log, isEmpty);
   });
 
   testWidgets('external navigation selects the page and never echoes', (
@@ -283,7 +274,7 @@ void main() {
   ) async {
     final log = <String>[];
     final b = restored();
-    await pump(t, b, navigation: 'settings/devices', log: log);
+    await pump(t, b, navigation: 'settings/account-security', log: log);
     expect(find.text('This browser'), findsNothing);
     // An unknown id changes nothing.
     t.view.physicalSize = const Size(420, 800);
@@ -328,7 +319,7 @@ void main() {
     await t.pumpWidget(app('settings/account-security'));
     await t.pumpAndSettle();
     expect(find.text('Sign-in methods'), findsOneWidget);
-    await t.pumpWidget(app('settings/devices'));
+    await t.pumpWidget(app('settings/account-security'));
     await t.pumpAndSettle();
     expect(find.text('This browser'), findsNothing);
     expect(log, isEmpty);
@@ -353,7 +344,7 @@ void main() {
     t.view.physicalSize = const Size(420, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(app('settings/devices'));
+    await t.pumpWidget(app('settings/account-security'));
     await t.pumpAndSettle();
     expect(find.text('This browser'), findsNothing);
     await t.tap(find.byTooltip('Back to settings'));
@@ -363,6 +354,8 @@ void main() {
     expect(log, ['settings', 'codes']);
     expect(find.byKey(const Key('product-top-bar')), findsOneWidget);
     log.clear();
+    await t.pumpWidget(app('codes'));
+    await t.pumpAndSettle();
     await t.pumpWidget(app('settings/account-security'));
     await t.pumpAndSettle();
     expect(find.text('Sign-in methods'), findsOneWidget);

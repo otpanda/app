@@ -76,6 +76,8 @@ extension type _Session(JSObject _) implements JSObject {
   external void assignmentDismiss();
   external JSPromise<JSAny?> get ready;
   external JSString status();
+  external JSString authPendingAction();
+  external JSString authFailure();
   external JSBoolean sharingAvailable();
   external JSNumber sharingEpoch();
   external JSPromise<_ReadResponse> sharingPost(
@@ -191,6 +193,7 @@ class _Browser
         GmailSourceBridge,
         GoogleLinkBridge,
         GoogleConnectBridge,
+        AuthProgressBridge,
         ExtensionConnectBridge,
         DesktopConnectBridge,
         ExtensionPopupBridge,
@@ -632,6 +635,10 @@ class _Browser
 
   @override
   String get status => _session.status().toDart;
+  @override
+  String get authPendingAction => _session.authPendingAction().toDart;
+  @override
+  String get authFailure => _session.authFailure().toDart;
   @override
   Future<void> start(String mode) async {
     await _session.start(mode.toJS).toDart;
