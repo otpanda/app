@@ -91,6 +91,9 @@ class LockPromptHostActivity : MainActivity() {
     private fun debugCaptureException() {
         if (!intent.getBooleanExtra("capture", false)) return
         val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        // The fixture creates the lock flag file AFTER the real host registered, so a cold start of an enabled lock is replayed here with the REAL production
+        // protect() (unchanged). That makes "before" prove production sets FLAG_SECURE for an enabled lock; only then is it cleared for capture.
+        AppLockHost.protect(this)
         log("secure_flag", "phase=before value=${(window.attributes.flags and secure) != 0}")
         window.clearFlags(secure)
         log("secure_flag", "phase=after value=${(window.attributes.flags and secure) != 0}")

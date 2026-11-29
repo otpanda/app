@@ -40,26 +40,50 @@ case "$sec" in *"successfully"*|*"Lock credential verified"*) PINSET=OK;; *) PIN
 hostact="$PKG/app.otpanda.fixture.LockPromptHostActivity"
 mark(){ "${A[@]}" shell log -t LOCKFX "ev=mark scenario=$1 name=$2 $3"; }
 focus_of(){ "${A[@]}" shell dumpsys window displays 2>&1 | tr -d '\r' | grep -m1 mCurrentFocus | sed 's/.*{[^ ]* [^ ]* //; s/}.*//' | tr -c 'A-Za-z0-9._/\n' '_'; }
-prompt_check(){ # scenario label: the REAL OS prompt carries our title text
-  local s="$1" l="$2"
-  "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$s-$l.xml" >/dev/null 2>&1 || : > "$OUT/ui-$s-$l.xml"
-  mark "$s" FOCUS_$l "value=$(focus_of)"
-  if grep -q 'Unlock OTPanda' "$OUT/ui-$s-$l.xml"; then mark "$s" PROMPT_$l value=yes; else mark "$s" PROMPT_$l value=no; fi
-  local p="$OUT/shots/$s-$l.png"; "${A[@]}" exec-out screencap -p > "$p" 2> "$OUT/shots/$s-$l.stderr"
+take_shot(){ # scenario label: positive-length PNG or an explicit SHOT_FAIL with the reason
+  local s="$1" l="$2" p="$OUT/shots/$1-$2.png"
+  "${A[@]}" exec-out screencap -p > "$p" 2> "$OUT/shots/$s-$l.stderr"
   if [ "$(head -c4 "$p" | tail -c3)" = PNG ] && [ "$(stat -c%s "$p")" -gt 2000 ]; then mark "$s" SHOT_OK "file=$s-$l.png bytes=$(stat -c%s "$p")"
   else mark "$s" SHOT_FAIL "file=$s-$l.png bytes=$(stat -c%s "$p") stderr=$(head -c120 "$OUT/shots/$s-$l.stderr" | tr -c 'A-Za-z0-9._:=-\n' '_')"; fi
+}
+prompt_check(){ # scenario label: the REAL OS prompt carries our title text. The prompt is a secure system window: the OS blanks screencap while it shows (a 0-byte PNG in the a6e artifact), so no shot is attempted then.
+  local s="$1" l="$2" shown=no
+  "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$s-$l.xml" >/dev/null 2>&1 || : > "$OUT/ui-$s-$l.xml"
+  mark "$s" FOCUS_$l "value=$(focus_of)"
+  grep -q 'Unlock OTPanda' "$OUT/ui-$s-$l.xml" && shown=yes
+  mark "$s" PROMPT_$l value=$shown
+  if [ "$shown" = yes ]; then mark "$s" SHOT_SKIPPED_OS_PROMPT "label=$l"; else take_shot "$s" "$l"; fi
+}
+shot_after(){ # scenario label: app window with no OS prompt on top; also records whether the explicit choices are in the UI tree
+  local s="$1" l="$2"
+  "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$s-$l.xml" >/dev/null 2>&1 || : > "$OUT/ui-$s-$l.xml"
+  if grep -q 'Unlock OTPanda' "$OUT/ui-$s-$l.xml"; then mark "$s" PROMPT_STILL_SHOWN "label=$l"; fi
+  if grep -q 'Try again' "$OUT/ui-$s-$l.xml" && grep -q 'Use passkey' "$OUT/ui-$s-$l.xml"; then mark "$s" CHOICES_IN_UI "label=$l"; fi
+  take_shot "$s" "$l"
 }
 wait_ev(){ # scenario event-name: wait (max 40s) for the REAL callback event in logcat, not a timer
   local s="$1" ev="$2"
   for _ in $(seq 1 40); do "${A[@]}" logcat -d -b all 2>/dev/null | grep LOCKFX | grep "scenario=$s" | grep -q "ev=$ev " && { mark "$s" SEEN_$ev ""; return 0; }; sleep 1; done
   mark "$s" TIMEOUT_$ev ""; return 0
 }
-cancel_prompt(){ # tap the OS prompt's own cancel scrim (outside the credential panel); never blind BACK
-  local s="$1" l="$2"
-  if "${A[@]}" shell dumpsys input_method 2>/dev/null | tr -d '\r' | grep -q 'mInputShown=true'; then mark "$s" IME_HIDE ""; "${A[@]}" shell input keyevent KEYCODE_BACK; sleep 1; fi
-  "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$s-cancel$l.xml" >/dev/null 2>&1 || : > "$OUT/ui-$s-cancel$l.xml"
-  local xy; if xy=$(python3 "$fx/tap-cancel.py" "$OUT/ui-$s-cancel$l.xml"); then mark "$s" TAP_CANCEL "xy=${xy// /,}"; "${A[@]}" shell input tap $xy
-  else mark "$s" CANCEL_CONTROL_MISSING ""; fi
+ime_shown(){ "${A[@]}" shell dumpsys input_method 2>/dev/null | tr -d '\r' | grep -Eq 'mInputShown=true|mImeWindowVis=0x[1-9a-f]|isInputViewShown=true'; }
+prompt_gone(){ # fresh uiautomator dump no longer has the OS prompt title
+  "${A[@]}" shell uiautomator dump /sdcard/lockfx-ui.xml >/dev/null 2>&1; "${A[@]}" pull /sdcard/lockfx-ui.xml "$OUT/ui-$1-cancel$2.xml" >/dev/null 2>&1 || : > "$OUT/ui-$1-cancel$2.xml"
+  test -s "$OUT/ui-$1-cancel$2.xml" && grep -q '<hierarchy' "$OUT/ui-$1-cancel$2.xml" && ! grep -q 'Unlock OTPanda' "$OUT/ui-$1-cancel$2.xml"
+}
+cancel_prompt(){ # a6e artifact: the scrim tap at y=2016 landed on the soft keyboard (input log: Interaction with InputMethod) and nothing cancelled. So: hide the keyboard first, tap the OS scrim, verify the prompt really went, else the OS back gesture. Every action and result is marked; the pass still needs the real not_verified callback.
+  local s="$1" l="$2" n xy
+  for n in 1 2 3; do
+    if ime_shown; then mark "$s" IME_HIDE "n=$n"; "${A[@]}" shell input keyevent KEYCODE_BACK; sleep 2; fi
+    if xy=$(python3 "$fx/tap-cancel.py" "$OUT/ui-$s-cancel$l.xml" 2>/dev/null || python3 "$fx/tap-cancel.py" "$OUT/ui-$s-P$l.xml"); then
+      mark "$s" TAP_CANCEL "n=$n xy=${xy// /,}"; "${A[@]}" shell input tap $xy; sleep 3
+    else mark "$s" CANCEL_CONTROL_MISSING "n=$n"; fi
+    if prompt_gone "$s" "$l"; then mark "$s" CANCEL_GONE "n=$n"; return 0; fi
+    mark "$s" TAP_NO_EFFECT "n=$n"
+    mark "$s" BACK_CANCEL "n=$n"; "${A[@]}" shell input keyevent KEYCODE_BACK; sleep 3
+    if prompt_gone "$s" "$l"; then mark "$s" CANCEL_GONE "n=$n"; return 0; fi
+  done
+  mark "$s" CANCEL_FAILED ""
 }
 run(){ # scenario steps...
   local s="$1"; shift
@@ -72,6 +96,7 @@ run(){ # scenario steps...
       wait*) sleep "${step#wait}";;
       p1) prompt_check "$s" P1;;
       p2) prompt_check "$s" P2;;
+      shotC) shot_after "$s" C;;
       cancel1) cancel_prompt "$s" 1;;
       cancel2) cancel_prompt "$s" 2;;
       waitev:*) wait_ev "$s" "${step#waitev:}";;
@@ -84,9 +109,9 @@ run(){ # scenario steps...
   "${A[@]}" logcat -d -b all -v threadtime | tr -d '\r' > "$OUT/logcat-$s.txt"
   grep 'LOCKFX' "$OUT/logcat-$s.txt" | grep 'ev=' >> "$OUT/fixture.log"
 }
-run secure_cancel wait10 p1 cancel1 waitev:dart_auto_done wait4
+run secure_cancel wait10 p1 cancel1 waitev:dart_auto_done wait2 shotC wait2
 run secure_grace_quick wait10 p1 pin waitev:dart_auto_done wait3 home wait5 return wait8 p2 waitev:dart_auto_done2 wait4
-run secure_grace_expired wait10 p1 pin waitev:dart_auto_done wait3 home wait66 return wait6 p2 cancel2 waitev:dart_auto_done2 wait4
+run secure_grace_expired wait10 p1 pin waitev:dart_auto_done wait3 home wait66 return wait6 p2 cancel2 waitev:dart_auto_done2 wait2 shotC wait2
 "${A[@]}" logcat -d -b crash 2>&1 | tr -d '\r' > "$OUT/logcat-crash.txt"
 grep -qi 'FATAL\|ANR\|not responding' "$OUT/logcat-crash.txt" && echo 'CRASH=yes' >> "$OUT/fixture.log"
 python3 "$fx/verify-secure.py" "$OUT/fixture.log" "$EXPECT_API"
