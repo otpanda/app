@@ -304,6 +304,11 @@ class _DesktopBootState extends State<_DesktopBoot>
         }
         return BrowserAccountPage(
           bridge: bridge,
+          localSecuritySetting: widget.platform is DesktopPhoneCustody
+              ? _DesktopProtection(
+                  custody: widget.platform as DesktopPhoneCustody,
+                )
+              : null,
           importSaver: session == null ? null : _coordinator,
           transferPageBuilder: session == null
               ? null
@@ -403,6 +408,39 @@ class _UnavailableFrame extends StatelessWidget {
         ),
       ),
     ],
+  );
+}
+
+class _DesktopProtection extends StatefulWidget {
+  const _DesktopProtection({required this.custody});
+  final DesktopPhoneCustody custody;
+  @override
+  State<_DesktopProtection> createState() => _DesktopProtectionState();
+}
+
+class _DesktopProtectionState extends State<_DesktopProtection> {
+  late final Future<DesktopKeyProtection> protection = widget.custody
+      .protection();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<DesktopKeyProtection>(
+    future: protection,
+    builder: (context, snapshot) {
+      final p = snapshot.data;
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Sign-in key protection'),
+        subtitle: Text(
+          p == null
+              ? 'Protection level unavailable.'
+              : '${switch (p.tier) {
+                  DesktopProtectionTier.hardware => 'Hardware protected',
+                  DesktopProtectionTier.osProtected => 'OS protected',
+                  DesktopProtectionTier.osEncrypted => 'OS-encrypted storage',
+                }}. ${p.facility}',
+        ),
+        leading: const Icon(Icons.key),
+      );
+    },
   );
 }
 
