@@ -22,6 +22,7 @@ import '../phone_signin_requester_page.dart';
 import '../phone_signin_scanner.dart';
 import 'native_phone_requester.dart';
 import 'native_phone_approver.dart';
+import 'native_realtime.dart';
 import 'android_adapters.dart';
 import 'native_assignment.dart';
 import 'native_bridge.dart';
@@ -83,10 +84,14 @@ Widget buildNativeRoot() {
 Widget buildAndroidNativeRootForTest({
   required NativeSessionController session,
   required BearerRequest request,
+  JsonPost? phonePost,
+  RealtimeConnector? phoneConnect,
 }) => _Boot(
   google: AndroidGoogleSource(),
   sessionOverride: session,
   requestOverride: request,
+  phonePostOverride: phonePost,
+  phoneConnectOverride: phoneConnect,
 );
 
 class _Boot extends StatefulWidget {
@@ -94,10 +99,14 @@ class _Boot extends StatefulWidget {
     required this.google,
     this.sessionOverride,
     this.requestOverride,
+    this.phonePostOverride,
+    this.phoneConnectOverride,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
   final BearerRequest? requestOverride;
+  final JsonPost? phonePostOverride;
+  final RealtimeConnector? phoneConnectOverride;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -154,7 +163,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     phoneRequester = NativePhoneRequester(
       post: (path, body) {
         if (!signedOut()) throw const NativeAuthException('already_signed_in');
-        return androidJsonPost(apiOrigin)(path, body);
+        return (widget.phonePostOverride ?? androidJsonPost(apiOrigin))(
+          path,
+          body,
+        );
       },
       key: phoneKey,
       custody: const ChannelPhoneRequestCustody(),
@@ -342,6 +354,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       }
                       controller.adoptPhoneSession(session);
                     } catch (_) {
+                      if (controller.identityEpoch != epoch ||
+                          controller.phase == NativeSessionPhase.signedIn)
+                        rethrow;
                       // An atomic OS commit can succeed before record cleanup
                       // fails. Renew with the actual active key before calling
                       // this an interrupted sign-in. Never start a second one.

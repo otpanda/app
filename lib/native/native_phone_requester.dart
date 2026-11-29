@@ -147,6 +147,9 @@ class NativePhoneRequester {
   Future<NativePhoneRequest> start() => _run(() async {
     final old = await _read();
     if (old != null) {
+      if (base64UrlNoPad(await custody.pendingPublicKey()) != old['public']) {
+        throw const NativeAuthException('phone_key_changed');
+      }
       if (old['expiresAt'] <= now()) {
         throw const NativeAuthException('phone_expired');
       }
