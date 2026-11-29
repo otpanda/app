@@ -44,6 +44,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
+import 'google_g.dart';
 
 import 'browser_session.dart';
 import 'browser_session_contract.dart';
@@ -1091,14 +1092,24 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     unawaited(refreshSecurity().then((_) => drainSecurityHint()));
   }
 
-  /// Rows of the security status that have not reached their own expiresAt. The
-  /// server writes nothing at expiry, so the page hides them by the clock.
+  /// Rows of the security status. The server already returns only unexpired
+  /// rows for this session; this never hides one by comparing a server time to
+  /// the device clock (clock skew would hide valid requests).
   List<Map> liveSecurityRows(String key) => [
     for (final raw in (securityInfo?[key] as List? ?? const []))
-      if (raw is Map &&
-          (raw['expiresAt'] is! int || (raw['expiresAt'] as int) > now()))
-        raw,
+      if (raw is Map) raw,
   ];
+
+  List<String>? approvalChoices(Map raw) {
+    final c = raw['choices'];
+    if (c is! List ||
+        c.length != 3 ||
+        c.any((n) => n is! String || !RegExp(r'^[1-9][0-9]$').hasMatch(n)) ||
+        c.toSet().length != 3) {
+      return null;
+    }
+    return c.cast<String>();
+  }
 
   Future<void> refreshSecurity() async {
     try {
@@ -1609,6 +1620,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       ListTile(
         key: const Key('settings-passkeys-row'),
         contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.key_outlined, color: context.pal.accent),
         title: const Text(
           'Passkeys',
           style: TextStyle(fontWeight: FontWeight.w700),
@@ -1627,77 +1639,104 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       ),
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Google',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 16,
-                      color: context.pal.ink,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // On a very narrow card the 40 px icon slot and a button with an icon
+            // leave the status text one word wide, so the button drops its icon.
+            final narrow = box.maxWidth < 300;
+            Widget button(IconData icon, String label, VoidCallback? press) =>
+                narrow
+                ? OutlinedButton(onPressed: press, child: Text(label))
+                : OutlinedButton.icon(
+                    onPressed: press,
+                    icon: Icon(icon),
+                    label: Text(label),
+                  );
+            return Row(
+              children: [
+                // Same leading slot as a ListTile row (a test pins the match), so
+                // the icons and titles of every sign-in method line up.
+                const SizedBox(
+                  width: 40,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _GoogleMark(),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Google',
+                        // Same base style a ListTile title uses, so it matches
+                        // the rows above it.
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: context.pal.ink,
+                        ),
+                      ),
+                      loading
+                          ? ExcludeSemantics(
+                              child: Text(
+                                'Connected',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.transparent,
+                                  backgroundColor: context.pal.line,
+                                ),
+                              ),
+                            )
+                          : Text(
+                              google != true
+                                  ? 'Not connected'
+                                  : _hasPasskey
+                                  ? 'Connected'
+                                  : 'Connected. Add a passkey to disconnect.',
+                              maxLines: google != true || _hasPasskey
+                                  ? 1
+                                  : null,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: context.pal.muted),
+                            ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (loading)
+                  // Invisible, but as tall as the real button, so the row does
+                  // not change height when the status arrives.
+                  ExcludeSemantics(
+                    child: Opacity(
+                      opacity: 0,
+                      child: button(Icons.link_off, 'Disconnect', null),
+                    ),
+                  )
+                else if (google == true)
+                  if (_canDisconnectGoogle)
+                    button(
+                      Icons.link_off,
+                      'Disconnect',
+                      busy || !_hasPasskey ? null : disconnectGoogle,
+                    )
+                  else
+                    const SizedBox(height: 40)
+                else if (bridge is GoogleConnectBridge &&
+                    (bridge as GoogleConnectBridge).googleConnectAvailable)
+                  button(Icons.link, 'Connect', busy ? null : connectGoogle)
+                else
+                  // A signed-in bridge without the signed-in connect never falls
+                  // back to the signed-out Google sign-in, which would log out.
+                  ExcludeSemantics(
+                    child: Opacity(
+                      opacity: 0,
+                      child: button(Icons.link_off, 'Disconnect', null),
                     ),
                   ),
-                  loading
-                      ? const RedactedText('Connected')
-                      : Text(
-                          google != true
-                              ? 'Not connected'
-                              : _hasPasskey
-                              ? 'Connected'
-                              : 'Connected. Add a passkey to disconnect.',
-                          style: TextStyle(color: context.pal.muted),
-                        ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            if (loading)
-              // Invisible, but as tall as the real button, so the row does
-              // not change height when the status arrives.
-              ExcludeSemantics(
-                child: Opacity(
-                  opacity: 0,
-                  child: OutlinedButton.icon(
-                    onPressed: null,
-                    icon: const Icon(Icons.link_off),
-                    label: const Text('Disconnect'),
-                  ),
-                ),
-              )
-            else if (google == true)
-              if (_canDisconnectGoogle)
-                OutlinedButton.icon(
-                  onPressed: busy || !_hasPasskey ? null : disconnectGoogle,
-                  icon: const Icon(Icons.link_off),
-                  label: const Text('Disconnect'),
-                )
-              else
-                const SizedBox(height: 40)
-            else if (bridge is GoogleConnectBridge &&
-                (bridge as GoogleConnectBridge).googleConnectAvailable)
-              OutlinedButton.icon(
-                onPressed: busy ? null : connectGoogle,
-                icon: const Icon(Icons.link),
-                label: const Text('Connect'),
-              )
-            else
-              // A signed-in bridge without the signed-in connect never falls
-              // back to the signed-out Google sign-in, which would log out.
-              ExcludeSemantics(
-                child: Opacity(
-                  opacity: 0,
-                  child: OutlinedButton.icon(
-                    onPressed: null,
-                    icon: const Icon(Icons.link_off),
-                    label: const Text('Disconnect'),
-                  ),
-                ),
-              ),
-          ],
+              ],
+            );
+          },
         ),
       ),
       if (!loading &&
@@ -1781,62 +1820,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   }),
             child: const Text('Check approval for security change'),
           ),
-        for (final raw in liveSecurityRows('pending'))
-          if (raw['pendingId'] is String)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('New-device sign-in request'),
-                    Text(
-                      'Match code: ${(raw['pendingId'] as String).substring(0, (raw['pendingId'] as String).length < 6 ? (raw['pendingId'] as String).length : 6).toUpperCase()}',
-                    ),
-                    Text(
-                      'Requested at ${DateTime.fromMillisecondsSinceEpoch(raw['createdAt'] as int).toLocal()}',
-                    ),
-                    const Text(
-                      'Approve with a passkey on the device where you started this sign-in. Approval here from an enrolled device is not available yet.',
-                    ),
-                    Wrap(
-                      spacing: 12,
-                      children: [
-                        if (clientApprovalAvailable)
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                    await (bridge as AuthEntryBridge).security(
-                                      'approve',
-                                      false,
-                                      raw['pendingId'] as String,
-                                    );
-                                    await loadSecurity();
-                                  }),
-                            icon: const Icon(Icons.check),
-                            label: const Text('Approve sign-in'),
-                          ),
-                        OutlinedButton.icon(
-                          onPressed: busy
-                              ? null
-                              : () => run(() async {
-                                  await (bridge as AuthEntryBridge).security(
-                                    'deny',
-                                    false,
-                                    raw['pendingId'] as String,
-                                  );
-                                  await loadSecurity();
-                                }),
-                          icon: const Icon(Icons.close),
-                          label: const Text('Deny'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
+        // New-device sign-in requests show on Home only (number match).
         if (clientApprovalAvailable)
           for (final raw in liveSecurityRows('changes'))
             if (raw['changeId'] is String)
@@ -2379,4 +2363,13 @@ class _WhenShownState extends State<_WhenShown> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// The standard-colour Google "G", sized like the Material icons beside it.
+class _GoogleMark extends StatelessWidget {
+  const _GoogleMark();
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Image.memory(googleGImage, width: 24, height: 24),
+  );
 }

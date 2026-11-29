@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../browser_account_page.dart';
+import '../client_second_factor_pending.dart';
 import '../phone_signin_requester_page.dart';
 import 'native_phone_requester.dart';
 import 'desktop/desktop_custody.dart';
@@ -310,6 +311,13 @@ class _DesktopBootState extends State<_DesktopBoot>
         }
         return BrowserAccountPage(
           bridge: bridge,
+          pendingSignIns: session == null
+              ? null
+              : ClientSecondFactorPending(
+                  key: ValueKey(lockless),
+                  approver: bridge,
+                  realtime: bridge,
+                ),
           localSecuritySetting: widget.platform is DesktopPhoneCustody
               ? _DesktopProtection(
                   custody: widget.platform as DesktopPhoneCustody,

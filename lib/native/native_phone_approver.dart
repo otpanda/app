@@ -32,6 +32,9 @@ class NativePhoneApprover {
       body: jsonEncode(body),
       bearer: token,
     );
+    if (identity() == epoch && r.status == 426) {
+      throw const PhoneSigninUpdateRequired();
+    }
     if (identity() != epoch || r.status != 200) {
       throw StateError('request refused');
     }
@@ -40,21 +43,17 @@ class NativePhoneApprover {
     return v;
   }
 
-  Future<List<String>> scan(PhoneSigninQr qr) async {
+  /// Instant sign-in: scanning the QR with this signed-in phone IS the
+  /// approval. One request, no number, no second proof. The session identity is
+  /// captured before the request and rechecked after it.
+  Future<String> approve(PhoneSigninQr qr) async {
     final epoch = identity();
-    final b = await _post('scan', {
+    final b = await _post('scan-approve', {
       'request_id': qr.requestId,
       'rendezvous': qr.rendezvous,
     }, epoch);
-    final choices = b['choices'];
-    if (b['status'] != 'bound' ||
-        choices is! List ||
-        choices.length != 3 ||
-        choices.any((v) => v is! String || !RegExp(r'^\d{6}$').hasMatch(v)) ||
-        choices.toSet().length != 3) {
-      throw const FormatException();
-    }
-    return choices.cast<String>();
+    if (b['status'] != 'approved') throw const FormatException();
+    return 'approved';
   }
 
   String _decision(Map<String, dynamic> result) {

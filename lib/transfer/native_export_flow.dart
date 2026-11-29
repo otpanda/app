@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../native/native_device_routes.dart' show DevicePost;
 import '../native/native_passkey.dart';
 import 'export_catalogue.dart';
-import 'export_pages.dart' show ExportFileSaver;
+import 'export_pages.dart' show ExportFileSaver, ExportFileSaverLive;
 import 'export_selection_page.dart';
 import 'export_transport.dart';
 import 'sealed_export_source.dart';
@@ -24,6 +24,7 @@ class NativeExportFlow extends StatelessWidget {
     required this.post,
     required this.passkeys,
     this.saveFile,
+    this.saveFileLive,
   });
   final String deviceId;
   final Future<bool> Function() current;
@@ -31,6 +32,7 @@ class NativeExportFlow extends StatelessWidget {
   final DevicePost post;
   final PasskeyAssertionSource passkeys;
   final ExportFileSaver? saveFile;
+  final ExportFileSaverLive? saveFileLive;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +63,12 @@ class NativeExportFlow extends StatelessWidget {
             : (name, text) async {
                 if (!await current()) return false;
                 return saveFile!(name, text);
+              },
+        saveFileLive: saveFileLive == null
+            ? null
+            : (name, text, live) async {
+                if (!live() || !await current()) return false;
+                return saveFileLive!(name, text, live);
               },
         newUuid: () {
           final random = Random.secure();

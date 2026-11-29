@@ -58,6 +58,9 @@ typedef HeaderRequest = Future<SessionResponse> Function(
 class NativeSessionBridge
     implements
         BrowserSessionBridge,
+        ClientApprovalBridge,
+        ProtectionWatchBridge,
+        PasskeyVerifyUnavailable,
         ConfirmedLogoutBridge,
         SessionContinuityBridge,
         TotpManagementBridge,
@@ -97,8 +100,10 @@ class NativeSessionBridge
     this.settingsEnabled = false,
     this.deviceOs = 'android',
     RealtimeConnector? realtimeConnector,
+    RealtimeConnector? verifyWaitConnector,
     int Function()? now,
-  }) : _googleAvailability = googleAvailability ?? (() => googleAvailable),
+  }) : _verifyConnect = verifyWaitConnector,
+       _googleAvailability = googleAvailability ?? (() => googleAvailable),
        _now = now ?? (() => DateTime.now().millisecondsSinceEpoch) {
     if (realtimeConnector != null) {
       _realtime = NativeRealtimeClient(
@@ -220,6 +225,7 @@ class NativeSessionBridge
       ? _sessionStatus
       : (controller.auth.signupStage ??
             controller.auth.googleLinkStage ??
+            controller.auth.googleVerifyStage ??
             _sessionStatus);
 
   String get _sessionStatus => switch (controller.phase) {
@@ -297,7 +303,7 @@ class NativeSessionBridge
   @override
   String get email => controller.auth.googleLinkEmail;
   @override
-  String get pendingLabel => '';
+  String get pendingLabel => controller.auth.googleVerifyNumber;
 
   // ---- Recovery, security settings, passkey rename, Google link. Contract:
   // native-settings-parity-CONTRACT-ef156abe. Hosts provide the actual
@@ -430,9 +436,190 @@ class NativeSessionBridge
     await controller.googleLinkFinish(p);
   }
 
+  Future<String>? _verifyFlight;
+
+  /// Single flight: a hint, the retry timer and the person's tap can arrive
+  /// together; they share one status read and one completion, so exactly one
+  /// request can create the device and one sign-in is committed.
   @override
-  Future<String> protectionContinue(String action) =>
-      throw UnsupportedError('Not available on this device.');
+  Future<String> protectionContinue(String action) {
+    if (action != 'check') {
+      return Future.error(UnsupportedError('Not available on this device.'));
+    }
+    return _verifyFlight ??= _verifyOnce().whenComplete(() {
+      _verifyFlight = null;
+    });
+  }
+
+  Future<String> _verifyOnce() async {
+    if (controller.auth.googleVerifyStage == null) {
+      throw StateError('Start Google sign-in again.');
+    }
+    try {
+      await controller.googleVerifyCheck();
+    } finally {
+      _armVerifyRetry();
+    }
+    if (controller.phase == NativeSessionPhase.signedIn) return 'approved';
+    if (controller.auth.googleVerifyStage == null) {
+      throw StateError('Verification did not complete. Start again.');
+    }
+    return 'waiting';
+  }
+
+  final RealtimeConnector? _verifyConnect;
+  void Function(String)? _verifyListener;
+  Timer? _verifyRetry;
+  int _verifyRetryMs = 2000;
+
+  /// Completion after an approval can fail transiently (the repeat is safe:
+  /// the server answers an identical repeat with the same outcome). The socket
+  /// sends nothing after the decision, so retry on a doubling backoff, 2 s up to
+  /// 30 s, only while an approved attempt is still held. This is a retry of one
+  /// request, not polling.
+  void _armVerifyRetry() {
+    _verifyRetry?.cancel();
+    _verifyRetry = null;
+    if (!controller.auth.googleVerifyApproved) {
+      _verifyRetryMs = 2000;
+      return;
+    }
+    final ms = _verifyRetryMs;
+    _verifyRetryMs = min(30000, _verifyRetryMs * 2);
+    _verifyRetry = Timer(Duration(milliseconds: ms), () {
+      if (controller.auth.googleVerifyStage != null) {
+        _verifyListener?.call('changed');
+      }
+    });
+  }
+
+  /// Content-free hints while a Google verification is held, from the same
+  /// kind of per-attempt socket the web requester uses (one-use ticket minted
+  /// with this install's key, closes by the attempt deadline, the server only
+  /// ever sends {"v":1,"t":"changed"}). The shared screen re-reads status on
+  /// every 'changed'. There is no periodic poll. While not connected the only
+  /// reads are the reconnect attempts, on a 1 s doubling backoff capped at 30 s
+  /// with jitter; a socket that closes within 10 s of opening counts as a
+  /// failure. Without a connector, or while the route is absent, that backoff
+  /// loop is the whole mechanism.
+  @override
+  void Function() protectionWatch(void Function(String reason) listener) {
+    final connect = _verifyConnect;
+    var stopped = false, failures = 0;
+    Timer? timer;
+    RealtimeSocket? socket;
+    StreamSubscription<String>? sub;
+    DateTime? openedAt;
+    final rnd = Random();
+    bool held() => controller.auth.googleVerifyStage != null;
+    late void Function() stop;
+    late Future<void> Function() open;
+    void tell(String reason) {
+      if (stopped) return;
+      if (!held()) {
+        listener('closed');
+        stop();
+        return;
+      }
+      listener(reason);
+    }
+
+    stop = () {
+      stopped = true;
+      timer?.cancel();
+      _verifyRetry?.cancel();
+      _verifyRetry = null;
+      if (identical(_verifyListener, tell)) _verifyListener = null;
+      unawaited(sub?.cancel());
+      socket?.close();
+    };
+
+    void retry() {
+      if (stopped) return;
+      timer?.cancel();
+      final base = min(30000, 1000 * (1 << min(max(failures - 1, 0), 5)));
+      timer = Timer(
+        Duration(milliseconds: (base * (0.8 + 0.4 * rnd.nextDouble())).round()),
+        () => unawaited(open()),
+      );
+    }
+
+    open = () async {
+      if (stopped) return;
+      if (!held()) {
+        tell('closed');
+        return;
+      }
+      try {
+        final ticket = connect == null
+            ? null
+            : await controller.auth.googleVerifyWaitTicket();
+        if (stopped || !held()) {
+          if (!stopped) tell('closed');
+          return;
+        }
+        if (ticket == null) throw const FormatException();
+        final ws = await connect!(['otpanda.v1', ticket]);
+        if (stopped || !held()) {
+          ws.close();
+          return;
+        }
+        if (ws.protocol != 'otpanda.v1') {
+          ws.close();
+          throw const FormatException();
+        }
+        socket = ws;
+        openedAt = DateTime.now();
+        sub = ws.messages.listen(
+          (v) {
+            if (v == '{"v":1,"t":"changed"}') tell('changed');
+          },
+          onDone: () {
+            socket = null;
+            final stable =
+                openedAt != null &&
+                DateTime.now().difference(openedAt!).inMilliseconds >= 10000;
+            failures = stable ? 0 : failures + 1;
+            openedAt = null;
+            tell('changed');
+            retry();
+          },
+          onError: (_) {},
+        );
+        tell('changed');
+      } catch (_) {
+        failures++;
+        tell('changed'); // one status read per failed attempt, then back off
+        retry();
+      }
+    };
+
+    _verifyListener = tell;
+    _verifyRetryMs = 2000;
+    unawaited(open());
+    return stop;
+  }
+
+  @override
+  Future<String> clientApproval(
+    String action, [
+    String pendingId = '',
+    String number = '',
+  ]) async {
+    final m = _m;
+    switch (action) {
+      case 'status':
+        final s = await m.securityStatus();
+        return jsonEncode({'pending': s['pending'] ?? const []});
+      case 'approve':
+        return m.approveWithNumber(pendingId, number);
+      case 'deny':
+        await m.denyPending(pendingId);
+        return 'denied';
+      default:
+        throw UnsupportedError('Not available on this device.');
+    }
+  }
 
   /// Same actions as the web bridge. approve and approve-change are never
   /// available (503 on every client); deny is.
@@ -488,6 +675,7 @@ class NativeSessionBridge
   void clear() {
     unawaited(controller.signupAbort());
     unawaited(controller.googleLinkAbort());
+    unawaited(controller.googleVerifyAbort());
   }
 
   @override

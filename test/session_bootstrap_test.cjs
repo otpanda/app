@@ -1,7 +1,7 @@
 function streaming(r){if(r&&typeof r.text==='function'&&!r.body){r.body={getReader(){let sent=false;return {async read(){if(sent)return {done:true};sent=true;return {done:false,value:new TextEncoder().encode(await r.text())};},async cancel(){},releaseLock(){}};}};}return r;}
 const {test}=require('node:test');const assert=require('node:assert/strict');const vm=require('node:vm');const fs=require('node:fs');const script=fs.readFileSync('tool/session-bootstrap.js','utf8');
 const NOW=1800000000000,token='otpda_'+'a'.repeat(55),state='s'.repeat(43);
-function env({recoveryFactory,sharing=false,hash='',saved,now=NOW,response={access:token,accessExpiresAt:NOW+300000},hint,navigator,fetchImpl,sessionValues=new Map(),events,lib,path='/app/',query=''}={}){let stored=saved,cleaned=false,calls=0;const location={origin:'https://otpanda.github.io',pathname:path,search:query,hash,assign(url){location.assigned=url;}};const hints=new Map(hint?[['otpanda-session-present','yes']]:[]);const context={OTPandaRecoveryFactory:recoveryFactory,OTPandaSharingEnabled:sharing,AbortController,setTimeout,clearTimeout,localStorage:{getItem:k=>hints.get(k),setItem:(k,v)=>hints.set(k,v),removeItem:k=>hints.delete(k)},location,history:{replaceState(_s,_t,url){cleaned=true;location.hash=typeof url==='string'&&url.includes('#')?url.slice(url.indexOf('#')):'';}},sessionStorage:{getItem(k){return k==='otpanda.restore.tab.v1'?stored:sessionValues.get(k)??null;},removeItem(k){if(k==='otpanda.restore.tab.v1')stored=undefined;else sessionValues.delete(k);},setItem(k,v){if(k==='otpanda.restore.tab.v1')stored=v;else sessionValues.set(k,v);}},fetch:async(url,options)=>{assert.ok(cleaned);assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');calls++;return {ok:true,text:async()=>JSON.stringify(response)};},URL,URLSearchParams,TextEncoder,TextDecoder,Uint8Array,atob:s=>Buffer.from(s,'base64').toString('binary'),crypto:require('node:crypto').webcrypto,btoa:s=>Buffer.from(s,'binary').toString('base64'),Date:class extends Date{static now(){return now;}}};if(navigator)context.navigator=navigator;if(fetchImpl)context.fetch=fetchImpl;let fetchValue=context.fetch;Object.defineProperty(context,'fetch',{get(){return async(...args)=>streaming(await fetchValue(...args));},set(v){fetchValue=v;},enumerable:true,configurable:true});if(events)context.addEventListener=(n,f)=>{events[n]=f;};vm.createContext(context);if(lib){vm.runInContext(fs.readFileSync('tool/native-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/extension-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/desktop-launch-intent.js','utf8'),context);}vm.runInContext(script,context);return {context,get cleaned(){return cleaned;},get stored(){return stored;},get calls(){return calls;}};}
+function env({seedLease,recoveryFactory,sharing=false,hash='',saved,now=NOW,response={access:token,accessExpiresAt:NOW+300000},hint,navigator,fetchImpl,sessionValues=new Map(),events,lib,path='/app/',query=''}={}){let stored=saved,cleaned=false,calls=0;const location={origin:'https://otpanda.github.io',pathname:path,search:query,hash,assign(url){location.assigned=url;}};const hints=new Map(hint?[['otpanda-session-present','yes']]:[]);if(seedLease)hints.set('otpanda.restore.lease.v1',JSON.stringify({owner:seedLease,until:now+15000}));const context={OTPandaRecoveryFactory:recoveryFactory,OTPandaSharingEnabled:sharing,AbortController,setTimeout,clearTimeout,localStorage:{getItem:k=>hints.get(k),setItem:(k,v)=>hints.set(k,v),removeItem:k=>hints.delete(k)},location,history:{replaceState(_s,_t,url){cleaned=true;location.hash=typeof url==='string'&&url.includes('#')?url.slice(url.indexOf('#')):'';}},sessionStorage:{getItem(k){return k==='otpanda.restore.tab.v1'?stored:sessionValues.get(k)??null;},removeItem(k){if(k==='otpanda.restore.tab.v1')stored=undefined;else sessionValues.delete(k);},setItem(k,v){if(k==='otpanda.restore.tab.v1')stored=v;else sessionValues.set(k,v);}},fetch:async(url,options)=>{assert.ok(cleaned);assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');calls++;return {ok:true,text:async()=>JSON.stringify(response)};},URL,URLSearchParams,TextEncoder,TextDecoder,Uint8Array,atob:s=>Buffer.from(s,'base64').toString('binary'),crypto:require('node:crypto').webcrypto,btoa:s=>Buffer.from(s,'binary').toString('base64'),Date:class extends Date{static now(){return now;}}};if(navigator)context.navigator=navigator;else context.navigator={locks:{request:(_n,f)=>f()}};if(fetchImpl)context.fetch=fetchImpl;let fetchValue=context.fetch;Object.defineProperty(context,'fetch',{get(){return async(...args)=>streaming(await fetchValue(...args));},set(v){fetchValue=v;},enumerable:true,configurable:true});if(events)context.addEventListener=(n,f)=>{events[n]=f;};vm.createContext(context);if(lib){vm.runInContext(fs.readFileSync('tool/native-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/extension-launch-intent.js','utf8'),context);vm.runInContext(fs.readFileSync('tool/desktop-launch-intent.js','utf8'),context);}vm.runInContext(script,context);return {context,get cleaned(){return cleaned;},get stored(){return stored;},get calls(){return calls;}};}
 test('callback cleans synchronously before exchange; state consumed and memory access returned',async()=>{const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});assert.ok(e.cleaned);await e.context.OTPandaSession.ready;assert.equal(e.calls,1);assert.equal(e.stored,undefined);assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.context.OTPandaSession.access(),token);e.context.OTPandaSession.clear();assert.equal(e.context.OTPandaSession.access(),undefined);});
 test('wrong state duplicates missing pending and future/expired state never exchange',async()=>{for(const change of [{saved:undefined},{hash:'#code='+token+'&state=wrong'},{hash:'#code='+token+'&state='+state+'&state='+state},{now:NOW+300001},{now:NOW-1}]){const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),...change});assert.ok(e.cleaned);await e.context.OTPandaSession.ready;assert.equal(e.calls,0);assert.equal(e.context.OTPandaSession.status(),'sign-in-required');}});
 test('invalid response never becomes access; secrets absent from storage',async()=>{const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),response:{access:token,refresh:'bad',accessExpiresAt:NOW+300000}});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.stored,undefined);});
@@ -83,9 +83,9 @@ test('app email flow uses fragments for email/proof and stores no proof',async()
 test('email callback validates state and exposes only app code-entry status',async()=>{const e=env({hash:'#auth=email-sent&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,email:'a@example.com'})});assert.ok(e.cleaned);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'email-code');assert.equal(e.context.OTPandaSession.email(),'a@example.com');assert.equal(e.calls,0);assert.equal(e.stored,undefined);});
 test('unknown app redirect status and duplicate fields fail closed',async()=>{for(const hash of ['#auth=stolen&state='+state,'#auth=email-sent&auth=restart&state='+state]){const e=env({hash,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.calls,0);}});
 
-test('reload hint restores through first-party navigation only, failed restore clears hint and logout prevents loops',async()=>{const e=env({hint:true});await e.context.OTPandaSession.ready;assert.equal(e.calls,0);assert.match(e.context.location.assigned,/^https:\/\/otpanda-api.*\/auth\/restore\?/);assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(Object.keys(JSON.parse(e.stored)).sort().join(','),'created,state,verifier');const saved=JSON.parse(e.stored),failed=env({hint:true,hash:'#auth=restart&state='+saved.state,saved:e.stored});await failed.context.OTPandaSession.ready;assert.equal(failed.context.localStorage.getItem('otpanda-session-present'),undefined);assert.equal(failed.context.location.assigned,undefined);const ok=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await ok.context.OTPandaSession.ready;assert.equal(ok.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(JSON.stringify([...Object.values(ok.context.localStorage)]).includes(token),false);ok.context.OTPandaSession.logout();assert.equal(ok.context.localStorage.getItem('otpanda-session-present'),undefined);});
+test('reload hint restores through first-party navigation only, failed restore keeps hint and logout prevents loops',async()=>{const e=env({hint:true});await e.context.OTPandaSession.ready;assert.equal(e.calls,0);assert.match(e.context.location.assigned,/^https:\/\/otpanda-api.*\/auth\/restore\?/);assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(Object.keys(JSON.parse(e.stored)).sort().join(','),'created,restore,state,verifier');const saved=JSON.parse(e.stored),failed=env({hint:true,hash:'#auth=restart&state='+saved.state,saved:JSON.stringify({...saved,restoreRetried:true})});await failed.context.OTPandaSession.ready;assert.equal(failed.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(failed.context.location.assigned,undefined);const ok=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await ok.context.OTPandaSession.ready;assert.equal(ok.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(JSON.stringify([...Object.values(ok.context.localStorage)]).includes(token),false);ok.context.OTPandaSession.logout();assert.equal(ok.context.localStorage.getItem('otpanda-session-present'),undefined);});
 function flowEnv(key,value){return env({hash:'#'+key+'='+encodeURIComponent(JSON.stringify(value))+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});}
-test('protection pending has no access and polling preserves bound state until approved, then fragment-only completion',async()=>{const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'extra-verification');assert.equal(e.context.OTPandaSession.pendingLabel(),p.pendingId.slice(0,6).toUpperCase());assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.stored,undefined);let approved=false;e.context.fetch=async(url,o)=>{assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/status');assert.equal(o.headers['X-OTPanda-Pending'],token);assert.equal(o.credentials,'omit');return {ok:true,text:async()=>JSON.stringify({status:approved?'approved':'waiting'})};};assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'waiting');assert.equal(e.context.location.assigned,undefined);approved=true;await e.context.OTPandaSession.protectionContinue('check');assert.equal(e.context.location.assigned,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/complete#token='+token);assert.ok(!e.stored.includes(token));});
+test('protection pending has no access and polling preserves bound state until approved, then fragment-only completion',async()=>{const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'extra-verification');assert.equal(e.context.OTPandaSession.pendingLabel(),'');assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.stored,undefined);let approved=false;e.context.fetch=async(url,o)=>{assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/status');assert.equal(o.headers['X-OTPanda-Pending'],token);assert.equal(o.credentials,'omit');return {ok:true,text:async()=>JSON.stringify({status:approved?'approved':'waiting'})};};assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'waiting');assert.equal(e.context.location.assigned,undefined);approved=true;await e.context.OTPandaSession.protectionContinue('check');assert.equal(e.context.location.assigned,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/complete#token='+token);assert.ok(!e.stored.includes(token));});
 test('Google email continuation binds bearer header, typed short code and fragment-only completion',async()=>{const e=flowEnv('google',{email:'one@example.test',kind:'email',token,expiresAt:NOW+600000});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'google-email');assert.equal(e.context.OTPandaSession.email(),'one@example.test');assert.equal(e.context.OTPandaSession.access(),undefined);let calls=[];e.context.fetch=async(url,o)=>{calls.push({url,o});assert.equal(o.headers['X-OTPanda-Continuation'],token);assert.equal(o.credentials,'omit');return{ok:true,text:async()=>'{}'};};await e.context.OTPandaSession.googleContinue('email');await e.context.OTPandaSession.googleContinue('verify-email','ABCD2345');assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].o.body).emailProof,'ABCD2345');assert.ok(e.context.location.assigned.endsWith('/continue/complete#token='+token));assert.ok(!e.stored.includes(token));});
 test('invalid or expired continuation/pending never enables new-flow methods',async()=>{for(const [key,value]of [['protection',{token,pendingId:'id',expiresAt:NOW}],['google',{token,kind:'email',email:'one@example.test',expiresAt:NOW+600001}],['google',{token,kind:'link',email:'one@example.test',expiresAt:NOW+600000,extra:true}]]){const e=flowEnv(key,value);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'sign-in-required');assert.equal(e.calls,0);assert.equal(e.context.OTPandaSession.access(),undefined);}});
 test('signup accepts a dashed short code, carries proof only in fragment and not storage',async()=>{const e=env();await e.context.OTPandaSession.ready;await e.context.OTPandaSession.signupEmail('one@example.test','ABCD-2345');const url=new URL(e.context.location.assigned);assert.equal(url.pathname,'/auth/signup/app');assert.equal(url.searchParams.has('email_token'),false);assert.equal(new URLSearchParams(url.hash.slice(1)).get('email_token'),'ABCD-2345');assert.equal(e.stored.includes('ABCD'),false);});
@@ -106,7 +106,7 @@ test('restoration remembers only bounded navigation enum and clears it on logout
  await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.view(),3);
  for(const v of [-1,6,'3',{email:'private'},NaN])assert.throws(()=>e.context.OTPandaSession.setView(v));
  e.context.OTPandaSession.setView(5);assert.equal(e.context.sessionStorage.getItem('otpanda.view.tab.v1'),'5');assert.equal(e.stored,undefined);assert.equal(e.context.OTPandaSession.view(),5);
- await e.context.OTPandaSession.start('restore');const pending=JSON.parse(e.stored);assert.equal(pending.view,5);assert.deepEqual(Object.keys(pending).sort(),['created','state','verifier','view']);
+ await e.context.OTPandaSession.start('restore');const pending=JSON.parse(e.stored);assert.equal(pending.view,5);assert.deepEqual(Object.keys(pending).sort(),['created','restore','state','verifier','view']);
  e.context.OTPandaSession.logout();assert.equal(e.context.OTPandaSession.view(),0);
 });
 test('bad callback navigation enum never grants access',async()=>{
@@ -486,9 +486,9 @@ test('ordinary failure hash with a link marker and no saved ordinary record only
   const {e,sessionValues}=linkEnv(hash,marker({created}));await e.context.OTPandaSession.ready;
   assert.ok(restores(e));assert.equal(restoreNotice(e),'restart');assert.equal(e.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(sessionValues.has(LINK_KEY),false);
  }
- const savedRecord=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW});
+ const savedRecord=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true});
  const withKey=env({hint:true,hash:'#auth=restart&state='+state,saved:savedRecord,sessionValues:new Map([[LINK_KEY,marker()]])});await withKey.context.OTPandaSession.ready;
- assert.equal(withKey.context.localStorage.getItem('otpanda-session-present'),undefined);assert.equal(withKey.context.location.assigned,undefined);
+ assert.equal(withKey.context.localStorage.getItem('otpanda-session-present'),'yes');assert.equal(withKey.context.location.assigned,undefined);
  const noMarker=linkEnv('#auth=restart&state=',null);await noMarker.e.context.OTPandaSession.ready;assert.equal(noMarker.e.context.localStorage.getItem('otpanda-session-present'),undefined);assert.equal(noMarker.e.context.location.assigned,undefined);
  for(const hash of ['#auth=sign-in&state=','#auth=restart&state=&x=1','#auth=email-sent&state=']){
   const {e}=linkEnv(hash);await e.context.OTPandaSession.ready;assert.equal(e.context.location.assigned,undefined);
@@ -504,12 +504,12 @@ test('profile cache: stores no tokens and drops non-Google pictures',async()=>{c
 test('profile cache: malformed record is wiped on read',async()=>{const e=await restoredEnv(),s=e.context.OTPandaSession;e.context.localStorage.setItem('otpanda-profile-v1','{"ownerId":"o1","sessionId":"'+SID_A+'","email":"a@example.test","savedAt":1,"extra":1}');assert.equal(s.profileRead('o1',SID_A),'');assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);e.context.localStorage.setItem('otpanda-profile-v1','nope');assert.equal(s.profileRead('o1',SID_A),'');assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);});
 test('profile cache: logout wipes it and a late write after logout stores nothing',async()=>{const e=await restoredEnv(),s=e.context.OTPandaSession;s.profileWrite('o1',SID_A,'a@example.test');assert.ok(e.context.localStorage.getItem('otpanda-profile-v1'));s.logout();assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);s.profileWrite('o1',SID_A,'a@example.test');assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);assert.equal(s.profileRead('o1',SID_A),'');});
 test('profile cache: write is refused when not restored',async()=>{const e=env({});await e.context.OTPandaSession.ready;e.context.OTPandaSession.profileWrite('o1',SID_A,'a@example.test');assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);});
-test('profile cache: failed restore wipes a leftover cache',async()=>{const e=env({hint:true});e.context.localStorage.setItem('otpanda-profile-v1','{}');await e.context.OTPandaSession.ready;const saved=JSON.parse(e.stored),failed=env({hint:true,hash:'#auth=restart&state='+saved.state,saved:e.stored});failed.context.localStorage.setItem('otpanda-profile-v1','{}');await failed.context.OTPandaSession.ready;assert.equal(failed.context.localStorage.getItem('otpanda-profile-v1'),undefined);});
+test('profile cache: failed (sign-in) restore wipes a leftover cache',async()=>{const e=env({hint:true});e.context.localStorage.setItem('otpanda-profile-v1','{}');await e.context.OTPandaSession.ready;const saved=JSON.parse(e.stored),failed=env({hint:true,hash:'#auth=sign-in&state='+saved.state,saved:e.stored});failed.context.localStorage.setItem('otpanda-profile-v1','{}');await failed.context.OTPandaSession.ready;assert.equal(failed.context.localStorage.getItem('otpanda-profile-v1'),undefined);});
 test('profile cache: a fresh sign-in wipes the previous account cache',async()=>{const e=env({hint:true});e.context.localStorage.setItem('otpanda-profile-v1','{"old":1}');await e.context.OTPandaSession.ready;await e.context.OTPandaSession.start('google');assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);});
 test('profile cache: restore start keeps the cache',async()=>{const e=env({hint:true});e.context.localStorage.setItem('otpanda-profile-v1','{"old":1}');await e.context.OTPandaSession.ready;assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),'{"old":1}');});
 test('profile cache: only the exact cache-v1 session view is readable, no query passthrough',async()=>{const e=await restoredEnv(),s=e.context.OTPandaSession;e.context.fetch=async url=>({ok:true,status:200,text:async()=>JSON.stringify({url})});const r=await s.read('/v1/manage/session?view=cache-v1');assert.equal(r.status,200);assert.match(JSON.parse(r.body).url,/\/v1\/manage\/session\?view=cache-v1$/);for(const p of ['/v1/manage/session?view=x','/v1/manage/session?view=cache-v1&a=1','/v1/manage/entries?view=cache-v1'])await assert.rejects(()=>s.read(p),/Read path required/);});
 
-test('ending sign-in values remove the session hint, non-ending values keep it',async()=>{for(const [value,ends] of [['restart',true],['retry',true],['sign-in',true],['email-sent',false],['email-invalid',false],['code-invalid',false],['existing-account',false],['legacy-account',false]]){const e=env({hint:true,hash:'#auth='+value+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true})});e.context.localStorage.setItem('otpanda-profile-v1','{}');await e.context.OTPandaSession.ready;assert.equal(e.context.localStorage.getItem('otpanda-session-present'),ends?undefined:'yes',value);assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),ends?undefined:'{}',value);}});
+test('only a server sign-in answer removes the session hint, transient and non-ending values keep it',async()=>{for(const [value,ends] of [['restart',false],['retry',false],['sign-in',true],['email-sent',false],['email-invalid',false],['code-invalid',false],['existing-account',false],['legacy-account',false]]){const e=env({hint:true,hash:'#auth='+value+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true})});e.context.localStorage.setItem('otpanda-profile-v1','{}');await e.context.OTPandaSession.ready;assert.equal(e.context.localStorage.getItem('otpanda-session-present'),ends?undefined:'yes',value);assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),ends?undefined:'{}',value);}});
 async function revokedEnv(){const events={},e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),events});await e.context.OTPandaSession.ready;return {e,events,s:e.context.OTPandaSession};}
 test('profile cache: another tab signing out revokes this tab, notifies, refuses read and write',async()=>{const {e,events,s}=await revokedEnv();let n=0;s.onProfileRevoked(()=>n++);s.profileWrite('o1',SID_A,'a@example.test');assert.ok(s.profileRead('o1',SID_A));e.context.localStorage.removeItem('otpanda-session-present');e.context.localStorage.setItem('otpanda-session-present','yes');events.storage({key:'otpanda-session-present',newValue:null});assert.equal(n,1);assert.equal(s.profileRevoked(),true);assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);assert.equal(s.profileRead('o1',SID_A),'');s.profileWrite('o1',SID_A,'b@example.test');assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),undefined);events.storage({key:null,newValue:null});assert.equal(n,1);});
 test('profile cache: unrelated storage events and still-yes flag do not revoke',async()=>{const {events,s}=await revokedEnv();events.storage({key:'other',newValue:null});events.storage({key:'otpanda-session-present',newValue:'yes'});assert.equal(s.profileRevoked(),false);});
@@ -619,7 +619,7 @@ test('stored intent with autostarted or remember but no provider is refused',asy
   }
 });
 test('a failed remembered restore starts the Google fallback once with the chosen remember value, then never again',async()=>{
-  const rec=()=>JSON.stringify({state,verifier:'v'.repeat(43),created:NOW});
+  const rec=()=>JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true});
   for(const [extra,want] of [['','yes'],['&remember=0','no'],['&remember=1','yes']]){
     for(const value of ['sign-in','restart']){
       const sv=new Map([[NKEY,JSON.stringify({challenge:NC,state:NS,provider:'google',...(extra?{remember:extra==='&remember=1'}:{}),created:NOW})]]);
@@ -721,17 +721,17 @@ test('protection completion: navigation is repeated if the page is still here af
   assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');const url=e.context.location.assigned;assert.ok(url);
   e.context.location.assigned=undefined;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,undefined);
   t+=11000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,undefined);t+=35000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,url,'one repeat after45s');e.context.location.assigned=undefined;t+=46000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');assert.equal(e.context.location.assigned,undefined,'no third navigation');
-  assert.equal(e.context.OTPandaSession.pendingLabel(),p.pendingId.slice(0,6).toUpperCase(),'pending kept until the page actually leaves');
+  assert.equal(e.context.OTPandaSession.pendingLabel(),p.pendingId.slice(0,0),'pending kept until the page actually leaves');
  }finally{D.now=realNow;}
 });
 
 test('slow protection completion consumed status403 remains quiet after recent navigation',async()=>{const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;e.context.fetch=async()=>({ok:true,status:200,text:async()=>'\{"status":"approved"\}'});let t=NOW;e.context.Date.now=()=>t;await e.context.OTPandaSession.protectionContinue('check');e.context.fetch=async()=>({ok:false,status:403,text:async()=>'{}'});t+=46000;assert.equal(await e.context.OTPandaSession.protectionContinue('check'),'approved');});
 
 
-test('poll-only waiting: immediate visible catchup, automatic approval, no socket, transient backoff and terminal cleanup',async()=>{
+test('no-WebSocket fallback: immediate visible catchup, automatic approval, transient backoff and terminal cleanup',async()=>{
  const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
  const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
- e.context.WebSocket=function(){assert.fail('web-only release must not create sockets');};
+ e.context.WebSocket=undefined;// environment without WebSocket: the 30 s poll is the whole mechanism
  let mode='waiting',reads=0;e.context.fetch=async(url,o)=>{reads++;assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/status');assert.equal(o.credentials,'omit');assert.equal(o.headers['X-OTPanda-Pending'],token);return {ok:mode!=='429'&&mode!=='403',status:mode==='429'?429:mode==='403'?403:200,text:async()=>JSON.stringify({status:mode})};};
  const seen=[],stop=e.context.OTPandaSession.protectionWatch(r=>seen.push(r));await new Promise(r=>setImmediate(r));assert.equal(reads,1);
  const next=()=>timers.at(-1);assert.ok(next().ms>=24000&&next().ms<=36000);
@@ -977,4 +977,207 @@ test('phone logout epoch blocks late renewal from adopting access',async()=>{
 
 test('phone logout confirms only204, always clears local profile for401and offline',async()=>{
  for(const code of [204,401,503]){const {e,durable}=await phoneTestSetup();e.context.fetch=async(_u,o)=>{assert.equal(o.method,'POST');assert.equal(o.headers['Content-Type'],undefined);assert.equal(o.body,undefined);return {status:code};};assert.equal(await e.context.OTPandaSession.logoutAndWait(),code===204);await new Promise(r=>setImmediate(r));assert.equal(durable(),undefined);assert.equal(e.context.OTPandaSession.access(),undefined);assert.equal(e.context.OTPandaSession.status(),code===204?'signed-out':'logout-incomplete');}
+});
+// Cross-tab restore serialization: one first-party restore in flight per browser.
+const LEASE='otpanda.restore.lease.v1',sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const hold=(e,owner='other-tab')=>e.context.localStorage.setItem(LEASE,JSON.stringify({owner,until:e.context.Date.now()+15000}));
+const lease=e=>{const v=e.context.localStorage.getItem(LEASE);return v?JSON.parse(v):undefined;};
+test('startup auto-restore waits while another tab restores, then restores once with the hint kept',async()=>{
+ const e=env({hint:true});hold(e);await sleep(700);assert.equal(e.context.location.assigned,undefined);assert.equal(e.stored,undefined);
+ e.context.localStorage.removeItem(LEASE);await e.context.OTPandaSession.ready;assert.match(e.context.location.assigned,/\/auth\/restore\?/);assert.equal(e.context.localStorage.getItem('otpanda-session-present'),'yes');
+ assert.equal(lease(e).owner,new URL(e.context.location.assigned).searchParams.get('state'));
+});
+test('startup auto-restore that lost the race does not navigate if the hint was cleared meanwhile',async()=>{
+ const e=env({hint:true});hold(e);await sleep(300);e.context.localStorage.removeItem('otpanda-session-present');e.context.localStorage.removeItem(LEASE);await e.context.OTPandaSession.ready;
+ assert.equal(e.context.location.assigned,undefined);assert.equal(e.context.OTPandaSession.status(),'sign-in-required');
+});
+test('explicit restore waits for the tab in flight',async()=>{
+ const e=env();await e.context.OTPandaSession.ready;hold(e);const p=e.context.OTPandaSession.start('restore');await sleep(700);assert.equal(e.context.location.assigned,undefined);
+ e.context.localStorage.removeItem(LEASE);await p;assert.match(e.context.location.assigned,/\/auth\/restore\?/);
+});
+test('signed renewal fallback waits for the tab in flight',async()=>{
+ const e=await renewingEnv();e.setClock(NOW+250000);await e.context.OTPandaSession.maintain();e.setClock(NOW+300000);await e.context.OTPandaSession.maintain();refuseRenew(e);
+ const r1=await e.context.OTPandaSession.read('/v1/manage/entries');assert.equal(r1.status,503);assert.equal(e.context.location.assigned,undefined,'first read');hold(e);const r=e.context.OTPandaSession.read('/v1/manage/entries');await sleep(700);assert.equal(e.context.location.assigned,undefined);
+ e.context.localStorage.removeItem(LEASE);await r;assert.ok(e.context.location.assigned.includes('/auth/restore?'));
+});
+test('first transient restart or retry answer restores once more, waits its turn and keeps the hint',async()=>{
+ for(const value of ['restart','retry']){
+  const e=env({hint:true,hash:'#auth='+value+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});hold(e);
+  await sleep(2600);assert.equal(e.context.location.assigned,undefined,value);assert.equal(e.context.localStorage.getItem('otpanda-session-present'),'yes',value);
+  e.context.localStorage.removeItem(LEASE);await e.context.OTPandaSession.ready;assert.match(e.context.location.assigned,/\/auth\/restore\?/,value);
+  assert.equal(JSON.parse(e.stored).restoreRetried,true);assert.equal(e.context.localStorage.getItem('otpanda-session-present'),'yes',value);
+ }
+});
+test('exhausted transient answer shows interrupted without clearing hint or profile; a server sign-in answer does clear them',async()=>{
+ for(const [value,kept] of [['restart',true],['retry',true],['sign-in',false]]){
+  const e=env({hint:true,hash:'#auth='+value+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true})});e.context.localStorage.setItem('otpanda-profile-v1','{}');await e.context.OTPandaSession.ready;
+  assert.equal(e.context.location.assigned,undefined);assert.equal(e.context.localStorage.getItem('otpanda-session-present'),kept?'yes':undefined,value);assert.equal(e.context.localStorage.getItem('otpanda-profile-v1'),kept?'{}':undefined,value);
+ }
+});
+test('a validated return releases only its own lease; unbound or foreign returns leave another tab lease alone',async()=>{
+ const rec=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true});
+ const own=env({hash:'#auth=restart&state='+state,saved:rec});hold(own,state);await own.context.OTPandaSession.ready;assert.equal(lease(own),undefined);
+ const foreign=env({hash:'#auth=restart&state='+state,saved:rec});hold(foreign,'other-tab');await foreign.context.OTPandaSession.ready;assert.equal(lease(foreign).owner,'other-tab');
+ const unbound=env({hash:'#auth=restart&state='+'x'.repeat(43),saved:rec});hold(unbound,state);await unbound.context.OTPandaSession.ready;assert.equal(lease(unbound).owner,state);
+});
+test('an owner that keeps the lease past the wait bound is never overridden: no navigation, nothing cleared',async()=>{
+ const e=await renewingEnv();e.context.location.assigned=undefined;e.context.localStorage.removeItem(LEASE);
+ let clock=NOW;const p=e.context.OTPandaSession.start('restore'),stop=Date.now()+8000;let settled=false;p.then(()=>{settled=true;});
+ while(!settled&&Date.now()<stop){clock+=25000;e.setClock(clock);hold(e);await sleep(100);}
+ assert.ok(settled,'wait is bounded');assert.equal(e.context.location.assigned,undefined);assert.equal(lease(e).owner,'other-tab');
+});
+test('unreadable or non-persisting shared storage refuses uncoordinated restore navigation',async()=>{
+ for(const mode of ['throws','silent']){
+  const e=env();await e.context.OTPandaSession.ready;const real=e.context.localStorage;
+  e.context.localStorage=mode==='throws'?{getItem(){throw Error('denied');},setItem(){throw Error('denied');},removeItem(){throw Error('denied');}}:{getItem:k=>real.getItem(k),setItem(){},removeItem:k=>real.removeItem(k)};
+  await e.context.OTPandaSession.start('restore');assert.equal(e.context.location.assigned,undefined,mode);assert.equal(e.context.OTPandaSession.status(),'session-paused',mode);
+ }
+});
+test('a stale lease left by an earlier attempt of the same tab does not block its next attempt',async()=>{
+ const e=env();await e.context.OTPandaSession.ready;await e.context.OTPandaSession.start('restore');const first=lease(e).owner;
+ const t=Date.now();await e.context.OTPandaSession.start('restore');assert.ok(Date.now()-t<400);assert.notEqual(lease(e).owner,first);
+});
+test('only a fully validated matching return releases the lease: malformed, duplicate, unknown, bad notice or bad route cannot',async()=>{
+ const good={state,verifier:'v'.repeat(43),created:NOW,restoreRetried:true};
+ const cases=[['#auth=bogus&state='+state,good],['#auth=restart&auth=retry&state='+state,good],['#auth=restart&extra=1&state='+state,good],['#code=bad&state='+state,good],['#code='+token+'&extra=1&state='+state,good],['#auth=restart&state='+state,{...good,linkNotice:'bogus'}],['#auth=restart&state='+state,{...good,route:'../x'}],['#auth=restart&state='+state,{...good,created:NOW+5000}],['#auth=restart&state='+'y'.repeat(43),good],['#code='+token+'&state='+'y'.repeat(43),good]];
+ for(const [hash,saved] of cases){const e=env({hash,saved:JSON.stringify(saved),seedLease:state});await e.context.OTPandaSession.ready;assert.equal(lease(e)?.owner,state,hash+JSON.stringify(saved).slice(0,60));}
+ for(const hash of ['#auth=restart&state='+state,'#code='+token+'&state='+state]){const ok=env({hash,saved:JSON.stringify(good),seedLease:state});await ok.context.OTPandaSession.ready;assert.equal(lease(ok),undefined,hash);}
+ const foreign=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify(good),seedLease:'other-tab'});await foreign.context.OTPandaSession.ready;assert.equal(lease(foreign).owner,'other-tab');
+});
+test('clear, logout-style clear and a superseding start release only this tab leases',async()=>{
+ const e=env();await e.context.OTPandaSession.ready;await e.context.OTPandaSession.start('restore');assert.ok(lease(e));
+ e.context.OTPandaSession.clear();assert.equal(lease(e),undefined);
+ await e.context.OTPandaSession.start('restore');const first=lease(e).owner;await e.context.OTPandaSession.start('restore');assert.notEqual(lease(e).owner,first);
+ e.context.localStorage.setItem(LEASE,JSON.stringify({owner:'other-tab',until:e.context.Date.now()+15000}));e.context.OTPandaSession.clear();assert.equal(lease(e).owner,'other-tab');
+});
+test('storage or navigation exceptions after taking the lease release it; a foreign lease is never touched',async()=>{
+ for(const fail of ['session','assign']){
+  const e=env();await e.context.OTPandaSession.ready;
+  if(fail==='session'){const real=e.context.sessionStorage.setItem;e.context.sessionStorage.setItem=()=>{throw Error('quota');};}else e.context.location.assign=()=>{throw Error('blocked');};
+  await assert.rejects(e.context.OTPandaSession.start('restore'),fail);assert.equal(lease(e),undefined,fail);
+ }
+ const f=env();await f.context.OTPandaSession.ready;f.context.sessionStorage.setItem=()=>{throw Error('quota');};f.context.localStorage.setItem(LEASE,JSON.stringify({owner:'other-tab',until:f.context.Date.now()+500}));
+ f.context.Date.now=()=>NOW+600;await assert.rejects(f.context.OTPandaSession.start('restore'));assert.equal(lease(f),undefined);
+});
+test('every restore GET carries restore_v=1: startup, explicit, automatic retry, notice restore and signed renewal fallback',async()=>{
+ const v=e=>new URL(e.context.location.assigned).searchParams.get('restore_v');
+ const a=env({hint:true});await a.context.OTPandaSession.ready;assert.equal(v(a),'1','startup');
+ const b=env();await b.context.OTPandaSession.ready;await b.context.OTPandaSession.start('restore');assert.equal(v(b),'1','explicit');
+ const c=env({hint:true,hash:'#auth=retry&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await c.context.OTPandaSession.ready;assert.equal(v(c),'1','retry');
+ const {e:d}=linkEnv('#auth=restart&state=');await d.context.OTPandaSession.ready;assert.equal(v(d),'1','notice');
+ const r=await renewingEnv();r.setClock(NOW+250000);await r.context.OTPandaSession.maintain();r.setClock(NOW+300000);await r.context.OTPandaSession.maintain();refuseRenew(r);await r.context.OTPandaSession.read('/v1/manage/entries');await r.context.OTPandaSession.read('/v1/manage/entries');assert.equal(v(r),'1','renewal fallback');
+ const g=env();await g.context.OTPandaSession.ready;await g.context.OTPandaSession.start('login');assert.equal(new URL(g.context.location.assigned).searchParams.has('restore_v'),false,'login carries no marker');
+});
+test('fresh sign-in or account switch epoch still clears another browser session even with hint present',async()=>{
+ const {events:h,s}=await revokedEnv();assert.equal(s.status(),'restored');h.storage({key:'otpanda-phone-epoch-v1',newValue:'zzz'});assert.equal(s.status(),'sign-in-required');assert.equal(s.access(),undefined);
+});
+test('same-session restore does not publish a fresh-login epoch, while ordinary login still does',async()=>{
+ for(const restore of [true,false]){const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,...(restore?{restore:true}:{})})});await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(Boolean(e.context.localStorage.getItem('otpanda-phone-epoch-v1')),!restore);}
+});
+
+test('a missing lease readback retries once; repeated non-persistence fails closed with visible pause',async()=>{
+ for(const misses of [1,100]){
+  const e=env();await e.context.OTPandaSession.ready;const st=e.context.localStorage,realSet=st.setItem.bind(st),realGet=st.getItem.bind(st);let writes=0;
+  st.setItem=(k,v)=>{if(k==='otpanda.restore.lease.v1')writes++;realSet(k,v);};
+  st.getItem=k=>k==='otpanda.restore.lease.v1'&&writes>0&&writes<=misses?undefined:realGet(k);
+  await e.context.OTPandaSession.start('restore');
+  if(misses===1){assert.equal(writes,2);assert.ok(e.context.location.assigned.includes('/auth/restore?'));}
+  else {assert.equal(writes,3);assert.equal(e.context.location.assigned,undefined);assert.equal(e.context.OTPandaSession.status(),'session-paused');}
+ }
+});
+
+test('client second factor: requester shows the server number only, never a pendingId slice; number clears on clear()',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ assert.equal(e.context.OTPandaSession.pendingLabel(),'','no number before the server provides one, and never a pendingId prefix');
+ e.context.setTimeout=()=>1;e.context.clearTimeout=()=>{};
+ e.context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({status:'waiting',number:'47'})});
+ const seen=[];e.context.OTPandaSession.protectionWatch(r=>seen.push(r));await new Promise(r=>setImmediate(r));
+ assert.equal(e.context.OTPandaSession.pendingLabel(),'47');assert.deepEqual(seen,['changed']);
+ e.context.OTPandaSession.clear();assert.equal(e.context.OTPandaSession.pendingLabel(),'');
+ const f=flowEnv('protection',p);await f.context.OTPandaSession.ready;f.context.setTimeout=()=>1;f.context.clearTimeout=()=>{};
+ f.context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({status:'waiting',number:'<b>9</b>'})});
+ f.context.OTPandaSession.protectionWatch(()=>{});await new Promise(r=>setImmediate(r));assert.equal(f.context.OTPandaSession.pendingLabel(),'','malformed number is ignored');
+});
+test('client second factor: clientApproval status/approve/deny use bearer, no cookies, exact bodies; wrong number maps to denied',async()=>{
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});await e.context.OTPandaSession.ready;
+ const calls=[];let mode='ok';e.context.fetch=async(url,o)=>{calls.push({url,o});assert.equal(o.credentials,'omit');assert.equal(o.headers.Authorization,'Bearer '+token);
+  if(url.endsWith('/status'))return{ok:true,status:200,text:async()=>JSON.stringify({enabled:true,pending:[{pendingId:'p1',choices:['11','22','33'],expiresInMs:1000}],changes:[]})};
+  if(mode==='wrong')return{ok:false,status:403,text:async()=>JSON.stringify({error:'wrong_number',status:'denied'})};
+  if(mode==='restart')return{ok:false,status:403,text:async()=>JSON.stringify({error:'restart'})};
+  return{ok:true,status:200,text:async()=>'{"status":"ok"}'};};
+ const S=e.context.OTPandaSession,B='https://otpanda-api.abrahammurciano.workers.dev/v1/manage/security/';
+ const st=JSON.parse(await S.clientApproval('status'));assert.equal(st.pending[0].choices.length,3);assert.equal(calls[0].url,B+'status');assert.equal(calls[0].o.method,'GET');
+ assert.equal(await S.clientApproval('approve','p1','22'),'approved');assert.equal(calls[1].url,B+'approve');assert.equal(calls[1].o.body,JSON.stringify({pendingId:'p1',number:'22'}));
+ assert.equal(await S.clientApproval('deny','p1'),'denied');assert.equal(calls[2].o.body,JSON.stringify({pendingId:'p1'}));
+ mode='wrong';assert.equal(await S.clientApproval('approve','p1','11'),'denied');
+ mode='restart';await assert.rejects(()=>S.clientApproval('approve','p1','11'));
+ const n=calls.length;for(const bad of [['approve','p1','7'],['approve','p1','100'],['approve','','22'],['approve','p1',''],['nope','p1','22']])await assert.rejects(()=>S.clientApproval(...bad));assert.equal(calls.length,n,'invalid input never reaches the network');
+});
+
+test('requester wait socket: one ticket, one socket, no periodic polling while connected; hints read immediately; backoff only when disconnected',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
+ const sockets=[];e.context.WebSocket=function(url,protocols){this.url=url;this.protocols=protocols;this.closed=false;this.close=()=>{this.closed=true;};sockets.push(this);};
+ const calls=[];let status={status:'waiting',number:'47'},ticketMode='ok',inflight;
+ const T='pw1.'+'A'.repeat(16)+'.'+'B'.repeat(43);
+ e.context.fetch=async(url,o)=>{
+  calls.push(url.replace('https://otpanda-api.abrahammurciano.workers.dev',''));assert.equal(o.credentials,'omit');assert.equal(o.headers['X-OTPanda-Pending'],token);assert.equal(o.method,'POST');assert.equal(o.body,'{}');
+  if(url.endsWith('/wait-ticket')){if(ticketMode==='403')return{ok:false,status:403,text:async()=>'{}'};if(ticketMode==='404')return{ok:false,status:404,text:async()=>'{}'};return{ok:true,status:200,text:async()=>JSON.stringify({ticket:T,expires_at:1,close_at:2,serverTime:3})};}
+  assert.ok(url.endsWith('/status'));if(inflight)await inflight;const v=status;return{ok:true,status:200,text:async()=>JSON.stringify(v)};};
+ const seen=[],stop=e.context.OTPandaSession.protectionWatch(r=>seen.push(r));
+ for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ assert.equal(sockets.length,1);assert.equal(sockets[0].url,'wss://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/wait');assert.deepEqual(Array.from(sockets[0].protocols),['otpanda.v1',T]);
+ assert.equal(timers.filter(t=>t.ms<600000).length,0,'no 30 s poll timer exists while the socket is up');
+ const reads=()=>calls.filter(c=>c.endsWith('/status')).length,r0=reads();
+ sockets[0].onopen();await new Promise(r=>setImmediate(r));assert.equal(reads(),r0+1,'open re-reads status');
+ assert.equal(e.context.OTPandaSession.pendingLabel(),'47');
+ sockets[0].onmessage({data:'garbage'});await new Promise(r=>setImmediate(r));assert.equal(reads(),r0+1,'only the exact hint reads');
+ status={status:'approved'};sockets[0].onmessage({data:'{"v":1,"t":"changed"}'});await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+ assert.equal(reads(),r0+2,'a hint reads at once (no 10 s coalescing)');assert.ok(seen.includes('changed'));
+ stop();assert.equal(sockets[0].closed,true,'stop closes the socket');
+ // a hint during an in-flight read is not lost
+ const f=flowEnv('protection',p);await f.context.OTPandaSession.ready;const ft=[];f.context.setTimeout=(fn,ms)=>{ft.push({fn,ms});return ft.length;};f.context.clearTimeout=()=>{};
+ const fs=[];f.context.WebSocket=function(){this.close=()=>{};fs.push(this);};let n=0,release;
+ f.context.fetch=async url=>{if(url.endsWith('/wait-ticket'))return{ok:true,status:200,text:async()=>JSON.stringify({ticket:T})};n++;const mine=n;if(mine===2){await new Promise(r=>release=r);}return{ok:true,status:200,text:async()=>JSON.stringify({status:'waiting'})};};
+ f.context.OTPandaSession.protectionWatch(()=>{});for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ fs[0].onopen();await new Promise(r=>setImmediate(r));assert.equal(n,2,'open read in flight');
+ fs[0].onmessage({data:'{"v":1,"t":"changed"}'});release();for(let i=0;i<6;i++)await new Promise(r=>setImmediate(r));assert.equal(n,3,'the hint that arrived mid-read caused one more read');
+});
+test('requester wait socket: close reads status then reconnects on a 1 s doubling jittered backoff capped at 30 s; ticket 403 ends; ticket 404 keeps only backoff reads',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
+ const sockets=[];e.context.WebSocket=function(){this.close=()=>{};sockets.push(this);};
+ const T='pw1.'+'A'.repeat(16)+'.'+'B'.repeat(43);let ticket='ok',reads=0,tickets=0;
+ e.context.fetch=async url=>{if(url.endsWith('/wait-ticket')){tickets++;return ticket==='ok'?{ok:true,status:200,text:async()=>JSON.stringify({ticket:T})}:{ok:false,status:ticket==='404'?404:403,text:async()=>'{}'};}reads++;return{ok:true,status:200,text:async()=>JSON.stringify({status:'waiting'})};};
+ const closed=[];e.context.OTPandaSession.protectionWatch(r=>closed.push(r));for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ const last=()=>timers.filter(t=>t.ms<600000).at(-1);
+ const tick=async()=>{for(let i=0;i<6;i++)await new Promise(r=>setImmediate(r));};
+ // quick close after open (<10 s) counts as a failure: delays climb 1,2,4,8,16,30,30
+ const want=[1000,2000,4000,8000,16000,30000,30000];
+ for(const w of want){const s=sockets.at(-1);s.onopen();await tick();timers.length=0;s.onclose();await tick();const t=last();assert.ok(t.ms>=Math.round(w*0.8)-1&&t.ms<=Math.round(w*1.2)+1,w+' got '+t.ms);const before=sockets.length;t.f();await tick();assert.equal(sockets.length,before+1);}
+ assert.ok(reads>=want.length*2,'each close reads status once; each open reads once');
+ ticket='404';const s=sockets.at(-1);timers.length=0;s.onclose();await tick();const r1=reads,t1=tickets;last().f();await tick();assert.equal(tickets,t1+1);assert.ok(reads>r1,'a failed attempt reads status once');assert.ok(last().ms>=24000-1,'backoff stays capped, no 30 s poll plus reconnect storm');
+ ticket='403';const r2=reads;last().f();await tick();assert.deepEqual(closed.filter(x=>x==='closed'),[],'ticket 403 alone is not terminal');assert.ok(reads>r2,'ticket 403 forces one status read');
+});
+test('requester wait socket: ticket 403 while still waiting bumps failure and schedules a reconnect (no silent wait)',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ const timers=[];e.context.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length;};e.context.clearTimeout=()=>{};
+ e.context.WebSocket=function(){this.close=()=>{};};let tickets=0,reads=0;
+ e.context.fetch=async url=>{if(url.endsWith('/wait-ticket')){tickets++;return{ok:false,status:403,text:async()=>'{}'};}reads++;return{ok:true,status:200,text:async()=>JSON.stringify({status:'waiting'})};};
+ const got=[];e.context.OTPandaSession.protectionWatch(r=>got.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
+ assert.ok(!got.includes('closed'));assert.equal(tickets,1);
+ const rt=timers.filter(t=>t.ms<600000&&t.ms<=40000);assert.ok(rt.length>=1,'a reconnect timer is armed');
+ const before=tickets;rt.at(-1).f();for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));assert.equal(tickets,before+1,'the reconnect retries the ticket');
+});
+test('requester wait socket: ticket 403 racing an approval reads status, sees approved and completes; a terminal status 403 ends',async()=>{
+ const p={token,pendingId:'match-request',expiresAt:NOW+600000},e=flowEnv('protection',p);await e.context.OTPandaSession.ready;
+ e.context.setTimeout=()=>1;e.context.clearTimeout=()=>{};e.context.WebSocket=function(){this.close=()=>{};};
+ let st='approved';
+ e.context.fetch=async url=>{if(url.endsWith('/wait-ticket'))return{ok:false,status:403,text:async()=>'{}'};return st==='terminal'?{ok:false,status:403,text:async()=>'{}'}:{ok:true,status:200,text:async()=>JSON.stringify({status:st})};};
+ const got=[];e.context.OTPandaSession.protectionWatch(r=>got.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
+ assert.ok(got.includes('changed'),'approved was surfaced so the screen completes');assert.ok(!got.includes('closed'));
+ const f=flowEnv('protection',{token,pendingId:'match-request',expiresAt:NOW+600000});await f.context.OTPandaSession.ready;f.context.setTimeout=()=>1;f.context.clearTimeout=()=>{};f.context.WebSocket=function(){this.close=()=>{};};
+ st='terminal';f.context.fetch=async url=>url.endsWith('/wait-ticket')?{ok:false,status:403,text:async()=>'{}'}:{ok:false,status:403,text:async()=>'{}'};
+ const g=[];f.context.OTPandaSession.protectionWatch(r=>g.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
+ assert.deepEqual(g.filter(x=>x==='closed'),['closed']);
 });

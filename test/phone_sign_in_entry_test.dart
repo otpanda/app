@@ -143,7 +143,9 @@ void main() {
     final src = File('lib/native/native_root_io.dart').readAsStringSync();
     expect(src.contains('FloatingActionButton'), isFalse);
     expect(src.contains("'phone-sign-in'"), isFalse);
-    expect(src.contains('PhoneSignInEntry'), isTrue);
+    expect(src.contains('PhoneSignInEntry'), isFalse);
+    expect(src.contains('PhoneSignInScannerEntry'), isTrue);
+    expect(src.contains('PhoneSigninInstantScanner'), isTrue);
   });
 
   for (final b in Brightness.values) {

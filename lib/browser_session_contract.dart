@@ -75,6 +75,18 @@ abstract interface class SessionContinuityBridge {
 /// Content-free realtime hints. The listener receives a reason ('connect' after
 /// every open, 'changed' on a server hint) and must only trigger an ordinary
 /// authenticated refresh; hints carry no data. Returns an unsubscribe function.
+/// Signed-in client as second factor for a new-device sign-in. status returns
+/// JSON {pending:[{pendingId, expiresInMs, choices:[3 numbers]}]} for rows this
+/// session may decide. approve returns 'approved' or 'denied' (wrong number
+/// denies the attempt for good); deny returns 'denied'. Throws on refusal.
+abstract interface class ClientApprovalBridge {
+  Future<String> clientApproval(
+    String action, [
+    String pendingId = '',
+    String number = '',
+  ]);
+}
+
 abstract interface class RealtimeBridge {
   void Function() realtimeSubscribe(void Function(String reason) listener);
 }
@@ -218,3 +230,9 @@ abstract interface class ConfirmedLogoutBridge {
   bool get retainsLocalOnLogoutFailure;
   Future<bool> logoutAndWait();
 }
+
+/// Implemented by a bridge that cannot verify a pending new-device sign-in with
+/// a passkey on this client (native today: the only second factor there is the
+/// number match on another signed-in client). The sign-in screen then shows no
+/// passkey button for it rather than a button that always fails.
+abstract interface class PasskeyVerifyUnavailable {}

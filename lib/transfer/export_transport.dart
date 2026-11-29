@@ -70,7 +70,8 @@ String exportSessionNamespace(String ownerId, String deviceId) => sha256
 /// prompted between begin and finish, exactly once per begin. Finish is never
 /// sent twice and a lost reply is an error that shows nothing, so a new export
 /// is always a new attempt with a new key and a new prompt.
-final class PasskeyExportTransport implements ExportTransport {
+final class PasskeyExportTransport
+    implements ExportTransport, ExportAttemptAware {
   PasskeyExportTransport({
     required this.post,
     required this.passkeys,
@@ -90,6 +91,10 @@ final class PasskeyExportTransport implements ExportTransport {
   final Future<ExportIdentity?> Function() identity;
   final int Function() nowMs;
   final Set<Object> _finished = {};
+  bool Function()? _live;
+  @override
+  void attempt(bool Function() live) => _live = live;
+  bool get _ended => _live != null && !_live!();
 
   static final _id = RegExp(r'^[A-Za-z0-9._-]{1,256}$');
   static final _version = RegExp(r'^[0-9a-f]{64}$');
@@ -232,11 +237,14 @@ final class PasskeyExportTransport implements ExportTransport {
     } on PasskeyException {
       throw const ExportAuthException(ExportAuthOutcome.failed);
     }
+    if (_ended) throw const ExportAuthException(ExportAuthOutcome.cancelled);
     final assertion = await passkeys.get(request);
-    if (assertion == null) {
+    if (assertion == null || _ended) {
       throw const ExportAuthException(ExportAuthOutcome.cancelled);
     }
-    if (!await current()) {
+    // `current` may wait for the app to resume; Back or dispose can happen
+    // meanwhile, so the attempt is checked again after it, before any POST.
+    if (!await current() || _ended) {
       throw const ExportAuthException(ExportAuthOutcome.cancelled);
     }
     final body = <String, dynamic>{

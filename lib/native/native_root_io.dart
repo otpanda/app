@@ -1,4 +1,5 @@
 import '../transfer/android_export_saver.dart';
+import 'foreground_settle.dart';
 import '../transfer/native_export_flow.dart';
 import '../sharing_contract.dart';
 import '../sharing_transport.dart';
@@ -19,8 +20,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../browser_account_page.dart';
 import '../phone_signin_requester_page.dart';
-import '../phone_signin_scanner.dart';
-import '../phone_signin_pending.dart';
+import '../phone_signin_instant_scanner.dart';
+import '../client_second_factor_pending.dart';
 import 'native_phone_requester.dart';
 import 'native_phone_approver.dart';
 import 'native_realtime.dart';
@@ -87,12 +88,14 @@ Widget buildAndroidNativeRootForTest({
   required BearerRequest request,
   JsonPost? phonePost,
   RealtimeConnector? phoneConnect,
+  RealtimeConnector? realtimeConnector,
 }) => _Boot(
   google: AndroidGoogleSource(),
   sessionOverride: session,
   requestOverride: request,
   phonePostOverride: phonePost,
   phoneConnectOverride: phoneConnect,
+  realtimeOverride: realtimeConnector,
 );
 
 class _Boot extends StatefulWidget {
@@ -102,12 +105,16 @@ class _Boot extends StatefulWidget {
     this.requestOverride,
     this.phonePostOverride,
     this.phoneConnectOverride,
+    this.realtimeOverride,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
   final BearerRequest? requestOverride;
   final JsonPost? phonePostOverride;
   final RealtimeConnector? phoneConnectOverride;
+
+  /// Test seam for the main realtime socket; production passes null.
+  final RealtimeConnector? realtimeOverride;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -118,6 +125,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final passkeys = AndroidPasskeySource();
   bool ready = false;
   bool _importForeground = true;
+  final _foreground = ForegroundSettle();
   final _importPicker = AndroidImportPicker();
   final _exportSaver = AndroidExportSaver();
   OwnerBoundImportCoordinator? _importCoordinator;
@@ -212,7 +220,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       headerRequest: androidHeaderRequest(apiOrigin),
       deviceLabel: androidDeviceLabel,
       settingsEnabled: true,
-      realtimeConnector: androidRealtimeConnector(apiOrigin),
+      realtimeConnector:
+          widget.realtimeOverride ?? androidRealtimeConnector(apiOrigin),
+      verifyWaitConnector: ioRealtimeConnector(
+        Uri.parse('$apiOrigin/auth/native/google/verify/wait')
+            .replace(scheme: 'wss'),
+      ),
     );
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),
@@ -294,6 +307,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _importForeground = state == AppLifecycleState.resumed;
+    _foreground.update(state);
     if (state == AppLifecycleState.resumed) {
       bridge.realtimeSetForeground(true);
     } else if (state != AppLifecycleState.inactive) {
@@ -308,6 +322,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     startup.dispose();
     devices.dispose();
     bridge.disposeRealtime();
+    _foreground.dispose();
     _importPicker.cancel();
     navigationHistory.dispose();
     localLock.removeListener(_lockChanged);
@@ -390,6 +405,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   localLock.ready &&
                   !localLock.locked &&
                   localLock.lockGeneration == lockGeneration;
+              // Export-only: the passkey sheet and the file chooser hand their
+              // result back before Flutter reports `resumed`. Wait (bounded) for
+              // it, then run the same identity checks as importCurrent.
+              Future<bool> exportCurrent() async {
+                await _foreground.settled();
+                return importCurrent();
+              }
+
               final coordinatorKey = (identityEpoch, lockGeneration);
               if (session != null && _importCoordinatorKey != coordinatorKey) {
                 _importCoordinatorKey = coordinatorKey;
@@ -406,11 +429,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 );
               }
               final page = BrowserAccountPage(
-                pendingSignIns: PhoneSigninPending(
-                  key: ValueKey(identityEpoch),
-                  approver: phoneApprover,
-                  realtime: bridge,
-                ),
+                pendingSignIns: session == null
+                    ? null
+                    : ClientSecondFactorPending(
+                        key: ValueKey((identityEpoch, lockGeneration)),
+                        approver: bridge,
+                        realtime: bridge,
+                      ),
                 bridge: bridge,
                 sharingIdentity: (identityEpoch, lockGeneration),
                 sharingClient: session == null
@@ -444,13 +469,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         journal: ChannelImportJournal(),
                         exportPage: NativeExportFlow(
                           deviceId: session.deviceId,
-                          current: importCurrent,
+                          current: exportCurrent,
                           readSession: () async {
                             final r = await bridge.read('/v1/manage/session');
                             return (status: r.status, body: r.body);
                           },
-                          saveFile: (name, text) =>
-                              _exportSaver.save(name, text, importCurrent),
+                          saveFileLive: (name, text, live) => _exportSaver.save(
+                            name,
+                            text,
+                            () async =>
+                                live() && await exportCurrent() && live(),
+                          ),
                           post: bridge.exportPost,
                           passkeys: passkeys,
                         ),
@@ -460,26 +489,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 // adapters fail honestly on its page.
                 phoneSignIn: Column(
                   children: [
-                    ListTile(
-                      key: const Key('phone-sign-in-scanner-entry'),
-                      leading: const Icon(Icons.qr_code_scanner),
-                      title: const Text('Sign in another device'),
-                      subtitle: const Text(
-                        'Scan its phone sign-in code and match the number.',
-                      ),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PhoneSigninScanner(
-                            onScan: phoneApprover.scan,
-                            onDecide: phoneApprover.decide,
-                          ),
-                        ),
-                      ),
-                    ),
-                    PhoneSignInEntry(
+                    PhoneSignInScannerEntry(
                       onOpen: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => NativeDevicesPage(service: devices),
+                          builder: (_) => PhoneSigninInstantScanner(
+                            onApprove: phoneApprover.approve,
+                          ),
                         ),
                       ),
                     ),

@@ -60,7 +60,12 @@ class NativePhoneRequester {
     this.clientKind = 'android',
     this.adopt,
     int Function()? now,
-  }) : now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
+    int Function()? monotonic,
+  }) : now = now ?? (() => DateTime.now().millisecondsSinceEpoch),
+       _mono = monotonic ?? _defaultMono;
+  static final Stopwatch _watch = Stopwatch()..start();
+  static int _defaultMono() => _watch.elapsedMilliseconds;
+  final int Function() _mono;
   final String clientKind;
   final JsonPost post;
   final NativeKeystore key;
@@ -69,6 +74,86 @@ class NativePhoneRequester {
   final Future<void> Function(String deviceId, Uint8List publicKey)? adopt;
   final int Function() now;
   Future<void> _tail = Future<void>.value();
+
+  // Server-time estimate. The phone wall clock is never compared with a server
+  // instant. A server instant is anchored once to a monotonic reading and then
+  // advanced by the monotonic clock. Memory only: nothing here is persisted, so
+  // the custody record keeps its exact key set and wire expiresAt. Two
+  // estimates exist on purpose. Signing uses the receipt anchor (never later
+  // than the server, because the server rejects a signed `at` in its future).
+  // Expiry uses the send anchor (never earlier than the server, so the UI
+  // never outlives the server record).
+  int? _srv, _srvSent, _srvRecv, _srvWall;
+  static const _resyncAfterMs = 60000, _driftToleranceMs = 5000;
+  // True only when /time does not exist (older API): wall-clock behaviour.
+  bool _legacyApi = false;
+  int? _syncFailedAt;
+
+  /// The anchor is trustworthy while the monotonic and wall clocks agree. A
+  /// sleep (monotonic pauses) or a wall-clock change breaks that, and then the
+  /// anchor is NOT used to guess a server time.
+  bool get _anchorUsable {
+    if (_srv == null) return false;
+    final mono = _mono() - _srvRecv!, wall = now() - _srvWall!;
+    return mono >= 0 && (wall - mono).abs() <= _driftToleranceMs;
+  }
+
+  bool get _anchorFresh =>
+      _anchorUsable && _mono() - _srvRecv! < _resyncAfterMs;
+
+  void _anchor(int server, int sent, int recv) {
+    _srv = server;
+    _srvSent = sent;
+    _srvRecv = recv;
+    _srvWall = now();
+  }
+
+  bool _validInstant(Object? v) => v is int && v >= 0 && v <= 9007199254740991;
+  Future<void> _ensureSync() async {
+    if (_legacyApi || _anchorFresh) return;
+    // Failed syncs (outage, 429) are not retried for 15 s. A stale but
+    // consistent anchor keeps working meanwhile; an inconsistent one (sleep or
+    // clock change) is unusable until a sync succeeds.
+    if (_syncFailedAt != null && _mono() - _syncFailedAt! < 15000) return;
+    final sent = _mono();
+    try {
+      final r = await post('/auth/phone-signin/time', <String, dynamic>{});
+      if (r.status == 200 && _validInstant(r.body?['serverNow'])) {
+        _anchor(r.body!['serverNow'], sent, _mono());
+        _syncFailedAt = null;
+        return;
+      }
+      if (r.status == 404) {
+        _legacyApi = true; // route absent: older API, legacy checks
+        return;
+      }
+    } catch (_) {}
+    _syncFailedAt = _mono();
+  }
+
+  /// Server-time estimate for a signed `at`. Never guesses: with no usable
+  /// anchor (and not a legacy API) the call fails closed, transiently.
+  int _signAt() {
+    if (_legacyApi) return now();
+    if (!_anchorUsable) {
+      throw const NativeAuthException('phone_clock_unavailable');
+    }
+    return _srv! + (_mono() - _srvRecv!);
+  }
+
+  int _expiryNow() => _legacyApi
+      ? now()
+      : _srv! + (_mono() - _srvSent!); // callers check _expiryKnown first
+  bool get _expiryKnown => _legacyApi || _anchorUsable;
+
+  /// null = unknown (no usable server-time evidence). Unknown never clears
+  /// custody and never throws expired; the signed server call decides.
+  Future<bool?> _expired(int expiresAt) async {
+    await _ensureSync();
+    if (!_expiryKnown) return null;
+    return expiresAt <= _expiryNow();
+  }
+
   static final _id = RegExp(r'^[A-Za-z0-9_-]{12}$'),
       _token = RegExp(r'^otpda_[A-Za-z0-9_-]{55}$'),
       _nonce = RegExp(r'^[A-Za-z0-9_-]{43}$');
@@ -112,6 +197,9 @@ class NativePhoneRequester {
     Map<String, dynamic> b,
   ) async {
     final r = await post('/auth/phone-signin/$path', b);
+    if (r.status == 426) {
+      throw const NativeAuthException('phone_update_required');
+    }
     if (r.status != 200 || r.body == null) {
       throw const NativeAuthException('phone_request_refused');
     }
@@ -126,7 +214,8 @@ class NativePhoneRequester {
     if (base64UrlNoPad(point) != p['public']) {
       throw const NativeAuthException('phone_key_changed');
     }
-    final at = now(),
+    await _ensureSync();
+    final at = _signAt(),
         bytes = Uint8List.fromList(
           utf8.encode(
             jsonEncode(['otpanda-phone-signin-v1', purpose, p['id'], at]),
@@ -146,39 +235,83 @@ class NativePhoneRequester {
   Future<void> restart() => _run(() async {
     await custody.clear();
   });
+  Future<bool> _isLegacyRecord(Map<String, dynamic> p) async {
+    try {
+      final b = await _post('status', await _signed(p, 'status'));
+      return b['instant'] == false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<NativePhoneRequest> start() => _run(() async {
     final old = await _read();
     if (old != null) {
       if (base64UrlNoPad(await custody.pendingPublicKey()) != old['public']) {
         throw const NativeAuthException('phone_key_changed');
       }
-      if (old['expiresAt'] <= now()) {
+      if (await _expired(old['expiresAt']) == true) {
         throw const NativeAuthException('phone_expired');
       }
-      return _shown(old);
+      // A record persisted by an older app is a legacy number request: a new approver refuses it, so
+      // showing its QR would be unusable and the 'update the other app' hint would be wrong. Only this
+      // record is discarded, and only on an explicit signed answer that it is not an instant request.
+      // Any failure or unknown answer keeps the record untouched.
+      if (await _isLegacyRecord(old)) {
+        await custody.clear();
+      } else {
+        return _shown(old);
+      }
     }
     final point = await key.beginNewKey();
     if (point.length != 65 || point.first != 4) {
       throw const NativeAuthException('protocol');
     }
     final pkce = PkcePair.generate(), nonce = generateState();
-    final b = await _post('begin', {
-      'request_key_jwk': {
-        'kty': 'EC',
-        'crv': 'P-256',
-        'x': base64UrlNoPad(point.sublist(1, 33)),
-        'y': base64UrlNoPad(point.sublist(33)),
-      },
-      'challenge': pkce.challenge,
-    });
+    final sent = _mono();
+    final Map<String, dynamic> b;
+    try {
+      b = await _post('begin', {
+        'request_key_jwk': {
+          'kty': 'EC',
+          'crv': 'P-256',
+          'x': base64UrlNoPad(point.sublist(1, 33)),
+          'y': base64UrlNoPad(point.sublist(33)),
+        },
+        'challenge': pkce.challenge,
+        'instant': true,
+      });
+    } on NativeAuthException catch (e) {
+      // An API without the instant contract rejects the begin body. Clients on a legacy API (no /time route)
+      // get a typed answer so the UI can ask for a server update instead of a generic failure.
+      if (e.kind == 'phone_request_refused') {
+        await _ensureSync();
+        if (_legacyApi) {
+          throw const NativeAuthException('phone_server_update_required');
+        }
+      }
+      rethrow;
+    }
+    final recv = _mono();
     if (b['requestId'] is! String ||
         !_id.hasMatch(b['requestId']) ||
         b['rendezvous'] is! String ||
         !_token.hasMatch(b['rendezvous']) ||
-        b['expiresAt'] is! int ||
-        b['expiresAt'] <= now() ||
-        b['expiresAt'] > now() + 600000) {
+        !_validInstant(b['expiresAt'])) {
       throw const NativeAuthException('protocol');
+    }
+    if (b.containsKey('serverNow')) {
+      // Lifetime is judged against the server's own clock only.
+      if (!_validInstant(b['serverNow'])) {
+        throw const NativeAuthException('protocol');
+      }
+      final life = b['expiresAt'] - b['serverNow'];
+      if (life <= 0 || life > 600000) {
+        throw const NativeAuthException('protocol');
+      }
+      _anchor(b['serverNow'], sent, recv);
+    } else if (b['expiresAt'] <= now() || b['expiresAt'] > now() + 600000) {
+      throw const NativeAuthException('protocol'); // API without serverNow
     }
     final p = <String, dynamic>{
       'v': 1,
@@ -193,23 +326,10 @@ class NativePhoneRequester {
     await custody.write(jsonEncode(p));
     return _shown(p);
   });
-  Future<NativePhoneRequest> answer() => _run(() async {
-    final p = await _read();
-    if (p == null) throw const NativeAuthException('phone_expired');
-    final b = await _post('answer', await _signed(p, 'answer'));
-    if (b['number'] is! String ||
-        !RegExp(r'^\d{6}$').hasMatch(b['number']) ||
-        b['expiresAt'] != p['expiresAt']) {
-      throw const NativeAuthException('protocol');
-    }
-    p['number'] = b['number'];
-    await custody.write(jsonEncode(p));
-    return _shown(p);
-  });
   Future<String> status() => _run(() async {
     final p = await _read();
     if (p == null) return 'none';
-    if (p['expiresAt'] <= now()) {
+    if (await _expired(p['expiresAt']) == true) {
       await custody.clear();
       return 'expired';
     }
@@ -245,11 +365,8 @@ class NativePhoneRequester {
         socket?.close();
         changed(state == 'none' ? 'expired' : state, null);
       } else {
-        NativePhoneRequest? value;
-        try {
-          value = await answer();
-        } catch (_) {}
-        if (!stopped) changed(state, value);
+        // Instant QR sign-in: nothing but status to wait for, no number.
+        if (!stopped) changed(state, null);
       }
       return state;
     }
@@ -295,7 +412,7 @@ class NativePhoneRequester {
             !RegExp(r'^ps1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$')
                 .hasMatch(ticket['ticket']) ||
             ticket['expiresAt'] is! int ||
-            ticket['expiresAt'] <= now()) {
+            (_expiryKnown && ticket['expiresAt'] <= _expiryNow())) {
           throw const FormatException();
         }
         if (stopped || terminal) return;
@@ -350,24 +467,35 @@ class NativePhoneRequester {
       throw const NativeAuthException('protocol');
     }
     final p = await _read();
-    if (p == null || p['expiresAt'] <= now()) {
+    if (p == null || await _expired(p['expiresAt']) == true) {
       throw const NativeAuthException('phone_expired');
     }
+    final signed = await _signed(p, 'claim');
+    final sent = _mono();
     final b = await _post('claim', {
-      ...await _signed(p, 'claim'),
+      ...signed,
       'verifier': p['verifier'],
       'claim_nonce': p['nonce'],
       'kind': clientKind,
     });
+    final recv = _mono();
+    if (b['serverNow'] != null && _validInstant(b['serverNow'])) {
+      _anchor(b['serverNow'], sent, recv);
+    }
+    // accessExpiresAt is a server instant. Convert it to a duration on the
+    // server clock, then to a local deadline for NativeSession consumers.
+    final int accessLife = _validInstant(b['accessExpiresAt']) && _expiryKnown
+        ? (b['accessExpiresAt'] as int) - _expiryNow()
+        : 0;
+    final localAccessExpiry = now() + accessLife;
     if (!['claimed', 'existing'].contains(b['outcome']) ||
         b['kind'] != clientKind ||
         b['deviceId'] is! String ||
         !_id.hasMatch(b['deviceId']) ||
         b['access'] is! String ||
         !_token.hasMatch(b['access']) ||
-        b['accessExpiresAt'] is! int ||
-        b['accessExpiresAt'] <= now() ||
-        b['accessExpiresAt'] > now() + 900000) {
+        accessLife <= 0 ||
+        accessLife > 900000) {
       throw const NativeAuthException('protocol');
     }
     // Same ordering as NativeAuth: ID first, pending key promotion second.
@@ -382,7 +510,7 @@ class NativePhoneRequester {
       await key.commitNewKey();
       await custody.clear();
     }
-    return NativeSession(b['deviceId'], b['access'], b['accessExpiresAt']);
+    return NativeSession(b['deviceId'], b['access'], localAccessExpiry);
   });
 }
 

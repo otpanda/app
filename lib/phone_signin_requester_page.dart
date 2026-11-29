@@ -28,6 +28,7 @@ class _State extends State<PhoneSigninRequesterPage>
     with WidgetsBindingObserver {
   NativePhoneRequest? request;
   String status = 'starting';
+  String? failureCode;
   bool busy = false, adopted = false, adopting = false;
   void Function()? stop;
   @override
@@ -39,7 +40,11 @@ class _State extends State<PhoneSigninRequesterPage>
 
   Future<void> begin() async {
     if (busy) return;
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      failureCode = null;
+      status = 'starting';
+    });
     stop?.call();
     stop = null;
     try {
@@ -50,8 +55,43 @@ class _State extends State<PhoneSigninRequesterPage>
         status = 'pending';
       });
       watch();
+    } on NativeAuthException catch (e) {
+      if (mounted) {
+        setState(() {
+          const known = {
+            'phone_update_required',
+            'phone_server_update_required',
+            'phone_clock_unavailable',
+            'phone_request_refused',
+            'protocol',
+            'phone_expired',
+            'phone_key_changed',
+            'phone_pending_unreadable',
+          };
+          failureCode = known.contains(e.kind)
+              ? e.kind
+              : 'phone_start_unavailable';
+          status =
+              const {
+                'phone_update_required',
+                'phone_server_update_required',
+              }.contains(e.kind)
+              ? 'update-required'
+              : const {
+                  'phone_clock_unavailable',
+                  'phone_request_refused',
+                }.contains(e.kind)
+              ? 'begin-retry'
+              : 'restart-required';
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() => status = 'restart-required');
+      if (mounted) {
+        setState(() {
+          status = 'restart-required';
+          failureCode = 'phone_start_unavailable';
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -141,7 +181,12 @@ class _State extends State<PhoneSigninRequesterPage>
   @override
   Widget build(BuildContext context) {
     final p = request;
-    final terminal = ['denied', 'expired', 'restart-required'].contains(status);
+    final terminal = [
+      'denied',
+      'expired',
+      'restart-required',
+      'update-required',
+    ].contains(status);
     return Scaffold(
       appBar: AppBar(title: const Text('Sign in with your phone')),
       body: SafeArea(
@@ -158,14 +203,27 @@ class _State extends State<PhoneSigninRequesterPage>
                 'This sign-in was denied. This device was not signed in.',
               'expired' =>
                 'This sign-in has expired. Start again for a new code.',
+              'update-required' => 'This sign-in method needs an update. Update OTPanda on both devices, then try again.',
               'restart-required' => 'This sign-in could not be resumed. Start again for a new code.',
+              'begin-retry' => 'Sign-in is temporarily unavailable. Your pending request is kept. Try again.',
               'claim-retry' => 'Sign-in was approved but could not finish. Try again to resume the same sign-in.',
-              'unavailable' => 'Connection lost. Your request is kept and will resume when the connection returns.',
-              _ =>
-                p?.number == null
-                    ? 'On your signed-in phone, open Account & security, then Sign in another device and scan this code.'
-                    : 'On your phone, choose the number shown below. Never approve a request you did not start.',
+              'unavailable' => 'Sign-in is temporarily unavailable. Your request is kept and will retry automatically.',
+              _ => 'On a device where you are signed in, open Settings, Accounts, Sign-in methods, then scan this code.',
             }),
+            if (failureCode != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Reference: $failureCode',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (status == 'begin-retry') ...[
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: busy ? null : begin,
+                child: const Text('Try again'),
+              ),
+            ],
             if (p != null &&
                 !terminal &&
                 ![
@@ -175,15 +233,6 @@ class _State extends State<PhoneSigninRequesterPage>
                 ].contains(status)) ...[
               const SizedBox(height: 24),
               Center(child: QrView(p.qr, size: 264)),
-              if (p.number != null) ...[
-                const SizedBox(height: 24),
-                Center(
-                  child: Text(
-                    p.number!,
-                    style: Theme.of(context).textTheme.headlineLarge,
-                  ),
-                ),
-              ],
             ],
             if (terminal) ...[
               const SizedBox(height: 24),

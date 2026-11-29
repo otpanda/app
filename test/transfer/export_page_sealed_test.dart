@@ -91,7 +91,7 @@ void main() {
   });
 
   testWidgets(
-    'background while the passkey step is pending: late reply never displays',
+    'background while the passkey step is pending (no secret yet): kept, shown only after resume',
     (t) async {
       final tr = _Transport(s)..finishGate = Completer<void>();
       final k = key();
@@ -107,14 +107,21 @@ void main() {
       expect(k.disposed, isFalse);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
-      expect(k.disposed, isTrue, reason: 'actual cancel hook disposed the key');
+      expect(
+        k.disposed,
+        isFalse,
+        reason: 'no secret exists yet: the attempt is kept, not cancelled',
+      );
       tr.finishGate!.complete();
-      await t.pumpAndSettle();
+      await t.pump(const Duration(milliseconds: 200));
+      expect(
+        find.textContaining('QR code 1'),
+        findsNothing,
+        reason: 'nothing is shown while backgrounded',
+      );
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpAndSettle();
-      expect(find.textContaining('QR code 1'), findsNothing);
-      expect(find.textContaining('Alpha'), findsNothing);
-      expect(find.text('Google Authenticator'), findsOneWidget);
+      expect(find.textContaining('QR code 1'), findsOneWidget);
     },
   );
 

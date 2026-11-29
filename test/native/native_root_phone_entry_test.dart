@@ -11,7 +11,8 @@ import 'package:otpanda_client/native/native_root_io.dart';
 import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/native/native_navigation.dart';
-import 'package:otpanda_client/native/native_devices.dart';
+import 'package:otpanda_client/phone_signin_instant_scanner.dart';
+import 'package:otpanda_client/google_g.dart';
 
 // Synthetic transport and platform replies. This proves actual root/session,
 // button and channel routing, not Android provider or biometric behavior.
@@ -84,7 +85,7 @@ void main() {
   });
 
   testWidgets(
-    'actual signed-in Android root: Settings > Devices > Phone sign-in tile > NativeDevicesPage > Back, and no floating button',
+    'actual signed-in Android root: Settings > Accounts > Sign-in methods > instant scanner > Back, and no floating button',
     (t) async {
       t.view.physicalSize = const Size(390, 844);
       t.view.devicePixelRatio = 1;
@@ -193,26 +194,40 @@ void main() {
       }
       // The old floating button is gone everywhere on the signed-in root.
       expect(find.byType(FloatingActionButton), findsNothing);
-      expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('phone-sign-in-scanner-entry')),
+        findsOneWidget,
+      );
+      await t.runAsync(() => precacheImage(MemoryImage(googleGImage), t.element(find.byType(NativeNavigation))));
+      await t.pump();
       await capture(t, key, 'devices');
-      await t.tap(find.byKey(const ValueKey('phone-sign-in-entry')));
+      await t.tap(find.byKey(const ValueKey('phone-sign-in-scanner-entry')));
       for (var i = 0; i < 20; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
-      expect(find.byType(NativeDevicesPage), findsOneWidget);
-      expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsNothing);
+      expect(find.byType(PhoneSigninInstantScanner), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('phone-sign-in-scanner-entry')),
+        findsNothing,
+      );
       await t.pageBack();
       for (var i = 0; i < 20; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
-      expect(find.byType(NativeDevicesPage), findsNothing);
-      expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsOneWidget);
+      expect(find.byType(PhoneSigninInstantScanner), findsNothing);
+      expect(
+        find.byKey(const ValueKey('phone-sign-in-scanner-entry')),
+        findsOneWidget,
+      );
       // Other routes never show the entry or a floating button.
       nav.history!.navigate('settings');
       for (var i = 0; i < 20; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
-      expect(find.byKey(const ValueKey('phone-sign-in-entry')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('phone-sign-in-scanner-entry')),
+        findsNothing,
+      );
       expect(find.byType(FloatingActionButton), findsNothing);
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump();

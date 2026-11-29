@@ -19,7 +19,7 @@
   // the cached identity until it starts a sign-in itself.
   let profileRevoked=false;const revokeListeners=new Set();
   const revokeProfile=()=>{if(profileRevoked)return;profileRevoked=true;clearPhoneProfile();dropInvite();forgetProfile();for(const f of [...revokeListeners]){try{f();}catch{}}};
-  try{globalThis.addEventListener?.('storage',e=>{if(e.key==='otpanda-phone-epoch-v1'){clear();status='sign-in-required';return;}if(e.key===null||(e.key==='otpanda-session-present'&&e.newValue!=='yes')||(e.key===PROFILE_KEY&&e.newValue===null))revokeProfile();});}catch{}
+  try{globalThis.addEventListener?.('storage',e=>{if(e.key==='otpanda-phone-epoch-v1'){clear();status='sign-in-required';return;}if(e.key==='otpanda-session-present'&&e.newValue!=='yes'&&!phoneSession&&(access||restoring||status==='restoring')){clear();status='sign-in-required';}if(e.key===null||(e.key==='otpanda-session-present'&&e.newValue!=='yes')||(e.key===PROFILE_KEY&&e.newValue===null))revokeProfile();});}catch{}
   const resetReadRestore=()=>{try{sessionStorage.removeItem(READ_RESTORE_KEY);}catch{}};
   const VIEW_KEY = 'otpanda.view.tab.v1';
   // Signed-in "Connect Google": one tab-scoped marker holding only an opaque
@@ -36,7 +36,7 @@
   let signingKey, renewal, renewing, restoring, serverOffset=0, renewalRetryAt=0;
   const serverNow=()=>Date.now()+serverOffset;
   let authPendingAction='',authFailure='',authFailureStage='invalid-return';
-  let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight;
+  let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight,protectionNumber='';
   // Tab-only invite secret. Capture before routing, pending callback handling or any await.
   let inviteToken,inviteBound,inviteIdentity,inviteAutomatic=false;
   const INVITE_KEY='otpanda.invite.tab.v1';
@@ -54,8 +54,48 @@
   captureInvite();
   const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
   const random = () => encode(crypto.getRandomValues(new Uint8Array(32)));
+  // One first-party restore in flight across tabs. The API keeps one short CSRF cookie per
+  // browser, so a second tab starting before the first returns would break the first.
+  // The lease is public (an attempt state and a deadline) and is released when that attempt
+  // returns, times out or fails. Waiting tabs restore one after another.
+  const LEASE_KEY='otpanda.restore.lease.v1',LEASE_MS=20000,LEASE_WAIT_MS=60000;
+  // Reads the lease. down=true means shared storage cannot be read at all.
+  const leaseState=()=>{let raw;try{raw=localStorage.getItem(LEASE_KEY);}catch{return {down:true};}try{const i=JSON.parse(raw);if(i&&typeof i.owner==='string'&&Number.isSafeInteger(i.until)&&i.until>Date.now()&&i.until<Date.now()+LEASE_MS+1000)return {lease:i};}catch{}return {};};
+  const releaseLease=owner=>{try{const i=JSON.parse(localStorage.getItem(LEASE_KEY));if(i&&i.owner===owner)localStorage.removeItem(LEASE_KEY);}catch{}};
+  // Resolves true only when this attempt owns a persisted shared lease. Resolves false when the attempt is superseded or
+  // another live owner kept the lease past LEASE_WAIT_MS: the caller must not navigate.
+  // The lease is a fixed 20 s from the moment of the grant. The owner cannot extend it
+  // because its page navigates away, so a round trip longer than that may overlap a later tab.
+  // A lease left by an earlier attempt of this same tab (watchdog, bfcache return) is ours to replace.
+  const mine=new Set();
+  const takeLease=async(owner,live)=>{
+    mine.add(owner);
+    const sleep=ms=>new Promise(r=>setTimeout(r,ms)),locks=Boolean(globalThis.navigator?.locks?.request);
+    const critical=async()=>{
+      const deadline=Date.now()+LEASE_WAIT_MS;let missingReadbacks=0;
+      for(;;){
+        if(!live()||Date.now()>=deadline)return false;
+        const st=leaseState();
+        if(st.down)return false;
+        if(!st.lease||mine.has(st.lease.owner)){
+          try{localStorage.setItem(LEASE_KEY,JSON.stringify({owner,until:Date.now()+LEASE_MS}));}catch{return false;}
+          // Without Web Locks two tabs can both write; the last write wins, so wait for
+          // writes in flight to land and keep the lease only if it is still ours.
+          if(!locks&&typeof globalThis.setTimeout==='function'){await sleep(80+Math.floor(Math.random()*120));if(!live()){releaseLease(owner);return false;}}
+          const after=leaseState();
+          if(after.down)return false;
+          if(!after.lease){if(++missingReadbacks>=3)return false;continue;}
+          if(after.lease.owner===owner)return true;
+          continue;
+        }
+        if(Date.now()>=deadline||typeof globalThis.setTimeout!=='function')return false;
+        await sleep(Math.min(500,Math.max(50,st.lease.until-Date.now())+Math.floor(Math.random()*100)));
+      }
+    };
+    return locks?navigator.locks.request('otpanda-restore-lease',critical):critical();
+  };
   let realtime;const watchers=new Set();
-  const clear = () => { authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++;phoneSession=false;memoryPhoneProfile=undefined; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
+  const clear = () => { protectionNumber='';for(const o of [...mine])releaseLease(o);mine.clear();authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++;phoneSession=false;memoryPhoneProfile=undefined; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
   // Bound bytes as they arrive. A post-buffer string length check is too late.
   const readBounded = async (response, limit) => {
     const advertised=response.headers?.get('content-length');
@@ -174,8 +214,10 @@
     const verifier=random(),state=random(),attempt=generation;status='restoring';
     const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
     if(attempt!==generation)return;
-    sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(LINK_NOTICES.includes(notice)?{linkNotice:notice}:{})}));
-    inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));
+    if(!await takeLease(state,()=>attempt===generation)){if(attempt===generation)status='session-paused';return;}
+    if(attempt!==generation){releaseLease(state);return;}
+    try{sessionStorage.setItem(KEY,JSON.stringify({verifier,state,restore:true,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(LINK_NOTICES.includes(notice)?{linkNotice:notice}:{})}));
+    inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT,restore_v:'1'}));}catch(err){releaseLease(state);throw err;}
   };
   // A link return counts only with a live marker whose state matches. Anything
   // else returns false and goes through the ordinary (strict) parsing.
@@ -212,7 +254,7 @@
       if(!route?.startsWith('recovery')&&route!=='demo'){if(await restorePhoneSession())return;if(phoneSession)return;}
       // This hint describes an active session, not remembered-device recognition.
       let sessionPresent=false;try{sessionPresent=localStorage.getItem('otpanda-session-present')==='yes';}catch{}
-      if(sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'){const verifier=random(),state=random(),attempt=generation;status='restoring';const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));if(attempt!==generation)return;sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now()}));inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));}
+      if(sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'){const verifier=random(),state=random(),attempt=generation;status='restoring';const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));if(attempt!==generation)return;if(!await takeLease(state,()=>attempt===generation)){if(attempt===generation)status='session-paused';return;}if(attempt!==generation){releaseLease(state);return;}try{if(localStorage.getItem('otpanda-session-present')!=='yes'){releaseLease(state);status='sign-in-required';return;}}catch{}try{sessionStorage.setItem(KEY,JSON.stringify({verifier,state,restore:true,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now()}));inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT,restore_v:'1'}));}catch(err){releaseLease(state);throw err;}}
       if(!sessionPresent&&!route?.startsWith('recovery')&&route!=='demo'&&await nativeGoogleAutostart())return;
       return;
     }
@@ -233,17 +275,20 @@
       if(p.inviteContinuation===true&&sharingEnabled){const v=storedInvite();if(v){inviteToken=v.token;inviteAutomatic=p.inviteAuto===true;route='invite';}}
       if([...values.keys()].sort().join(',')==='auth,state'){
         const value=values.get('auth');if(!['email-sent','email-invalid','code-invalid','restart','retry','existing-account','sign-in','legacy-account'].includes(value))throw Error();
+        releaseLease(state);
         entryEmail=typeof p.email==='string'&&p.email.length<=254?p.email:'';
-        if(value==='retry'&&!p.restoreRetried&&typeof globalThis.setTimeout==='function'){
+        if((value==='retry'||value==='restart')&&!p.restoreRetried&&typeof globalThis.setTimeout==='function'){
           status='restoring';view=p.view??view;
           await new Promise(resolve=>setTimeout(resolve,1000+Math.floor(Math.random()*1000)));
           if(attempt!==generation)return;
           const verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
           if(attempt!==generation)return;
-          sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),view,restoreRetried:true,...(p.linkNotice?{linkNotice:p.linkNotice}:{})}));
-          inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));return;
+          if(!await takeLease(state,()=>attempt===generation)){if(attempt===generation)status='session-paused';return;}
+          if(attempt!==generation){releaseLease(state);return;}
+          try{sessionStorage.setItem(KEY,JSON.stringify({verifier,state,restore:true,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),view,restoreRetried:true,...(p.linkNotice?{linkNotice:p.linkNotice}:{})}));
+          inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT,restore_v:'1'}));}catch(err){releaseLease(state);throw err;}return;
         }
-        if(['restart','retry','sign-in'].includes(value)){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}}
+        if(value==='sign-in'){forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}}
         if(['existing-account','sign-in','legacy-account'].includes(value)){inviteAutomatic=false;p.inviteAuto=false;}
         status=value==='email-sent'?'email-code':value==='sign-in'?'sign-in-required':value;
         if(['restart','retry'].includes(value))authFailure='sign-in-interrupted';
@@ -278,6 +323,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(p.view !== undefined && !validView(p.view))throw Error();
       view=p.view??view;
       const code=values.get('code');if(!/^otpda_[A-Za-z0-9_-]{55}$/.test(code))throw Error();
+      releaseLease(state);
       authFailureStage='exchange-unavailable';
       let candidateKey, publicKey;
       try {
@@ -293,7 +339,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       const nextOffset=validateAccess(result);
       if(attempt!==generation)return;
       try{localStorage.setItem('otpanda-session-present','yes');}catch{}
-      clearPhoneProfile();serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';describeSession();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
+      if(p.restore!==true)clearPhoneProfile();serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';describeSession();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
       if(candidateKey&&validRenewal(result.renewal,result.access)&&result.renewal.firstPartyExpiresAt!==undefined) {signingKey=candidateKey;renewal=result.renewal;}
       const grant=values.get('enrollment');if(grant&&/^otpda_[A-Za-z0-9_-]{55}$/.test(grant))enrollment=grant;
       continueNative();
@@ -375,18 +421,11 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       const verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
       if(attempt!==generation)return false;
       const navigate=async()=>{
-        // A short public lease spaces tabs across the cookie rotation grace window.
-        // It carries no token, account id, key or selected view.
-        const leaseKey='otpanda.restore.lease.v1',owner=random();
-        if(typeof globalThis.setTimeout==='function'){
-          let until=0;try{const item=JSON.parse(localStorage.getItem(leaseKey));if(item&&Number.isSafeInteger(item.until)&&item.until>Date.now()&&item.until<Date.now()+15000)until=item.until;}catch{}
-          if(until)await new Promise(resolve=>setTimeout(resolve,until-Date.now()+Math.floor(Math.random()*300)));
-        }
-        if(attempt!==generation)return false;
-        try{localStorage.setItem(leaseKey,JSON.stringify({owner,until:Date.now()+3000}));}catch{}
-        sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),view}));
-        inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT}));
-        if(typeof globalThis.setTimeout==='function')setTimeout(()=>{if(attempt===generation&&status==='restoring'){restoring=undefined;renewalRetryAt=Date.now()+10000;status=serverNow()<expires?'restored':access?'session-paused':'sign-in-required';}},8000);
+        if(!await takeLease(state,()=>attempt===generation))return false;
+        if(attempt!==generation){releaseLease(state);return false;}
+        try{sessionStorage.setItem(KEY,JSON.stringify({verifier,state,restore:true,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),view}));
+        inviteToken=undefined;inviteBound=undefined;inviteIdentity=undefined;inviteAutomatic=false;location.assign(API+'/auth/restore?'+new URLSearchParams({challenge,state,redirect_uri:REDIRECT,restore_v:'1'}));}catch(err){releaseLease(state);throw err;}
+        if(typeof globalThis.setTimeout==='function')setTimeout(()=>{if(attempt===generation&&status==='restoring'){releaseLease(state);restoring=undefined;renewalRetryAt=Date.now()+10000;status=serverNow()<expires?'restored':access?'session-paused':'sign-in-required';}},8000);
         return false;
       };
       return globalThis.navigator?.locks?.request?await navigator.locks.request('otpanda-firstparty-restore',navigate):await navigate();
@@ -706,25 +745,33 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       let ok=false;try{ok=r.status===200&&JSON.parse(text)?.ok===true;}catch{}
       if(!ok)throw Error('Not confirmed');return 'ok';
     },
-    pendingLabel:()=>protectionPending?.pendingId.slice(0,6).toUpperCase()??'',
-    // Waiting-browser automatic completion uses existing status/complete only.
-    // The bounded polling exception applies only while this pending sign-in is visible and live.
+    pendingLabel:()=>protectionPending?protectionNumber:'',
+    // Waiting-browser completion. With a WebSocket the requester holds ONE content-free socket to its own per-attempt hub room
+    // (ticket from the pending token, one use, closes by the attempt deadline) and re-reads status only on open, on a 'changed' hint, on close
+    // and on becoming visible: no periodic polling while connected. While not connected the ONLY reads are the reconnect attempts, on an
+    // exponential backoff (1 s doubling to 30 s, jittered, a socket that closes within 10 s of opening counts as a failure). Without a
+    // WebSocket (or when the route is absent) the same backoff loop is the whole mechanism. The 30 s poll below is kept only for environments
+    // with no WebSocket at all.
     protectionWatch:listener=>{
       if(typeof listener!=='function')throw Error('Listener required');
       const p=protectionPending,attempt=generation;let expiry,stopped=false,approvedSeen=false;
       if(!p)return()=>{};
       const live=()=>!stopped&&attempt===generation&&protectionPending===p;
       const emit=reason=>{if(live()){try{listener(reason);}catch{}}};
-      const MIN_GAP=10000;let polls=0,visibleReads=0,delay=30000,pollTimer,polling=false,lastRead=0,approvedDelay=5000;
+      const MIN_GAP=10000;let polls=0,visibleReads=0,delay=30000,pollTimer,polling=false,lastRead=0,approvedDelay=5000,again=false,socket,opened=0,failures=0,reconnectTimer;
+      const useSocket=typeof globalThis.WebSocket==='function';
       const hidden=()=>globalThis.document?.hidden===true;
       const schedule=()=>{
         clearTimeout(pollTimer);if(!live()||hidden())return;
+        if(useSocket&&!approvedSeen)return;// the socket (and its backoff reconnects) own the reads
         if(approvedSeen){pollTimer=setTimeout(()=>{emit('changed');approvedDelay=Math.min(30000,approvedDelay*2);schedule();},Math.round(approvedDelay*(0.8+0.4*Math.random())));return;}
         pollTimer=setTimeout(()=>poll(false),Math.round(delay*(0.8+0.4*Math.random())));
       };
-      const poll=async visible=>{
-        if(!live()||polling||hidden()||approvedSeen)return;
-        if(visible&&Date.now()-lastRead<MIN_GAP){schedule();return;}
+      const poll=async(visible,force)=>{
+        if(!live()||hidden()||approvedSeen)return;
+        // A hint that arrives while a read is in flight must not be lost: run one more read when this one ends.
+        if(polling){if(force)again=true;return;}
+        if(visible&&!force&&Date.now()-lastRead<MIN_GAP){schedule();return;}
         polling=true;lastRead=Date.now();
         try{
           if(visible)visibleReads++;else polls++;
@@ -733,17 +780,43 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
           if(r.status===403)return end();
           if(!r.ok){delay=Math.min(120000,delay*2);return;}
           const v=JSON.parse(await readBounded(r,16384));
+          if(typeof v?.number==='string'&&/^[1-9][0-9]$/.test(v.number)&&live()&&protectionNumber!==v.number){protectionNumber=v.number;emit('changed');}
           if(v?.status==='approved'){approvedSeen=true;emit('changed');return;}
           delay=30000;
         }catch{delay=Math.min(120000,delay*2);}
-        finally{polling=false;schedule();}
+        finally{polling=false;schedule();if(again){again=false;void poll(true,true);}}
+      };
+      const reconnect=()=>{
+        if(!live()||approvedSeen||!useSocket)return;clearTimeout(reconnectTimer);
+        reconnectTimer=setTimeout(()=>{void connect();},Math.round(Math.min(30000,1000*2**Math.min(Math.max(failures-1,0),5))*(0.8+0.4*Math.random())));
+      };
+      const connect=async()=>{
+        if(!live()||approvedSeen||socket)return;
+        try{
+          const r=await fetch(API+'/auth/google/protection/wait-ticket',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json','X-OTPanda-Pending':p.token},body:'{}'});
+          if(!live())return;
+          // 403: the server mints only while the attempt is waiting, so this may be a race with approval. Read the status (its own 403 is the terminal answer); no reconnect.
+          if(r.status===403){failures++;await poll(true,true);if(live()&&!approvedSeen&&!socket)reconnect();return;}
+          if(!r.ok)throw Error('ticket');
+          const t=JSON.parse(await readBounded(r,4096));
+          if(typeof t?.ticket!=='string'||!/^pw1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/.test(t.ticket))throw Error('ticket');
+          if(!live()||approvedSeen)return;
+          const ws=new globalThis.WebSocket(API.replace('https:','wss:')+'/auth/google/protection/wait',['otpanda.v1',t.ticket]);
+          socket=ws;
+          ws.onopen=()=>{if(socket!==ws)return;opened=Date.now();void poll(true,true);};
+          ws.onmessage=e=>{if(socket===ws&&e.data==='{"v":1,"t":"changed"}')void poll(true,true);};
+          ws.onclose=()=>{if(socket!==ws)return;socket=undefined;failures=opened&&Date.now()-opened>=10000?0:failures+1;opened=0;if(live()&&!approvedSeen){void poll(true,true);reconnect();}};
+          ws.onerror=()=>{};
+        }catch{
+          failures++;void poll(true,true);reconnect();
+        }
       };
       const onVisible=()=>{if(hidden()||!live())return;if(approvedSeen){emit('changed');schedule();return;}poll(true);};
       globalThis.document?.addEventListener?.('visibilitychange',onVisible);
-      const stop=()=>{watchers.delete(stop);stopped=true;clearTimeout(expiry);clearTimeout(pollTimer);globalThis.document?.removeEventListener?.('visibilitychange',onVisible);};
+      const stop=()=>{watchers.delete(stop);stopped=true;clearTimeout(expiry);clearTimeout(pollTimer);clearTimeout(reconnectTimer);const ws=socket;socket=undefined;try{ws?.close();}catch{}globalThis.document?.removeEventListener?.('visibilitychange',onVisible);};
       const end=()=>{emit('closed');stop();};
       watchers.add(stop);expiry=setTimeout(end,Math.max(0,p.expiresAt-Date.now()));
-      poll(true);
+      poll(true);if(useSocket)void connect();
       stop.stats=()=>({scheduledReads:polls,visibilityReads:visibleReads});
       return stop;
     },
@@ -783,6 +856,18 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(action==='approve-change'||action==='consume-change')return JSON.stringify(await post(action,{changeId:pendingId}));
       if(action==='approve'||action==='deny'){await post(action,{pendingId});return '{}';}
       const value={enabled,warningAccepted:true},c=await post('begin',value),response=await assertion(c);if(attempt!==generation)return '{}';await post('finish',{...value,token:c.token,response});return '{}';
+    },
+    // Signed-in client second factor. status returns only rows this session may decide (with 3 choices); approve sends the chosen number; deny sends nothing else.
+    clientApproval:async(action,pendingId='',number='')=>{
+      const attempt=generation,token=serverNow()<expires?access:undefined;if(!token||!['status','approve','deny'].includes(action))throw Error('Sign in again.');
+      if(action!=='status'&&(typeof pendingId!=='string'||pendingId.length>128||!pendingId))throw Error('Invalid request.');
+      if(action==='approve'&&!/^[1-9][0-9]$/.test(number))throw Error('Pick a number.');
+      const r=await fetch(API+'/v1/manage/security/'+action,{method:action==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(action==='status'?{}:{'Content-Type':'application/json'})},...(action==='status'?{}:{body:JSON.stringify(action==='approve'?{pendingId,number}:{pendingId})})});
+      if(attempt!==generation)throw Error('Sign in again.');
+      let v={};try{v=JSON.parse(await readBounded(r,16384));}catch{}
+      if(action==='status'){if(!r.ok)throw Error('Could not load requests.');return JSON.stringify({pending:Array.isArray(v.pending)?v.pending:[]});}
+      if(action==='approve'&&r.status===403&&v?.status==='denied')return 'denied';
+      if(!r.ok)throw Error('Request did not finish.');return action==='approve'?'approved':'denied';
     },
     googleContinue:async(action,proof='')=>{
       if(googlePending?.linkOnly){
@@ -976,8 +1061,10 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(mode!=='restore'){forgetView();forgetProfile();profileRevoked=false;}
       const carry=sharingEnabled&&route==='invite'?inviteToken:null;clear();if(carry){inviteToken=carry;stashInvite(carry);}const attempt=generation,verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
       if(attempt!==generation)return;
-      sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(mode==='google'?{action:'google'}:{}),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
-      const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='google'?{remember:remember?'yes':'no'}:{})});location.assign(url.href);
+      if(mode==='restore'){if(!await takeLease(state,()=>attempt===generation)){if(attempt===generation)status='session-paused';return;}if(attempt!==generation){releaseLease(state);return;}}
+      try{
+      sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(mode==='restore'?{restore:true}:{}),...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(mode==='google'?{action:'google'}:{}),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
+      const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='restore'?{restore_v:'1'}:{}),...(mode==='google'?{remember:remember?'yes':'no'}:{})});location.assign(url.href);}catch(err){if(mode==='restore')releaseLease(state);throw err;}
     },
   }),writable:false,configurable:false});
 })();

@@ -54,6 +54,7 @@ void main() {
       String path,
       Map<String, dynamic> b,
     ) async {
+      if (path.endsWith('/time')) return (status: 404, body: null);
       if (path.endsWith('/begin')) {
         return (
           status: 200,
@@ -157,22 +158,24 @@ void main() {
         adopted++;
         await custody.clear();
       },
-      post: (path, body) async => (
-        status: 200,
-        body: path.endsWith('/begin')
-            ? {
-                'requestId': 'abcdefghijkl',
-                'rendezvous': 'otpda_${'A' * 55}',
-                'expiresAt': 500000,
-              }
-            : {
-                'outcome': 'claimed',
-                'kind': 'android',
-                'deviceId': 'mnopqrstuvwx',
-                'access': 'otpda_${'B' * 55}',
-                'accessExpiresAt': 600000,
-              },
-      ),
+      post: (path, body) async => path.endsWith('/time')
+          ? (status: 404, body: null)
+          : (
+              status: 200,
+              body: path.endsWith('/begin')
+                  ? {
+                      'requestId': 'abcdefghijkl',
+                      'rendezvous': 'otpda_${'A' * 55}',
+                      'expiresAt': 500000,
+                    }
+                  : {
+                      'outcome': 'claimed',
+                      'kind': 'android',
+                      'deviceId': 'mnopqrstuvwx',
+                      'access': 'otpda_${'B' * 55}',
+                      'accessExpiresAt': 600000,
+                    },
+            ),
     );
     await c.start();
     await c.claim();

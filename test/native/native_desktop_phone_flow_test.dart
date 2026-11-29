@@ -80,6 +80,7 @@ class FakeApi {
   ) async {
     posts.add(p);
     const fail = (status: 401, body: <String, dynamic>{'error': 'no'});
+    if (p == '/auth/phone-signin/time') return (status: 200, body: {'serverNow': now});
     if (p == '/auth/phone-signin/begin') {
       final k = b['request_key_jwk'] as Map;
       requestPub = Uint8List.fromList([
@@ -95,6 +96,9 @@ class FakeApi {
           'expiresAt': now + 300000,
         },
       );
+    }
+    if (p == '/auth/phone-signin/time') {
+      return (status: 200, body: {'serverNow': now});
     }
     if (p.startsWith('/auth/phone-signin/')) {
       final last = p.split('/').last;
@@ -278,7 +282,7 @@ Future<void> shot(WidgetTester t, String name) async {
 void main() {
   setUpAll(loadFonts);
   testWidgets(
-    'pending request: number shown, fake socket hint, approved, claim and adopt',
+    'pending request: QR only (instant sign-in, no number step), fake socket hint, approved, claim and adopt',
     (t) async {
       t.view.physicalSize = const Size(1100, 1500);
       t.view.devicePixelRatio = 1;
@@ -331,10 +335,12 @@ void main() {
       await settle();
       await t.tap(find.text('Sign in with your phone'));
       await settle();
-      // Pending: number from the signed 'answer', a ticket, one socket.
-      expect(find.text('482913'), findsOneWidget);
-      await shot(t, 'desktop-phone-pending-number');
-      expect(api.answers, greaterThanOrEqualTo(1));
+      // Pending: QR only. Instant sign-in has no number and no signed
+      // 'answer' call. A ticket, one socket.
+      expect(find.text('482913'), findsNothing);
+      expect(find.textContaining('scan this code'), findsOneWidget);
+      await shot(t, 'desktop-phone-pending-qr');
+      expect(api.answers, 0, reason: 'no number/answer step');
       expect(api.tickets, 1);
       expect(protocols.single.first, 'otpanda.v1');
       expect(protocols.single.last, startsWith('ps1.'));

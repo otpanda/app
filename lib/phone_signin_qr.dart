@@ -36,3 +36,8 @@ class PhoneSigninQr {
     }
   }
 }
+
+/// The server refused because the other device runs an incompatible app version.
+class PhoneSigninUpdateRequired implements Exception {
+  const PhoneSigninUpdateRequired();
+}

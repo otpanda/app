@@ -81,6 +81,12 @@ class FakeGoogle implements GoogleIdTokenSource {
 }
 
 void main() {
+  Map<String, Object?> okBody([Map<String, Object?> extra = const {}]) => {
+    'device_id': 'AbCdEfGhIjKl',
+    'access': 'a',
+    'access_expires_at': 7,
+    ...extra,
+  };
   final v = jsonDecode(
     File('test/fixtures/native-vector.json').readAsStringSync(),
   ) as Map<String, dynamic>;
@@ -92,10 +98,12 @@ void main() {
   late FakeGoogle g;
   late List<(String, Map<String, dynamic>)> calls;
   late Map<String, ({int status, Map<String, dynamic>? body})> routes;
+  var throwPaths = <String>{};
 
   NativeAuth make() => NativeAuth(
     post: (p, b) async {
       calls.add((p, b));
+      if (throwPaths.contains(p)) throw const SocketException('offline');
       return routes[p] ?? (status: 404, body: null);
     },
     keystore: ks,
@@ -116,6 +124,7 @@ void main() {
     g = FakeGoogle();
     calls = [];
     routes = {};
+    throwPaths = {};
   });
 
   test(
@@ -214,13 +223,138 @@ void main() {
     },
   );
 
+  // UNRUN: written without a Dart toolchain. Primary runs these.
+  final gvPending = 'otpda_${'B' * 55}';
+  Future<NativeAuth> heldVerify() async {
+    routes['/auth/native/challenge'] = (
+      status: 200,
+      body: {
+        'device_id': 'AbCdEfGhIjKl',
+        'nonce': renew['nonce'],
+        'expires_at': renew['expires_at'],
+      },
+    );
+    routes['/auth/native/google/begin'] = (status: 200, body: {'nonce': 'N1'});
+    routes['/auth/native/google/complete'] = (
+      status: 200,
+      body: {
+        'status': 'verification_required',
+        'pending': gvPending,
+        'expires_at': DateTime.now().millisecondsSinceEpoch + 300000,
+      },
+    );
+    final a = make();
+    await expectLater(
+      a.signInWithGoogle(),
+      throwsA(isA<NativeAuthException>()),
+    );
+    expect(a.googleVerifyStage, isNotNull);
+    return a;
+  }
+
+  test(
+    'verify: 429/5xx/network on status or complete keep the pending',
+    () async {
+      final a = await heldVerify();
+      for (final st in [429, 500, 503]) {
+        routes['/auth/native/google/verify/status'] = (status: st, body: null);
+        expect(await a.googleVerifyCheck(), isNull);
+        expect(a.googleVerifyStage, isNotNull);
+      }
+      routes['/auth/native/google/verify/status'] = (
+        status: 200,
+        body: {'status': 'approved'},
+      );
+      for (final st in [429, 502]) {
+        routes['/auth/native/google/verify/complete'] = (
+          status: st,
+          body: null,
+        );
+        expect(await a.googleVerifyCheck(), isNull);
+        expect(a.googleVerifyStage, isNotNull);
+        expect(a.googleVerifyApproved, isTrue);
+      }
+      expect(ks.discarded, isFalse);
+      // A thrown network error (not just a status) also keeps the pending.
+      for (final path in [
+        '/auth/native/google/verify/status',
+        '/auth/native/google/verify/complete',
+      ]) {
+        throwPaths = {path};
+        expect(await a.googleVerifyCheck(), isNull);
+        expect(a.googleVerifyStage, isNotNull);
+      }
+      throwPaths = {};
+    },
+  );
+
+  test(
+    'verify: existing outcome renews with the pending key, then commits the id',
+    () async {
+      final a = await heldVerify();
+      routes['/auth/native/google/verify/status'] = (
+        status: 200,
+        body: {'status': 'approved'},
+      );
+      routes['/auth/native/google/verify/complete'] = (
+        status: 200,
+        body: {'device_id': 'AbCdEfGhIjKl', 'outcome': 'existing'},
+      );
+      routes['/auth/native/renew'] = (status: 200, body: okBody());
+      final s = await a.googleVerifyCheck();
+      expect(s, isNotNull);
+      expect(ks.pendingSigned, isTrue);
+      expect(ks.committed, isTrue);
+      expect(st.id, 'AbCdEfGhIjKl');
+    },
+  );
+
+  test(
+    'verify: a 401 on the signed renew restores the prior device id and ends',
+    () async {
+      st.id = 'PriorDeviceId1';
+      final a = await heldVerify();
+      routes['/auth/native/google/verify/status'] = (
+        status: 200,
+        body: {'status': 'approved'},
+      );
+      routes['/auth/native/google/verify/complete'] = (
+        status: 200,
+        body: {'device_id': 'AbCdEfGhIjKl', 'outcome': 'existing'},
+      );
+      routes['/auth/native/renew'] = (status: 401, body: null);
+      await expectLater(
+        a.googleVerifyCheck(),
+        throwsA(isA<NativeAuthException>()),
+      );
+      expect(st.id, 'PriorDeviceId1');
+      expect(ks.committed, isFalse);
+      expect(a.googleVerifyStage, isNull);
+    },
+  );
+
+  test('verify: a 503 on the signed renew keeps the pending and never stores the new id', () async {
+    st.id = 'PriorDeviceId1';
+    final a = await heldVerify();
+    routes['/auth/native/google/verify/status'] = (
+      status: 200,
+      body: {'status': 'approved'},
+    );
+    routes['/auth/native/google/verify/complete'] = (
+      status: 200,
+      body: {'device_id': 'AbCdEfGhIjKl', 'outcome': 'existing'},
+    );
+    routes['/auth/native/renew'] = (status: 503, body: null);
+    expect(await a.googleVerifyCheck(), isNull);
+    expect(st.id, 'PriorDeviceId1');
+    expect(a.googleVerifyStage, isNotNull);
+    expect(ks.committed, isFalse);
+    // Expiry then ends the attempt without ever having stored the new id.
+    await a.googleVerifyAbort();
+    expect(st.id, 'PriorDeviceId1');
+  });
+
   final grantTok = 'otpda_${'A' * 55}';
-  Map<String, Object?> okBody([Map<String, Object?> extra = const {}]) => {
-    'device_id': 'AbCdEfGhIjKl',
-    'access': 'a',
-    'access_expires_at': 7,
-    ...extra,
-  };
 
   test('enroll_grant: optional on exchange and google complete, absent means none, kept in memory only', () async {
     br.reply = (u) => Uri.parse(

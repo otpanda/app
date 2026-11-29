@@ -134,6 +134,7 @@ void main() {
                 const SessionResponse(503, '{}'),
             phoneConnect: (p) async => socket = Socket(),
             phonePost: (p, b) async {
+              if (p.endsWith('/time')) return (status: 200, body: {'serverNow': now});
               if (p.endsWith('/begin')) {
                 return (
                   status: 200,
@@ -150,12 +151,8 @@ void main() {
                   body: {'status': state, 'expiresAt': now + 500000},
                 );
               }
-              if (p.endsWith('/answer')) {
-                return (
-                  status: 200,
-                  body: {'number': '123456', 'expiresAt': now + 500000},
-                );
-              }
+              // Instant QR: there is no /answer step any more. A call to it
+              // would hit the StateError below and fail the test.
               if (p.endsWith('/wait-ticket')) {
                 return (
                   status: 200,

@@ -188,6 +188,30 @@ class NativeManageSettings {
     await _read('POST', '/v1/manage/security/deny', {'pendingId': pendingId});
   }
 
+  /// Approve a pending new-device sign-in from this signed-in device by
+  /// picking the number shown on the requesting screen. A wrong number from
+  /// an eligible approver denies the attempt for good: returns 'denied'.
+  /// Any other refusal throws; the server decides eligibility and expiry.
+  Future<String> approveWithNumber(String pendingId, String number) async {
+    if (pendingId.isEmpty ||
+        pendingId.length > 128 ||
+        !RegExp(r'^[1-9][0-9]$').hasMatch(number)) {
+      throw StateError('Invalid request');
+    }
+    final ({int status, Map<String, dynamic>? body}) r;
+    try {
+      r = await request('POST', '/v1/manage/security/approve', {
+        'pendingId': pendingId,
+        'number': number,
+      });
+    } catch (_) {
+      throw StateError('Network error');
+    }
+    if (r.status == 200) return 'approved';
+    if (r.status == 403 && r.body?['status'] == 'denied') return 'denied';
+    throw StateError('Refused');
+  }
+
   /// Display name only: no passkey check. A null or empty label removes it.
   Future<void> renamePasskey(String credentialId, String? label) async {
     if (credentialId.isEmpty || credentialId.length > 512) {

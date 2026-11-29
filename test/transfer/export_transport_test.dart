@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/native/foreground_settle.dart';
 import 'package:otpanda_client/native/native_passkey.dart';
 import 'package:otpanda_client/transfer/export_plan.dart';
 import 'package:otpanda_client/transfer/export_routes.dart';
@@ -466,4 +468,136 @@ void main() {
       e.dispose();
     }
   });
+
+  // The passkey sheet returns its result before Flutter reports `resumed`:
+  // `inactive` at the moment get() returns, `resumed` a moment later.
+  group('result arrives before resumed', () {
+    _Server sv0() => _Server(s);
+    _Pk racing(ForegroundSettle fg, {Duration? resumeAfter}) {
+      final pk = _RacingPk(fg, resumeAfter);
+      return pk;
+    }
+
+    PasskeyExportTransport withCurrent(
+      _Server sv,
+      _Pk pk,
+      Future<bool> Function() current,
+    ) => PasskeyExportTransport(
+      post: sv.post,
+      passkeys: pk,
+      current: current,
+      identity: () async => ExportIdentity.native(
+        ownerId: s['owner'] as String,
+        deviceId: s['device'] as String,
+        generation: s['generation'] as int,
+      ),
+      nowMs: () => _now,
+    );
+
+    test(
+      'OLD behaviour: a plain foreground check cancels a good result',
+      () async {
+        final fg = ForegroundSettle();
+        final sv = sv0();
+        final src = SealedSeedExportSource(
+          withCurrent(
+            sv,
+            racing(fg, resumeAfter: const Duration(milliseconds: 50)),
+            () async => fg.resumed,
+          ),
+          newKey: key,
+        );
+        await expectLater(
+          src.exportEntries(),
+          throwsA(
+            isA<ExportAuthException>().having(
+              (e) => e.outcome,
+              'outcome',
+              ExportAuthOutcome.cancelled,
+            ),
+          ),
+        );
+        expect(
+          sv.posts.map((p) => p.$1).where((x) => x.endsWith('finish')),
+          isEmpty,
+        );
+      },
+    );
+
+    test('settled foreground waits for resume, then finishes once', () async {
+      final fg = ForegroundSettle();
+      final sv = sv0();
+      Future<bool> current() async {
+        await fg.settled();
+        return fg.resumed;
+      }
+
+      final src = SealedSeedExportSource(
+        withCurrent(
+          sv,
+          racing(fg, resumeAfter: const Duration(milliseconds: 50)),
+          current,
+        ),
+        newKey: key,
+      );
+      final entries = await src.exportEntries();
+      expect(entries, isNotEmpty);
+      expect(
+        sv.posts.map((p) => p.$1).where((x) => x.endsWith('finish')).length,
+        1,
+      );
+      for (final e in entries) {
+        e.dispose();
+      }
+    });
+
+    test(
+      'never resumes: still cancelled after the bounded wait, no finish',
+      () async {
+        final fg = ForegroundSettle(timeout: const Duration(milliseconds: 100));
+        final sv = sv0();
+        Future<bool> current() async {
+          await fg.settled();
+          return fg.resumed;
+        }
+
+        final src = SealedSeedExportSource(
+          withCurrent(sv, racing(fg), current),
+          newKey: key,
+        );
+        await expectLater(
+          src.exportEntries(),
+          throwsA(
+            isA<ExportAuthException>().having(
+              (e) => e.outcome,
+              'outcome',
+              ExportAuthOutcome.cancelled,
+            ),
+          ),
+        );
+        expect(
+          sv.posts.map((p) => p.$1).where((x) => x.endsWith('finish')),
+          isEmpty,
+        );
+      },
+    );
+  });
+}
+
+class _RacingPk extends _Pk {
+  _RacingPk(this.fg, this.resumeAfter);
+  final ForegroundSettle fg;
+  final Duration? resumeAfter;
+  @override
+  Future<String?> get(String requestJson) async {
+    final r = await super.get(requestJson);
+    fg.update(AppLifecycleState.inactive);
+    if (resumeAfter != null) {
+      Future<void>.delayed(
+        resumeAfter!,
+        () => fg.update(AppLifecycleState.resumed),
+      );
+    }
+    return r;
+  }
 }
