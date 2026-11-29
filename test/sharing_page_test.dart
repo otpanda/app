@@ -23,6 +23,7 @@ class Recording implements ManagementTransport {
   final Map<String, String> replies;
   Recording(this.replies);
   int inviteStatus = 200;
+  Completer<void>? createGate;
   @override
   Future<SessionResponse> request(
     String path,
@@ -30,6 +31,9 @@ class Recording implements ManagementTransport {
     Map<String, Object?>? body,
   ) async {
     calls.add((path, body));
+    if (path.endsWith("invite/create") || path.endsWith("token/create")) {
+      await createGate?.future;
+    }
     return SessionResponse(
       path.endsWith('invite/create') ? inviteStatus : 200,
       replies[path] ??
@@ -588,6 +592,11 @@ void main() {
       await t.ensureVisible(find.byKey(const Key('terms-confirm')));
       await t.tap(find.byKey(const Key('terms-confirm')));
       await t.pumpAndSettle();
+      expect(find.byKey(const Key('expiry-dialog')), findsOneWidget);
+      await t.tap(find.byKey(const Key('expiry-30')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('token-secret')), findsOneWidget);
+      expect(rec.calls.where((c) => c.$1.endsWith('profile/create')).length, 1);
       expect(rec.calls.firstWhere((c) => c.$1.endsWith('profile/create')).$2, {
         'name': 'synthetic profile',
         'mode': hasSelection ? 'allow' : 'all',
@@ -697,6 +706,86 @@ void main() {
     },
   );
 
+  for (final kind in ['invite', 'token']) {
+    for (final flowWidth in [320.0, 390.0]) {
+      testWidgets(
+        '$kind creation keeps one route through loading and result at $flowWidth',
+        (t) async {
+          final rec = await open(
+            t,
+            {
+              '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+              '/v1/manage/sharing/invite/create':
+                  '{"token":"synthetic_link","inviteId":"i1","expiresAt":9}',
+              '/v1/manage/machine/profiles/list': '{"profiles":[{"profileId":"p1","name":"Synthetic machine","mode":"all","createdAt":1,"revokedAt":null,"entryIds":[],"tokens":[]}]}',
+              '/v1/manage/machine/token/create':
+                  '{"token":"synthetic_token","tokenId":"t1","expiresAt":null}',
+            },
+            [],
+            dark: true,
+          );
+          t.view.physicalSize = Size(flowWidth, 844);
+          await t.pumpAndSettle();
+          rec.createGate = Completer<void>();
+          final opener = find.byKey(
+            Key(kind == 'invite' ? 'invite-button' : 'new-token-p1'),
+          );
+          await t.ensureVisible(opener);
+          await t.tap(opener);
+          await t.pumpAndSettle();
+          final inputKey = Key(
+            kind == 'invite' ? 'terms-dialog' : 'expiry-dialog',
+          );
+          final route = ModalRoute.of(t.element(find.byKey(inputKey)));
+          Future<void> shot(String phase) async {
+            if (Platform.environment['SCREENSHOT_DIR'] == null) return;
+            final boundary = t.renderObject<RenderRepaintBoundary>(
+              find.byType(RepaintBoundary).first,
+            );
+            await t.runAsync(() async {
+              final image = await boundary.toImage();
+              final data = await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              await File(
+                '${Platform.environment['SCREENSHOT_DIR']}/$kind-$phase-$flowWidth.png',
+              ).writeAsBytes(data!.buffer.asUint8List());
+              image.dispose();
+            });
+          }
+
+          await shot('input');
+          await t.tap(
+            find.byKey(Key(kind == 'invite' ? 'terms-confirm' : 'expiry-30')),
+          );
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 200));
+          expect(find.byKey(const Key('creation-loading')), findsOneWidget);
+          expect(
+            ModalRoute.of(t.element(find.byKey(const Key('creation-loading')))),
+            same(route),
+          );
+          await shot('loading');
+          await t.binding.handlePopRoute();
+          await t.pump();
+          expect(find.byKey(const Key('creation-loading')), findsOneWidget);
+          expect(
+            rec.calls.where((c) => c.$1.endsWith('$kind/create')).length,
+            1,
+          );
+          rec.createGate!.complete();
+          await t.pumpAndSettle();
+          final resultKey = Key(
+            kind == 'invite' ? 'invite-link' : 'token-secret',
+          );
+          expect(find.byKey(resultKey), findsOneWidget);
+          expect(ModalRoute.of(t.element(find.byKey(resultKey))), same(route));
+          await shot('result');
+          expect(t.takeException(), isNull);
+        },
+      );
+    }
+  }
   for (final width in [320.0, 390.0]) {
     testWidgets('machine token list expands at $width', (t) async {
       await open(

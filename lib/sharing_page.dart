@@ -248,35 +248,72 @@ class _SharingPageState extends State<SharingPage> {
     ),
   );
 
-  Future<void> invite() async {
-    final terms = await _askTerms('Invite someone', 'Create link');
-    if (terms == null || !mounted) return;
-    final created = await _run(
-      () => widget.client.createInvite(
-        mode: terms.mode,
-        entryIds: terms.entryIds,
-        canDelegate: terms.canDelegate,
-        ttlSeconds: const Duration(days: 3).inSeconds,
-      ),
-      failureTitle: 'Could not create invite link',
-    );
-    if (created == null || !mounted) return;
+  _Terms? get _initialTerms => widget.initialEntryIds == null
+      ? null
+      : _Terms(
+          AccessMode.allow,
+          widget.initialEntryIds!
+              .where((id) => widget.entries.any((e) => e.id == id))
+              .toList(),
+          false,
+        );
+
+  Future<void> _creation(
+    Widget Function(void Function(Future<Widget> Function())) input, {
+    String failureTitle = 'Could not finish',
+  }) async {
     await showDialog<void>(
       context: context,
-      builder: (_) => _SecretDialog(
-        key: const Key('invite-link'),
-        title: 'Invite link',
-        secret: created.link().toString(),
-        qr: created.link().toString(),
-        note:
-            'Send this to one person. They open the link and sign in or create '
-            'an account to accept. It works once and expires in 3 days. You '
-            'will not see it again.',
-        copy: widget.copy,
-        share: widget.share,
+      barrierDismissible: false,
+      builder: (_) => _CreationFlow(
+        input: input,
+        failure: _failure,
+        failureTitle: failureTitle,
       ),
     );
+    if (mounted) {
+      await load();
+      await loadMachine();
+    }
   }
+
+  Widget _tokenResult(MachineTokenCreated token, String label) => _SecretDialog(
+    key: const Key('token-secret'),
+    title: 'Token for $label',
+    secret: token.token,
+    note: 'Copy it now. It is shown once. A machine using it can read one code per source for one account at a time. Revoke the profile to cut it off.',
+    copy: widget.copy,
+    share: widget.share,
+    valueLabel: 'token',
+  );
+
+  Future<void> invite() => _creation(
+    (submit) => _TermsDialog(
+      title: 'Invite someone',
+      confirm: 'Create link',
+      entries: widget.entries,
+      delegation: true,
+      initial: _initialTerms,
+      onSubmit: (terms) => submit(() async {
+        final created = await widget.client.createInvite(
+          mode: terms.mode,
+          entryIds: terms.entryIds,
+          canDelegate: terms.canDelegate,
+          ttlSeconds: const Duration(days: 3).inSeconds,
+        );
+        return _SecretDialog(
+          key: const Key('invite-link'),
+          title: 'Invite link',
+          secret: created.link().toString(),
+          qr: created.link().toString(),
+          note: 'Send this to one person. They open the link and sign in or create an account to accept. It works once and expires in 3 days. You will not see it again.',
+          copy: widget.copy,
+          share: widget.share,
+        );
+      }),
+    ),
+    failureTitle: 'Could not create invite link',
+  );
 
   /// Typed-email share (user decision): one address, then the usual terms.
   /// The response is identical whether the share landed immediately or went
@@ -377,80 +414,63 @@ class _SharingPageState extends State<SharingPage> {
 
   String _who(SharingContact c) => c.name ?? c.email ?? 'This person';
 
-  Future<void> newProfile() async {
-    final terms = await showDialog<_Terms>(
-      context: context,
-      builder: (_) => _TermsDialog(
-        title: 'New machine profile',
-        confirm: 'Create',
-        entries: [
-          for (final e in machineEntries)
-            ManagedEntry(
-              e.entryId,
-              e.label,
-              e.owned
-                  ? e.account
-                  : (e.account.isEmpty
-                        ? 'Shared with you'
-                        : '${e.account} · shared with you'),
+  Future<void> newProfile() => _creation(
+    (submit) => _TermsDialog(
+      title: 'New machine profile',
+      confirm: 'Create',
+      entries: [
+        for (final e in machineEntries)
+          ManagedEntry(
+            e.entryId,
+            e.label,
+            e.owned
+                ? e.account
+                : (e.account.isEmpty
+                      ? 'Shared with you'
+                      : '${e.account} · shared with you'),
+            false,
+          ),
+      ],
+      initial: widget.initialEntryIds?.isNotEmpty == true
+          ? _Terms(
+              AccessMode.allow,
+              widget.initialEntryIds!
+                  .where((id) => machineEntries.any((e) => e.entryId == id))
+                  .toList(),
               false,
-            ),
-        ],
-        initial: widget.initialEntryIds?.isNotEmpty == true
-            ? _Terms(
-                AccessMode.allow,
-                widget.initialEntryIds!
-                    .where((id) => machineEntries.any((e) => e.entryId == id))
-                    .toList(),
-                false,
-              )
-            : null,
-        delegation: false,
-        askName: true,
-      ),
-    );
-    final label = terms?.name ?? '';
-    if (terms == null || !mounted) return;
-    final id = await _run(
-      () => widget.client.createProfile(
-        name: label,
-        mode: terms.mode,
-        entryIds: terms.entryIds,
-      ),
-    );
-    if (id == null || !mounted) return;
-    await newToken(id, label);
-  }
+            )
+          : null,
+      delegation: false,
+      askName: true,
+      onSubmit: (terms) => submit(() async {
+        final label = terms.name ?? '';
+        final id = await widget.client.createProfile(
+          name: label,
+          mode: terms.mode,
+          entryIds: terms.entryIds,
+        );
+        return _ExpiryDialog(
+          onChoice: (choice) => submit(() async {
+            final token = await (choice == Duration.zero
+                ? widget.client.createMachineToken(id, neverExpires: true)
+                : widget.client.createMachineToken(id, ttl: choice));
+            return _tokenResult(token, label);
+          }),
+        );
+      }),
+    ),
+  );
 
-  Future<void> newToken(String profileId, String label) async {
-    final choice = await showDialog<Duration?>(
-      context: context,
-      builder: (_) => const _ExpiryDialog(),
-    );
-    // A dialog dismissed without a choice pops null; "never" pops Duration.zero.
-    if (choice == null || !mounted) return;
-    final token = await _run(
-      () => choice == Duration.zero
-          ? widget.client.createMachineToken(profileId, neverExpires: true)
-          : widget.client.createMachineToken(profileId, ttl: choice),
-    );
-    if (token == null || !mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => _SecretDialog(
-        key: const Key('token-secret'),
-        title: 'Token for $label',
-        secret: token.token,
-        note:
-            'Copy it now. It is shown once. A machine using it can read one '
-            'code per source for one account at a time. Revoke the profile '
-            'to cut it off.',
-        copy: widget.copy,
-        share: widget.share,
-        valueLabel: 'token',
-      ),
-    );
-  }
+  Future<void> newToken(String profileId, String label) => _creation(
+    (submit) => _ExpiryDialog(
+      onChoice: (choice) => submit(() async {
+        final token = await (choice == Duration.zero
+            ? widget.client.createMachineToken(profileId, neverExpires: true)
+            : widget.client.createMachineToken(profileId, ttl: choice));
+        return _tokenResult(token, label);
+      }),
+    ),
+  );
 
   Future<bool> _confirm(
     String title,
@@ -947,12 +967,93 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
   );
 }
 
+/// One modal route across input, pending request, failure and one-time result.
+class _CreationFlow extends StatefulWidget {
+  final Widget Function(void Function(Future<Widget> Function())) input;
+  final String Function(Object) failure;
+  final String failureTitle;
+  const _CreationFlow({
+    required this.input,
+    required this.failure,
+    required this.failureTitle,
+  });
+  @override
+  State<_CreationFlow> createState() => _CreationFlowState();
+}
+
+class _CreationFlowState extends State<_CreationFlow> {
+  bool loading = false;
+  Widget? result;
+  String? error;
+  Future<void> submit(Future<Widget> Function() create) async {
+    if (loading) return;
+    setState(() {
+      loading = true;
+      error = null;
+      result = null;
+    });
+    try {
+      final next = await create();
+      if (mounted) setState(() => result = next);
+    } catch (e) {
+      if (mounted) setState(() => error = widget.failure(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !loading,
+    child: loading
+        ? const AlertDialog(
+            key: Key('creation-loading'),
+            title: Text('Creating...'),
+            content: SizedBox(
+              width: 420,
+              height: 240,
+              child: Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(),
+                    ),
+                    SizedBox(width: 16),
+                    Flexible(
+                      child: Text('Please wait. Keep this dialog open.'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        : result ??
+              (error != null
+                  ? AlertDialog(
+                      key: const Key('sharing-change-failure'),
+                      title: Text(widget.failureTitle),
+                      content: Text(error!),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    )
+                  : widget.input(submit)),
+  );
+}
+
 class _TermsDialog extends StatefulWidget {
   final String title, confirm;
   final List<ManagedEntry> entries;
   final bool delegation;
   final _Terms? initial;
   final bool askName;
+  final void Function(_Terms)? onSubmit;
   const _TermsDialog({
     required this.title,
     required this.confirm,
@@ -960,6 +1061,7 @@ class _TermsDialog extends StatefulWidget {
     required this.delegation,
     this.initial,
     this.askName = false,
+    this.onSubmit,
   });
   @override
   State<_TermsDialog> createState() => _TermsDialogState();
@@ -993,15 +1095,17 @@ class _TermsDialogState extends State<_TermsDialog> {
       setState(() => error = 'Choose at least one account.');
       return;
     }
-    Navigator.pop(
-      context,
-      _Terms(
-        mode,
-        mode == AccessMode.all ? const [] : picked.toList(),
-        widget.delegation && delegate,
-        widget.askName ? name.text.trim() : null,
-      ),
+    final terms = _Terms(
+      mode,
+      mode == AccessMode.all ? const [] : picked.toList(),
+      widget.delegation && delegate,
+      widget.askName ? name.text.trim() : null,
     );
+    if (widget.onSubmit != null) {
+      widget.onSubmit!(terms);
+    } else {
+      Navigator.pop(context, terms);
+    }
   }
 
   @override
@@ -1107,7 +1211,8 @@ class _TermsDialogState extends State<_TermsDialog> {
 }
 
 class _ExpiryDialog extends StatelessWidget {
-  const _ExpiryDialog();
+  final void Function(Duration)? onChoice;
+  const _ExpiryDialog({this.onChoice});
   static const choices = <(String, Duration)>[
     ('30 days', Duration(days: 30)),
     ('90 days', Duration(days: 90)),
@@ -1123,7 +1228,8 @@ class _ExpiryDialog extends StatelessWidget {
       for (final c in choices)
         SimpleDialogOption(
           key: Key('expiry-${c.$2.inDays}'),
-          onPressed: () => Navigator.pop(context, c.$2),
+          onPressed: () =>
+              onChoice != null ? onChoice!(c.$2) : Navigator.pop(context, c.$2),
           child: Text(c.$1),
         ),
     ],
