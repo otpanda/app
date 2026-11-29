@@ -622,8 +622,9 @@ void main() {
         await t.pumpAndSettle();
         expect(shared, ['synthetic_test_token']);
         expect(copied, fails ? ['synthetic_test_token'] : isEmpty);
-        if (fails)
+        if (fails) {
           expect(find.textContaining('token was copied'), findsOneWidget);
+        }
         if (!fails && Platform.environment['SCREENSHOT_DIR'] != null) {
           t.view.physicalSize = const Size(390, 844);
           await t.pumpAndSettle();
