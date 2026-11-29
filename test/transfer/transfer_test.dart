@@ -195,6 +195,45 @@ void main() {
     expect(saver.saved.single.map((a) => a.accountName), ['two']);
   });
 
+  testWidgets('review: after a save the single back arrow reports the save like Done', (
+    t,
+  ) async {
+    final saver = FakeSaver();
+    final m = ImportReviewModel([acct('one')], existing: const {});
+    bool? result;
+    await t.pumpWidget(
+      app(
+        Builder(
+          builder: (c) => TextButton(
+            onPressed: () async => result = await Navigator.of(c).push<bool>(
+              MaterialPageRoute(
+                builder: (_) => ImportReviewPage(model: m, saver: saver),
+              ),
+            ),
+            child: const Text('go'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('go'));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+    await t.tap(find.text('Import 1 account'));
+    await t.pumpAndSettle();
+    expect(find.text('Import saved.'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(result, true, reason: 'the list refreshes after a save however the page is left');
+    expect(find.byType(ImportReviewPage), findsNothing);
+    // Before a save, the arrow just goes back and saves nothing.
+    await t.tap(find.text('go'));
+    await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(result, isNot(true));
+    expect(saver.saved.length, 1);
+  });
+
   testWidgets(
     'review: several accounts with a non-atomic saver cannot be saved',
     (t) async {

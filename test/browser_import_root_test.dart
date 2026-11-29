@@ -302,7 +302,7 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(find.text('Continue with 1'));
         await t.pumpAndSettle();
-        await t.tap(find.text('Confirm with passkey'));
+        await t.tap(find.text('Google Authenticator'));
         await t.pumpAndSettle();
         expect(h.exportBegins, 1);
         expect(h.proof, 0);
