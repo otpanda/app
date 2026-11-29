@@ -56,7 +56,7 @@ void main() {
     vault: vault,
     state: FileStateCell(dir, 'custody.json'),
   );
-  final keys = (MemVault v) =>
+  List<String> keys(MemVault v) =>
       v.m.keys.where((k) => k.startsWith('key/')).toList();
   Future<void> expectKind(Future<Object?> f, String kind) async {
     try {
