@@ -289,7 +289,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       const nextOffset=validateAccess(result);
       if(attempt!==generation)return;
       try{localStorage.setItem('otpanda-session-present','yes');}catch{}
-      serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';void recovery?.describeSelf?.();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
+      serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';describeSession();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
       if(candidateKey&&validRenewal(result.renewal,result.access)&&result.renewal.firstPartyExpiresAt!==undefined) {signingKey=candidateKey;renewal=result.renewal;}
       const grant=values.get('enrollment');if(grant&&/^otpda_[A-Za-z0-9_-]{55}$/.test(grant))enrollment=grant;
       continueNative();
@@ -380,7 +380,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
         const result=JSON.parse(renewalRead.body);const nextOffset=validateAccess(result,true);
         if(!result.renewal||result.renewal.lineageId!==oldRenewal.lineageId||result.renewal.handleId===oldRenewal.handleId||(result.renewal.firstPartyExpiresAt===undefined||result.renewal.firstPartyExpiresAt<oldRenewal.firstPartyExpiresAt))throw Error('Invalid successor');
         if(attempt!==generation||oldAccess!==access)return false;
-        serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;renewal=result.renewal;status='restored';void recovery?.describeSelf?.();return true;
+        serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;renewal=result.renewal;status='restored';describeSession();return true;
       } catch {
         if(attempt!==generation)return false;
         // Away-and-back with no server answer at all (offline): keep the key and retry shortly, never navigate.
@@ -416,6 +416,8 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
   // Optional recovery bridge, loaded before this file. It gets narrow capabilities
   // only; the access token stays in this closure and is never handed to Flutter.
   const recovery=typeof globalThis.OTPandaRecoveryFactory==='function'?Object.freeze(globalThis.OTPandaRecoveryFactory({api:API,access:()=>serverNow()<expires?access:undefined,generation:()=>generation,readBounded,encode,decode:v=>Uint8Array.from(atob(v.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0)),random,fetchImpl:(...args)=>fetch(...args),credentials:{get:o=>navigator.credentials.get(o),create:o=>navigator.credentials.create(o)},storage:sessionStorage})):undefined;
+  // Display metadata must never change authentication success or failure.
+  function describeSession(){try{void Promise.resolve(recovery?.describeSelf?.()).catch(()=>{});}catch{}}
   ready.then(()=>{if(typeof history.pushState==='function'&&(status==='restored'||(!pending&&status==='idle')))showRoute(route??(view===4?'settings':'codes'),true);},()=>{});
   // Optional realtime change hints. Inert unless realtime-client.js was loaded first. The hint carries no data:
   // listeners only re-read through the normal authorized reads. The ticket 401 path reuses the ordinary session read.

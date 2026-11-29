@@ -927,3 +927,10 @@ test('refused callback never describes a missing session',async()=>{
  const e=env({hash:'#code='+token+'&state=wrong',saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),recoveryFactory:()=>({describeSelf:async()=>{described++;}})});
  await e.context.OTPandaSession.ready;assert.equal(described,0);
 });
+
+for(const rejection of ['sync','async'])test('metadata '+rejection+' failure never destroys a validated session',async()=>{
+ const describeSelf=rejection==='sync'?()=>{throw Error('metadata');}:async()=>{throw Error('metadata');};
+ const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),recoveryFactory:()=>({describeSelf})});
+ await e.context.OTPandaSession.ready;await new Promise(r=>setImmediate(r));
+ assert.equal(e.context.OTPandaSession.status(),'restored');assert.equal(e.context.OTPandaSession.access(),token);
+});
