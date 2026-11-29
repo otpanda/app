@@ -152,7 +152,9 @@ void main() {
         expect(find.byKey(const Key('mode-deny')), findsNothing);
         await t.tap(find.byKey(const Key('mode-allow')));
         await t.pumpAndSettle();
+        await t.ensureVisible(find.byKey(const Key('pick-e1')));
         await t.tap(find.byKey(const Key('pick-e1')));
+        await t.ensureVisible(find.byKey(const Key('mode-all')));
         await t.tap(find.byKey(const Key('mode-all')));
         await t.pumpAndSettle();
         await t.tap(find.byKey(const Key('mode-allow')));
