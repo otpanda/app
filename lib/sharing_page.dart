@@ -82,9 +82,9 @@ class _Terms {
 }
 
 String modeLabel(AccessMode m) => switch (m) {
-  AccessMode.all => 'All accounts',
+  AccessMode.all => 'All accounts, including future accounts',
   AccessMode.allow => 'Only selected accounts',
-  AccessMode.deny => 'All except selected accounts',
+  AccessMode.deny => 'Legacy exclusions (unchanged until you save new access)',
 };
 
 String invitationTime(int milliseconds) {
@@ -959,6 +959,12 @@ class _TermsDialogState extends State<_TermsDialog> {
   }
 
   void submit() {
+    if (mode == AccessMode.deny) {
+      setState(
+        () => error = 'Choose all accounts or only selected accounts. Existing access stays unchanged until you save.',
+      );
+      return;
+    }
     if (widget.askName && name.text.trim().isEmpty) {
       setState(() => error = 'Give the profile a name.');
       return;
@@ -996,22 +1002,42 @@ class _TermsDialogState extends State<_TermsDialog> {
                 maxLength: 120,
                 decoration: const InputDecoration(labelText: 'Name'),
               ),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final m in AccessMode.values)
-                  ChoiceChip(
-                    key: Key('mode-${m.name}'),
-                    label: Text(modeLabel(m)),
-                    selected: mode == m,
-                    onSelected: (_) => setState(() {
-                      mode = m;
-                      error = '';
-                    }),
-                  ),
-              ],
+            if (mode == AccessMode.deny)
+              const Text(
+                'This share uses legacy exclusions. Choose a new access option explicitly. Nothing changes until you save.',
+              ),
+            RadioGroup<AccessMode>(
+              groupValue: mode,
+              onChanged: (value) {
+                if (value != null) {
+                  setState(() {
+                    mode = value;
+                    error = '';
+                  });
+                }
+              },
+              child: Column(
+                children: [
+                  for (final m in [AccessMode.all, AccessMode.allow])
+                    RadioListTile<AccessMode>(
+                      key: Key('mode-${m.name}'),
+                      value: m,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(modeLabel(m)),
+                      subtitle: m == AccessMode.all
+                          ? const Text(
+                              'New accounts you add later are shared too.',
+                            )
+                          : null,
+                    ),
+                ],
+              ),
             ),
-            if (mode != AccessMode.all)
+            if (mode == AccessMode.allow)
+              const Text(
+                'Checked accounts are shared. Future accounts are not included.',
+              ),
+            if (mode == AccessMode.allow)
               for (final e in widget.entries)
                 CheckboxListTile(
                   key: Key('pick-${e.id}'),

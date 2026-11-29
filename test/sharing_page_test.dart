@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
@@ -127,6 +130,70 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  testWidgets(
+    'mobile scope uses radios, preserves picks, never offers exclusions',
+    (t) async {
+      final rec = await open(t, {
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      }, []);
+      t.view.physicalSize = const Size(360, 800);
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.byType(RadioListTile<AccessMode>), findsNWidgets(2));
+      expect(find.byKey(const Key('mode-deny')), findsNothing);
+      await t.tap(find.byKey(const Key('mode-allow')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('pick-e1')));
+      await t.tap(find.byKey(const Key('mode-all')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('mode-allow')));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).value,
+        isTrue,
+      );
+      if (Platform.environment['SCREENSHOT_DIR'] != null) {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            '${Platform.environment['SCREENSHOT_DIR']}/sharing-radio-360.png',
+          ).writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      expect(
+        rec.calls
+            .where((c) => c.$1.endsWith('invite/create'))
+            .single
+            .$2?['entryIds'],
+        ['e1'],
+      );
+    },
+  );
+  testWidgets(
+    'legacy exclusions require explicit replacement and do not mutate on open',
+    (t) async {
+      final rec = await open(t, {
+        '/v1/manage/sharing/contacts/list': contactsJson(
+          grant: {'mode': 'deny', 'canDelegate': false},
+        ),
+      }, []);
+      await t.tap(find.byKey(Key('share-again-$ref')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('terms-error')), findsOneWidget);
+      expect(rec.calls.where((c) => c.$1.endsWith('grant/update')), isEmpty);
+    },
+  );
+
   for (final status in [404, 503, 200]) {
     testWidgets('invite failure $status stays visible and does not retry', (
       t,
@@ -372,7 +439,10 @@ void main() {
         grant: {'mode': 'all', 'canDelegate': false},
       ),
     }, []);
-    expect(find.text('All accounts'), findsOneWidget);
+    expect(
+      find.text('All accounts, including future accounts'),
+      findsOneWidget,
+    );
     await t.tap(find.byKey(Key('revoke-$ref')));
     await t.pumpAndSettle();
     expect(rec.calls.where((c) => c.$1.endsWith('grant/revoke')), isEmpty);
@@ -403,7 +473,7 @@ void main() {
         reason: 'name required',
       );
       await t.enterText(find.byKey(const Key('profile-name')), 'ci box');
-      await t.tap(find.byKey(const Key('mode-deny')));
+      await t.tap(find.byKey(const Key('mode-allow')));
       await t.pumpAndSettle();
       expect(
         find.text('Shared with you'),
@@ -416,7 +486,7 @@ void main() {
       expect(find.byKey(const Key('delegate-switch')), findsNothing);
       expect(rec.calls.firstWhere((c) => c.$1.endsWith('profile/create')).$2, {
         'name': 'ci box',
-        'mode': 'deny',
+        'mode': 'allow',
         'entryIds': ['d1'],
       });
       expect(find.byKey(const Key('expiry-365')), findsOneWidget);

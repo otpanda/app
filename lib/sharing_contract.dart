@@ -415,6 +415,9 @@ String _id(String v) {
 
 /// "all" carries no entries; allow and deny need at least one.
 List<String> _ids(List<String> v, AccessMode mode) {
+  if (mode == AccessMode.deny) {
+    throw ArgumentError('Choose all accounts or only selected accounts');
+  }
   if (v.length > 500) throw ArgumentError('Too many entries');
   if (mode == AccessMode.all && v.isNotEmpty) {
     throw ArgumentError('Full access takes no entry list');
