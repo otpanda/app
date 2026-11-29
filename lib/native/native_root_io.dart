@@ -360,6 +360,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         ),
                       ),
                 localSecuritySetting: LocalLockSetting(controller: localLock),
+                // Planned phone sign-in lives in Settings > Devices; missing
+                // adapters fail honestly on its page.
+                phoneSignIn: PhoneSignInEntry(
+                  onOpen: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => NativeDevicesPage(service: devices),
+                    ),
+                  ),
+                ),
                 navigation: route,
                 onNavigate: navigate,
                 accountOnly: true,
@@ -371,28 +380,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 entryEditEnabled: true,
                 entryDomainsEnabled: true,
               );
-              // Planned phone sign-in is visible; missing adapters fail honestly.
-              return Stack(
-                children: [
-                  page,
-                  Positioned(
-                    right: 12,
-                    bottom: 12,
-                    child: SafeArea(
-                      child: FloatingActionButton.extended(
-                        heroTag: 'phone-sign-in',
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => NativeDevicesPage(service: devices),
-                          ),
-                        ),
-                        icon: const Icon(Icons.phonelink_lock),
-                        label: const Text('Phone sign-in'),
-                      ),
-                    ),
-                  ),
-                ],
-              );
+              return page;
             },
           ),
         )

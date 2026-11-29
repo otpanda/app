@@ -435,6 +435,23 @@ class _Snap {
   final int epoch;
 }
 
+/// Settings > Devices entry for phone sign-in. A plain list tile, never a
+/// floating action: it opens the existing phone sign-in page and does nothing
+/// else (no request, no approval, no network).
+class PhoneSignInEntry extends StatelessWidget {
+  const PhoneSignInEntry({super.key, required this.onOpen});
+  final VoidCallback onOpen;
+  @override
+  Widget build(BuildContext context) => ListTile(
+    key: const ValueKey('phone-sign-in-entry'),
+    leading: Icon(Icons.phonelink_lock, color: context.pal.brand),
+    title: const Text('Phone sign-in'),
+    subtitle: const Text('Set up and manage this phone as a sign-in device.'),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: onOpen,
+  );
+}
+
 class NativeDevicesPage extends StatefulWidget {
   const NativeDevicesPage({super.key, required this.service});
   final NativeDevicesService service;
