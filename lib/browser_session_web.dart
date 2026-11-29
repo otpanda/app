@@ -788,6 +788,8 @@ class _Browser
   @override
   void logout() => _session.logout();
   @override
+  bool get retainsLocalOnLogoutFailure => false;
+  @override
   Future<bool> logoutAndWait() async =>
       (await _session.logoutAndWait().toDart).toDart;
   @override

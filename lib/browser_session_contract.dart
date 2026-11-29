@@ -215,5 +215,6 @@ abstract interface class PhoneRequesterBridge {
 
 /// Browser logout can report local-only completion when server confirmation fails.
 abstract interface class ConfirmedLogoutBridge {
+  bool get retainsLocalOnLogoutFailure;
   Future<bool> logoutAndWait();
 }

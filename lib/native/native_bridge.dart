@@ -58,6 +58,7 @@ typedef HeaderRequest = Future<SessionResponse> Function(
 class NativeSessionBridge
     implements
         BrowserSessionBridge,
+        ConfirmedLogoutBridge,
         SessionContinuityBridge,
         TotpManagementBridge,
         FutureTotpBatchBridge,
@@ -495,6 +496,17 @@ class NativeSessionBridge
     rules?.clear();
     _resetDescribe();
     onLogout?.call();
+  }
+
+  @override
+  bool get retainsLocalOnLogoutFailure => true;
+  @override
+  Future<bool> logoutAndWait() async {
+    assignment?.clear();
+    rules?.clear();
+    _resetDescribe();
+    await controller.signOut();
+    return controller.phase == NativeSessionPhase.signedOut;
   }
 
   /// One attempt, and on 401 one renewal then one retry. A second 401 or a

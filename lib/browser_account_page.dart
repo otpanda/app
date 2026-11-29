@@ -1486,6 +1486,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         final confirmed = await (b as ConfirmedLogoutBridge).logoutAndWait();
         message = confirmed
             ? 'Signed out.'
+            : (b as ConfirmedLogoutBridge).retainsLocalOnLogoutFailure
+            ? 'Could not sign out. You are still signed in. Try again.'
             : 'Signed out on this browser. Could not confirm server sign-out.';
       } else {
         bridge.logout();
