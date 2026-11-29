@@ -204,11 +204,17 @@ class NativePhoneRequester {
   Future<String> status() => _run(() async {
     final p = await _read();
     if (p == null) return 'none';
-    if (p['expiresAt'] <= now()) return 'expired';
+    if (p['expiresAt'] <= now()) {
+      await custody.clear();
+      return 'expired';
+    }
     final b = await _post('status', await _signed(p, 'status'));
     if (!['pending', 'approved', 'denied', 'expired'].contains(b['status']) ||
         b['expiresAt'] != p['expiresAt']) {
       throw const NativeAuthException('protocol');
+    }
+    if (b['status'] == 'denied' || b['status'] == 'expired') {
+      await custody.clear();
     }
     return b['status'];
   });

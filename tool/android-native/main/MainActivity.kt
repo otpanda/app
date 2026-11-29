@@ -53,7 +53,7 @@ open class MainActivity : FlutterActivity() {
                     "discardNewKey" -> { discardNew(); result.success(null) }
                     "hasPendingKey" -> result.success(store().containsAlias(pendingAlias()))
                     "sign" -> result.success(sign(call.argument<ByteArray>("message")!!, call.argument<Boolean>("pending") == true))
-                    "deleteKey" -> { (aliases + phoneAliases).forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
+                    "deleteKey" -> { clearPhonePending(); (aliases + phoneAliases).forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
                     "readDeviceId" -> result.success(prefs.getString("device_id", null))
                     "writeDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().putString("device_id", call.argument<String>("id")).commit(); result.success(null) }
                     "clearDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().remove("device_id").commit(); result.success(null) }
@@ -116,7 +116,10 @@ open class MainActivity : FlutterActivity() {
         c.updateAAD("otpanda-phone-pending-v1".toByteArray(Charsets.UTF_8))
         return String(c.doFinal(bytes.copyOfRange(13,bytes.size)),Charsets.UTF_8)
     }
-    private fun clearPhonePending() { phonePendingFile.delete();store().deleteEntry(phonePendingAlias) }
+    private fun clearPhonePending() {
+        phonePendingFile.delete();store().deleteEntry(phonePendingAlias)
+        phoneAliases.filter { it != activeAlias() }.forEach { deleteKey(it) }
+    }
 
     // Google recognition secret: AES-GCM under a non-exportable AndroidKeyStore
     // key. Only ciphertext and IV reach a no-backup file. Never logged. Any

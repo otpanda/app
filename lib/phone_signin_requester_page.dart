@@ -23,7 +23,8 @@ class PhoneSigninRequesterPage extends StatefulWidget {
   State<PhoneSigninRequesterPage> createState() => _State();
 }
 
-class _State extends State<PhoneSigninRequesterPage> {
+class _State extends State<PhoneSigninRequesterPage>
+    with WidgetsBindingObserver {
   NativePhoneRequest? request;
   String status = 'starting';
   bool busy = false, adopted = false, adopting = false;
@@ -31,6 +32,7 @@ class _State extends State<PhoneSigninRequesterPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(begin());
   }
 
@@ -46,18 +48,37 @@ class _State extends State<PhoneSigninRequesterPage> {
         request = value;
         status = 'pending';
       });
-      stop = widget.watch((next, value) {
-        if (!mounted || adopted) return;
-        setState(() {
-          status = next;
-          request = value ?? request;
-        });
-        if (next == 'approved') unawaited(adopt());
-      });
+      watch();
     } catch (_) {
       if (mounted) setState(() => status = 'restart-required');
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void watch() {
+    stop?.call();
+    stop = widget.watch((next, value) {
+      if (!mounted || adopted) return;
+      setState(() {
+        status = next;
+        request = value ?? request;
+      });
+      if (next == 'approved') unawaited(adopt());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !adopted &&
+        !adopting &&
+        request != null &&
+        ['pending', 'unavailable'].contains(status)) {
+      watch();
+    } else if (state != AppLifecycleState.resumed) {
+      stop?.call();
+      stop = null;
     }
   }
 
@@ -97,6 +118,7 @@ class _State extends State<PhoneSigninRequesterPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     stop?.call();
     super.dispose();
   }
