@@ -48,7 +48,7 @@ open class MainActivity : FlutterActivity() {
                     "beginNewKey" -> result.success(beginNew())
                     "commitNewKey" -> { commitNew(); result.success(null) }
                     "discardNewKey" -> { discardNew(); result.success(null) }
-                    "hasPendingKey" -> result.success(activeAlias() != null && store().containsAlias(pendingAlias()))
+                    "hasPendingKey" -> result.success(store().containsAlias(pendingAlias()))
                     "sign" -> result.success(sign(call.argument<ByteArray>("message")!!, call.argument<Boolean>("pending") == true))
                     "deleteKey" -> { aliases.forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
                     "readDeviceId" -> result.success(prefs.getString("device_id", null))
