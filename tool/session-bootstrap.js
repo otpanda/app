@@ -289,7 +289,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       const nextOffset=validateAccess(result);
       if(attempt!==generation)return;
       try{localStorage.setItem('otpanda-session-present','yes');}catch{}
-      serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
+      serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;status='restored';void recovery?.describeSelf?.();realtime?.nudge();if(p.linkNotice)linkResult=p.linkNotice;
       if(candidateKey&&validRenewal(result.renewal,result.access)&&result.renewal.firstPartyExpiresAt!==undefined) {signingKey=candidateKey;renewal=result.renewal;}
       const grant=values.get('enrollment');if(grant&&/^otpda_[A-Za-z0-9_-]{55}$/.test(grant))enrollment=grant;
       continueNative();
@@ -380,7 +380,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
         const result=JSON.parse(renewalRead.body);const nextOffset=validateAccess(result,true);
         if(!result.renewal||result.renewal.lineageId!==oldRenewal.lineageId||result.renewal.handleId===oldRenewal.handleId||(result.renewal.firstPartyExpiresAt===undefined||result.renewal.firstPartyExpiresAt<oldRenewal.firstPartyExpiresAt))throw Error('Invalid successor');
         if(attempt!==generation||oldAccess!==access)return false;
-        serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;renewal=result.renewal;status='restored';return true;
+        serverOffset=nextOffset;access=result.access;expires=result.accessExpiresAt;renewal=result.renewal;status='restored';void recovery?.describeSelf?.();return true;
       } catch {
         if(attempt!==generation)return false;
         // Away-and-back with no server answer at all (offline): keep the key and retry shortly, never navigate.

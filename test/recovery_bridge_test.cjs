@@ -225,3 +225,10 @@ test('the 15s deadline settles a describe that ignores abort, so a later status 
   await bridge.status();
   assert.equal(calls.filter(p=>p.endsWith('/describe')).length,2);
 });
+
+test('standalone startup describe sends only family metadata and does not load recovery/status',async()=>{
+ const s=setup({reply:()=>({body:{ok:true}})});
+ await s.bridge.describeSelf();await s.bridge.describeSelf();
+ assert.deepEqual(s.calls.map(c=>c.path),['/v1/manage/session/describe']);
+ assert.deepEqual(s.calls[0].body,{browser:'other',os:'other',name:null});
+});
