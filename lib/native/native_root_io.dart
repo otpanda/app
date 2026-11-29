@@ -337,10 +337,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   start: phoneRequester.start,
                   restart: phoneRequester.restart,
                   watch: (changed) => phoneRequester.watch(
-                    connect: ioRealtimeConnector(
-                      Uri.parse('$apiOrigin/auth/phone-signin/wait')
-                          .replace(scheme: 'wss'),
-                    ),
+                    connect:
+                        widget.phoneConnectOverride ??
+                        ioRealtimeConnector(
+                          Uri.parse('$apiOrigin/auth/phone-signin/wait')
+                              .replace(scheme: 'wss'),
+                        ),
                     changed: changed,
                   ),
                   claim: () async {

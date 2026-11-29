@@ -53,7 +53,8 @@ void main() {
             browser: FakeBrowser(),
             google: FakeGoogle(),
             apiOrigin: 'https://api.test',
-            launchUrl: (challenge,state) => Uri.parse('https://otpanda.github.io/app/'),
+            launchUrl: (challenge, state) =>
+                Uri.parse('https://otpanda.github.io/app/'),
             post: (p, b) async {
               if (p.endsWith('/challenge'))
                 return (
@@ -182,11 +183,18 @@ void main() {
         expect(controller.phase, NativeSessionPhase.signedOut);
         await t.tap(find.text('Sign in with your phone'));
         await t.pumpAndSettle();
-        expect(socket, isNotNull);
+        expect(
+          socket,
+          isNotNull,
+          reason:
+              'record=$record texts=${t.widgetList<Text>(find.byType(Text)).map((x) => x.data).join('|')}',
+        );
         expect(record, isNotNull);
         state = 'approved';
         socket!.frames.add('{"v":1,"t":"changed"}');
-        await t.pumpAndSettle();
+        for (var i = 0; i < 25; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
         expect(controller.phase, NativeSessionPhase.signedIn);
         expect(controller.session?.deviceId, id);
         expect(controller.identityEpoch, greaterThan(0));
@@ -194,7 +202,10 @@ void main() {
         expect(adopts, 1);
         expect(renews, failClear ? 1 : 0);
         await t.pumpWidget(const SizedBox());
-        await t.pumpAndSettle();
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        controller.dispose();
       },
     );
 }
