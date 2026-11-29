@@ -80,6 +80,7 @@ class FakeApi {
   ) async {
     posts.add(p);
     const fail = (status: 401, body: <String, dynamic>{'error': 'no'});
+    if (p == '/auth/phone-signin/time') return (status: 200, body: {'serverNow': now});
     if (p == '/auth/phone-signin/begin') {
       final k = b['request_key_jwk'] as Map;
       requestPub = Uint8List.fromList([

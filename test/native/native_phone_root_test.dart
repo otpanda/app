@@ -134,6 +134,7 @@ void main() {
                 const SessionResponse(503, '{}'),
             phoneConnect: (p) async => socket = Socket(),
             phonePost: (p, b) async {
+              if (p.endsWith('/time')) return (status: 200, body: {'serverNow': now});
               if (p.endsWith('/begin')) {
                 return (
                   status: 200,
