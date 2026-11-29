@@ -124,33 +124,28 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
   Widget build(BuildContext context) {
     final ids = exporting;
     if (ids != null) {
-      return Column(
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              key: const Key('export-change-selection'),
-              onPressed: () => setState(() {
-                exporting = null;
-                ++run;
-              }),
-              icon: const Icon(Icons.arrow_back),
-              label: const Text('Change selection'),
-            ),
-          ),
-          Expanded(
-            child: ExportCodesPage(
-              key: ValueKey(run),
-              entries: widget.makeSource(ids),
-              saveFile: widget.saveFile,
-              newUuid: widget.newUuid,
-              savedText: widget.savedText,
-              saveFailureText: widget.saveFailureText,
-            ),
-          ),
-        ],
+      // One back arrow, owned by the export page: it goes back one step, to
+      // the format tiles' previous step, which is this account selection.
+      return ExportCodesPage(
+        key: ValueKey(run),
+        entries: widget.makeSource(ids),
+        saveFile: widget.saveFile,
+        newUuid: widget.newUuid,
+        savedText: widget.savedText,
+        saveFailureText: widget.saveFailureText,
+        onBack: () => setState(() {
+          exporting = null;
+          ++run;
+        }),
       );
     }
+    return Scaffold(
+      appBar: AppBar(title: const Text('Choose accounts')),
+      body: _selection(context),
+    );
+  }
+
+  Widget _selection(BuildContext context) {
     final list = all;
     if (failed) {
       return Center(

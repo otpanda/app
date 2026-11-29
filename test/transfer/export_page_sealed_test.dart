@@ -83,7 +83,7 @@ void main() {
         ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: () => k)),
       ),
     );
-    await t.tap(find.text('Confirm with passkey'));
+    await t.tap(find.text('Google Authenticator'));
     await t.pumpAndSettle();
     expect(find.textContaining('QR code 1 of 1'), findsOneWidget);
     expect(find.textContaining('45 s'), findsOneWidget);
@@ -100,7 +100,7 @@ void main() {
           ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: () => k)),
         ),
       );
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       await t.pump();
       await t.pump();
       expect(tr.finishes, 1);
@@ -114,7 +114,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.textContaining('QR code 1'), findsNothing);
       expect(find.textContaining('Alpha'), findsNothing);
-      expect(find.text('Confirm with passkey'), findsOneWidget);
+      expect(find.text('Google Authenticator'), findsOneWidget);
     },
   );
 
@@ -128,7 +128,7 @@ void main() {
           ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: () => k)),
         ),
       );
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       await t.pump();
       await t.pumpWidget(_app(const SizedBox()));
       expect(k.disposed, isTrue);
@@ -153,7 +153,7 @@ void main() {
           ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: () => k)),
         ),
       );
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       await t.pump();
       await t.pump();
       await t.pumpWidget(_app(const SizedBox()));
@@ -171,7 +171,7 @@ void main() {
       addTearDown(() => t.binding.setSurfaceSize(null));
       final w = _fixture('export-unrepresentable.json');
       final tr = _Transport(w);
-      final k = ExportEphemeralKey.fromScalarForTest(
+      ExportEphemeralKey fresh() => ExportEphemeralKey.fromScalarForTest(
         BigInt.parse(hex(unb64u(w['clientScalar'] as String)), radix: 16),
       );
       final saved = <String, String>{};
@@ -179,7 +179,7 @@ void main() {
       await t.pumpWidget(
         _app(
           ExportCodesPage(
-            entries: SealedSeedExportSource(tr, newKey: () => k),
+            entries: SealedSeedExportSource(tr, newKey: fresh),
             saveFile: (name, text) async {
               saved[name] = text;
               return true;
@@ -189,7 +189,7 @@ void main() {
           ),
         ),
       );
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       await t.pumpAndSettle();
       expect(find.textContaining('QR code 1'), findsNothing);
       expect(find.textContaining('No QR code was made'), findsOneWidget);
@@ -197,11 +197,15 @@ void main() {
         find.textContaining('nothing was changed', findRichText: true),
         findsWidgets,
       );
+      // Back on the tiles with no secrets kept: a file needs its own passkey step.
+      expect(find.text('Aegis'), findsOneWidget);
+      expect(tr.finishes, 1);
       await t.tap(find.text('Aegis'));
       await t.pumpAndSettle();
       final aegis = jsonDecode(saved['otpanda-aegis.json']!) as Map;
       final first = ((aegis['db'] as Map)['entries'] as List).first as Map;
       expect(first['name'], 'a:b');
+      expect(tr.finishes, 2);
       expect(find.textContaining('File saved'), findsOneWidget);
       expect(
         find.textContaining('Catalog links are not included'),
@@ -218,7 +222,7 @@ void main() {
         ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: () => k)),
       ),
     );
-    await t.tap(find.text('Confirm with passkey'));
+    await t.tap(find.text('Google Authenticator'));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('export-unavailable')), findsOneWidget);
     expect(
@@ -235,7 +239,7 @@ void main() {
         ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: () => k)),
       ),
     );
-    await t.tap(find.text('Confirm with passkey'));
+    await t.tap(find.text('Google Authenticator'));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('export-unavailable')), findsNothing);
   });
@@ -257,7 +261,7 @@ void main() {
       await t.pumpWidget(
         _app(ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: key))),
       );
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       await t.pumpAndSettle();
       expect(find.textContaining(text), findsOneWidget);
       expect(find.textContaining('Nothing was shown'), findsOneWidget);

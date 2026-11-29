@@ -188,31 +188,57 @@ class _ImportReviewState extends State<ImportReviewPage> {
     final m = widget.model;
     final multi = m.selectedCount > 1;
     final blocked = multi && !widget.saver.atomic;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          result == ImportSaveOutcome.saved ? 'Import saved' : 'Review import',
-        ),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
+    // One back arrow. After a save, leaving by it reports the save, exactly
+    // like Done, so the accounts list still refreshes.
+    final saved = result == ImportSaveOutcome.saved;
+    return PopScope(
+      canPop: !saved,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.of(context).pop(true);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
             result == ImportSaveOutcome.saved
-                ? '${m.selectedCount} ${m.selectedCount == 1 ? 'account was' : 'accounts were'} saved.'
-                : '${m.items.length} ${m.items.length == 1 ? 'account' : 'accounts'} found'
-                      '${m.duplicateCount > 0 ? ', ${m.duplicateCount} possible duplicates' : ''}. Nothing is saved until you confirm.',
+                ? 'Import saved'
+                : 'Review import',
           ),
-          if (m.hasNonDefaultPeriod)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('Some codes use a custom period.'),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text(
+              result == ImportSaveOutcome.saved
+                  ? '${m.selectedCount} ${m.selectedCount == 1 ? 'account was' : 'accounts were'} saved.'
+                  : '${m.items.length} ${m.items.length == 1 ? 'account' : 'accounts'} found'
+                        '${m.duplicateCount > 0 ? ', ${m.duplicateCount} possible duplicates' : ''}. Nothing is saved until you confirm.',
             ),
-          const SizedBox(height: 8),
-          for (var i = 0; i < m.items.length; i++)
-            if (result == ImportSaveOutcome.saved)
-              if (m.include[i])
-                ListTile(
+            if (m.hasNonDefaultPeriod)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Some codes use a custom period.'),
+              ),
+            const SizedBox(height: 8),
+            for (var i = 0; i < m.items.length; i++)
+              if (result == ImportSaveOutcome.saved)
+                if (m.include[i])
+                  ListTile(
+                    title: Text(
+                      _label((
+                        issuer: m.items[i].issuer,
+                        accountName: m.items[i].accountName,
+                      )),
+                    ),
+                    subtitle: Text(
+                      '${m.items[i].digits} digits, every ${m.items[i].period} s',
+                    ),
+                  )
+                else
+                  const SizedBox.shrink()
+              else
+                CheckboxListTile(
+                  value: m.include[i],
+                  onChanged: busy ? null : (_) => setState(() => m.toggle(i)),
                   title: Text(
                     _label((
                       issuer: m.items[i].issuer,
@@ -220,81 +246,68 @@ class _ImportReviewState extends State<ImportReviewPage> {
                     )),
                   ),
                   subtitle: Text(
-                    '${m.items[i].digits} digits, every ${m.items[i].period} s',
+                    '${m.items[i].digits} digits, every ${m.items[i].period} s'
+                    '${m.items[i].assumed.isEmpty ? '' : ' (${m.items[i].assumed.map((a) => a.name).join(', ')} assumed, you can change it later)'}'
+                    '${m.items[i].duplicateOfExisting ? ', possible duplicate' : ''}',
                   ),
-                )
-              else
-                const SizedBox.shrink()
-            else
-              CheckboxListTile(
-                value: m.include[i],
-                onChanged: busy ? null : (_) => setState(() => m.toggle(i)),
-                title: Text(
-                  _label((
-                    issuer: m.items[i].issuer,
-                    accountName: m.items[i].accountName,
-                  )),
                 ),
-                subtitle: Text(
-                  '${m.items[i].digits} digits, every ${m.items[i].period} s'
-                  '${m.items[i].assumed.isEmpty ? '' : ' (${m.items[i].assumed.map((a) => a.name).join(', ')} assumed, you can change it later)'}'
-                  '${m.items[i].duplicateOfExisting ? ', possible duplicate' : ''}',
+            if (m.skipped.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${m.skipped.length} ${m.skipped.length == 1 ? 'entry' : 'entries'} cannot be imported:',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              for (final k in m.skipped)
+                Text('${skippedLabel(k)}: ${skipReason(k.error)}'),
+            ],
+            if (blocked)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  'Importing several accounts at once is not available yet. Select one account, or wait for the next update.',
                 ),
               ),
-          if (m.skipped.isNotEmpty) ...[
+            if (message.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(message),
+              ),
             const SizedBox(height: 8),
-            Text(
-              '${m.skipped.length} ${m.skipped.length == 1 ? 'entry' : 'entries'} cannot be imported:',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            for (final k in m.skipped)
-              Text('${skippedLabel(k)}: ${skipReason(k.error)}'),
+            if (result == ImportSaveOutcome.blocked)
+              const SizedBox.shrink()
+            else if (result == ImportSaveOutcome.saved ||
+                result == ImportSaveOutcome.notSaved)
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        if (context.mounted) {
+                          Navigator.of(context)
+                              .pop(result == ImportSaveOutcome.saved);
+                        }
+                      },
+                child: const Text('Done'),
+              )
+            else
+              FilledButton(
+                onPressed: busy || m.selectedCount == 0 || blocked
+                    ? null
+                    : save,
+                child: Text(
+                  result == ImportSaveOutcome.unknown
+                      ? 'Check recovery'
+                      : busy
+                      ? 'Saving...'
+                      : 'Import ${m.selectedCount} ${m.selectedCount == 1 ? 'account' : 'accounts'}',
+                ),
+              ),
+            if (result != ImportSaveOutcome.saved)
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
           ],
-          if (blocked)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                'Importing several accounts at once is not available yet. Select one account, or wait for the next update.',
-              ),
-            ),
-          if (message.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(message),
-            ),
-          const SizedBox(height: 8),
-          if (result == ImportSaveOutcome.blocked)
-            const SizedBox.shrink()
-          else if (result == ImportSaveOutcome.saved ||
-              result == ImportSaveOutcome.notSaved)
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      if (context.mounted) {
-                        Navigator.of(context)
-                            .pop(result == ImportSaveOutcome.saved);
-                      }
-                    },
-              child: const Text('Done'),
-            )
-          else
-            FilledButton(
-              onPressed: busy || m.selectedCount == 0 || blocked ? null : save,
-              child: Text(
-                result == ImportSaveOutcome.unknown
-                    ? 'Check recovery'
-                    : busy
-                    ? 'Saving...'
-                    : 'Import ${m.selectedCount} ${m.selectedCount == 1 ? 'account' : 'accounts'}',
-              ),
-            ),
-          if (result != ImportSaveOutcome.saved)
-            TextButton(
-              onPressed: busy ? null : () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
-            ),
-        ],
+        ),
       ),
     );
   }

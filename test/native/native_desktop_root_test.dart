@@ -405,7 +405,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 100));
       }
       await shot(t, pixels, 'desktop-export-continue');
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }

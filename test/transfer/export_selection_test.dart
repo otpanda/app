@@ -171,18 +171,26 @@ void main() {
       await t.tap(find.byKey(const Key('export-continue')));
       await t.pumpAndSettle();
       expect(made.single, ([...ids]..sort()));
-      await t.tap(find.text('Confirm with passkey'));
+      await t.tap(find.text('Google Authenticator'));
       await t.pumpAndSettle();
       expect(tr.asked, ([...ids]..sort()));
       expect(find.textContaining('QR code 1 of 1'), findsOneWidget);
-      await t.tap(find.byKey(const Key('export-change-selection')));
+      // One back arrow. From the QR it returns to the format tiles and the
+      // codes are gone; the next one returns to the account selection.
+      expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-back')));
       await t.pumpAndSettle();
-      expect(find.byKey(const Key('export-continue')), findsOneWidget);
       expect(
         find.textContaining('QR code 1'),
         findsNothing,
-        reason: 'secrets dropped on leaving the export view',
+        reason: 'secrets dropped on leaving the QR step',
       );
+      expect(find.text('Google Authenticator'), findsOneWidget);
+      expect(find.byKey(const Key('export-continue')), findsNothing);
+      expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-back')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('export-continue')), findsOneWidget);
     },
   );
 

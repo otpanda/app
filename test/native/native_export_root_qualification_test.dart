@@ -217,6 +217,33 @@ void main() {
       expect(begins, 1);
       expect(finishes, 0);
       await capture(t, key, 'catalogue');
+      // Selection > format tiles > back > selection > back > transfer page,
+      // each with exactly one back arrow, through the real root.
+      await t.tap(find.byKey(const Key('export-continue')));
+      await t.pumpAndSettle();
+      expect(find.text('Export format'), findsOneWidget);
+      for (final l in ['Google Authenticator', 'Key links']) {
+        expect(find.text(l), findsOneWidget);
+      }
+      expect(find.text('Confirm with passkey'), findsNothing);
+      expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+      await capture(t, key, 'tiles');
+      // Tapping a tile starts the passkey step at once. This synthetic
+      // transport cannot complete it, so the page says nothing was shown and
+      // the tiles stay for a retry.
+      await t.tap(find.text('Google Authenticator'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Nothing was shown'), findsOneWidget);
+      expect(find.text('Google Authenticator'), findsOneWidget);
+      await t.tap(find.byKey(const Key('export-back')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('export-continue')), findsOneWidget);
+      expect(find.text('Choose accounts'), findsOneWidget);
+      // System back from the selection leaves the export and lands on the
+      // transfer page, not on the app home.
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.text('Export with passkey'), findsOneWidget);
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump();
       controller.dispose();
