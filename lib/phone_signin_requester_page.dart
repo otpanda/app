@@ -190,62 +190,71 @@ class _State extends State<PhoneSigninRequesterPage>
     return Scaffold(
       appBar: AppBar(title: const Text('Sign in with your phone')),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            if (status == 'starting' || status == 'completing')
-              const Center(child: CircularProgressIndicator()),
-            Text(switch (status) {
-              'starting' => 'Preparing your sign-in...',
-              'completing' => 'Finishing sign-in...',
-              'complete' => 'You are signed in.',
-              'denied' =>
-                'This sign-in was denied. This device was not signed in.',
-              'expired' =>
-                'This sign-in has expired. Start again for a new code.',
-              'update-required' => 'This sign-in method needs an update. Update OTPanda on both devices, then try again.',
-              'restart-required' => 'This sign-in could not be resumed. Start again for a new code.',
-              'begin-retry' => 'Sign-in is temporarily unavailable. Your pending request is kept. Try again.',
-              'claim-retry' => 'Sign-in was approved but could not finish. Try again to resume the same sign-in.',
-              'unavailable' => 'Sign-in is temporarily unavailable. Your request is kept and will retry automatically.',
-              _ => 'On a device where you are signed in, open Settings, Accounts, Sign-in methods, then scan this code.',
-            }),
-            if (failureCode != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Reference: $failureCode',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            if (status == 'begin-retry') ...[
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: busy ? null : begin,
-                child: const Text('Try again'),
-              ),
-            ],
-            if (p != null &&
-                !terminal &&
-                ![
-                  'complete',
-                  'completing',
-                  'claim-retry',
-                ].contains(status)) ...[
-              const SizedBox(height: 24),
-              Center(child: QrView(p.qr, size: 264)),
-            ],
-            if (terminal) ...[
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: busy ? null : restart,
-                child: const Text('Start again'),
-              ),
-            ],
-            if (status == 'claim-retry') ...[
-              const SizedBox(height: 24),
-              FilledButton(onPressed: adopt, child: const Text('Try again')),
-            ],
-          ],
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: ListView(
+              padding: const EdgeInsets.all(24),
+              children: [
+                if (status == 'starting' || status == 'completing')
+                  const Center(child: CircularProgressIndicator()),
+                Text(switch (status) {
+                  'starting' => 'Preparing your sign-in...',
+                  'completing' => 'Finishing sign-in...',
+                  'complete' => 'You are signed in.',
+                  'denied' =>
+                    'This sign-in was denied. This device was not signed in.',
+                  'expired' =>
+                    'This sign-in has expired. Start again for a new code.',
+                  'update-required' => 'This sign-in method needs an update. Update OTPanda on both devices, then try again.',
+                  'restart-required' => 'This sign-in could not be resumed. Start again for a new code.',
+                  'begin-retry' => 'Sign-in is temporarily unavailable. Your pending request is kept. Try again.',
+                  'claim-retry' => 'Sign-in was approved but could not finish. Try again to resume the same sign-in.',
+                  'unavailable' => 'Sign-in is temporarily unavailable. Your request is kept and will retry automatically.',
+                  _ => 'On a device where you are signed in, open Settings, Accounts, Sign-in methods, then scan this code.',
+                }),
+                if (failureCode != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Reference: $failureCode',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (status == 'begin-retry') ...[
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: busy ? null : begin,
+                    child: const Text('Try again'),
+                  ),
+                ],
+                if (p != null &&
+                    !terminal &&
+                    ![
+                      'complete',
+                      'completing',
+                      'claim-retry',
+                    ].contains(status)) ...[
+                  const SizedBox(height: 24),
+                  Center(child: QrView(p.qr, size: 264)),
+                ],
+                if (terminal) ...[
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: busy ? null : restart,
+                    child: const Text('Start again'),
+                  ),
+                ],
+                if (status == 'claim-retry') ...[
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: adopt,
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
