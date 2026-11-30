@@ -668,20 +668,36 @@ class _SharingPageState extends State<SharingPage> {
             'Links appear only once. Revoke an unused invitation before making a replacement if its link was lost.',
           ),
           for (final invite in invites)
-            ListTile(
+            Card(
               key: Key('pending-invite-${invite.inviteId}'),
-              title: Text(modeLabel(invite.mode)),
-              subtitle: Text(
-                'Created ${invitationTime(invite.createdAt)}\nExpires ${invitationTime(invite.expiresAt)}${invite.canDelegate ? ' · Machine sharing allowed' : ''}',
-              ),
-              trailing: TextButton(
-                key: Key('revoke-invite-${invite.inviteId}'),
-                onPressed: busy
-                    ? null
-                    : () => _run(
-                        () => widget.client.revokeInvite(invite.inviteId),
+              margin: const EdgeInsets.only(top: 10),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: ExpansionTile(
+                  key: PageStorageKey('invite-details-${invite.inviteId}'),
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.zero,
+                  title: Text(modeLabel(invite.mode),
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('Expires ${invitationTime(invite.expiresAt)}'),
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Created ${invitationTime(invite.createdAt)}'
+                        '${invite.canDelegate ? '\nMachine sharing allowed' : ''}'),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: Key('revoke-invite-${invite.inviteId}'),
+                        onPressed: busy ? null : () => _run(
+                          () => widget.client.revokeInvite(invite.inviteId)),
+                        icon: const Icon(Icons.block, size: 18),
+                        label: const Text('Revoke'),
                       ),
-                child: const Text('Revoke'),
+                    ),
+                  ],
+                ),
               ),
             ),
           const SizedBox(height: 12),
