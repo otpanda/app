@@ -9,7 +9,10 @@ function load(search,hash){
   ctx.globalThis=ctx;vm.createContext(ctx);vm.runInContext(boot,ctx);return {ctx,calls,location};
 }
 for(const v of ['connected','refused'])test('marker '+v+' is read once, then stripped and cleared',async()=>{
-  const e=load('?gmail='+v,'#/sources');assert.equal(e.location.search,'');assert.deepEqual(e.calls,['/app/#/sources']);
+  const e=load('?gmail='+v,'#/sources');assert.equal(e.location.search,'');assert.deepEqual(e.calls,['/app/#/settings/sources']);
+  assert.equal(await e.ctx.OTPandaSession.takeGmailResult(),v);assert.equal(await e.ctx.OTPandaSession.takeGmailResult(),'');});
+for(const v of ['connected','refused'])test('marker '+v+' on the current settings/sources route is read once, then stripped and cleared',async()=>{
+  const e=load('?gmail='+v,'#/settings/sources');assert.equal(e.location.search,'');assert.equal(e.location.hash,'#/settings/sources');assert.deepEqual(e.calls,['/app/#/settings/sources']);
   assert.equal(await e.ctx.OTPandaSession.takeGmailResult(),v);assert.equal(await e.ctx.OTPandaSession.takeGmailResult(),'');});
 for(const [s,h] of [['?gmail=other','#/sources'],['?gmail=connected&x=1','#/sources'],['?gmail=connected','#/codes'],['?gmail=connected',''],['','#/sources']])test('unrecognized or unrelated '+s+h+' yields no result and no URL rewrite',async()=>{
-  const e=load(s,h);assert.equal(await e.ctx.OTPandaSession.takeGmailResult(),'');assert.equal(e.calls.filter(u=>u==='/app/#/sources'&&s).length,0);});
+  const e=load(s,h);assert.equal(await e.ctx.OTPandaSession.takeGmailResult(),'');assert.equal(e.calls.filter(u=>u==='/app/#/settings/sources'&&s).length,0);});
