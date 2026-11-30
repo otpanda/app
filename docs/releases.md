@@ -10,8 +10,8 @@ Versions look like `v1.0.0aM.K`. `1.0.0` is the first official release; until th
 
 ## How versions map to builds
 
-The release workflow runs when a release is published for a tag starting `vX.Y.Z`.
+The release workflow runs when a release is published for a tag that is `vX.Y.Z` optionally followed by a suffix that does not start with a digit or dot (`v1.0.0a0.1`, `v0.1.0-alpha.35`). A four-part tag such as `v1.0.0.1` is rejected.
 
 - Android: `versionName` is the full tag without `v` (`1.0.0a0.1`). `versionCode` is `2026112600 + run number`, which only goes up, so a new build always updates over an older one without uninstalling. It never depends on the tag text, so `v1.0.0a0.1` updates over `v0.1.0-alpha.35`.
 - Web, Windows, macOS, Linux: the build name is the leading numeric `X.Y.Z` of the tag (`1.0.0`), the build number is the run number, and the full version is passed as `APP_VERSION` and shown in About.
-- Browser extension: its manifest version is fixed and not derived from the tag.
+- Browser extension: its manifest version is the fixed `0.0.1` in `tool/extension/package.mjs`, not derived from the tag.

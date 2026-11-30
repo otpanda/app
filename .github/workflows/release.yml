@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           [ "$GITHUB_REF_NAME" = "$TAG" ] || { echo "::error::Ref $GITHUB_REF_NAME does not match release tag $TAG."; exit 1; }
-          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::Release tag $TAG is not a version tag."; exit 1; }
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([^0-9.].*)?$' || { echo "::error::Release tag $TAG is not a version tag."; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
