@@ -57,6 +57,7 @@ import 'recovery_contract.dart';
 import 'recovery_panel.dart';
 import 'profile_cache.dart';
 import 'session_contract.dart';
+import 'main_page_batch.dart';
 import 'settings_hub.dart';
 
 // One static, state-neutral description: it never loads, so it is never
@@ -309,6 +310,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   bool accountOpen = false;
+
+  /// Generated codes survive a Settings round trip: the codes view is rebuilt
+  /// on return, but this keeps the held codes it shows.
+  final batchSlot = MainPageBatchSlot();
   SettingsCategory? settingsCategory;
   bool passkeysOpen = false;
   bool securityRequested = false;
@@ -341,7 +346,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (!direct) {
           workspace.resume();
 
-          unawaited(workspace.refresh());
+          unawaited(workspace.refreshAfterReturn());
         }
       } else if (!direct) {}
       return;
@@ -395,7 +400,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       passkeysOpen = false;
     });
     navigated('codes');
-    workspace.refresh();
+    workspace.refreshAfterReturn();
   }
 
   bool busy = true;
@@ -695,7 +700,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             ? authFailureMessage
             : 'Sign-in did not finish. Start again when sign-in is available.';
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted || attempt != revision) return;
       // A failed action on a session that survives is the same owner: keep the
       // last known extra-verification position so the tile shows it, disabled,
@@ -705,7 +710,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       clearOrganization();
       store.clear();
       status = bridge.status;
-      message = 'Could not complete that request. Try again.';
+      message = error is StepFailure
+          ? error.message
+          : 'Could not complete that request. Try again.';
       // The failed action wiped the security state; an open Account &
       // security page re-reads it so the tile recovers instead of sticking.
       if (status == 'restored' && accountPagesShown > 0) {
@@ -1386,8 +1393,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           securityInfo!['enabled'] is bool &&
           securityInfo!['enabled'] != enabled) {
         setState(
-          () => message =
-              'That change did not go through. Check the setting, then try again.',
+          () => message = 'That change did not go through. Check the setting, then try again.',
         );
       }
     });
@@ -1532,6 +1538,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     stopIdentityRetry();
     workspace.removeListener(workspaceChanged);
     workspace.dispose();
+    batchSlot.dispose();
     expiryTick?.cancel();
     stopSecurityListening();
     clearOrganization();
@@ -1963,7 +1970,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           // last known position for this sign-in, disabled until the live
           // read lands. The cached position is display-only, never an
           // authorization input.
-          trailing: lastExtraVerificationOwner != null &&
+          trailing:
+              lastExtraVerificationOwner != null &&
                   lastExtraVerificationOwner == sessionOwner &&
                   lastExtraVerification != null
               ? Switch(value: lastExtraVerification!, onChanged: null)
@@ -2373,6 +2381,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (isExtensionPopup(bridge)) {
       return ExtensionPopupView(bridge: bridge, clock: widget.clock);
     }
+    // Held codes never outlive the session: signed out or ended drops them.
+    if (!['restored', 'session-paused', 'restoring'].contains(status) ||
+        !workspace.signedIn) {
+      batchSlot.dispose();
+    }
     if (widget.workspaceEnabled &&
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
@@ -2405,6 +2418,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         entryEditEnabled: widget.entryEditEnabled,
         entryDomainsEnabled: widget.entryDomainsEnabled,
         controller: workspace,
+        batchSlot: batchSlot,
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(
             'OTPANDA_BATCH_ENTRY_CAP',

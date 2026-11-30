@@ -6,12 +6,14 @@ import 'package:otpanda_client/recovery_contract.dart';
 class _Pk implements PasskeyAssertionSource {
   _Pk(this.out);
   String? out;
+  Object? error;
   final requests = <String>[];
   @override
   bool get available => true;
   @override
   Future<String?> get(String requestJson) async {
     requests.add(requestJson);
+    if (error != null) throw error!;
     return out;
   }
 }
@@ -135,12 +137,18 @@ void main() {
       final bad = begin();
       (bad['options'] as Map)['rpId'] = 'evil.example';
       replies['/v1/manage/security/begin'] = (status: 200, body: bad);
-      await expectLater(make().setExtraVerification(true), throwsStateError);
+      await expectLater(
+        make().setExtraVerification(true),
+        throwsA(isA<StepFailure>()),
+      );
       replies['/v1/manage/security/begin'] = (
         status: 200,
         body: begin(add: 600000),
       );
-      await expectLater(make().setExtraVerification(true), throwsStateError);
+      await expectLater(
+        make().setExtraVerification(true),
+        throwsA(isA<StepFailure>()),
+      );
       expect(pk.requests, isEmpty);
     },
   );
@@ -152,6 +160,69 @@ void main() {
     expect(sent[0].$3, {'enabled': false, 'warningAccepted': true});
     expect(sent[1].$3!['enabled'], false);
     expect(sent[1].$3!['token'], _tok('T'));
+  });
+
+  Future<String> failure() async {
+    try {
+      await make().setExtraVerification(true);
+    } on StepFailure catch (e) {
+      return e.message;
+    }
+    return 'no failure';
+  }
+
+  test('a refused begin names step 1 with the status and code', () async {
+    replies['/v1/manage/security/begin'] = (
+      status: 403,
+      body: {'error': 'passkey_required'},
+    );
+    final m = await failure();
+    expect(m, contains('Step 1 of 3'));
+    expect(m, contains('403'));
+    expect(m, contains('passkey_required'));
+    expect(pk.requests, isEmpty);
+  });
+
+  test('an unreachable server at begin names step 1', () async {
+    expect(await failure(), contains('Step 1 of 3'));
+  });
+
+  test('a passkey error keeps its Android code at step 2', () async {
+    replies['/v1/manage/security/begin'] = (status: 200, body: begin());
+    pk.error = const PasskeyException(
+      'GetCredentialProviderConfigurationException',
+    );
+    final m = await failure();
+    expect(m, contains('Step 2 of 3'));
+    expect(m, contains('GetCredentialProviderConfigurationException'));
+    expect(sent.length, 1);
+  });
+
+  test('a cancelled passkey prompt is its own message at step 2', () async {
+    replies['/v1/manage/security/begin'] = (status: 200, body: begin());
+    pk.out = null;
+    final m = await failure();
+    expect(m, contains('Step 2 of 3'));
+    expect(m, contains('cancelled'));
+    expect(sent.length, 1);
+  });
+
+  test('a refused finish names step 3 and says nothing changed', () async {
+    replies['/v1/manage/security/begin'] = (status: 200, body: begin());
+    replies['/v1/manage/security/finish'] = (
+      status: 400,
+      body: {'error': 'bad_assertion'},
+    );
+    final m = await failure();
+    expect(m, contains('Step 3 of 3'));
+    expect(m, contains('bad_assertion'));
+    expect(m, contains('Nothing changed'));
+  });
+
+  test('a server error at finish says the outcome is unknown', () async {
+    replies['/v1/manage/security/begin'] = (status: 200, body: begin());
+    replies['/v1/manage/security/finish'] = (status: 503, body: {});
+    expect(await failure(), contains('may or may not'));
   });
 
   test('deny works; there is no approve call', () async {
