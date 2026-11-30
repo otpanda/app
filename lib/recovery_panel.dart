@@ -427,11 +427,13 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         value: s.escapeEnabled,
         onChanged: busy ? null : (on) => on ? enable() : disable(),
       ),
-      if (s.escapeEnabled || widget.extraVerificationEnabled)
-        const Padding(
-          padding: EdgeInsets.only(top: 8),
-          child: OtpError(recoveryProtectionNotice, notice: true),
-        ),
+      // Always shown, loading and loaded: the text is conditional ("If
+      // Email-only recovery is on"), so it is true in every state and the
+      // card does not change height when the state arrives.
+      const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: OtpError(recoveryProtectionNotice, notice: true),
+      ),
       if (!widget.bridge.enrolledClientApprovalAvailable)
         const Padding(
           padding: EdgeInsets.only(top: 4),
@@ -498,6 +500,10 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                   ),
+          ),
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: OtpError(recoveryProtectionNotice, notice: true),
           ),
           if (!widget.bridge.enrolledClientApprovalAvailable)
             const Padding(
