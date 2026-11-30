@@ -11,11 +11,17 @@ import 'package:zxing2/qrcode.dart';
 /// frame is tried at full size and then box-averaged down by 2 and 3, which
 /// removes the grid; each size is tried with both binarizers, normal and
 /// inverted.
-String? decodeQrLuma(Uint8List y, int rowStride, int width, int height) {
+String? decodeQrLuma(
+  Uint8List y,
+  int rowStride,
+  int width,
+  int height, {
+  List<int> scales = const [1, 2, 3],
+}) {
   if (width <= 0 || height <= 0 || rowStride < width) return null;
   if (y.length < rowStride * (height - 1) + width) return null;
   try {
-    for (final factor in const [1, 2, 3]) {
+    for (final factor in scales) {
       final w = width ~/ factor, h = height ~/ factor;
       if (w < 21 || h < 21) break;
       final argb = _toArgb(y, rowStride, width, w, h, factor);
