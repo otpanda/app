@@ -104,7 +104,12 @@ class _QrCameraViewState extends State<QrCameraView> {
       return const Center(child: CircularProgressIndicator());
     }
     return QrPreviewFit(
-      aspectRatio: c.value.aspectRatio,
+      aspectRatio: displayedPreviewRatio(
+        c.value.aspectRatio,
+        c.value.previewPauseOrientation ??
+            c.value.lockedCaptureOrientation ??
+            c.value.deviceOrientation,
+      ),
       child: CameraPreview(c),
     );
   }

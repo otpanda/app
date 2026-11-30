@@ -1,4 +1,18 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// The ratio CameraPreview itself lays out with (camera 0.12.2): the sensor
+/// ratio in landscape, its inverse otherwise. The box handed to
+/// [QrPreviewFit] must use this, not the raw sensor ratio, or a portrait
+/// preview is distorted.
+double displayedPreviewRatio(
+  double sensorRatio,
+  DeviceOrientation orientation,
+) =>
+    orientation == DeviceOrientation.landscapeLeft ||
+        orientation == DeviceOrientation.landscapeRight
+    ? sensorRatio
+    : 1 / sensorRatio;
 
 /// Fills the available space with a camera preview without changing its
 /// proportions: the preview is scaled to cover the box and the overflow is
