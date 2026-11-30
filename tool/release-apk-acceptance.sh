@@ -6,16 +6,23 @@ mkdir -p repair-out
 printf '%s\n' '8f150b01fcf3e17acb98584fbe36df1eafa85c1d1cdb375b551e3a602006d228  original-alpha6/otpanda-android-google-native-candidate.apk' 'cacc2ec1339e9727f11fa7d2c2bce3134de8c0cda33a4208e11d46a6a61939c4  original-alpha6/otpanda-android-fdroid-native-candidate.apk' '2b13c054117ecbe54d87e08d759ebb8f01534c3a8ecde50444034e5bc8aad771  broken-alpha7.apk' 'cc2733a90897c92a8f58fa6bdaee4a2a9831e3e4a7517f5e9c7e876ed52100ea  previous-alpha12/google.apk' 'f5908a40b357334e5b3c7f0f0680e09298e9a692d5cc1e558be1ff17ab5042ac  previous-alpha12/fdroid.apk' 'f436cc8fe764ff48ec649c93432410f80974b07afe87f3146fbd823e01e22ddf  previous-alpha13/google.apk' '0f8c3c83e9cfce923083898c85874ee2f2223cb6213f113cd9bad2a30b1246e3  previous-alpha13/fdroid.apk' '99672f27dc93767adc28310bef08c3af824d5fa53fbc6d467486b53b2ac97d88  previous-alpha14/google.apk' 'e4eca550f6c25a5f305438bba15c6fbb17678e8f635be548d4034c88e1950562  previous-alpha14/fdroid.apk' 'b55a880d64107a6af329850a9fac4df04ef2a7d14fd92d0ce7b5d65da72193d4  previous-alpha15/google.apk' '06da86fb167ded575a579293ab2b4e967fde9170275a91918be5197a489dda2f  previous-alpha15/fdroid.apk' | sha256sum -c - | tee repair-out/pinned-fixtures.txt
 # A system "isn't responding" dialog (seen on the CI emulator, Pixel Launcher)
 # covers the app and has nothing to do with it. Tap "Wait" and report that it
-# happened; every other state is left for the checks below to judge.
+# happened; an OTPanda dialog fails the run; every other state is left for the checks below to judge.
 dismiss_anr(){
- local xml="$1"
+ local xml="$1" t
  grep -q "isn't responding" "$xml" || return 0
+ t=$(sed 's/></>\n</g' "$xml" | grep "isn't responding" | head -1 | sed -n 's/.* text="\([^"]*\)".*/\1/p')
+ printf 'dialog text: %s\n' "$t" | tee -a repair-out/anr-dialogs.txt
+ # An ANR of OTPanda itself is a real failure and must fail the run.
+ if printf '%s' "$t" | grep -qiE 'otpanda|app\.otpanda' || ! printf '%s' "$t" | grep -qi 'launcher\|system ui'; then
+  echo "ERROR not-responding dialog is not the system launcher or system UI: failing" | tee -a repair-out/anr-dialogs.txt
+  exit 1
+ fi
  local b
- b=$(tr '>' '>\n' < "$xml" | grep 'text="Wait"' | head -1 | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')
+ b=$(sed 's/></>\n</g' "$xml" | grep 'text="Wait"' | head -1 | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')
  if [ -n "$b" ];then
   set -- $b
   adb shell input tap "$(( ($1+$3)/2 ))" "$(( ($2+$4)/2 ))" || true
-  echo "dismissed a system not-responding dialog" | tee -a repair-out/anr-dismissed.txt
+  echo "tapped Wait on the dialog above" | tee -a repair-out/anr-dialogs.txt
   sleep 2
  fi
 }
