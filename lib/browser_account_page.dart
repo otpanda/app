@@ -697,6 +697,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     } catch (_) {
       if (!mounted || attempt != revision) return;
+      // A failed action on a session that survives is the same owner: keep the
+      // last known extra-verification position so the tile shows it, disabled,
+      // while the settings re-read, instead of falling back to a spinner.
+      final keptOwner = sessionOwner;
+      final keptPosition = lastExtraVerification;
       clearOrganization();
       store.clear();
       status = bridge.status;
@@ -704,6 +709,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       // The failed action wiped the security state; an open Account &
       // security page re-reads it so the tile recovers instead of sticking.
       if (status == 'restored' && accountPagesShown > 0) {
+        if (keptOwner != null && keptPosition != null) {
+          sessionOwner = keptOwner;
+          lastExtraVerification = keptPosition;
+          lastExtraVerificationOwner = keptOwner;
+        }
         securityRequested = true;
         unawaited(refreshSecurity());
       }

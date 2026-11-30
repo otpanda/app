@@ -854,7 +854,10 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     },
     security:async(action,enabled=false,pendingId='')=>{
       const attempt=generation,token=serverNow()<expires?access:undefined;if(!token||!['status','toggle','approve','deny','request-change','approve-change','consume-change'].includes(action))throw Error('Sign in again.');
-      const post=async(path,value)=>{const r=await fetch(API+'/v1/manage/security/'+path,{method:path==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(path==='status'?{}:{'Content-Type':'application/json'})},...(path==='status'?{}:{body:JSON.stringify(value)})});const v=JSON.parse(await readBounded(r,16384));if(!r.ok)throw Object.assign(Error('Security update did not finish. Try again.'),{status:r.status});if(attempt!==generation)throw Error('Security update did not finish. Try again.');return v;};
+      const post=async(path,value)=>{const r=await fetch(API+'/v1/manage/security/'+path,{method:path==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(path==='status'?{}:{'Content-Type':'application/json'})},...(path==='status'?{}:{body:JSON.stringify(value)})});const text=await readBounded(r,16384);if(!r.ok)throw Object.assign(Error('Security update did not finish. Try again.'),{status:r.status});const v=JSON.parse(text);if(attempt!==generation)throw Error('Security update did not finish. Try again.');return v;};
+      // Only these statuses retire the ceremony for good; 401, 408, 429, 5xx and
+      // lost answers keep the stash for the next status read.
+      const finalRefusal=s=>[400,403,404,409,410,422].includes(s);
       // The finish body is stashed once the assertion exists and kept until the
       // server answers definitively: the ceremony is one-use, lives 120 s and is
       // bound to this session's user (otpanda-api src/passkey-service.js:7,52,
@@ -866,10 +869,10 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       // and sign-out clears it (clear()).
       const stashToggle=v=>{try{if(v)sessionStorage.setItem(TOGGLE_KEY,JSON.stringify(v));else sessionStorage.removeItem(TOGGLE_KEY);}catch{}};
       const stashedToggle=()=>{try{const v=JSON.parse(sessionStorage.getItem(TOGGLE_KEY)??'null'),b=v?.body;if(!Number.isSafeInteger(v?.created)||Date.now()-v.created>=120000)return null;return b&&typeof b.token==='string'&&typeof b.enabled==='boolean'&&typeof b.warningAccepted==='boolean'&&b.response?b:null;}catch{return null;}};
-      const finishToggle=async body=>{stashToggle({created:Date.now(),body});try{const v=await post('finish',body);stashToggle(null);return v;}catch(e){if(e?.status>=400&&e?.status<500)stashToggle(null);throw e;}};
+      const finishToggle=async body=>{stashToggle({created:Date.now(),body});try{const v=await post('finish',body);stashToggle(null);return v;}catch(e){if(finalRefusal(e?.status))stashToggle(null);throw e;}};
       // Concurrent status reads share one resume flight, so a stashed finish is
       // posted at most once per page.
-      const resumeToggle=()=>{toggleResume??=(async()=>{const body=stashedToggle();if(!body){stashToggle(null);return;}try{await post('finish',body);stashToggle(null);}catch(e){if(e?.status>=400&&e?.status<500)stashToggle(null);}})().finally(()=>{toggleResume=undefined;});return toggleResume;};
+      const resumeToggle=()=>{toggleResume??=(async()=>{const body=stashedToggle();if(!body){stashToggle(null);return;}try{await post('finish',body);stashToggle(null);}catch(e){if(finalRefusal(e?.status))stashToggle(null);}})().finally(()=>{toggleResume=undefined;});return toggleResume;};
       if(action==='status'){await resumeToggle();return JSON.stringify(await post('status'));}
       if(action==='request-change')return JSON.stringify(await post(action,{enabled,warningAccepted:true}));
       if(action==='approve-change'||action==='consume-change')return JSON.stringify(await post(action,{changeId:pendingId}));

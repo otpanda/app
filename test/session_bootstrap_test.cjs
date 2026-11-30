@@ -1271,3 +1271,19 @@ test('concurrent status reads replay a stashed toggle finish once',async()=>{
   await e.context.OTPandaSession.security('status');
   assert.deepEqual(steps.filter(s=>s==='finish').length,1);
 });
+async function refusedFinishEnv(shared,finishResponse){
+  const e=await restoredEnv(shared);
+  e.context.navigator={credentials:{get:async()=>credential()}};
+  e.context.fetch=async(url)=>{const step=url.split('/').at(-1);
+    if(step==='begin')return{ok:true,status:200,text:async()=>JSON.stringify({token,expiresAt:NOW+120000,options:{rpId:'otpanda.github.io',userVerification:'required',challenge:'A'.repeat(43),allowCredentials:[]}})};
+    return finishResponse;};
+  return e;
+}
+test('5xx and 401 on finish keep the stash; non-JSON 403 drops it',async()=>{
+  for(const [status,keeps] of [[500,true],[401,true],[429,true],[403,false],[409,false]]){
+    const shared=new Map();
+    const e=await refusedFinishEnv(shared,{ok:false,status,text:async()=>'<html>nope</html>'});
+    await assert.rejects(e.context.OTPandaSession.security('toggle',true));
+    assert.equal(shared.has('otpanda.security.toggle.v1'),keeps,'status '+status);
+  }
+});

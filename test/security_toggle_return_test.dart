@@ -310,6 +310,38 @@ void main() {
     );
   });
 
+  testWidgets('a failed toggle keeps the last known position while re-reading', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..failCommit = true;
+    await open(t, b);
+    b.holdNextStatus = true;
+    await _confirm(t);
+    await t.pump();
+    // The failed commit wiped the state but not the cached position: the tile
+    // shows it, disabled, until the re-read lands, never a spinner or a gap.
+    final sw = t.widget<Switch>(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Extra verification on new devices'),
+        matching: find.byType(Switch),
+      ),
+    );
+    expect(sw.value, false);
+    expect(sw.onChanged, isNull);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.text('Could not complete that request. Try again.'),
+      findsOneWidget,
+    );
+    b.failCommit = false;
+    b.holds.single.complete('');
+    await t.pumpAndSettle();
+    expect(_switchOn(t), false);
+  });
+
   testWidgets('identity changes while an old read is held: new identity reads', (
     t,
   ) async {
