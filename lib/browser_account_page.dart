@@ -1,3 +1,4 @@
+import 'otp_error.dart';
 import 'native/native_contacts.dart';
 
 import 'package:flutter/foundation.dart'
@@ -405,6 +406,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   bool busy = true;
   String status = 'loading', message = '';
+  bool messageIsError = true;
   int revision = 0;
   int? accountExpiresAt;
   Map<String, dynamic>? overview, securityInfo;
@@ -685,6 +687,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     setState(() {
       busy = true;
       message = '';
+      messageIsError = false;
     });
     try {
       await action();
@@ -696,6 +699,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (status == 'restored' && loadAfter) {
         await loadAccount(attempt);
       } else if (status == 'sign-in-required') {
+        messageIsError = true;
         message = authFailureMessage.isNotEmpty
             ? authFailureMessage
             : 'Sign-in did not finish. Start again when sign-in is available.';
@@ -710,6 +714,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       clearOrganization();
       store.clear();
       status = bridge.status;
+      messageIsError = true;
       message = error is StepFailure
           ? error.message
           : 'Could not complete that request. Try again.';
@@ -763,7 +768,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     } catch (_) {
       if (mounted && attempt == revision) {
-        setState(() => message = 'Could not start Google. Try again.');
+        setState(() {
+          messageIsError = true;
+          message = 'Could not start Google. Try again.';
+        });
       }
     } finally {
       // While the browser is leaving, keep the button busy.
@@ -1266,6 +1274,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       await loadSecurity();
     } catch (_) {
       if (!mounted) return;
+      messageIsError = true;
       message = committed
           ? 'That change went through, but the current setting could not be confirmed. Use Retry to check it before changing anything again.'
           : 'Your request was accepted, but the current settings could not be confirmed. Use Retry to check them before sending another request.';
@@ -1358,7 +1367,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ),
         content: Text(
           enabled
-              ? 'On new devices, Google alone will no longer be enough. You will also need a passkey, or a number match on another eligible signed-in device. Remembered devices do not need this extra step. Turning this on needs a passkey check.'
+              ? 'On new devices, Google alone will no longer be enough. You will also need a passkey, or a number match on another eligible signed-in device. Remembered devices do not need this extra step. Turning this on needs a passkey check. Email-only recovery, if enabled, can still recover the account after seven days without this extra proof.'
               : 'Google alone will be enough on new devices again. Verify this change with your passkey.',
         ),
         actions: [
@@ -1392,9 +1401,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           securityInfo != null &&
           securityInfo!['enabled'] is bool &&
           securityInfo!['enabled'] != enabled) {
-        setState(
-          () => message = 'That change did not go through. Check the setting, then try again.',
-        );
+        setState(() {
+          messageIsError = true;
+          message = 'That change did not go through. Check the setting, then try again.';
+        });
       }
     });
   }
@@ -1501,12 +1511,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }),
       );
       if (!mounted || epoch != organizationEpoch) return false;
-      if (response.status != 200) message = 'Organization was not saved. Checking your saved choices automatically.';
+      if (response.status != 200) {
+        messageIsError = true;
+        message = 'Organization was not saved. Checking your saved choices automatically.';
+      }
       await loadOrganization();
       return response.status == 200 && organizationReady;
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
+      messageIsError = true;
       message = 'Could not confirm tags. Reopen Codes to check your saved tags before editing again.';
       rethrow;
     } finally {
@@ -2002,6 +2016,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           value: securityInfo!['enabled'] as bool,
           onChanged: busy ? null : (enabled) => changeSecurity(enabled, false),
         ),
+        if (_recovery == null && securityInfo!['enabled'] == true)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: OtpError(recoveryProtectionNotice, notice: true),
+          ),
         if (clientApprovalAvailable)
           OutlinedButton.icon(
             onPressed: busy
@@ -2090,6 +2109,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (r != null)
           RecoveryPanel(
             bridge: r,
+            extraVerificationEnabled: securityInfo?['enabled'] == true,
             sections: const {
               RecoverySection.emailRecovery,
               RecoverySection.devices,
@@ -2121,6 +2141,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           ])
         : RecoveryPanel(
             bridge: r,
+            extraVerificationEnabled: securityInfo?['enabled'] == true,
             sections: const {RecoverySection.passkeys},
             sectionCard: (title, children) => Padding(
               padding: const EdgeInsets.only(bottom: 72),
@@ -2206,7 +2227,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               if (message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Text(message),
+                  child: OtpError(message, notice: !messageIsError),
                 ),
               Expanded(
                 child: SettingsHub(
