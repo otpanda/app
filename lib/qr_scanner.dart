@@ -38,8 +38,7 @@ class _ScannerState extends State<OtpauthScannerPage> {
   void _onText(String text) {
     if (done) return;
     if (PhoneSigninQr.belongsToFamily(text)) {
-      const message =
-          'This is an OTPanda phone sign-in code, not an authenticator setup code. To sign in another device, open Settings > Account & security > Devices > Sign in another device.';
+      const message = PhoneSigninQr.wrongScannerNotice;
       if (mounted && error != message) setState(() => error = message);
       return;
     }

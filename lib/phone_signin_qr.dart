@@ -6,6 +6,11 @@ class PhoneSigninQr {
   const PhoneSigninQr(this.requestId, this.rendezvous);
   final String requestId, rendezvous;
 
+  /// Shown by every scanner that is not the sign-in scanner when it sees a
+  /// sign-in code, so the code is never silently ignored.
+  static const wrongScannerNotice =
+      'This is a sign-in code, not an authenticator setup code. To sign in another device, open Settings > Accounts > Sign-in methods > Sign in another device.';
+
   static bool belongsToFamily(String text) {
     if (text.length > 2048) return false;
     try {

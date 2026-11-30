@@ -112,6 +112,19 @@ void main() {
     bridge = _Bridge();
   });
 
+  testWidgets('a phone sign-in code in the add dialog says what it is', (
+    t,
+  ) async {
+    await open(t);
+    scan(
+      '["otpanda-phone-signin",1,"abcdefghijkl","otpda_${'A' * 55}"]',
+    );
+    await t.pumpAndSettle();
+    expect(find.textContaining('This is a sign-in code'), findsOneWidget);
+    expect(find.textContaining('Sign in another device'), findsOneWidget);
+    expect(find.text('Verify and add'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('scan and manual seven-digit URI save exact non-default period', (
     t,
   ) async {

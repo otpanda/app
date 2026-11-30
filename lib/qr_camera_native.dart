@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'qr_camera_problem.dart';
 import 'qr_decode.dart';
+import 'qr_preview_fit.dart';
 
 /// Android/desktop camera preview that decodes QR codes with the pure-Dart
 /// decoder. No Google services, no bundled models.
@@ -43,7 +44,7 @@ class _QrCameraViewState extends State<QrCameraView> {
       );
       final c = CameraController(
         camera,
-        ResolutionPreset.medium,
+        ResolutionPreset.veryHigh,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
@@ -54,6 +55,11 @@ class _QrCameraViewState extends State<QrCameraView> {
       }
       _controller = c;
       if (mounted) setState(() {});
+      try {
+        await c.setFocusMode(FocusMode.auto);
+      } catch (_) {
+        // Focus control is optional; the camera keeps its default mode.
+      }
       await c.startImageStream(_onFrame);
     } on CameraException catch (e) {
       widget.onError(
@@ -75,6 +81,7 @@ class _QrCameraViewState extends State<QrCameraView> {
     final bytes = Uint8List.fromList(plane.bytes);
     final stride = plane.bytesPerRow, w = image.width, h = image.height;
     Isolate.run(() => decodeQrLuma(bytes, stride, w, h))
+        .then<String?>((text) => text, onError: (Object _) => null)
         .then((text) {
           if (text != null && !_disposed) widget.onText(text);
         })
@@ -101,6 +108,14 @@ class _QrCameraViewState extends State<QrCameraView> {
     if (c == null || !c.value.isInitialized) {
       return const Center(child: CircularProgressIndicator());
     }
-    return CameraPreview(c);
+    return QrPreviewFit(
+      aspectRatio: displayedPreviewRatio(
+        c.value.aspectRatio,
+        c.value.previewPauseOrientation ??
+            c.value.lockedCaptureOrientation ??
+            c.value.deviceOrientation,
+      ),
+      child: CameraPreview(c),
+    );
   }
 }

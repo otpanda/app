@@ -19,6 +19,7 @@ import 'otpauth.dart';
 import 'public_service_catalog.dart';
 import 'service_directory.dart';
 import 'service_logo.dart';
+import 'phone_signin_qr.dart';
 import 'qr_camera.dart';
 import 'session_contract.dart';
 import 'totp_read_contract.dart';
@@ -399,6 +400,12 @@ class _AddTotpState extends State<_AddTotp> {
 
   void _onScan(String text) {
     if (found != null || collectingReview) return;
+    if (PhoneSigninQr.belongsToFamily(text)) {
+      if (mounted && scanError != PhoneSigninQr.wrongScannerNotice) {
+        setState(() => scanError = PhoneSigninQr.wrongScannerNotice);
+      }
+      return;
+    }
     final invite = parseSharingInvite(text.trim());
     if (invite != null && widget.bridge is SharingInviteBridge) {
       final accepted = (widget.bridge as SharingInviteBridge).openInvite(
@@ -460,7 +467,7 @@ class _AddTotpState extends State<_AddTotp> {
         });
       } on OtpFormatException {
         setState(
-          () => scanError = 'That Google export could not be read. Finish this export or cancel and start again.',
+          () => scanError = 'The QR code was scanned, but it is not a valid part of this Google export. Show the export again, or cancel and start again.',
         );
       }
       return;

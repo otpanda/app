@@ -18,11 +18,19 @@ String? decodeQrLuma(Uint8List y, int rowStride, int width, int height) {
       }
     }
     final source = RGBLuminanceSource(width, height, argb);
-    final bitmap = BinaryBitmap(HybridBinarizer(source));
-    return QRCodeReader()
-        .decode(bitmap, hints: DecodeHints()..put(DecodeHintType.tryHarder))
-        .text;
-  } on ReaderException {
+    final hints = DecodeHints()..put(DecodeHintType.tryHarder);
+    // A screen shown to a camera (moire, blur, uneven light) often defeats one
+    // thresholding method but not the other, so try both before giving up.
+    for (final bitmap in [
+      BinaryBitmap(HybridBinarizer(source)),
+      BinaryBitmap(GlobalHistogramBinarizer(source)),
+    ]) {
+      try {
+        return QRCodeReader().decode(bitmap, hints: hints).text;
+      } on ReaderException {
+        continue;
+      }
+    }
     return null;
   } on ArgumentError {
     return null;

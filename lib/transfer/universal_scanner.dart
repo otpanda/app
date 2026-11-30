@@ -7,6 +7,7 @@ import 'migration_collection.dart';
 import '../offline_totp/otp_account.dart'
     show OtpFormatError, OtpFormatException;
 import '../otpauth.dart';
+import '../phone_signin_qr.dart';
 import '../qr_camera.dart';
 import '../totp_enrollment.dart' show QrCameraBuilder;
 import 'qr_import_detector.dart';
@@ -42,7 +43,7 @@ String migrationErrorMessage(OtpFormatError e) => switch (e) {
   OtpFormatError.tooLarge => 'This export is too large to import.',
   OtpFormatError.unsupportedType =>
     'This export has a code type that is not supported.',
-  _ => 'That export QR code could not be read.',
+  _ => 'The QR code was scanned, but its contents are not a valid Google Authenticator export. Show the export again, or export again from the source app.',
 };
 
 /// The one scanner for adding keys. It reads the QR itself: a normal setup QR
@@ -74,6 +75,10 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
 
   void _onText(String text) {
     if (done) return;
+    if (PhoneSigninQr.belongsToFamily(text)) {
+      _say(PhoneSigninQr.wrongScannerNotice);
+      return;
+    }
     switch (detectImportQr(text)) {
       case ImportQrKind.sharingInvite:
         final token = parseSharingInvite(text.trim());
