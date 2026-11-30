@@ -542,6 +542,17 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       // an account page is showing; drop the subscription when it is not.
       if (mounted && status == 'restored' && accountPagesShown > 0) {
         listenSecurity();
+        // A read dropped without a result (the session went away while it was
+        // in flight) leaves no state and no error. Read again as soon as the
+        // session is back, once: a read that fails sets securityFailed, which
+        // stops this and shows Retry.
+        if (securityRequested &&
+            securityInfo == null &&
+            !securityFailed &&
+            securityFlight == null &&
+            !busy) {
+          unawaited(refreshSecurity());
+        }
       } else if (securityUnsubscribe != null) {
         stopSecurityListening();
       }
