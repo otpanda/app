@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           [ "$GITHUB_REF_NAME" = "$TAG" ] || { echo "::error::Ref $GITHUB_REF_NAME does not match release tag $TAG."; exit 1; }
-          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::Release tag $TAG is not a version tag."; exit 1; }
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([^0-9.].*)?$' || { echo "::error::Release tag $TAG is not a version tag."; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -67,11 +67,11 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          flutter build web --base-href /app/ --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
+          flutter build web --base-href /app/ --no-wasm-dry-run --build-name "${version%%[!0-9.]*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
           python3 tool/check_generated_web.py
           mkdir -p dist
           (cd build/web && zip -qr "../../dist/otpanda-web-${GITHUB_REF_NAME}.zip" .)
-          flutter build web --csp --no-web-resources-cdn --base-href / --no-wasm-dry-run --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
+          flutter build web --csp --no-web-resources-cdn --base-href / --no-wasm-dry-run --build-name "${version%%[!0-9.]*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
           python3 tool/check_generated_web.py
           node tool/extension/package.mjs
           (cd build/extension-preview && zip -qr "../../dist/otpanda-extension-${GITHUB_REF_NAME}.zip" .)
@@ -177,8 +177,8 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          # Windows needs a numeric build-name, so the full version goes in via the define.
-          flutter build ${{ matrix.target }} --release --build-name "${version%%-*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
+          # Windows and macOS need a numeric build-name (the leading x.y.z of the tag), so the full version goes in via the define.
+          flutter build ${{ matrix.target }} --release --build-name "${version%%[!0-9.]*}" --build-number "$GITHUB_RUN_NUMBER" --dart-define=APP_VERSION="$version"
           mkdir -p dist
           name="otpanda-${{ matrix.target }}-${GITHUB_REF_NAME}"
           case "${{ matrix.target }}" in
