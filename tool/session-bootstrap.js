@@ -128,7 +128,11 @@
   // One-time, neutral Gmail return marker set by the API callback redirect (?gmail=connected|refused). It carries no account,
   // mailbox or reason. It is stripped from the URL immediately, kept in memory only, and read once by takeGmailResult.
   let gmailResult='';
-  {const m=/^\?gmail=(connected|refused)$/.exec(location.search);if(m&&location.hash==='#/sources'){gmailResult=m[1];try{history.replaceState(null,'',location.pathname+location.hash);}catch{}}}
+  // The API redirect still ends in the old '#/sources' spelling; the Sources page is 'settings/sources'. With the marker, both are
+  // accepted and the old one is mapped to the current route so the user lands on the page that shows the result. Without the marker,
+  // '#/sources' stays a superseded route that normalizes to codes.
+  {const legacy=location.hash==='#/sources',target='#/settings/sources',m=/^\?gmail=(connected|refused)$/.exec(location.search);
+    if(m&&(legacy||location.hash===target)){gmailResult=m[1];try{history.replaceState(null,'',location.pathname+target);}catch{}}}
   const routeHash=location.hash.startsWith('#/');
   if(routeHash)route=validRoute(location.hash.slice(2))?location.hash.slice(2):'codes';
   const saveRoute=()=>{try{if(persistentRoute(route))sessionStorage.setItem(ROUTE_KEY,route);else sessionStorage.removeItem(ROUTE_KEY);}catch{}};
