@@ -1,7 +1,7 @@
 name: Shared app checks and preview
 on:
   push:
-    branches: ['**', '!qualify/sensitive-private-engine-h9']
+    branches: ['**', '!qualify/sensitive-private-engine-h9', '!qualify/sensitive-writer-fnf-w1']
   pull_request:
   workflow_dispatch:
   schedule:
