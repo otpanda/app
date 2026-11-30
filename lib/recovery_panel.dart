@@ -4,6 +4,8 @@ import 'device_brand_icon.dart';
 import 'recovery_contract.dart';
 import 'settings_hub.dart' show RedactedText, settingsDialogConstraints;
 
+const _emailCopy =
+    'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies.';
 const _emailBlockedCopy =
     'Turn off extra verification on new devices first. The two cannot be on together, and neither changes the other.';
 
@@ -408,13 +410,11 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Email-only recovery'),
-        subtitle: Text(
-          s.escapeEnabled
-              ? 'On. If you lose every passkey and device, you can regain access with only your email after a ${s.delayDays}-day wait.'
-              : s.blockedByGoogleProtection
-              ? _emailBlockedCopy
-              : 'Off. Turn on only if you could lose every passkey and device. A ${s.delayDays}-day wait always applies.',
-        ),
+        // The same static description loading and loaded: the switch carries
+        // the state. Only the blocked guidance is added when it applies.
+        subtitle: s.blockedByGoogleProtection && !s.escapeEnabled
+            ? const Text('$_emailCopy $_emailBlockedCopy')
+            : const Text(_emailCopy),
         value: s.escapeEnabled,
         onChanged: busy || (!s.escapeEnabled && s.blockedByGoogleProtection)
             ? null
@@ -475,9 +475,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Email-only recovery'),
-            subtitle: const Text(
-              'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies, and extra verification on new devices must be off first.',
-            ),
+            subtitle: const Text(_emailCopy),
             trailing: failed
                 ? null
                 : const Padding(
