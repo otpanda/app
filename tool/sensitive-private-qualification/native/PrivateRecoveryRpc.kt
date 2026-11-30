@@ -16,9 +16,14 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class PrivateRecoveryRpc private constructor(messenger:BinaryMessenger):AutoCloseable {
  companion object {
-  private var owner:PrivateRecoveryRpc?=null
-  @Synchronized fun prepare(messenger:BinaryMessenger):PrivateRecoveryRpc {owner?.close();return PrivateRecoveryRpc(messenger).also{owner=it}}
+  private val slot=SensitiveRpcSlot<PrivateRecoveryRpc>()
+  // Legacy qualification path, forbidden permanently once process install claims.
+  fun prepare(messenger:BinaryMessenger):PrivateRecoveryRpc = slot.legacy({PrivateRecoveryRpc(messenger)},{it.close()})
+  fun installRuntime(context:android.content.Context):SensitiveRecoveryRuntime = slot.claim { token ->
+   SensitiveRecoveryRuntime(context.applicationContext) { messenger -> slot.owned(token) { PrivateRecoveryRpc(messenger) } }
+  }
  }
+
  private val channel=MethodChannel(messenger,"app.otpanda/sensitive-private-v1")
  private val main=Handler(Looper.getMainLooper())
  val incarnation=UUID.randomUUID().toString()
@@ -42,5 +47,7 @@ internal class PrivateRecoveryRpc private constructor(messenger:BinaryMessenger)
   try{return future.get(30,TimeUnit.SECONDS)}catch(e:Exception){close();throw RecoveryUnknownOutcome()}finally{pending.remove(future)}
  }
  fun attach(){val r=call("attach");if(r["kind"]!="attached"||r["incarnation"]!=incarnation){close();throw RecoveryAuthorityChanged()}}
- override fun close(){if(!disposed.compareAndSet(false,true))return;revision.incrementAndGet();pending.forEach{it.completeExceptionally(RecoveryUnknownOutcome())};pending.clear();disposeOutcome="scheduled";main.post{try{channel.invokeMethod("dispose",mapOf("incarnation" to incarnation));disposeOutcome="invoke-returned"}catch(e:Exception){disposeOutcome="threw-"+e.javaClass.simpleName}}}
+ fun isRetired():Boolean=disposed.get()
+ override fun close() = slot.close(this) { retireLocked() }
+ private fun retireLocked(){if(!disposed.compareAndSet(false,true))return;revision.incrementAndGet();pending.forEach{it.completeExceptionally(RecoveryUnknownOutcome())};pending.clear();disposeOutcome="scheduled";main.post{try{channel.invokeMethod("dispose",mapOf("incarnation" to incarnation));disposeOutcome="invoke-returned"}catch(e:Exception){disposeOutcome="threw-"+e.javaClass.simpleName}}}
 }

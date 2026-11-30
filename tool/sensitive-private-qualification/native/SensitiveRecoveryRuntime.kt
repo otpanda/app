@@ -11,12 +11,8 @@ import java.util.concurrent.atomic.AtomicReference
  * One owner lifetime, no replacement/retry API in this disabled slice.
  */
 internal object SensitiveRecoveryProcess {
-    private val owner = AtomicReference<SensitiveRecoveryRuntime?>(null)
-    fun install(context: Context): SensitiveRecoveryRuntime {
-        val next = SensitiveRecoveryRuntime(context.applicationContext)
-        check(owner.compareAndSet(null, next)) { "process recovery owner already installed" }
-        return next
-    }
+    fun install(context: Context): SensitiveRecoveryRuntime = PrivateRecoveryRpc.installRuntime(context)
+
 }
 
 /** Preparation touches only the H11 observer. Sidecars throw ambiguous and are
@@ -24,7 +20,7 @@ internal object SensitiveRecoveryProcess {
  * A clean ledger may have no active record; that is not server finality either.
  * The future engine owner calls close BEFORE detach/replacement. No hooks mounted.
  */
-internal class SensitiveRecoveryRuntime internal constructor(context: Context) {
+internal class SensitiveRecoveryRuntime internal constructor(context: Context, private val acquireRpc: (BinaryMessenger) -> PrivateRecoveryRpc) {
     private val observer = SensitiveLedgerObserver(context)
     private val rpc = AtomicReference<PrivateRecoveryRpc?>(null)
     private val bound = AtomicBoolean(false)
@@ -38,7 +34,7 @@ internal class SensitiveRecoveryRuntime internal constructor(context: Context) {
             preparationFailureKind = if (e.kind == "ambiguous") "recovery-required" else e.kind
             throw e
         }
-    }, { rpc.getAndSet(null)?.close() })
+    }, { rpc.get()?.close() })
     fun prepare() = gate.prepare()
     fun state() = gate.state()
 
@@ -49,7 +45,7 @@ internal class SensitiveRecoveryRuntime internal constructor(context: Context) {
     fun bind(messenger: BinaryMessenger, readKey: (String) -> CandidateEvidence?): ReadOnly {
         worker(); gate.checkReady()
         check(bound.compareAndSet(false, true)) { "engine already bound" }
-        val channel = PrivateRecoveryRpc.prepare(messenger)
+        val channel = acquireRpc(messenger)
         rpc.set(channel)
         try {
             gate.checkReady()
@@ -75,6 +71,8 @@ internal class SensitiveRecoveryRuntime internal constructor(context: Context) {
     }
     // Idempotent, disk-free. In-flight reads fail their gate postcheck and RPC retires.
     fun close() = gate.close()
+    internal data class ChannelState(val incarnation:String,val revision:Long,val retired:Boolean)
+    internal fun channelState():ChannelState? = rpc.get()?.let { ChannelState(it.incarnation,it.revision.get(),it.isRetired()) }
     class ReadOnly internal constructor(private val read: () -> FinalityResponse.Terminal) {
         fun readOriginalFinality(): FinalityResponse.Terminal = read()
     }
