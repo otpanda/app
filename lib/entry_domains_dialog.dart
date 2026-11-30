@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -128,7 +129,7 @@ class _EntryDomainsDialogState extends State<EntryDomainsDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(loadError, key: const Key('domains-load-error')),
+                  OtpNotice(message: loadError, key: const Key('domains-load-error'), dismiss: OtpNoticeDismiss.persistent),
                   const SizedBox(height: 8),
                   OutlinedButton(
                     key: const Key('domains-retry'),

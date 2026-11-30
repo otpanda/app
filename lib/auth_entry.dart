@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'branding.dart';
 import 'google_button.dart';
 
@@ -587,7 +588,7 @@ class _AuthEntryState extends State<AuthEntry> {
             if (error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
-                child: Text(error!),
+                child: OtpNotice(message: error!, dismiss: OtpNoticeDismiss.persistent),
               ),
           ],
         ),

@@ -180,25 +180,27 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         builder: (c, set) => AlertDialog(
           constraints: settingsDialogConstraints,
           title: const Text('Allow email-only recovery?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'If you lose every passkey and device, you could regain access using only your email, after a $delayDays-day wait. '
-                'Anyone who controls your mailbox could also start this, even if extra verification is on. You can cancel while it waits, but only from a signed-in passkey device.',
-              ),
-              const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: accepted,
-                onChanged: (v) => set(() => accepted = v == true),
-                title: const Text(
-                  'I understand this lowers protection if my email is compromised.',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'If you lose every passkey and device, you could regain access using only your email, after a $delayDays-day wait. '
+                  'Anyone who controls your mailbox could also start this, even if extra verification is on. You can cancel while it waits, but only from a signed-in passkey device.',
                 ),
-              ),
-            ],
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: accepted,
+                  onChanged: (v) => set(() => accepted = v == true),
+                  title: const Text(
+                    'I understand this lowers protection if my email is compromised.',
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
