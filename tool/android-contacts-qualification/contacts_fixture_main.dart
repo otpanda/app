@@ -42,6 +42,15 @@ Future<void> main() async {
       await _log('suggest_result', {
         'count': r.length,
         'emails': r.map((e) => e.email).join(','),
+        'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
+      });
+      // "Fixture" is in both names and in neither address: proves a name-only
+      // match and the name sort (Dana before Rami).
+      final byName = await source.suggest('Fixture');
+      await _log('name_query_result', {
+        'count': byName.length,
+        'emails': byName.map((e) => e.email).join(','),
+        'names': byName.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
       });
     case 'prompt_allow' || 'prompt_deny':
       // No re-seed here: the harness revokes WRITE_CONTACTS too (holding any CONTACTS-group
@@ -54,6 +63,7 @@ Future<void> main() async {
       await _log('suggest_result', {
         'count': r.length,
         'emails': r.map((e) => e.email).join(','),
+        'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
       });
     case 'prompt_destroy':
       if (!recreated) {
@@ -82,6 +92,7 @@ Future<void> main() async {
         await _log('second_result', {
           'count': r.length,
           'emails': r.map((e) => e.email).join(','),
+          'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
         });
         for (var i = 0; i < 60; i++) {
           if (!await source.needsPermission()) break;
