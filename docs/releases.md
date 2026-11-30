@@ -1,0 +1,17 @@
+# Release scheme
+
+Versions look like `v1.0.0aM.K`. `1.0.0` is the first official release; until then every release is an alpha of it.
+
+- **Milestones** are `a1`, `a2`, ... Each holds the issues to resolve for that step.
+- **Incremental releases** toward milestone `aN` are `v1.0.0a(N-1).k`: `v1.0.0a0.1`, `v1.0.0a0.2`, ... toward `a1`. Each resolves one or a few issues from the next milestone.
+- When every issue in milestone `aN` has been verified by the project owner, release `v1.0.0aN.0` and mark the milestone complete. The next milestone is `a(N+1)`.
+- Issues are never closed by the person who fixed them. A merged fix gets a comment and the `awaiting user verification` label. Only the owner closes an issue after verifying it himself.
+- Old tags and releases (`v0.1.0-alpha.*`) are kept. The new scheme starts at `v1.0.0a0.1`.
+
+## How versions map to builds
+
+The release workflow runs when a release is published for a tag starting `vX.Y.Z`.
+
+- Android: `versionName` is the full tag without `v` (`1.0.0a0.1`). `versionCode` is `2026112600 + run number`, which only goes up, so a new build always updates over an older one without uninstalling. It never depends on the tag text, so `v1.0.0a0.1` updates over `v0.1.0-alpha.35`.
+- Web, Windows, macOS, Linux: the build name is the leading numeric `X.Y.Z` of the tag (`1.0.0`), the build number is the run number, and the full version is passed as `APP_VERSION` and shown in About.
+- Browser extension: its manifest version is fixed and not derived from the tag.
