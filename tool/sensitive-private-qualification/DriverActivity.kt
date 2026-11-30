@@ -15,8 +15,9 @@ class MainActivity:FlutterActivity(){
  override fun configureFlutterEngine(engine:FlutterEngine){
   super.configureFlutterEngine(engine)
   MethodChannel(engine.dartExecutor.binaryMessenger,"org.otpanda.qualify/driver").setMethodCallHandler{call,result->
+   if(call.method=="diskPrepare"){Thread{try{val reply=LedgerDiskQualification.run(this);Handler(Looper.getMainLooper()).post{result.success(reply)}}catch(e:Exception){Handler(Looper.getMainLooper()).post{result.error("disk-qualification",e.javaClass.simpleName,e.stackTraceToString())}}}.start();return@setMethodCallHandler}
    if(call.method=="hostSignal"){try{ReadOnlyHostQualification.signal();result.success(null)}catch(e:Exception){result.error("host-signal",e.javaClass.simpleName,null)};return@setMethodCallHandler}
-   if(call.method=="runHost"){val mode=call.arguments as String;Thread{try{val reply=ReadOnlyHostQualification.run(engine.dartExecutor.binaryMessenger,mode);Handler(Looper.getMainLooper()).post{result.success(reply)}}catch(e:Exception){Handler(Looper.getMainLooper()).post{result.error("host-qualification",e.javaClass.simpleName,e.stackTraceToString())}}}.start();return@setMethodCallHandler}
+   if(call.method=="runHost"||call.method=="runDiskHost"){val disk=call.method=="runDiskHost";val mode=call.arguments as String;Thread{try{val reply=ReadOnlyHostQualification.run(engine.dartExecutor.binaryMessenger,mode,if(disk)this else null);Handler(Looper.getMainLooper()).post{result.success(reply)}}catch(e:Exception){Handler(Looper.getMainLooper()).post{result.error("host-qualification",e.javaClass.simpleName,e.stackTraceToString())}}}.start();return@setMethodCallHandler}
    if(call.method!="run"){result.notImplemented();return@setMethodCallHandler}
    Thread{
     val timer=Executors.newSingleThreadScheduledExecutor()

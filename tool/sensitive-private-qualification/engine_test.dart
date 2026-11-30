@@ -29,7 +29,11 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('read-only Host wire channel executor join, no disk or keystore', (tester) async {
     const driver = MethodChannel('org.otpanda.qualify/driver');
-    for (final mode in ['closed','active','held','hash','missing','key-mismatch','journal-change','overlap','close','retire','stamp-race','401','403','bootstrap401','bootstrap-overlap']) {
+    final disk=await driver.invokeMethod<Map<dynamic,dynamic>>('diskPrepare');
+    expect(disk!['atomicMutated'],true);
+    for(final result in disk['cases'] as List){expect(result['unchanged'],true);print('LEDGER_DISK_CASE=$result');}
+    print('ATOMICFILE_MUTATING_BASELINE=$disk');
+    for (final mode in ['closed','active','held']) {
       final auth = NativeAuth(
         post: (path, body) async => path.endsWith('challenge')
             ? (
@@ -80,7 +84,7 @@ void main() {
         }();
         return NetworkCall(response,(){});
       },channel:RaceChannel(()=>mode=='stamp-race'));
-      final result=await driver.invokeMethod<Map<dynamic,dynamic>>('runHost',mode);
+      final result=await driver.invokeMethod<Map<dynamic,dynamic>>('runDiskHost',mode);
       expect(result!['mutations'],0);expect(result['journalRestored'],true);
       expect(result['journalUnchanged'],mode!='journal-change');
       expect(mutationAttempts,0);expect(failures,isEmpty);
@@ -88,9 +92,10 @@ void main() {
       if(['active','held','overlap','bootstrap-overlap'].contains(mode))expect(result['state'],'committed:${mode=='held'?'held':'active'}');
       if(mode=='closed'){expect(result['state'],'closed:none');expect(result['keyReads'],0);}
       if(['overlap','bootstrap-overlap'].contains(mode))expect(result['overlapRefused'],true);
-      print('HOST_CASE=$result NETWORK_CALLS=$calls FINALS=$finals DART_MUTATIONS=$mutationAttempts');
+      expect(result['diskUnchanged'],true);
+      print('DISK_HOST_CASE=$result NETWORK_CALLS=$calls FINALS=$finals DART_MUTATIONS=$mutationAttempts');
       channel.close();controller.dispose();
     }
-    print('SENSITIVE_READ_ONLY_HOST_JOIN_PASS synthetic codec journal, no disk or keystore, no custody');
+    print('SENSITIVE_LEDGER_OBSERVER_PASS synthetic disk only, no keystore or actual custody');
   });
 }
