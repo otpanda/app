@@ -99,13 +99,13 @@ object ContactSuggestionsHost {
         val q=query.trim()
         val projection=arrayOf(
             ContactsContract.CommonDataKinds.Email.ADDRESS,
-            ContactsContract.CommonDataKinds.Email.DISPLAY_NAME)
-        val sort=ContactsContract.CommonDataKinds.Email.DISPLAY_NAME+" COLLATE NOCASE"
+            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+        val sort=ContactsContract.Contacts.DISPLAY_NAME_PRIMARY+" COLLATE NOCASE"
         val cursor=if(Build.VERSION.SDK_INT>=26){
             val args=Bundle()
             if(q.isNotEmpty()){
                 args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
-                    "${ContactsContract.CommonDataKinds.Email.ADDRESS} LIKE ? OR ${ContactsContract.CommonDataKinds.Email.DISPLAY_NAME} LIKE ?")
+                    "${ContactsContract.CommonDataKinds.Email.ADDRESS} LIKE ? OR ${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} LIKE ?")
                 args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,arrayOf("%$q%","%$q%"))
             }
             args.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER,sort)
@@ -114,7 +114,7 @@ object ContactSuggestionsHost {
         }else{
             @Suppress("DEPRECATION")
             val selection=if(q.isEmpty()) null
-                else "${ContactsContract.CommonDataKinds.Email.ADDRESS} LIKE ? OR ${ContactsContract.CommonDataKinds.Email.DISPLAY_NAME} LIKE ?"
+                else "${ContactsContract.CommonDataKinds.Email.ADDRESS} LIKE ? OR ${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} LIKE ?"
             val selArgs=if(q.isEmpty()) null else arrayOf("%$q%","%$q%")
             activity.contentResolver.query(ContactsContract.CommonDataKinds.Email.CONTENT_URI,projection,selection,selArgs,"$sort LIMIT $LIMIT")
         }?:return emptyList()

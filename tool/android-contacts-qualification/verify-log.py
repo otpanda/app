@@ -51,6 +51,7 @@ def main():
     else:
         if not has(s, 'needs_permission', value='false'): errs.append('seed_granted: needs_permission != false')
         if not has_email(s, 'suggest_result'): errs.append('seed_granted: no suggest_result containing dana@example.test')
+        if not any('Dana_Fixture' in d.get('names','') for d in s if d['name']=='suggest_result'): errs.append('seed_granted: missing contact name from joined display_name (email data4 is empty)')
     # prompt_allow: needs_permission=true, real dialog allow button tapped, query returns the contact.
     i, s = seg('prompt_allow')
     if marks.get('tap_allow', (None, 'no')) != ('prompt_allow', 'yes'): errs.append('prompt_allow: allow button not found/tapped')

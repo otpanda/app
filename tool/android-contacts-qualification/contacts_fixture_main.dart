@@ -42,6 +42,7 @@ Future<void> main() async {
       await _log('suggest_result', {
         'count': r.length,
         'emails': r.map((e) => e.email).join(','),
+        'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
       });
     case 'prompt_allow' || 'prompt_deny':
       // No re-seed here: the harness revokes WRITE_CONTACTS too (holding any CONTACTS-group
@@ -54,6 +55,7 @@ Future<void> main() async {
       await _log('suggest_result', {
         'count': r.length,
         'emails': r.map((e) => e.email).join(','),
+        'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
       });
     case 'prompt_destroy':
       if (!recreated) {
@@ -82,6 +84,7 @@ Future<void> main() async {
         await _log('second_result', {
           'count': r.length,
           'emails': r.map((e) => e.email).join(','),
+          'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
         });
         for (var i = 0; i < 60; i++) {
           if (!await source.needsPermission()) break;
