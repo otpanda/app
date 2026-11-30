@@ -1,0 +1,119 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/otp_notice.dart';
+
+Widget host(Widget Function(BuildContext) body) => MaterialApp(
+  home: Scaffold(body: Builder(builder: body)),
+);
+
+void main() {
+  testWidgets('each severity shows its icon and message', (t) async {
+    for (final s in OtpNoticeSeverity.values) {
+      await t.pumpWidget(
+        host((_) => OtpNotice(message: 'msg ${s.name}', severity: s)),
+      );
+      expect(find.text('msg ${s.name}'), findsOneWidget);
+      expect(find.byIcon(OtpNotice.iconFor(s)), findsOneWidget);
+    }
+  });
+
+  testWidgets('error is a live region', (t) async {
+    final h = t.ensureSemantics();
+    await t.pumpWidget(host((_) => const OtpNotice(message: 'bad')));
+    final data = t.getSemantics(find.byType(OtpNotice)).getSemanticsData();
+    expect(data.flagsCollection.isLiveRegion, isTrue);
+    expect(data.label, contains('Error'));
+    h.dispose();
+  });
+
+  test('dismiss defaults', () {
+    expect(defaultDismissFor(OtpNoticeSeverity.error), OtpNoticeDismiss.manual);
+    expect(
+      defaultDismissFor(OtpNoticeSeverity.warning),
+      OtpNoticeDismiss.manual,
+    );
+    expect(
+      defaultDismissFor(OtpNoticeSeverity.info),
+      isNot(OtpNoticeDismiss.manual),
+    );
+  });
+
+  testWidgets('close button only when onDismiss given and not persistent', (
+    t,
+  ) async {
+    var n = 0;
+    await t.pumpWidget(
+      host((_) => OtpNotice(message: 'a', onDismiss: () => n++)),
+    );
+    await t.tap(find.byTooltip('Dismiss'));
+    expect(n, 1);
+    await t.pumpWidget(
+      host(
+        (_) => OtpNotice(
+          message: 'a',
+          dismiss: OtpNoticeDismiss.persistent,
+          onDismiss: () => n++,
+        ),
+      ),
+    );
+    expect(find.byTooltip('Dismiss'), findsNothing);
+  });
+
+  testWidgets('action and detail', (t) async {
+    var n = 0;
+    await t.pumpWidget(
+      host(
+        (_) => OtpNotice(
+          message: 'a',
+          detail: 'technical',
+          actionLabel: 'Retry',
+          onAction: () => n++,
+        ),
+      ),
+    );
+    await t.tap(find.text('Retry'));
+    expect(n, 1);
+    await t.tap(find.text('Details'));
+    await t.pumpAndSettle();
+    expect(find.text('technical'), findsOneWidget);
+  });
+
+  testWidgets('floating error stays past 30s until dismissed', (t) async {
+    await t.pumpWidget(
+      host(
+        (c) => TextButton(
+          onPressed: () => OtpNotices.of(c).show('boom'),
+          child: const Text('go'),
+        ),
+      ),
+    );
+    await t.tap(find.text('go'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('boom'), findsOneWidget);
+    await t.pump(const Duration(seconds: 60));
+    expect(find.text('boom'), findsOneWidget);
+    await t.tap(find.byTooltip('Dismiss'));
+    await t.pumpAndSettle();
+    expect(find.text('boom'), findsNothing);
+  });
+
+  testWidgets('floating info auto-dismisses; same id replaces', (t) async {
+    late BuildContext ctx;
+    await t.pumpWidget(
+      host((c) {
+        ctx = c;
+        return const SizedBox();
+      }),
+    );
+    OtpNotices.of(ctx).show('one', id: 'x', severity: OtpNoticeSeverity.info);
+    await t.pump();
+    OtpNotices.of(ctx).show('two', id: 'x', severity: OtpNoticeSeverity.info);
+    await t.pumpAndSettle(const Duration(milliseconds: 500));
+    expect(find.text('one'), findsNothing);
+    expect(find.text('two'), findsOneWidget);
+    await t.pump(const Duration(seconds: 6));
+    await t.pumpAndSettle();
+    expect(find.text('two'), findsNothing);
+  });
+}

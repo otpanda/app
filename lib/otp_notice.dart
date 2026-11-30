@@ -1,0 +1,227 @@
+import 'package:material_ui/material_ui.dart';
+
+enum OtpNoticeSeverity { error, warning, info, success }
+
+enum OtpNoticePlacement { inline, floating }
+
+/// How a notice goes away. Errors and warnings default to [manual].
+sealed class OtpNoticeDismiss {
+  const OtpNoticeDismiss();
+  static const OtpNoticeDismiss manual = _Manual();
+  static const OtpNoticeDismiss persistent = _Persistent();
+  const factory OtpNoticeDismiss.autoAfter(Duration duration) = _Auto;
+}
+
+class _Manual extends OtpNoticeDismiss {
+  const _Manual();
+}
+
+class _Persistent extends OtpNoticeDismiss {
+  const _Persistent();
+}
+
+class _Auto extends OtpNoticeDismiss {
+  const _Auto(this.duration);
+  final Duration duration;
+}
+
+OtpNoticeDismiss defaultDismissFor(OtpNoticeSeverity severity) =>
+    switch (severity) {
+      OtpNoticeSeverity.error ||
+      OtpNoticeSeverity.warning => OtpNoticeDismiss.manual,
+      OtpNoticeSeverity.info || OtpNoticeSeverity.success =>
+        const OtpNoticeDismiss.autoAfter(Duration(seconds: 4)),
+    };
+
+/// One notice. Inline: build it in a page area. Floating: pass it to
+/// [OtpNotices.show].
+class OtpNotice extends StatelessWidget {
+  const OtpNotice({
+    super.key,
+    required this.message,
+    this.severity = OtpNoticeSeverity.error,
+    this.title,
+    this.detail,
+    this.dismiss,
+    this.onDismiss,
+    this.actionLabel,
+    this.onAction,
+    this.placement = OtpNoticePlacement.inline,
+  });
+
+  final String message;
+  final OtpNoticeSeverity severity;
+  final String? title;
+  final String? detail;
+  final OtpNoticeDismiss? dismiss;
+  final VoidCallback? onDismiss;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final OtpNoticePlacement placement;
+
+  OtpNoticeDismiss get effectiveDismiss =>
+      dismiss ?? defaultDismissFor(severity);
+
+  /// Persistent notices have no close button: the owner clears them.
+  bool get _showClose => effectiveDismiss is! _Persistent && onDismiss != null;
+
+  static IconData iconFor(OtpNoticeSeverity s) => switch (s) {
+    OtpNoticeSeverity.error => Icons.error_outline,
+    OtpNoticeSeverity.warning => Icons.warning_amber_outlined,
+    OtpNoticeSeverity.info => Icons.info_outline,
+    OtpNoticeSeverity.success => Icons.check_circle_outline,
+  };
+
+  static String labelFor(OtpNoticeSeverity s) => switch (s) {
+    OtpNoticeSeverity.error => 'Error',
+    OtpNoticeSeverity.warning => 'Warning',
+    OtpNoticeSeverity.info => 'Notice',
+    OtpNoticeSeverity.success => 'Done',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final (bg, fg) = switch (severity) {
+      OtpNoticeSeverity.error => (
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+      ),
+      OtpNoticeSeverity.warning => (
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+      ),
+      OtpNoticeSeverity.info => (
+        scheme.secondaryContainer,
+        scheme.onSecondaryContainer,
+      ),
+      OtpNoticeSeverity.success => (
+        scheme.primaryContainer,
+        scheme.onPrimaryContainer,
+      ),
+    };
+    final style = TextStyle(color: fg);
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      label: labelFor(severity),
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2, right: 10),
+                child: Icon(iconFor(severity), color: fg, size: 22),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (title != null)
+                      Text(
+                        title!,
+                        style: style.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    SelectableText(message, style: style),
+                    if (detail != null)
+                      Theme(
+                        data: Theme.of(context)
+                            .copyWith(dividerColor: Colors.transparent),
+                        child: ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          dense: true,
+                          iconColor: fg,
+                          collapsedIconColor: fg,
+                          title: Text('Details', style: style),
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: SelectableText(detail!, style: style),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (actionLabel != null && onAction != null)
+                      TextButton(
+                        onPressed: onAction,
+                        style: TextButton.styleFrom(foregroundColor: fg),
+                        child: Text(actionLabel!),
+                      ),
+                  ],
+                ),
+              ),
+              if (_showClose)
+                IconButton(
+                  tooltip: 'Dismiss',
+                  icon: Icon(Icons.close, color: fg),
+                  onPressed: onDismiss,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating notices through the built-in SnackBar. Same [id] replaces the
+/// notice instead of stacking; the messenger queues the rest.
+class OtpNotices {
+  const OtpNotices._(this._messenger);
+  final ScaffoldMessengerState _messenger;
+
+  static OtpNotices of(BuildContext context) =>
+      OtpNotices._(ScaffoldMessenger.of(context));
+
+  static final Map<ScaffoldMessengerState, String> _currentIds = {};
+
+  void show(
+    String message, {
+    OtpNoticeSeverity severity = OtpNoticeSeverity.error,
+    String? title,
+    String? detail,
+    OtpNoticeDismiss? dismiss,
+    String? actionLabel,
+    VoidCallback? onAction,
+    String? id,
+  }) {
+    final mode = dismiss ?? defaultDismissFor(severity);
+    if (id != null && _currentIds[_messenger] == id) {
+      _messenger.removeCurrentSnackBar();
+    }
+    if (id != null) _currentIds[_messenger] = id;
+    final duration = switch (mode) {
+      _Auto(:final duration) => duration,
+      _ => const Duration(days: 1),
+    };
+    _messenger.showSnackBar(
+      SnackBar(
+        padding: EdgeInsets.zero,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        behavior: SnackBarBehavior.floating,
+        duration: duration,
+        persist: false,
+        content: Builder(
+          builder: (context) => OtpNotice(
+            message: message,
+            severity: severity,
+            title: title,
+            detail: detail,
+            dismiss: mode,
+            actionLabel: actionLabel,
+            onAction: onAction,
+            placement: OtpNoticePlacement.floating,
+            onDismiss: mode is _Persistent
+                ? null
+                : () => _messenger.hideCurrentSnackBar(),
+          ),
+        ),
+      ),
+    );
+  }
+}
