@@ -30,6 +30,14 @@ abstract interface class RecoveryBridge {
 }
 
 /// The server (or the bridge, before sending) definitely did not apply it.
+/// A failed step with a message the person can read: which step, and why.
+class StepFailure implements Exception {
+  const StepFailure(this.message);
+  final String message;
+  @override
+  String toString() => 'StepFailure($message)';
+}
+
 class RecoveryRefused implements Exception {
   const RecoveryRefused();
 }

@@ -700,7 +700,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             ? authFailureMessage
             : 'Sign-in did not finish. Start again when sign-in is available.';
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted || attempt != revision) return;
       // A failed action on a session that survives is the same owner: keep the
       // last known extra-verification position so the tile shows it, disabled,
@@ -710,7 +710,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       clearOrganization();
       store.clear();
       status = bridge.status;
-      message = 'Could not complete that request. Try again.';
+      message = error is StepFailure
+          ? error.message
+          : 'Could not complete that request. Try again.';
       // The failed action wiped the security state; an open Account &
       // security page re-reads it so the tile recovers instead of sticking.
       if (status == 'restored' && accountPagesShown > 0) {
@@ -1391,8 +1393,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           securityInfo!['enabled'] is bool &&
           securityInfo!['enabled'] != enabled) {
         setState(
-          () => message =
-              'That change did not go through. Check the setting, then try again.',
+          () => message = 'That change did not go through. Check the setting, then try again.',
         );
       }
     });
@@ -1969,7 +1970,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           // last known position for this sign-in, disabled until the live
           // read lands. The cached position is display-only, never an
           // authorization input.
-          trailing: lastExtraVerificationOwner != null &&
+          trailing:
+              lastExtraVerificationOwner != null &&
                   lastExtraVerificationOwner == sessionOwner &&
                   lastExtraVerification != null
               ? Switch(value: lastExtraVerification!, onChanged: null)
