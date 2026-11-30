@@ -66,7 +66,7 @@ class CodeFilterRow extends StatelessWidget {
         // Try the whole row first. Reserve a compact overflow control only
         // when at least one chip genuinely does not fit.
         for (count = items.length - 1; count >= 0; count--) {
-          moreWidth = (textWidth(moreLabel(items.skip(count).toList())) + 32)
+          moreWidth = (textWidth(moreLabel(items.skip(count).toList())).ceilToDouble() + 25)
               .clamp(0.0, constraints.maxWidth);
           if (occupied(count) + (count > 0 ? gap : 0) + moreWidth <=
               constraints.maxWidth) {
@@ -90,18 +90,18 @@ class CodeFilterRow extends StatelessWidget {
               width: constraints.maxWidth < moreWidth
                   ? constraints.maxWidth
                   : moreWidth,
-              child: OutlinedButton(
+              // An ActionChip with the same padding as the filter chips, so its height always matches them.
+              child: ActionChip(
                 key: const Key('code-filter-more'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  textStyle: style,
-                ),
-                onPressed: () => _more(context),
-                child: Text(
+                label: Text(
                   moreLabel(hidden),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+                labelStyle: style,
+                padding: const EdgeInsets.all(4),
+                labelPadding: const EdgeInsets.symmetric(horizontal: 8),
+                onPressed: () => _more(context),
               ),
             ),
         ],

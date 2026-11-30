@@ -94,6 +94,42 @@ void main() {
     );
     expect(t.takeException(), isNull);
   });
+  testWidgets('the "N more" control is exactly as tall as the chips (#231)', (
+    t,
+  ) async {
+    for (final scale in [1.0, 1.5]) {
+      for (final selected in [<String>{}, {'extra'}]) {
+        await t.pumpWidget(
+          MaterialApp(
+            theme: otpandaTheme(),
+            home: MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+              child: Scaffold(
+                body: SizedBox(
+                  width: 300,
+                  child: CodeFilterRow(
+                    choices: const [
+                      CodeFilterChoice('mine', 'Mine'),
+                      CodeFilterChoice('shared', 'Shared'),
+                      CodeFilterChoice('personal', 'Personal'),
+                      CodeFilterChoice('extra', 'Extra'),
+                      CodeFilterChoice('more', 'More tags'),
+                    ],
+                    selected: selected,
+                    onChanged: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final more = t.getSize(find.byKey(const Key('code-filter-more')));
+        final chip = t.getSize(find.byType(FilterChip).first);
+        expect(more.height, chip.height, reason: 'scale $scale $selected');
+      }
+    }
+  });
   testWidgets('filter row stays within narrow and scaled layouts', (t) async {
     for (final scale in [1.0, 1.5, 2.0]) {
       for (final width in [100.0, 160.0, 240.0, 300.0, 390.0, 700.0]) {
