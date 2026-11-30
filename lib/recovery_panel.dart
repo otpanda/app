@@ -2,14 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'device_brand_icon.dart';
 import 'recovery_contract.dart';
-import 'settings_hub.dart'
-    show RedactedText, StableText, settingsDialogConstraints;
+import 'settings_hub.dart' show RedactedText, settingsDialogConstraints;
 
-const _emailCopy = [
-  'On. If you lose every passkey and device, you can regain access with only your email after a 7-day wait.',
-  'Turn off extra verification on new devices first. The two cannot be on together, and neither changes the other.',
-  'Off. Turn on only if you could lose every passkey and device. A 7-day wait always applies.',
-];
+const _emailBlockedCopy =
+    'Turn off extra verification on new devices first. The two cannot be on together, and neither changes the other.';
 
 String recoveryDate(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
@@ -412,17 +408,12 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Email-only recovery'),
-        subtitle: StableText(
-          shown: s.escapeEnabled
+        subtitle: Text(
+          s.escapeEnabled
               ? 'On. If you lose every passkey and device, you can regain access with only your email after a ${s.delayDays}-day wait.'
               : s.blockedByGoogleProtection
-              ? _emailCopy[1]
+              ? _emailBlockedCopy
               : 'Off. Turn on only if you could lose every passkey and device. A ${s.delayDays}-day wait always applies.',
-          versions: [
-            _emailCopy[0].replaceAll('7-day', '${s.delayDays}-day'),
-            _emailCopy[1],
-            _emailCopy[2].replaceAll('7-day', '${s.delayDays}-day'),
-          ],
         ),
         value: s.escapeEnabled,
         onChanged: busy || (!s.escapeEnabled && s.blockedByGoogleProtection)
@@ -478,19 +469,28 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           widget.beforeEmailRecovery != null)
         card('Protection', [
           ?widget.beforeEmailRecovery,
-          const SwitchListTile(
+          // Static copy never skeletonizes: only the state loads, as a spinner.
+          const ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('Email-only recovery'),
-            subtitle: StableText(shown: null, versions: _emailCopy),
-            value: false,
-            onChanged: null,
+            subtitle: Text(
+              'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies, and extra verification on new devices must be off first.',
+            ),
+            trailing: Padding(
+              padding: EdgeInsets.all(12),
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
           ),
           if (!widget.bridge.enrolledClientApprovalAvailable)
             const Padding(
               padding: EdgeInsets.only(top: 4),
-              child: RedactedText(
+              child: Text(
                 'Approving a change from another enrolled device is not available yet.',
-                fontSize: 12,
+                style: TextStyle(fontSize: 12),
               ),
             ),
         ]),

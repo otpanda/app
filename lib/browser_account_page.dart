@@ -1408,6 +1408,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     overviewAttempted = false;
     overviewStale = false;
     overviewFetchedAt = null;
+    // The cached extra-verification position belongs to the old identity.
+    lastExtraVerification = null;
+    lastExtraVerificationOwner = null;
   }
 
   void clearOrganization() {
@@ -1950,7 +1953,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           // last known position for this sign-in, disabled until the live
           // read lands. The cached position is display-only, never an
           // authorization input.
-          trailing: lastExtraVerificationOwner == sessionOwner &&
+          trailing: lastExtraVerificationOwner != null &&
+                  lastExtraVerificationOwner == sessionOwner &&
                   lastExtraVerification != null
               ? Switch(value: lastExtraVerification!, onChanged: null)
               : const Padding(

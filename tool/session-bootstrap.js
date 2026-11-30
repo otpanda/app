@@ -40,7 +40,7 @@
   let signingKey, renewal, renewing, restoring, serverOffset=0, renewalRetryAt=0;
   const serverNow=()=>Date.now()+serverOffset;
   let authPendingAction='',authFailure='',authFailureStage='invalid-return';
-  let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight,protectionNumber='';
+  let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight,protectionNumber='',toggleResume;
   // Tab-only invite secret. Capture before routing, pending callback handling or any await.
   let inviteToken,inviteBound,inviteIdentity,inviteAutomatic=false;
   const INVITE_KEY='otpanda.invite.tab.v1';
@@ -854,15 +854,22 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     },
     security:async(action,enabled=false,pendingId='')=>{
       const attempt=generation,token=serverNow()<expires?access:undefined;if(!token||!['status','toggle','approve','deny','request-change','approve-change','consume-change'].includes(action))throw Error('Sign in again.');
-      const post=async(path,value)=>{const r=await fetch(API+'/v1/manage/security/'+path,{method:path==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(path==='status'?{}:{'Content-Type':'application/json'})},...(path==='status'?{}:{body:JSON.stringify(value)})});const v=JSON.parse(await readBounded(r,16384));if(!r.ok||attempt!==generation)throw Error('Security update did not finish. Try again.');return v;};
-      // The finish body is stashed once the assertion exists and removed only when
-      // the server answered: a page recycled between the prompt and the answer
-      // still completes the change on its next status read, so a finished passkey
-      // never falls back to a silent OFF. A refused finish is single-use anyway:
-      // the stash is dropped and the status read shows the true state.
+      const post=async(path,value)=>{const r=await fetch(API+'/v1/manage/security/'+path,{method:path==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(path==='status'?{}:{'Content-Type':'application/json'})},...(path==='status'?{}:{body:JSON.stringify(value)})});const v=JSON.parse(await readBounded(r,16384));if(!r.ok)throw Object.assign(Error('Security update did not finish. Try again.'),{status:r.status});if(attempt!==generation)throw Error('Security update did not finish. Try again.');return v;};
+      // The finish body is stashed once the assertion exists and kept until the
+      // server answers definitively: the ceremony is one-use, lives 120 s and is
+      // bound to this session's user (otpanda-api src/passkey-service.js:7,52,
+      // 60-62,88 and src/extra-verification-http.js:21,24). A refused finish
+      // (4xx) is final, so the stash is dropped; a lost answer, a 5xx or a
+      // recycled page keeps it so the next status read completes the change
+      // instead of falling back to a silent OFF. A stale or foreign stash is
+      // dropped unread: past 120 s the server has already expired the ceremony,
+      // and sign-out clears it (clear()).
       const stashToggle=v=>{try{if(v)sessionStorage.setItem(TOGGLE_KEY,JSON.stringify(v));else sessionStorage.removeItem(TOGGLE_KEY);}catch{}};
-      const finishToggle=async body=>{stashToggle(body);try{const v=await post('finish',body);stashToggle(null);return v;}catch(e){if(e?.message==='Security update did not finish. Try again.'&&!e?.cancelled){}throw e;}};
-      const resumeToggle=async()=>{let body=null;try{const v=JSON.parse(sessionStorage.getItem(TOGGLE_KEY)??'null');if(v&&typeof v.token==='string'&&typeof v.enabled==='boolean'&&v.response)body=v;}catch{}if(!body){stashToggle(null);return;}stashToggle(null);try{await post('finish',body);}catch{}};
+      const stashedToggle=()=>{try{const v=JSON.parse(sessionStorage.getItem(TOGGLE_KEY)??'null'),b=v?.body;if(!Number.isSafeInteger(v?.created)||Date.now()-v.created>=120000)return null;return b&&typeof b.token==='string'&&typeof b.enabled==='boolean'&&typeof b.warningAccepted==='boolean'&&b.response?b:null;}catch{return null;}};
+      const finishToggle=async body=>{stashToggle({created:Date.now(),body});try{const v=await post('finish',body);stashToggle(null);return v;}catch(e){if(e?.status>=400&&e?.status<500)stashToggle(null);throw e;}};
+      // Concurrent status reads share one resume flight, so a stashed finish is
+      // posted at most once per page.
+      const resumeToggle=()=>{toggleResume??=(async()=>{const body=stashedToggle();if(!body){stashToggle(null);return;}try{await post('finish',body);stashToggle(null);}catch(e){if(e?.status>=400&&e?.status<500)stashToggle(null);}})().finally(()=>{toggleResume=undefined;});return toggleResume;};
       if(action==='status'){await resumeToggle();return JSON.stringify(await post('status'));}
       if(action==='request-change')return JSON.stringify(await post(action,{enabled,warningAccepted:true}));
       if(action==='approve-change'||action==='consume-change')return JSON.stringify(await post(action,{changeId:pendingId}));
