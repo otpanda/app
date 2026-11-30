@@ -49,6 +49,14 @@ class RecoveryPanel extends StatefulWidget {
 
   /// Dedicated stable section identity, independent of its displayed title.
   final Widget Function(List<Widget> children)? devicesCard;
+
+  /// Last status this sign-in read, kept by the host across leaving and
+  /// returning to the page. Display only: the live read starts at once and
+  /// controls stay disabled until it lands, so it never authorizes anything.
+  final RecoveryStatus? cachedStatus;
+
+  /// Called with every status a live read lands.
+  final void Function(RecoveryStatus status)? onStatus;
   const RecoveryPanel({
     super.key,
     required this.bridge,
@@ -61,6 +69,8 @@ class RecoveryPanel extends StatefulWidget {
     this.beforeEmailRecovery,
     this.sectionCard,
     this.devicesCard,
+    this.cachedStatus,
+    this.onStatus,
   });
   bool get _all => sections.length == RecoverySection.values.length;
   @override
@@ -77,6 +87,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   @override
   void initState() {
     super.initState();
+    status = widget.cachedStatus;
     load();
   }
 
@@ -108,6 +119,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         status = s;
         failed = false;
       });
+      widget.onStatus?.call(s);
     } catch (_) {
       if (!mounted || mine != epoch) return;
       setState(() {

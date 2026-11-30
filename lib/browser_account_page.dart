@@ -417,6 +417,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// only: the live read decides the tile, and changing the setting always
   /// runs the passkey ceremony against the server.
   bool? lastExtraVerification;
+  RecoveryStatus? lastRecovery;
+  String? lastRecoveryOwner;
   String? lastExtraVerificationOwner;
 
   /// Static identity from this sign-in's cache (see ProfileCacheBridge). It only
@@ -1438,6 +1440,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // The cached extra-verification position belongs to the old identity.
     lastExtraVerification = null;
     lastExtraVerificationOwner = null;
+    lastRecovery = null;
+    lastRecoveryOwner = null;
   }
 
   void clearOrganization() {
@@ -2108,6 +2112,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               RecoverySection.devices,
             },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
+            // Returning to this page shows the last known state, disabled,
+            // while the live read runs, never a spinner in place of a switch.
+            cachedStatus:
+                sessionOwner != null && lastRecoveryOwner == sessionOwner
+                ? lastRecovery
+                : null,
+            onStatus: (v) {
+              lastRecovery = v;
+              lastRecoveryOwner = sessionOwner;
+            },
             sectionCard: stableSettingsCard,
             devicesCard: devicesSection,
           )
