@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Confirmation side of the browser-extension sign-in. The web bridge keeps a
@@ -87,7 +88,7 @@ class _ExtensionConnectDialogState extends State<_ExtensionConnectDialog> {
         ),
         if (message.isNotEmpty) ...[
           const SizedBox(height: 12),
-          Text(message, key: const Key('extension-connect-message')),
+          OtpNotice(message: message, key: const Key('extension-connect-message'), dismiss: OtpNoticeDismiss.persistent),
         ],
       ],
     ),

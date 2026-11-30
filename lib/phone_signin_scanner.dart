@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -172,11 +173,9 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
                   if (error != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 16),
-                      child: Text(
-                        error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                      child: OtpNotice(
+                        message: error!,
+                        dismiss: OtpNoticeDismiss.persistent,
                       ),
                     ),
                 ],

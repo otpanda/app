@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -102,10 +103,12 @@ class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
                         color: Colors.black87,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Text(
-                        error ?? 'Scan the sign-in code on the device you want to sign in. Only scan a code you opened yourself.',
-                        style: const TextStyle(color: Colors.white),
-                      ),
+                      child: error != null
+                          ? OtpNotice(message: error!, dismiss: OtpNoticeDismiss.persistent)
+                          : const Text(
+                              'Scan the sign-in code on the device you want to sign in. Only scan a code you opened yourself.',
+                              style: TextStyle(color: Colors.white),
+                            ),
                     ),
                   ),
                 ],

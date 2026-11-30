@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -340,7 +341,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
               ),
               if (message.isNotEmpty) ...[
                 const SizedBox(height: 16),
-                Text(message, textAlign: TextAlign.center),
+                OtpNotice(message: message, dismiss: OtpNoticeDismiss.persistent),
               ],
             ],
           ),
@@ -375,7 +376,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
           if (message.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: Text(message, style: TextStyle(color: context.pal.muted)),
+              child: OtpNotice(message: message, dismiss: OtpNoticeDismiss.persistent),
             ),
           if (!loaded && message.isEmpty)
             const Padding(
