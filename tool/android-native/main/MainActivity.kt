@@ -15,6 +15,7 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
 open class MainActivity : FlutterActivity() {
+    private companion object { const val STOP_RESET_MS = 60_000L }
     private var channel: MethodChannel? = null
     private var pendingLink: String? = null
     private val prefs get() = getSharedPreferences("otpanda_native", Context.MODE_PRIVATE)
@@ -30,8 +31,14 @@ open class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         ContactSuggestionsHost.onPermissionResult(this,requestCode,grantResults)
     }
-    override fun onStop(){LocalLockRecoveryHost.reset();super.onStop()}
-    override fun onDestroy(){LocalLockRecoveryHost.reset();AppLockHost.reset();super.onDestroy()}
+    // A passkey provider (e.g. Bitwarden) may stop this activity while its own screen is up. Cancelling at once would
+    // end the pending request ("Request cancelled by OTPanda"), so the reset after a stop waits STOP_RESET_MS and is
+    // dropped if the activity starts again. Destroy, session changes and device-id changes still reset immediately.
+    private val stopHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val stopReset=Runnable{LocalLockRecoveryHost.reset()}
+    override fun onStart(){stopHandler.removeCallbacks(stopReset);super.onStart()}
+    override fun onStop(){stopHandler.postDelayed(stopReset,STOP_RESET_MS);super.onStop()}
+    override fun onDestroy(){stopHandler.removeCallbacks(stopReset);LocalLockRecoveryHost.reset();AppLockHost.reset();super.onDestroy()}
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

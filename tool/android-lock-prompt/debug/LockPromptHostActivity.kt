@@ -166,7 +166,7 @@ class LockPromptHostActivity : MainActivity() {
 
     override fun onStart() { super.onStart(); log("onStart") }
     override fun onPause() { super.onPause(); log("onPause") }
-    override fun onStop() { super.onStop(); log("onStop") } // super = real MainActivity.onStop -> LocalLockRecoveryHost.reset()
+    override fun onStop() { super.onStop(); log("onStop") } // super = real MainActivity.onStop -> LocalLockRecoveryHost.reset() posted STOP_RESET_MS (60 s) later, dropped by onStart
     override fun onDestroy() { log("onDestroy", "finishing=$isFinishing"); super.onDestroy() }
 }
 
