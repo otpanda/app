@@ -1,3 +1,4 @@
+import 'otp_error.dart';
 import 'native/native_contacts.dart';
 
 import 'package:flutter/foundation.dart'
@@ -405,6 +406,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   bool busy = true;
   String status = 'loading', message = '';
+  bool messageIsError = true;
   int revision = 0;
   int? accountExpiresAt;
   Map<String, dynamic>? overview, securityInfo;
@@ -685,6 +687,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     setState(() {
       busy = true;
       message = '';
+      messageIsError = false;
     });
     try {
       await action();
@@ -710,6 +713,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       clearOrganization();
       store.clear();
       status = bridge.status;
+      messageIsError = true;
       message = error is StepFailure
           ? error.message
           : 'Could not complete that request. Try again.';
@@ -1358,7 +1362,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ),
         content: Text(
           enabled
-              ? 'On new devices, Google alone will no longer be enough. You will also need a passkey, or a number match on another eligible signed-in device. Remembered devices do not need this extra step. Turning this on needs a passkey check.'
+              ? 'On new devices, Google alone will no longer be enough. You will also need a passkey, or a number match on another eligible signed-in device. Remembered devices do not need this extra step. Turning this on needs a passkey check. Email-only recovery, if enabled, can still recover the account after seven days without this extra proof.'
               : 'Google alone will be enough on new devices again. Verify this change with your passkey.',
         ),
         actions: [
@@ -2002,6 +2006,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           value: securityInfo!['enabled'] as bool,
           onChanged: busy ? null : (enabled) => changeSecurity(enabled, false),
         ),
+        if (_recovery == null && securityInfo!['enabled'] == true)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: OtpError(recoveryProtectionNotice, notice: true),
+          ),
         if (clientApprovalAvailable)
           OutlinedButton.icon(
             onPressed: busy
@@ -2090,6 +2099,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (r != null)
           RecoveryPanel(
             bridge: r,
+            extraVerificationEnabled: securityInfo?['enabled'] == true,
             sections: const {
               RecoverySection.emailRecovery,
               RecoverySection.devices,
@@ -2121,6 +2131,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           ])
         : RecoveryPanel(
             bridge: r,
+            extraVerificationEnabled: securityInfo?['enabled'] == true,
             sections: const {RecoverySection.passkeys},
             sectionCard: (title, children) => Padding(
               padding: const EdgeInsets.only(bottom: 72),
@@ -2206,7 +2217,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               if (message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Text(message),
+                  child: OtpError(message, notice: !messageIsError),
                 ),
               Expanded(
                 child: SettingsHub(

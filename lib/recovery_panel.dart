@@ -1,3 +1,5 @@
+import 'otp_error.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'device_brand_icon.dart';
@@ -6,8 +8,6 @@ import 'settings_hub.dart' show RedactedText, settingsDialogConstraints;
 
 const _emailCopy =
     'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies.';
-const _emailBlockedCopy =
-    'Turn off extra verification on new devices first. The two cannot be on together, and neither changes the other.';
 
 String recoveryDate(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
@@ -35,6 +35,7 @@ enum RecoverySection { passkeys, devices, emailRecovery }
 
 class RecoveryPanel extends StatefulWidget {
   final RecoveryBridge bridge;
+  final bool extraVerificationEnabled;
 
   /// Which parts to show. The default shows everything under a "Recovery"
   /// title, as the panel always did. The settings pages pick their parts.
@@ -51,6 +52,7 @@ class RecoveryPanel extends StatefulWidget {
   const RecoveryPanel({
     super.key,
     required this.bridge,
+    this.extraVerificationEnabled = false,
     this.sections = const {
       RecoverySection.passkeys,
       RecoverySection.devices,
@@ -69,6 +71,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   RecoveryStatus? status;
   bool busy = false, failed = false;
   String message = '';
+  bool messageIsError = false;
   int epoch = 0;
 
   @override
@@ -123,18 +126,24 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       message = '';
     });
     var result = done;
+    var failedAction = false;
     try {
       await action();
     } on RecoveryRefused {
+      failedAction = true;
       // Generic on purpose: a refusal, a cancelled check and a stale change
       // look the same to the person.
       result = 'That request was not accepted. Check the lists below, then try again if needed.';
     } catch (_) {
+      failedAction = true;
       // Anything else could have committed. Never claim it did not.
       result = 'We could not confirm that change. It may have gone through. Check the lists below before trying again.';
     }
     if (!mounted || mine != epoch) return;
-    setState(() => message = result);
+    setState(() {
+      message = result;
+      messageIsError = failedAction;
+    });
     await load();
   }
 
@@ -177,7 +186,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
             children: [
               Text(
                 'If you lose every passkey and device, you could regain access using only your email, after a $delayDays-day wait. '
-                'Anyone who controls your mailbox could also start this. You can cancel while it waits, but only from a signed-in passkey device.',
+                'Anyone who controls your mailbox could also start this, even if extra verification is on. You can cancel while it waits, but only from a signed-in passkey device.',
               ),
               const SizedBox(height: 8),
               CheckboxListTile(
@@ -412,14 +421,15 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         title: const Text('Email-only recovery'),
         // The same static description loading and loaded: the switch carries
         // the state. Only the blocked guidance is added when it applies.
-        subtitle: s.blockedByGoogleProtection && !s.escapeEnabled
-            ? const Text('$_emailCopy $_emailBlockedCopy')
-            : const Text(_emailCopy),
+        subtitle: const Text(_emailCopy),
         value: s.escapeEnabled,
-        onChanged: busy || (!s.escapeEnabled && s.blockedByGoogleProtection)
-            ? null
-            : (on) => on ? enable() : disable(),
+        onChanged: busy ? null : (on) => on ? enable() : disable(),
       ),
+      if (s.escapeEnabled || widget.extraVerificationEnabled)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: OtpError(recoveryProtectionNotice, notice: true),
+        ),
       if (!widget.bridge.enrolledClientApprovalAvailable)
         const Padding(
           padding: EdgeInsets.only(top: 4),
@@ -546,7 +556,11 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         if (message.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(message, key: const Key('recovery-message')),
+            child: OtpError(
+              message,
+              key: const Key('recovery-message'),
+              notice: !messageIsError,
+            ),
           ),
         if (s != null) ...[
           if (s.request != null)

@@ -116,18 +116,12 @@ void main() {
       ),
     );
     await t.pump();
-    expect(
-      find.text('Email-only recovery'),
-      findsOneWidget,
-    );
+    expect(find.text('Email-only recovery'), findsOneWidget);
     expect(
       find.textContaining('regain access with only your email'),
       findsOneWidget,
     );
-    expect(
-      find.textContaining('not available yet'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('not available yet'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     expect(
       find.widgetWithText(SwitchListTile, 'Email-only recovery'),
@@ -145,7 +139,6 @@ void main() {
       false,
     );
   });
-
 
   test('status parser is strict', () {
     expect(() => RecoveryStatus.fromJson({'x': 1}), throwsFormatException);
@@ -220,17 +213,29 @@ void main() {
     expect(f.log, ['change:email-escape-on:null:true']);
   });
 
-  testWidgets('blocked by Google protection: cannot turn on, says why', (
+  testWidgets('extra verification does not block turning recovery on', (
     t,
   ) async {
     final f = FakeRecovery(st(blocked: true));
     await panel(t, f);
     expect(
       t.widget<SwitchListTile>(find.byType(SwitchListTile)).onChanged,
-      isNull,
+      isNotNull,
     );
-    expect(find.textContaining('cannot be on together'), findsWidgets);
+    expect(find.textContaining('cannot be on together'), findsNothing);
   });
+
+  testWidgets(
+    'enabled recovery has one plain notice about the seven-day path',
+    (t) async {
+      await panel(t, FakeRecovery(st(on: true)));
+      expect(
+        find.textContaining('Extra verification protects normal sign-in'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('7-day wait'), findsOneWidget);
+    },
+  );
 
   testWidgets('turning off asks and sends exact kind', (t) async {
     final f = FakeRecovery(st(on: true));
