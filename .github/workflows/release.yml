@@ -300,11 +300,12 @@ jobs:
         id: guard
         run: |
           set -uo pipefail
-          live=$(curl -fsS --max-time 20 "https://otpanda.github.io/app/version.json" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build_number",""))' 2>/dev/null || true)
+          live=$(curl -fsS --max-time 20 "https://otpanda.github.io/app/version.json?cb=$(date +%s)" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build_number",""))' 2>/dev/null || true)
           echo "live build: '${live}', this run: ${GITHUB_RUN_NUMBER}"
           if [[ "$live" =~ ^[0-9]+$ ]] && [ "$live" -gt "$GITHUB_RUN_NUMBER" ]; then
             echo "::warning::Live web build $live is newer than this run ($GITHUB_RUN_NUMBER). Not deploying older web assets."
             echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Web deploy skipped: live build $live is newer than this run ($GITHUB_RUN_NUMBER)." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Unpack the /app/ web build
         if: steps.guard.outputs.skip != 'true'
