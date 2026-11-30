@@ -132,7 +132,9 @@ class _SharingPageState extends State<SharingPage> {
       final entries = await widget.client.listMachineEntries();
       if (mounted) {
         setState(() {
-          machineProfiles = profiles;
+          // Revoked rows may remain server-side for denial/replay checks.
+          // They are not useful in the management UI.
+          machineProfiles = profiles.where((p) => p.revokedAt == null).toList();
           machineEntries = entries;
         });
       }
@@ -540,6 +542,7 @@ class _SharingPageState extends State<SharingPage> {
   }
 
   Widget _profile(BuildContext context, MachineProfileInfo p) {
+    final tokens = p.tokens.where((t) => t.revokedAt == null).toList();
     return Card(
       key: Key('profile-${p.profileId}'),
       margin: const EdgeInsets.only(top: 10),
@@ -564,10 +567,10 @@ class _SharingPageState extends State<SharingPage> {
               tilePadding: EdgeInsets.zero,
               childrenPadding: EdgeInsets.zero,
               title: Text(
-                '${p.tokens.length} token${p.tokens.length == 1 ? '' : 's'}',
+                '${tokens.length} token${tokens.length == 1 ? '' : 's'}',
               ),
               children: [
-                for (final t in p.tokens)
+                for (final t in tokens)
                   ListTile(
                     key: Key('token-${t.tokenId}'),
                     contentPadding: EdgeInsets.zero,

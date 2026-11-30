@@ -967,25 +967,26 @@ void main() {
         });
       }
 
-      await t.ensureVisible(find.text('3 tokens'));
+      await t.ensureVisible(find.text('2 tokens'));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('token-t1')), findsNothing);
       expect(find.text('Revoke token'), findsNothing);
       expect(find.byKey(const Key('new-token-p1')), findsOneWidget);
       await capture('collapsed');
-      await t.tap(find.text('3 tokens'));
+      await t.tap(find.text('2 tokens'));
       await t.pumpAndSettle();
-      for (final id in ['t1', 't2', 't3']) {
+      for (final id in ['t1', 't2']) {
         expect(find.byKey(Key('token-$id')), findsOneWidget);
       }
       expect(find.text('Revoke'), findsNWidgets(2));
       expect(find.byKey(const Key('token-revoke-t3')), findsNothing);
+      expect(find.byKey(const Key('token-t3')), findsNothing);
       await t.ensureVisible(find.byKey(const Key('profile-revoke-p1')));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       await capture('expanded');
-      await t.ensureVisible(find.text('3 tokens'));
-      await t.tap(find.text('3 tokens'));
+      await t.ensureVisible(find.text('2 tokens'));
+      await t.tap(find.text('2 tokens'));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('token-t1')), findsNothing);
     });
@@ -998,6 +999,8 @@ void main() {
         '/v1/manage/machine/profiles/list': '{"profiles":[{"profileId":"p1","name":"ci box","mode":"all","createdAt":1700000000000,"revokedAt":null,"entryIds":[],"tokens":[{"tokenId":"t1","createdAt":1700000000000,"expiresAt":null,"revokedAt":null},{"tokenId":"t2","createdAt":1700000000000,"expiresAt":1700000001000,"revokedAt":null}]},{"profileId":"p2","name":"old","mode":"all","createdAt":1,"revokedAt":5,"entryIds":[],"tokens":[]}]}',
       }, []);
       expect(find.byKey(const Key('profile-p1')), findsOneWidget);
+      expect(find.byKey(const Key('profile-p2')), findsNothing);
+      expect(find.text('old'), findsNothing);
       expect(find.text('2 tokens'), findsOneWidget);
       expect(find.byKey(const Key('token-t1')), findsNothing);
       await t.tap(find.text('2 tokens'));
