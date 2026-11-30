@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -125,7 +126,7 @@ class _DisplaySettingsState extends State<DisplaySettings> {
         if (error != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(error!, key: const Key('display-save-error')),
+            child: OtpNotice(message: error!, key: const Key('display-save-error'), dismiss: OtpNoticeDismiss.persistent),
           ),
       ]),
     ],

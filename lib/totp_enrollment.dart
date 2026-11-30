@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'sharing_invite_link.dart';
 
 import 'dart:async';
@@ -140,7 +141,7 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
                   ? 'Checking automatically...'
                   : 'Expires in $left seconds',
             ),
-            if (error.isNotEmpty) Text(error),
+            if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
             IconButton(
               tooltip: 'Copy code',
               onPressed: code == null
@@ -589,7 +590,7 @@ class _AddTotpState extends State<_AddTotp> {
         if (!manual && scanError.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(scanError),
+            child: OtpNotice(message: scanError, dismiss: OtpNoticeDismiss.persistent),
           ),
         const SizedBox(height: 8),
         TextButton(
@@ -684,7 +685,7 @@ class _AddTotpState extends State<_AddTotp> {
         enabled: !busy,
         decoration: const InputDecoration(labelText: 'Account (optional)'),
       ),
-      if (error.isNotEmpty) Text(error),
+      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
       if (busy) const LinearProgressIndicator(),
     ],
   );

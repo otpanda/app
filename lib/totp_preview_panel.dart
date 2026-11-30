@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -158,7 +159,7 @@ class _TotpPreviewPanelState extends State<TotpPreviewPanel>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 20),
-            if (_error != null) Text(_error!),
+            if (_error != null) OtpNotice(message: _error!, dismiss: OtpNoticeDismiss.persistent),
             FilledButton(
               onPressed: _active && !_loading ? _load : null,
               child: Text(_loading ? 'Loading...' : 'Load fictional code'),

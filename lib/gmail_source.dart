@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:convert';
 import 'dart:async';
 
@@ -352,7 +353,7 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
               child: Text('Gmail connected.'),
             ),
           if (error.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 8), child: Text(error)),
+            Padding(padding: const EdgeInsets.only(top: 8), child: OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent)),
           if (!checking && ready)
             Padding(
               padding: const EdgeInsets.only(top: 12),
@@ -502,7 +503,7 @@ class _GmailSourceDisconnectState extends State<GmailSourceDisconnect> {
         onPressed: busy ? null : disconnect,
         child: Text(busy ? 'Verifying...' : 'Disconnect Gmail'),
       ),
-      if (error.isNotEmpty) Text(error),
+      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
     ],
   );
 }

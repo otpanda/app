@@ -1,3 +1,4 @@
+import '../otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
@@ -589,7 +590,7 @@ class LocalLockSetting extends StatelessWidget {
         if (controller.error != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(controller.error!),
+            child: OtpNotice(message: controller.error!, dismiss: OtpNoticeDismiss.persistent),
           ),
         if (controller.passkeyDisableOffered)
           TextButton(

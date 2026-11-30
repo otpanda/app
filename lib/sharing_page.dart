@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -685,7 +686,7 @@ class _SharingPageState extends State<SharingPage> {
         if (loadError.isNotEmpty)
           Row(
             children: [
-              Expanded(child: Text(loadError, key: const Key('load-error'))),
+              Expanded(child: OtpNotice(message: loadError, key: const Key('load-error'), dismiss: OtpNoticeDismiss.persistent)),
               TextButton(
                 key: const Key('load-retry'),
                 onPressed: load,
@@ -735,7 +736,7 @@ class _SharingPageState extends State<SharingPage> {
           Row(
             children: [
               Expanded(
-                child: Text(machineError, key: const Key('machine-error')),
+                child: OtpNotice(message: machineError, key: const Key('machine-error'), dismiss: OtpNoticeDismiss.persistent),
               ),
               TextButton(
                 key: const Key('machine-retry'),
@@ -1226,7 +1227,7 @@ class _TermsDialogState extends State<_TermsDialog> {
                 value: delegate,
                 onChanged: (v) => setState(() => delegate = v),
               ),
-            if (error.isNotEmpty) Text(error, key: const Key('terms-error')),
+            if (error.isNotEmpty) OtpNotice(message: error, key: const Key('terms-error'), dismiss: OtpNoticeDismiss.persistent),
           ],
         ),
       ),

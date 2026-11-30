@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -224,7 +225,7 @@ class _EntryRuleSourcesState extends State<EntryRuleSources> {
             ],
           ),
         ),
-      if (error.isNotEmpty) Text(error),
+      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
       if (error.isNotEmpty)
         TextButton(
           onPressed: busy ? null : load,
