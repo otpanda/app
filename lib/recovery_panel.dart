@@ -470,20 +470,24 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         card('Protection', [
           ?widget.beforeEmailRecovery,
           // Static copy never skeletonizes: only the state loads, as a spinner.
-          const ListTile(
+          // After a failed read the retry row below is the only state; a
+          // spinner would animate forever.
+          ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text('Email-only recovery'),
-            subtitle: Text(
+            title: const Text('Email-only recovery'),
+            subtitle: const Text(
               'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies, and extra verification on new devices must be off first.',
             ),
-            trailing: Padding(
-              padding: EdgeInsets.all(12),
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ),
+            trailing: failed
+                ? null
+                : const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
           ),
           if (!widget.bridge.enrolledClientApprovalAvailable)
             const Padding(
