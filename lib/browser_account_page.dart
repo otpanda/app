@@ -514,6 +514,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         automaticTicks = 0;
         if (!widget.workspaceEnabled ||
             (accountOpen &&
+                settingsCategory != null &&
                 !organizationReady &&
                 !organizationBusy &&
                 widget.navigation == null)) {
@@ -624,10 +625,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     } else if (!workspace.signedIn) {
       status = bridge.status;
     }
+    // Organization feeds the workspace (codes) view. The settings hub itself
+    // needs no reads: while no sub-page is open, nothing may load.
     if (workspace.hasLoaded &&
         status == 'restored' &&
         !organizationReady &&
-        !organizationBusy) {
+        !organizationBusy &&
+        (!accountOpen || settingsCategory != null)) {
       unawaited(loadOrganizationSection());
     }
     setState(() {});
@@ -1154,6 +1158,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // overview reload is quiet: no busy state, no disabled controls.
     unawaited(refreshOverviewQuietly());
     if (accountOpen &&
+        settingsCategory != null &&
         !organizationReady &&
         !organizationBusy &&
         widget.navigation == null) {

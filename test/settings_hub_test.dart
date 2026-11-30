@@ -54,6 +54,14 @@ class FlakyOverviewBridge extends CountingBridge {
   }
 }
 
+class FailingOrganizationBridge extends CountingBridge {
+  @override
+  Future<SessionResponse> organize(String method, String body) {
+    if (method == 'GET') organizationReads++;
+    return Future.value(const SessionResponse(500, '{}'));
+  }
+}
+
 class SlowOrganizationBridge extends CountingBridge {
   Completer<SessionResponse>? gate;
   @override
@@ -574,4 +582,67 @@ void main() {
     expect(find.text('Manage tags'), findsNothing);
     expect(t.takeException(), isNull);
   });
+testWidgets(
+  'native hub with unavailable organization stays read-free',
+  (t) async {
+    final b = FailingOrganizationBridge()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await pump(t, b, workspace: true);
+    final dynamic state = t.state(find.byType(BrowserAccountPage));
+    state.openSettings();
+    await t.pumpAndSettle();
+    b.paths.clear();
+    b.organizationReads = 0;
+    // Past the 30-tick gate several times over.
+    for (var i = 0; i < 65; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(
+      b.paths.where((p) => p == '/v1/manage/account'),
+      isEmpty,
+      reason: 'hub must not read the account overview',
+    );
+    expect(
+      b.paths.where((p) => p.startsWith('/v1/manage/session')),
+      isEmpty,
+      reason: 'hub must not re-read session metadata',
+    );
+    expect(
+      b.organizationReads,
+      0,
+      reason: 'hub must not retry organization while no subpage is open',
+    );
+  },
+);
+
+testWidgets('native hub opening issues no account or organization reads', (
+  t,
+) async {
+  final b = CountingBridge()
+    ..status = 'restored'
+    ..clockNow = 100000;
+  await pump(t, b, workspace: true);
+  final dynamic state = t.state(find.byType(BrowserAccountPage));
+  state.openSettings();
+  await t.pumpAndSettle();
+  b.paths.clear();
+  b.organizationReads = 0;
+  // Let the 1-second maintenance ticker run well past its 30-tick gate.
+  for (var i = 0; i < 35; i++) {
+    await t.pump(const Duration(seconds: 1));
+  }
+  expect(
+    b.paths.where((p) => p == '/v1/manage/account'),
+    isEmpty,
+    reason: 'hub must not read the account overview',
+  );
+  expect(
+    b.paths.where((p) => p.startsWith('/v1/manage/session')),
+    isEmpty,
+    reason: 'hub must not re-read session metadata',
+  );
+  expect(b.organizationReads, 0, reason: 'hub must not load organization');
+});
+
 }
