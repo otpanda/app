@@ -135,7 +135,10 @@ test('legacy Security client approval controls use the same unavailable capabili
  const source=fs.readFileSync('lib/browser_account_page.dart','utf8');
  assert(source.includes('if (otherClient && !clientApprovalAvailable) return;'));
  assert(source.includes('if (clientApprovalAvailable && settingChange != null)'));
- assert.equal((source.match(/if \(clientApprovalAvailable\)/g)||[]).length,3);
+ // Two gated controls remain (verify with another device, and the change cards). The per-sign-in 'Approve sign-in' button was
+ // removed in e7a3a12: new-device sign-in requests are approved on Home with number matching.
+ assert.equal((source.match(/if \(clientApprovalAvailable\)/g)||[]).length,2);
+ assert(!source.includes("'Approve sign-in'"));
  assert(!source.includes('New devices need a passkey or approval from another signed-in device.'));
 });
 
