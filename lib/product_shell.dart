@@ -120,7 +120,16 @@ class _ProductShellState extends State<ProductShell>
     with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    batch?.foreground(state == AppLifecycleState.resumed);
+    if (state == AppLifecycleState.resumed) {
+      // Reconcile identity and authorized entries before the first resume
+      // frame: a post-frame sync queued while hidden cannot have run, and
+      // retained codes must not render even one frame against a stale owner
+      // or entry set.
+      syncBatch();
+      batch?.foreground(true);
+    } else {
+      batch?.foreground(false);
+    }
     queueBatchSelection();
   }
 

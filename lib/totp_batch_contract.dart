@@ -1,8 +1,9 @@
 // Pure, unwired client contract for the common-horizon TOTP batch response.
 // No transport, UI, clipboard, storage, seed handling or numeric defaults:
 // every limit comes from the caller's [BatchPolicy]. Codes live in memory
-// only. Call clear on logout, account switch, backgrounding and entry
-// permission or catalog changes.
+// only. Call clear on logout, account switch and entry permission or
+// catalog changes. Backgrounding alone keeps still-valid codes; the clock
+// checks below expire them.
 //
 // Response envelope (server handler finalizeCommonHorizon, status stripped):
 //   {serverNow: ms, coverageUntil: ms|null, totalCodes: n,
