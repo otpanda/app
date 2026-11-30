@@ -9,6 +9,16 @@ import 'totp_batch_contract.dart';
 /// Owns only memory-held generated codes. The workspace owns session and entry
 /// authorization. All network work is initiated by a visible selection or an
 /// expiring horizon, never a per-entry polling loop.
+/// Keeps the generated-code controller alive while the codes view is not on
+/// screen (Settings), so coming back shows held codes at once.
+class MainPageBatchSlot {
+  MainPageBatchController? controller;
+  void dispose() {
+    controller?.dispose();
+    controller = null;
+  }
+}
+
 class MainPageBatchController extends ChangeNotifier {
   MainPageBatchController({
     required this.bridge,
@@ -29,7 +39,11 @@ class MainPageBatchController extends ChangeNotifier {
   }
   final TotpBatchBridge bridge;
   final BatchPolicy policy;
-  final bool Function() active;
+  bool Function() active;
+
+  /// Account the held codes belong to, so a rebuilt view of the same account
+  /// is told apart from an owner switch.
+  String? owner;
   late int Function() _wall, _mono;
   late int _wallStart;
   bool _foreground = true;

@@ -53,6 +53,9 @@ class ProductShell extends StatefulWidget {
   final bool organizationBusy;
   final String organizationMessage;
   final BatchPolicy? batchPolicy;
+
+  /// Holds the batch controller across this view being removed and rebuilt.
+  final MainPageBatchSlot? batchSlot;
   final CopyHintStore? copyHintStore;
 
   /// Test seam: replaces the batch controller's monotonic and wall clocks.
@@ -96,6 +99,7 @@ class ProductShell extends StatefulWidget {
     this.organizationMessage = '',
     this.copyHintStore,
     this.batchPolicy,
+    this.batchSlot,
     this.batchClock,
     required this.onCopyAssigned,
     required this.onCopyPrivate,
@@ -347,7 +351,6 @@ class _ProductShellState extends State<ProductShell>
   }
 
   int _batchRevision = -1;
-  String? _batchOwner;
   void syncBatch() {
     final b = batch;
     if (b == null) return;
@@ -364,7 +367,7 @@ class _ProductShellState extends State<ProductShell>
     if (_batchRevision != widget.controller.publishedRevision) {
       _batchRevision = widget.controller.publishedRevision;
       final owner = widget.controller.store.ownerId;
-      if (owner == null || owner != _batchOwner) {
+      if (owner == null || owner != b.owner) {
         b.invalidate();
       }
       final changed = {
@@ -375,7 +378,7 @@ class _ProductShellState extends State<ProductShell>
             e.id,
       };
       b.retainAuthorized(validIds, changed: changed);
-      _batchOwner = owner;
+      b.owner = owner;
     }
     _batchKeys.removeWhere((id, _) => !validIds.contains(id));
     final q = query.trim().toLowerCase();
@@ -420,18 +423,28 @@ class _ProductShellState extends State<ProductShell>
     _batchScroll.addListener(queueBatchSelection);
     final policy = widget.batchPolicy, bridge = widget.controller.bridge;
     if (policy != null && bridge is TotpBatchBridge) {
-      batch = MainPageBatchController(
-        bridge: bridge as TotpBatchBridge,
-        policy: policy,
-        wallMilliseconds: widget.batchClock == null
-            ? null
-            : () => 1000000 + widget.batchClock!(),
-        monotonicMilliseconds: widget.batchClock,
-        active: () =>
-            widget.controller.signedIn &&
-            !widget.controller.suspended &&
-            !widget.controller.store.sessionExpired(widget.clock()),
-      )..addListener(changed);
+      bool isActive() =>
+          widget.controller.signedIn &&
+          !widget.controller.suspended &&
+          !widget.controller.store.sessionExpired(widget.clock());
+      final held = widget.batchSlot?.controller;
+      if (held != null && identical(held.bridge, bridge)) {
+        batch = held
+          ..active = isActive
+          ..addListener(changed);
+      } else {
+        held?.dispose();
+        batch = MainPageBatchController(
+          bridge: bridge as TotpBatchBridge,
+          policy: policy,
+          wallMilliseconds: widget.batchClock == null
+              ? null
+              : () => 1000000 + widget.batchClock!(),
+          monotonicMilliseconds: widget.batchClock,
+          active: isActive,
+        )..addListener(changed);
+        widget.batchSlot?.controller = batch;
+      }
       queueBatchSelection();
     }
     // Lets the highlight fade on its own without any refresh.
@@ -476,7 +489,7 @@ class _ProductShellState extends State<ProductShell>
     _boundaryTimer?.cancel();
     _batchScroll.dispose();
     batch?.removeListener(changed);
-    batch?.dispose();
+    if (widget.batchSlot == null) batch?.dispose();
     widget.controller.removeListener(changed);
     searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);

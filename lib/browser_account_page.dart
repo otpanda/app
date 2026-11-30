@@ -57,6 +57,7 @@ import 'recovery_contract.dart';
 import 'recovery_panel.dart';
 import 'profile_cache.dart';
 import 'session_contract.dart';
+import 'main_page_batch.dart';
 import 'settings_hub.dart';
 
 // One static, state-neutral description: it never loads, so it is never
@@ -309,6 +310,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   bool accountOpen = false;
+
+  /// Generated codes survive a Settings round trip: the codes view is rebuilt
+  /// on return, but this keeps the held codes it shows.
+  final batchSlot = MainPageBatchSlot();
   SettingsCategory? settingsCategory;
   bool passkeysOpen = false;
   bool securityRequested = false;
@@ -1532,6 +1537,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     stopIdentityRetry();
     workspace.removeListener(workspaceChanged);
     workspace.dispose();
+    batchSlot.dispose();
     expiryTick?.cancel();
     stopSecurityListening();
     clearOrganization();
@@ -2373,6 +2379,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (isExtensionPopup(bridge)) {
       return ExtensionPopupView(bridge: bridge, clock: widget.clock);
     }
+    // Held codes never outlive the session: signed out or ended drops them.
+    if (!['restored', 'session-paused', 'restoring'].contains(status) ||
+        !workspace.signedIn) {
+      batchSlot.dispose();
+    }
     if (widget.workspaceEnabled &&
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
@@ -2405,6 +2416,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         entryEditEnabled: widget.entryEditEnabled,
         entryDomainsEnabled: widget.entryDomainsEnabled,
         controller: workspace,
+        batchSlot: batchSlot,
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(
             'OTPANDA_BATCH_ENTRY_CAP',
