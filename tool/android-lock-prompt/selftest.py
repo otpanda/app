@@ -5,7 +5,7 @@ H = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 CM = 'com.android.credentialmanager/com.android.credentialmanager.CredentialSelectorActivity'
 GMS = 'com.google.android.gms/com.google.android.gms.auth.api.credentials.credentialmanager.CredentialActivity'
-SC = ['unlock_idle', 'unlock_back', 'unlock_home', 'unlock_select', 'disable_select']
+SC = ['unlock_idle', 'unlock_back', 'unlock_home', 'unlock_home_quick', 'unlock_select', 'disable_select']
 def ev(e, s, **k): return f'I LOCKFX : ev={e} t=0 scenario={s} pid=1 ' + ' '.join(f'{a}={b}' for a, b in k.items())
 def pe(e, **k): return f'I LOCKFX : ev={e} ' + ' '.join(f'{a}={b}' for a, b in k.items())
 def mk(s, n, **k): return f'I LOCKFX : ev=mark scenario={s} name={n} ' + ' '.join(f'{a}={b}' for a, b in k.items())
@@ -20,9 +20,10 @@ def scen(s, ready_enabled='true', after_enabled=None, focus=CM, entry='yes', out
     if shot: L.append(mk(s, 'SHOT_OK', file='a.png'))
     if extra_stop: L.append(ev('onStop', s))
     if s == 'unlock_back': L.append(mk(s, 'BACK'))
-    if s == 'unlock_home':
+    if s in ('unlock_home', 'unlock_home_quick'):
         if home_mark: L.append(mk(s, 'HOME'))
         L.append(ev('onStop', s))
+    if s == 'unlock_home_quick': L.append(mk(s, 'RETURN'))
     if s.endswith('select'):
         L.append(mk(s, 'TAP_ENTRY'))
         if selected: L.append(pe('provider_selected'))
@@ -177,6 +178,9 @@ v('prompt-caused stop fails with REQUIRE_NO_SELF_STOP=1', build(unlock_idle={'ex
 v('unlock_back without outcome fails', build(unlock_back={'outcome': False}), 1, 'USER_CANCELLED')
 v('unlock_home without ABORTED fails', build(unlock_home={'outcome': False}), 1, 'ABORTED')
 v('unlock_home without HOME mark fails', build(unlock_home={'home_mark': False}), 1, 'no HOME mark')
+v('unlock_home_quick without HOME mark fails', build(unlock_home_quick={'home_mark': False}), 1, 'no HOME mark')
+bb = build(); bb.insert(bb.index(mk('unlock_home_quick', 'RETURN')) + 1, ev('outcome', 'unlock_home_quick', value='ABORTED'))
+v('unlock_home_quick cancelled by the stop fails', bb, 1, 'must stay pending after a quick return')
 v('select without provider_selected fails', build(unlock_select={'selected': False}), 1, 'not selected')
 v('select with bad finish fails', build(unlock_select={'finish_ok': '0'}), 1, 'fake finish')
 v('select without UNLOCK_GRANTED fails', build(unlock_select={'outcome': False}), 1, 'UNLOCK_GRANTED')
