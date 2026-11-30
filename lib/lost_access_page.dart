@@ -1,6 +1,6 @@
+import 'otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'app_theme.dart';
 
 import 'recovery_contract.dart';
 import 'recovery_panel.dart' show recoveryDate;
@@ -321,10 +321,10 @@ class _LostAccessPageState extends State<LostAccessPage> {
             if (error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  error!,
+                child: OtpNotice(
+                  message: error!,
                   key: const Key('lost-error'),
-                  style: TextStyle(color: context.pal.danger),
+                  dismiss: OtpNoticeDismiss.persistent,
                 ),
               ),
             if (stage != LostAccessStage.choose &&

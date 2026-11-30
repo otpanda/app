@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Confirmation side of the desktop sign-in. The web bridge keeps a
@@ -86,7 +87,7 @@ class _DesktopConnectDialogState extends State<_DesktopConnectDialog> {
         ),
         if (message.isNotEmpty) ...[
           const SizedBox(height: 12),
-          Text(message, key: const Key('desktop-connect-message')),
+          OtpNotice(message: message, key: const Key('desktop-connect-message'), dismiss: OtpNoticeDismiss.persistent),
         ],
       ],
     ),
