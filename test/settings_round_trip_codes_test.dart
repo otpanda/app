@@ -1,10 +1,6 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:otpanda_client/main_page_batch.dart';
-import 'package:otpanda_client/refresh_bar.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
@@ -13,12 +9,10 @@ import 'package:otpanda_client/totp_batch_contract.dart';
 import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/main.dart';
-import 'package:otpanda_client/branding.dart' show bareOttyImage;
 import 'package:material_ui/material_ui.dart';
 
 import 'product_shell_test.dart' show FakeTransport, TestCopyHint;
 
-bool _fontsLoaded = false;
 
 class BatchBridge extends FakeTransport implements TotpBatchBridge {
   BatchBridge(super.routes);
