@@ -119,7 +119,8 @@ run(){ # scenario action steps... (env RUN_MODE=loopback|dart, RUN_CANCEL_MS)
 case "$MODES" in *loopback*)
 run unlock_idle unlock wait12 idle wait3
 run unlock_back unlock wait12 idle back wait3
-run unlock_home unlock wait12 idle home wait4
+run unlock_home unlock wait12 idle home wait66
+run unlock_home_quick unlock wait12 idle home wait20 return wait3
 run unlock_select unlock wait12 idle select wait4
 run disable_select disable wait12 idle select wait4;; esac
 case "$MODES" in *dart*)
@@ -127,7 +128,7 @@ export RUN_MODE=dart
 run dart_unlock_idle unlock wait12 idle wait3
 run dart_back unlock wait12 idle back wait3
 RUN_CANCEL_MS=30000 run dart_cancel unlock wait12 idle focusafter wait4
-run dart_home unlock wait12 idle home wait4 return wait3
+run dart_home unlock wait12 idle home wait66 return wait3
 run dart_unlock_select unlock wait12 idle select wait8
 run dart_disable_select disable wait12 idle select wait8;; esac
 # AUTO: the real lock widget starts everything itself. This emulator has no screen lock, so the real AppLockHost answers no_secure_lock and the real

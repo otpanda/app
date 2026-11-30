@@ -12,8 +12,14 @@ for forbidden in ('disableAfterPasskey', 'PasskeyDisablePlatform'):
 for method in ('writeDeviceId', 'clearDeviceId'):
     line = next(x for x in main.splitlines() if '"' + method + '" ->' in x)
     assert 'LocalLockRecoveryHost.reset()' in line
-assert 'override fun onStop(){LocalLockRecoveryHost.reset()' in main
-assert 'override fun onDestroy(){LocalLockRecoveryHost.reset()' in main
+# A stop no longer cancels at once (a passkey provider can stop the activity while its screen is up): the reset is posted
+# after STOP_RESET_MS and dropped by onStart. Destroy still resets immediately.
+assert 'const val STOP_RESET_MS = 60_000L' in main
+assert 'private val stopReset=Runnable{LocalLockRecoveryHost.reset()}' in main
+assert 'override fun onStop(){stopHandler.postDelayed(stopReset,STOP_RESET_MS)' in main
+assert 'override fun onStart(){stopHandler.removeCallbacks(stopReset)' in main
+assert 'android.os.SystemClock.elapsedRealtime()-stoppedAt>=STOP_RESET_MS)LocalLockRecoveryHost.reset()' in main
+assert 'override fun onDestroy(){stopHandler.removeCallbacks(stopReset);LocalLockRecoveryHost.reset();AppLockHost.reset()' in main
 assert 'cleanUpFlutterEngine' in main and 'LocalLockRecoveryHost.dispose()' in main
 assert 'LocalLockRecoveryHost.register(this,' in main
 assert 'AppLockHost.reset(); activity.window.clearFlags' in recovery

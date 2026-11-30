@@ -5,7 +5,7 @@ outcome matches. A prompt-caused self-stop is a FACT; it fails only when REQUIRE
 SCOPE: the repo's real MainActivity lifecycle hooks + real LocalLockRecoveryHost + real Credential Manager + a fixture provider and fake begin/finish on an emulator.
 NOT Google Password Manager, Samsung, biometrics, real server verification of the signature, or hardware."""
 import os, re, sys
-SCENARIOS = ['unlock_idle', 'unlock_back', 'unlock_home', 'unlock_select', 'disable_select']
+SCENARIOS = ['unlock_idle', 'unlock_back', 'unlock_home', 'unlock_home_quick', 'unlock_select', 'disable_select']
 DART = ['dart_unlock_idle', 'dart_back', 'dart_cancel', 'dart_home', 'dart_unlock_select', 'dart_disable_select']
 AUTO = ['dart_auto_unavailable_select', 'dart_auto_unavailable_back']
 EV = re.compile(r'ev=(\w+)(.*)')
@@ -82,6 +82,12 @@ def analyze(sc, require_no_self_stop=False, modes=('loopback',)):
         if name == 'unlock_home':
             if mark(e, 'HOME') is None: errs.append(f'{name}: no HOME mark')
             if outs != ['ABORTED']: errs.append(f'{name}: expected ABORTED once, got {outs}')
+            if not user_stop: errs.append(f'{name}: HOME did not stop the activity')
+        if name == 'unlock_home_quick':
+            # HOME then back within the stop-reset delay: the stop must NOT cancel the pending request (#205).
+            if mark(e, 'HOME') is None: errs.append(f'{name}: no HOME mark')
+            if mark(e, 'RETURN') is None: errs.append(f'{name}: no RETURN mark')
+            if outs: errs.append(f'{name}: attempt must stay pending after a quick return (stop must not cancel it), got {outs}')
             if not user_stop: errs.append(f'{name}: HOME did not stop the activity')
         if name in ('unlock_select', 'disable_select'):
             if mark(e, 'TAP_ENTRY') is None: errs.append(f'{name}: no TAP_ENTRY mark')
