@@ -699,6 +699,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (status == 'restored' && loadAfter) {
         await loadAccount(attempt);
       } else if (status == 'sign-in-required') {
+        messageIsError = true;
         message = authFailureMessage.isNotEmpty
             ? authFailureMessage
             : 'Sign-in did not finish. Start again when sign-in is available.';
@@ -767,7 +768,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     } catch (_) {
       if (mounted && attempt == revision) {
-        setState(() => message = 'Could not start Google. Try again.');
+        setState(() {
+          messageIsError = true;
+          message = 'Could not start Google. Try again.';
+        });
       }
     } finally {
       // While the browser is leaving, keep the button busy.
@@ -1270,6 +1274,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       await loadSecurity();
     } catch (_) {
       if (!mounted) return;
+      messageIsError = true;
       message = committed
           ? 'That change went through, but the current setting could not be confirmed. Use Retry to check it before changing anything again.'
           : 'Your request was accepted, but the current settings could not be confirmed. Use Retry to check them before sending another request.';
@@ -1396,9 +1401,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           securityInfo != null &&
           securityInfo!['enabled'] is bool &&
           securityInfo!['enabled'] != enabled) {
-        setState(
-          () => message = 'That change did not go through. Check the setting, then try again.',
-        );
+        setState(() {
+          messageIsError = true;
+          message = 'That change did not go through. Check the setting, then try again.';
+        });
       }
     });
   }
@@ -1505,12 +1511,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }),
       );
       if (!mounted || epoch != organizationEpoch) return false;
-      if (response.status != 200) message = 'Organization was not saved. Checking your saved choices automatically.';
+      if (response.status != 200) {
+        messageIsError = true;
+        message = 'Organization was not saved. Checking your saved choices automatically.';
+      }
       await loadOrganization();
       return response.status == 200 && organizationReady;
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
+      messageIsError = true;
       message = 'Could not confirm tags. Reopen Codes to check your saved tags before editing again.';
       rethrow;
     } finally {

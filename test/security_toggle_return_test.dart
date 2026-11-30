@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/otp_error.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 
@@ -213,6 +214,14 @@ void main() {
     expect(b.toggles, 1);
     expect(b.server, false);
     expect(find.textContaining('did not go through'), findsOneWidget);
+    // A dropped change is an error banner, not a calm notice.
+    final banner = t.widget<OtpError>(
+      find.ancestor(
+        of: find.textContaining('did not go through'),
+        matching: find.byType(OtpError),
+      ),
+    );
+    expect(banner.notice, isFalse);
   });
 
   testWidgets('a failing fresh read is reported, not hidden', (t) async {
