@@ -1,0 +1,222 @@
+[
+  {
+    "file": ".github/workflows/check.yml",
+    "on": {
+      "push": {
+        "branches": [
+          "**",
+          "!qualify/sensitive-private-engine-h9"
+        ]
+      },
+      "pull_request": "",
+      "workflow_dispatch": "",
+      "schedule": [
+        {
+          "cron": "23 3 * * *"
+        }
+      ]
+    }
+  },
+  {
+    "file": ".github/workflows/cleanup-test-release.yml",
+    "on": {
+      "workflow_dispatch": {
+        "inputs": {
+          "tag": {
+            "description": "Test tag to delete, for example v0.0.0-ci-test.1",
+            "required": "true"
+          }
+        }
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/desktop-check.yml",
+    "on": {
+      "pull_request": "",
+      "push": {
+        "branches": [
+          "main"
+        ]
+      },
+      "workflow_dispatch": ""
+    }
+  },
+  {
+    "file": ".github/workflows/extension-candidate.yml",
+    "on": {
+      "workflow_dispatch": ""
+    }
+  },
+  {
+    "file": ".github/workflows/extension-preview.yml",
+    "on": {
+      "push": {
+        "branches": [
+          "**",
+          "!qualify/sensitive-private-engine-h9"
+        ]
+      },
+      "pull_request": "",
+      "workflow_dispatch": ""
+    }
+  },
+  {
+    "file": ".github/workflows/native-contacts-qualification.yml",
+    "on": {
+      "workflow_dispatch": "",
+      "push": {
+        "branches": [
+          "feat/native-contacts-qualification"
+        ],
+        "paths": [
+          "tool/android-contacts-qualification/**",
+          "tool/android-native/**",
+          "tool/bootstrap.sh",
+          "lib/native/native_contacts.dart",
+          ".github/workflows/native-contacts-qualification.yml"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/native-export-lifecycle-qualification.yml",
+    "on": {
+      "workflow_dispatch": ""
+    }
+  },
+  {
+    "file": ".github/workflows/native-lifecycle-qualification.yml",
+    "on": {
+      "push": {
+        "branches": [
+          "native-lifecycle-current",
+          "ui-spec-qualification"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/native-lock-qualification.yml",
+    "on": {
+      "workflow_dispatch": "",
+      "push": {
+        "branches": [
+          "feat/native-device-unlock"
+        ],
+        "paths": [
+          "tool/android-lock-prompt/**",
+          "tool/android-lock-prompt-qualification.sh",
+          ".github/workflows/native-lock-qualification.yml"
+        ]
+      },
+      "pull_request": {
+        "paths": [
+          "lib/native/native_app_lock.dart",
+          "test/native/native_app_lock*_test.dart",
+          "test/native/native_root_lock_recovery_test.dart",
+          "tool/android-lock-prompt/**",
+          "tool/android-lock-prompt-qualification.sh",
+          "tool/android-lock-secure-qualification.sh",
+          ".github/workflows/native-lock-qualification.yml"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/native-recovery-check.yml",
+    "on": {
+      "push": {
+        "branches": [
+          "**",
+          "!qualify/sensitive-private-engine-h9"
+        ]
+      },
+      "pull_request": "",
+      "workflow_dispatch": ""
+    }
+  },
+  {
+    "file": ".github/workflows/native-seed-host-qualification.yml",
+    "on": {
+      "workflow_dispatch": "",
+      "push": {
+        "branches": [
+          "feat/native-seed-host-composition",
+          "feat/native-seed-sync-client-adapter",
+          "test/native-sealed-seed-channel"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/native-sensitive-clipboard-qualification.yml",
+    "on": {
+      "workflow_dispatch": "",
+      "pull_request": {
+        "paths": [
+          "tool/android-sensitive-clipboard/**",
+          "tool/android-native/**",
+          "tool/android_native_overlay.py",
+          "tool/bootstrap.sh",
+          "lib/sensitive_clipboard.dart",
+          "lib/sharing_page.dart",
+          ".github/workflows/native-sensitive-clipboard-qualification.yml"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/offline-totp-runtime.yml",
+    "on": {
+      "workflow_dispatch": ""
+    }
+  },
+  {
+    "file": ".github/workflows/phone-custody-qualification.yml",
+    "on": {
+      "push": {
+        "branches": [
+          "qualification/phone-custody-os"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/recheck-installed.yml",
+    "on": {
+      "workflow_dispatch": {
+        "inputs": {
+          "release_tag": {
+            "required": "true",
+            "default": "v0.1.0-alpha.13"
+          }
+        }
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/release.yml",
+    "on": {
+      "release": {
+        "types": [
+          "published"
+        ]
+      }
+    }
+  },
+  {
+    "file": ".github/workflows/sensitive-private-qualification.yml",
+    "on": {
+      "push": {
+        "branches": [
+          "qualify/sensitive-private-engine-h9"
+        ],
+        "paths": [
+          "tool/sensitive-private-qualification/**",
+          ".github/workflows/sensitive-private-qualification.yml"
+        ]
+      }
+    }
+  }
+]
