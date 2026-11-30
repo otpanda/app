@@ -3,6 +3,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=/tmp/sensitive-private-engine
 flutter create --platforms=android --org org.otpanda.qualify --project-name sensitive_private_engine "$out"
+rm -rf "$out/test"
+printf '%s\n' 'analyzer: {}' > "$out/analysis_options.yaml"
 cp "$here/pubspec.yaml" "$out/pubspec.yaml"
 cp -r "$here/lib/." "$out/lib/"
 mkdir -p "$out/integration_test"

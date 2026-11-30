@@ -42,6 +42,3 @@ jobs:
           disable-animations: true
           script: cd /tmp/sensitive-private-engine && flutter test integration_test/engine_test.dart -d emulator-5554
       # Deliberately no artifact or cache upload. Evidence stays in logs/summary.
-      - if: always()
-        run: |
-          echo 'Qualification job status: ${{ job.status }}. Only step logs containing SENSITIVE_PRIVATE_ENGINE_PASS show successful assertions.' >> "$GITHUB_STEP_SUMMARY"
