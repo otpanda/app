@@ -293,13 +293,30 @@ jobs:
         with:
           name: release-web
           path: dist
+      - name: Skip when the live web build is newer than this run
+        # A stale re-run must not put older web assets over a newer live build.
+        # Build numbers are workflow run numbers, so a higher live number wins.
+        # If the live number cannot be read the deploy proceeds as before.
+        id: guard
+        run: |
+          set -uo pipefail
+          live=$(curl -fsS --max-time 20 "https://otpanda.github.io/app/version.json?cb=$(date +%s)" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build_number",""))' 2>/dev/null || true)
+          echo "live build: '${live}', this run: ${GITHUB_RUN_NUMBER}"
+          if [[ "$live" =~ ^[0-9]+$ ]] && [ "$live" -gt "$GITHUB_RUN_NUMBER" ]; then
+            echo "::warning::Live web build $live is newer than this run ($GITHUB_RUN_NUMBER). Not deploying older web assets."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Web deploy skipped: live build $live is newer than this run ($GITHUB_RUN_NUMBER)." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Unpack the /app/ web build
+        if: steps.guard.outputs.skip != 'true'
         run: |
           set -euo pipefail
           mkdir site
           unzip -q "dist/otpanda-web-${GITHUB_REF_NAME}.zip" -d site
       - uses: actions/upload-pages-artifact@v3
+        if: steps.guard.outputs.skip != 'true'
         with:
           path: site
       - id: deployment
+        if: steps.guard.outputs.skip != 'true'
         uses: actions/deploy-pages@v4
