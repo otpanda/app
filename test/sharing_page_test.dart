@@ -513,6 +513,10 @@ void main() {
       '/v1/manage/sharing/invite/list': '{"invites":[{"inviteId":"lost1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000}]}',
     }, []);
     expect(find.byKey(const Key('pending-invite-lost1')), findsOneWidget);
+    expect(t.widget(find.byKey(const Key('pending-invite-lost1'))), isA<Card>());
+    expect(find.byKey(const Key('revoke-invite-lost1')), findsNothing);
+    await t.tap(find.byKey(const PageStorageKey('invite-details-lost1')));
+    await t.pumpAndSettle();
     expect(find.textContaining('UTC'), findsNothing);
     if (Platform.environment['SCREENSHOT_DIR'] != null) {
       t.view.physicalSize = const Size(390, 844);
