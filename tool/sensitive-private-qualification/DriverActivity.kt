@@ -18,36 +18,37 @@ class MainActivity:FlutterActivity(){
    if(call.method!="run"){result.notImplemented();return@setMethodCallHandler}
    Thread{
     val timer=Executors.newSingleThreadScheduledExecutor()
+    var stage="attach-first"
     try{
      val link=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=link;link.attach()
-     val authority=link.call("authority");check(authority["kind"]=="authority")
+     stage="authority-first";val authority=link.call("authority");check(authority["kind"]=="authority")
      fun post(r:PrivateRecoveryRpc,body:ByteArray)=r.call("post",mapOf("step" to "enroll-final-state","deviceId" to "device","body" to body))
      fun accepted(r:Map<*,*>){check(r["kind"]=="response"&&(r["body"] as ByteArray).contentEquals(byteArrayOf(-1,1)))}
-     accepted(post(link,byteArrayOf(1,2,3)))
+     stage="bytes-first";accepted(post(link,byteArrayOf(1,2,3)))
      // Close while the engine remains alive and Dart response is pending.
-     timer.schedule({link.close()},300,TimeUnit.MILLISECONDS)
+     stage="pending-close";timer.schedule({link.close()},300,TimeUnit.MILLISECONDS)
      val started=System.nanoTime();var refused=false
      try{post(link,byteArrayOf(4))}catch(_:Exception){refused=true}
      val waitMs=(System.nanoTime()-started)/1_000_000;check(refused&&waitMs<5000)
      // Same messenger and same retained Dart owner, new native incarnation.
-     val replacement=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=replacement;replacement.attach()
+     stage="replacement-attach";val replacement=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=replacement;replacement.attach()
      check(replacement.incarnation!=link.incarnation)
      accepted(post(replacement,byteArrayOf(1,2,3)));replacement.close()
-     for(code in listOf(401,403)){
+     for(code in listOf(401,403)){stage="refusal-$code-admission"
       val refusalLink=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=refusalLink
       val journal=PendingEnrollment(EnrollmentSession("owner","device",0,99,99),EnrollmentIssue("original","ab".repeat(32),9000),"no-real-key",EnrollmentPhase.RESERVED)
       val wire=PrivateRecoveryWire(refusalLink){journal}
       val admitted=RecoveryAdmission(wire,android.os.SystemClock::elapsedRealtime).admit(journal)
       val request=RecoveryTransport(wire,android.os.SystemClock::elapsedRealtime).original(admitted.session,"original",admitted.revision)
       // Native drives fixed route; synthetic Dart server picks status by ordinal.
-      var status=0;try{request.finalRead()}catch(e:RecoveryAuthenticationRefusal){status=e.status}
+      stage="refusal-$code-post";var status=0;try{request.finalRead()}catch(e:RecoveryAuthenticationRefusal){status=e.status}
       check(status==code);refusalLink.close()
      }
-     val timed=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=timed;timed.attach()
+     stage="timeout";val timed=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=timed;timed.attach()
      val timeoutStarted=System.nanoTime();val timeoutReply=post(timed,byteArrayOf(8))
      val timeoutMs=(System.nanoTime()-timeoutStarted)/1_000_000
      check(timeoutReply["kind"]=="unknown"&&timeoutMs in 24000..29500);timed.close()
-     val destroyed=CompletableFuture<Boolean>();val postClose=CompletableFuture<Boolean>();var disposeOutcome="not-observed"
+     stage="destroy";val destroyed=CompletableFuture<Boolean>();val postClose=CompletableFuture<Boolean>();var disposeOutcome="not-observed"
      Handler(Looper.getMainLooper()).post{
       val disposable=FlutterEngine(this)
       val detached=PrivateRecoveryRpc.prepare(disposable.dartExecutor.binaryMessenger)
@@ -61,7 +62,7 @@ class MainActivity:FlutterActivity(){
      }
      check(destroyed.get(5,TimeUnit.SECONDS)&&postClose.get(5,TimeUnit.SECONDS))
      Handler(Looper.getMainLooper()).post{result.success(mapOf("state" to "byte-roundtrip-replaced","retiredWaitMs" to waitMs,"timeoutMs" to timeoutMs,"destroyFenced" to true,"disposeOutcome" to disposeOutcome,"postCloseRefused" to true))}
-    }catch(e:Exception){Handler(Looper.getMainLooper()).post{result.error("qualification",e.javaClass.simpleName,null)}}finally{timer.shutdownNow()}
+    }catch(e:Exception){Handler(Looper.getMainLooper()).post{result.error("qualification",stage+":"+e.javaClass.simpleName,e.stackTraceToString())}}finally{timer.shutdownNow()}
    }.start()
   }
  }
