@@ -1,4 +1,5 @@
 import 'otp_error.dart';
+import 'otp_notice.dart';
 import 'native/native_contacts.dart';
 
 import 'package:flutter/foundation.dart'
@@ -1636,19 +1637,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     try {
       await Clipboard.setData(ClipboardData(text: code.value));
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Code copied. Other apps may retain clipboard contents.',
-            ),
-          ),
+        OtpNotices.of(context).show(
+          'Code copied. Other apps may retain clipboard contents.',
+          severity: OtpNoticeSeverity.success,
         );
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Could not copy code.')));
+        OtpNotices.of(context)
+            .show('Could not copy code.', severity: OtpNoticeSeverity.error);
       }
     }
   }
@@ -1675,19 +1672,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Code copied. Other apps may retain clipboard contents.',
-            ),
-          ),
+        OtpNotices.of(context).show(
+          'Code copied. Other apps may retain clipboard contents.',
+          severity: OtpNoticeSeverity.success,
         );
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Could not copy code.')));
+        OtpNotices.of(context)
+            .show('Could not copy code.', severity: OtpNoticeSeverity.error);
       }
     }
   }
