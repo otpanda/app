@@ -79,7 +79,7 @@ class _QrCameraViewState extends State<QrCameraView> {
       _stream = stream;
       _video.srcObject = stream;
       _timer = Timer.periodic(
-        const Duration(milliseconds: 200),
+        const Duration(milliseconds: 150),
         (_) => _scan(),
       );
     } catch (e) {
@@ -90,31 +90,75 @@ class _QrCameraViewState extends State<QrCameraView> {
     }
   }
 
+  // The frame is tried at full size, then at half and a third of it (a webcam
+  // pointed at a screen sees the pixel grid, which can defeat the binarizer at
+  // full size). One size per tick keeps the page responsive; every size is
+  // tried with both binarizers and with inverted colours.
+  static const _factors = [1, 2, 3];
+  int _tick = 0;
+  // Shown under the preview so a silent scanner can be told from a dead camera.
+  int _frames = 0, _tries = 0, _found = 0;
+  String _frameInfo = 'no frames yet';
+
+  String? _decodeAt(int factor, int w, int h) {
+    final cw = w ~/ factor, ch = h ~/ factor;
+    if (cw < 21 || ch < 21) return null;
+    _canvas
+      ..width = cw
+      ..height = ch;
+    final ctx = _canvas.getContext('2d') as web.CanvasRenderingContext2D;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(_video, 0, 0, cw.toDouble(), ch.toDouble());
+    final zx = globalContext['ZXing'] as JSObject;
+    JSObject make(String name, JSObject arg) =>
+        (zx[name] as JSFunction).callAsConstructor<JSObject>(arg);
+    final source = make('HTMLCanvasElementLuminanceSource', _canvas);
+    final hints = (globalContext['Map'] as JSFunction)
+        .callAsConstructor<JSObject>();
+    hints.callMethod<JSAny?>(
+      'set'.toJS,
+      (zx['DecodeHintType'] as JSObject)['TRY_HARDER'],
+      true.toJS,
+    );
+    for (final binarizer in [
+      () => make('HybridBinarizer', source),
+      () => make('GlobalHistogramBinarizer', source),
+      () => make('HybridBinarizer', make('InvertedLuminanceSource', source)),
+    ]) {
+      try {
+        final bitmap = make('BinaryBitmap', binarizer());
+        final reader = (zx['QRCodeReader'] as JSFunction)
+            .callAsConstructor<JSObject>();
+        final result = reader.callMethod<JSObject>(
+          'decode'.toJS,
+          bitmap,
+          hints,
+        );
+        return result.callMethod<JSString>('getText'.toJS).toDart;
+      } catch (_) {
+        // No code with this method (ZXing throws NotFoundException).
+      }
+    }
+    return null;
+  }
+
   void _scan() {
     final w = _video.videoWidth, h = _video.videoHeight;
     if (w == 0 || h == 0 || _disposed) return;
-    _canvas
-      ..width = w
-      ..height = h;
-    final ctx = _canvas.getContext('2d') as web.CanvasRenderingContext2D;
-    ctx.drawImage(_video, 0, 0);
-    String text;
+    _frames++;
+    _frameInfo = '${w}x$h';
+    final factor = _factors[_tick++ % _factors.length];
+    _tries++;
+    String? text;
     try {
-      final zx = globalContext['ZXing'] as JSObject;
-      final source = (zx['HTMLCanvasElementLuminanceSource'] as JSFunction)
-          .callAsConstructor<JSObject>(_canvas);
-      final binarizer = (zx['HybridBinarizer'] as JSFunction)
-          .callAsConstructor<JSObject>(source);
-      final bitmap = (zx['BinaryBitmap'] as JSFunction)
-          .callAsConstructor<JSObject>(binarizer);
-      final reader = (zx['QRCodeReader'] as JSFunction)
-          .callAsConstructor<JSObject>();
-      final result = reader.callMethod<JSObject>('decode'.toJS, bitmap);
-      text = result.callMethod<JSString>('getText'.toJS).toDart;
+      text = _decodeAt(factor, w, h);
     } catch (_) {
-      // No code in this frame (ZXing throws NotFoundException).
-      return;
+      text = null;
     }
+    if (mounted) setState(() {});
+    if (text == null) return;
+    _found++;
     // Outside the decode try: an error thrown by the page's own handler used
     // to be swallowed here as "no code in this frame", which looks exactly like
     // a scanner that never reacts. Now it reaches the console / error zone.
@@ -144,5 +188,21 @@ class _QrCameraViewState extends State<QrCameraView> {
   }
 
   @override
-  Widget build(BuildContext context) => HtmlElementView(viewType: _viewType);
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      HtmlElementView(viewType: _viewType),
+      Align(
+        alignment: Alignment.bottomCenter,
+        child: Container(
+          color: const Color(0xAA000000),
+          padding: const EdgeInsets.all(4),
+          child: Text(
+            'Scanner: $_frames frames, $_tries decodes, $_found read. $_frameInfo',
+            style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 11),
+          ),
+        ),
+      ),
+    ],
+  );
 }
