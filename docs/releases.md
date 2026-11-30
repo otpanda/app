@@ -2,9 +2,9 @@
 
 Versions look like `v1.0.0aM.K`. `1.0.0` is the first official release; until then every release is an alpha of it.
 
-- **Milestones** are `a1`, `a2`, ... Each holds the issues to resolve for that step.
-- **Incremental releases** toward milestone `aN` are `v1.0.0a(N-1).k`: `v1.0.0a0.1`, `v1.0.0a0.2`, ... toward `a1`. Each resolves one or a few issues from the next milestone.
-- When every issue in milestone `aN` has been verified by the project owner, release `v1.0.0aN.0` and mark the milestone complete. The next milestone is `a(N+1)`.
+- **Milestones** carry the full version they lead to: `v1.0.0a1`, `v1.0.0a2`, ... Never the short form (`a1`), because a later version such as `v1.1.0a1` would clash with it. Each milestone holds the issues to resolve for that step.
+- **Incremental releases** toward milestone `v1.0.0aN` are `v1.0.0a(N-1).k`: `v1.0.0a0.1`, `v1.0.0a0.2`, ... toward `v1.0.0a1`. Each resolves one or a few issues from the next milestone.
+- When every issue in milestone `v1.0.0aN` has been verified by the project owner, release `v1.0.0aN.0` and mark the milestone complete. The next milestone is `v1.0.0a(N+1)`.
 - Issues are never closed by the person who fixed them. A merged fix gets a comment and the `awaiting user verification` label. Only the owner closes an issue after verifying it himself.
 - Old tags and releases (`v0.1.0-alpha.*`) are kept. The new scheme starts at `v1.0.0a0.1`.
 
