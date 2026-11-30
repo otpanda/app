@@ -1,3 +1,5 @@
+import 'otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/foundation.dart'
@@ -490,12 +492,9 @@ class _ClientHomeState extends State<ClientHome> {
   Future<void> copy(String value) async {
     await Clipboard.setData(ClipboardData(text: value));
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Fictional code copied. Other apps may retain clipboard contents.',
-          ),
-        ),
+      OtpNotices.of(context).show(
+        'Fictional code copied. Other apps may retain clipboard contents.',
+        severity: OtpNoticeSeverity.success,
       );
     }
   }

@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'rule_action_dialog.dart';
 import 'rules_capability.dart';
 
@@ -329,9 +330,8 @@ class _ProductShellState extends State<ProductShell>
       });
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Could not copy code.')));
+        OtpNotices.of(context)
+            .show('Could not copy code.', severity: OtpNoticeSeverity.error);
       }
     }
   }
@@ -1422,12 +1422,9 @@ class _ProductShellState extends State<ProductShell>
     if (accepted != true) return;
     if (!current()) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Account or tags changed. Reopen Tags and try again.',
-            ),
-          ),
+        OtpNotices.of(context).show(
+          'Account or tags changed. Reopen Tags and try again.',
+          severity: OtpNoticeSeverity.error,
         );
       }
       return;
@@ -1442,12 +1439,9 @@ class _ProductShellState extends State<ProductShell>
     }
     if (!org.applyDraft(originalDocument, draft.document())) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Tags changed while this dialog was open. Reopen and try again.',
-            ),
-          ),
+        OtpNotices.of(context).show(
+          'Tags changed while this dialog was open. Reopen and try again.',
+          severity: OtpNoticeSeverity.error,
         );
       }
       return;
@@ -1930,12 +1924,9 @@ class _ProductShellState extends State<ProductShell>
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '$completed confirmed. The next change was not confirmed. Refresh before trying again.',
-            ),
-          ),
+        OtpNotices.of(context).show(
+          '$completed confirmed. The next change was not confirmed. Refresh before trying again.',
+          severity: OtpNoticeSeverity.error,
         );
       }
     } finally {
