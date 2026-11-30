@@ -420,7 +420,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         contentPadding: EdgeInsets.zero,
         title: const Text('Email-only recovery'),
         // The same static description loading and loaded: the switch carries
-        // the state. Only the blocked guidance is added when it applies.
+        // the state. The notice below explains how the two protections interact.
         subtitle: const Text(_emailCopy),
         value: s.escapeEnabled,
         onChanged: busy ? null : (on) => on ? enable() : disable(),
