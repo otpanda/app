@@ -465,4 +465,44 @@ void main() {
     expect(find.text('Email-only recovery'), findsOneWidget);
     expect(find.text('Protection lead'), findsOneWidget);
   });
+
+  testWidgets(
+    'returning with a cached status shows the last switch position disabled, not a spinner (#195)',
+    (t) async {
+      t.view.physicalSize = const Size(400, 1800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final live = Completer<RecoveryStatus>();
+      final bridge = FakeRecovery(st(on: true))
+        ..statusReader = () => live.future;
+      RecoveryStatus? landed;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: RecoveryPanel(
+                bridge: bridge,
+                sections: const {RecoverySection.emailRecovery},
+                sectionCard: (title, kids) =>
+                    Column(children: [Text(title), ...kids]),
+                cachedStatus: st(on: true),
+                onStatus: (v) => landed = v,
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      Switch sw() => t.widget<Switch>(find.byType(Switch));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(sw().value, true);
+      expect(sw().onChanged, isNull);
+      live.complete(st(on: true));
+      await t.pumpAndSettle();
+      expect(landed, isNotNull);
+      expect(sw().value, true);
+      expect(sw().onChanged, isNotNull);
+    },
+  );
 }
