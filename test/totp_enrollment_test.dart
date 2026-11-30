@@ -290,7 +290,7 @@ void main() {
     },
   );
 
-  testWidgets('a sign-in code and an unknown QR are named in the Import scanner', (
+  testWidgets('a scanned but unreadable Google export says it was scanned', (
     t,
   ) async {
     late void Function(String) feed;
@@ -304,17 +304,37 @@ void main() {
         ),
       ),
     );
-    feed('["otpanda-phone-signin",1,"abcdefghijkl","otpda_${'A' * 55}"]');
+    feed('otpauth-migration://offline?data=AAAA');
     await t.pumpAndSettle();
-    expect(find.textContaining('This is a sign-in code'), findsOneWidget);
-    expect(find.textContaining('Sign in another device'), findsOneWidget);
-    feed('hello');
-    await t.pumpAndSettle();
-    expect(
-      find.text('That QR code is not an authenticator setup or export code.'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('The QR code was scanned'), findsOneWidget);
   });
+
+  testWidgets(
+    'a sign-in code and an unknown QR are named in the Import scanner',
+    (t) async {
+      late void Function(String) feed;
+      await t.pumpWidget(
+        MaterialApp(
+          home: UniversalScannerPage(
+            camera: (onText, onError) {
+              feed = onText;
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+      feed('["otpanda-phone-signin",1,"abcdefghijkl","otpda_${'A' * 55}"]');
+      await t.pumpAndSettle();
+      expect(find.textContaining('This is a sign-in code'), findsOneWidget);
+      expect(find.textContaining('Sign in another device'), findsOneWidget);
+      feed('hello');
+      await t.pumpAndSettle();
+      expect(
+        find.text('That QR code is not an authenticator setup or export code.'),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
     'a throwing detector shows a visible safe message in the Import scanner',

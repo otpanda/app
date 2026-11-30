@@ -467,7 +467,7 @@ class _AddTotpState extends State<_AddTotp> {
         });
       } on OtpFormatException {
         setState(
-          () => scanError = 'That Google export could not be read. Finish this export or cancel and start again.',
+          () => scanError = 'The QR code was scanned, but it is not a valid part of this Google export. Show the export again, or cancel and start again.',
         );
       }
       return;

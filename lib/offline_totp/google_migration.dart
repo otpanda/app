@@ -56,7 +56,9 @@ MigrationBatch parseMigrationUri(String input, {bool skipUnsupported = false}) {
     final m = RegExp(r'^otpauth-migration://offline\?data=([^&#]+)$')
         .firstMatch(input);
     if (m == null) throw const OtpFormatException(OtpFormatError.malformed);
-    final raw = Uri.decodeQueryComponent(m.group(1)!);
+    // Not decodeQueryComponent: that turns a literal "+" (valid base64) into a
+    // space and the payload then fails to decode.
+    final raw = Uri.decodeComponent(m.group(1)!);
     final bytes = base64.decode(base64.normalize(raw));
     return _decodePayload(bytes, skipUnsupported);
   } on OtpFormatException {

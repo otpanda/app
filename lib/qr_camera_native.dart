@@ -44,7 +44,7 @@ class _QrCameraViewState extends State<QrCameraView> {
       );
       final c = CameraController(
         camera,
-        ResolutionPreset.high,
+        ResolutionPreset.veryHigh,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
@@ -55,6 +55,11 @@ class _QrCameraViewState extends State<QrCameraView> {
       }
       _controller = c;
       if (mounted) setState(() {});
+      try {
+        await c.setFocusMode(FocusMode.auto);
+      } catch (_) {
+        // Focus control is optional; the camera keeps its default mode.
+      }
       await c.startImageStream(_onFrame);
     } on CameraException catch (e) {
       widget.onError(
