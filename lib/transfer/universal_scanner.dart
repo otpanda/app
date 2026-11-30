@@ -7,6 +7,7 @@ import 'migration_collection.dart';
 import '../offline_totp/otp_account.dart'
     show OtpFormatError, OtpFormatException;
 import '../otpauth.dart';
+import '../phone_signin_qr.dart';
 import '../qr_camera.dart';
 import '../totp_enrollment.dart' show QrCameraBuilder;
 import 'qr_import_detector.dart';
@@ -74,6 +75,10 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
 
   void _onText(String text) {
     if (done) return;
+    if (PhoneSigninQr.belongsToFamily(text)) {
+      _say(PhoneSigninQr.wrongScannerNotice);
+      return;
+    }
     switch (detectImportQr(text)) {
       case ImportQrKind.sharingInvite:
         final token = parseSharingInvite(text.trim());

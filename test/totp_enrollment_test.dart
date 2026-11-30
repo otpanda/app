@@ -290,6 +290,32 @@ void main() {
     },
   );
 
+  testWidgets('a sign-in code and an unknown QR are named in the Import scanner', (
+    t,
+  ) async {
+    late void Function(String) feed;
+    await t.pumpWidget(
+      MaterialApp(
+        home: UniversalScannerPage(
+          camera: (onText, onError) {
+            feed = onText;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    feed('["otpanda-phone-signin",1,"abcdefghijkl","otpda_${'A' * 55}"]');
+    await t.pumpAndSettle();
+    expect(find.textContaining('This is a sign-in code'), findsOneWidget);
+    expect(find.textContaining('Sign in another device'), findsOneWidget);
+    feed('hello');
+    await t.pumpAndSettle();
+    expect(
+      find.text('That QR code is not an authenticator setup or export code.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets(
     'a throwing detector shows a visible safe message in the Import scanner',
     (t) async {

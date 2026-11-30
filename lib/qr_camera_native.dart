@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'qr_camera_problem.dart';
 import 'qr_decode.dart';
+import 'qr_preview_fit.dart';
 
 /// Android/desktop camera preview that decodes QR codes with the pure-Dart
 /// decoder. No Google services, no bundled models.
@@ -43,7 +44,7 @@ class _QrCameraViewState extends State<QrCameraView> {
       );
       final c = CameraController(
         camera,
-        ResolutionPreset.medium,
+        ResolutionPreset.high,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
@@ -75,6 +76,7 @@ class _QrCameraViewState extends State<QrCameraView> {
     final bytes = Uint8List.fromList(plane.bytes);
     final stride = plane.bytesPerRow, w = image.width, h = image.height;
     Isolate.run(() => decodeQrLuma(bytes, stride, w, h))
+        .then<String?>((text) => text, onError: (Object _) => null)
         .then((text) {
           if (text != null && !_disposed) widget.onText(text);
         })
@@ -101,6 +103,9 @@ class _QrCameraViewState extends State<QrCameraView> {
     if (c == null || !c.value.isInitialized) {
       return const Center(child: CircularProgressIndicator());
     }
-    return CameraPreview(c);
+    return QrPreviewFit(
+      aspectRatio: c.value.aspectRatio,
+      child: CameraPreview(c),
+    );
   }
 }
