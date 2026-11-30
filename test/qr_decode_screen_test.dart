@@ -10,17 +10,32 @@ void main() {
   final text = '["otpanda-phone-signin",1,"abcDEF123456","$secret"]';
   final m = Encoder.encode(text, ErrorCorrectionLevel.l).matrix!;
 
-  Uint8List frame(int w, int h, int qrPx,
-      {bool invert = false, bool grid = false}) {
+  Uint8List frame(
+    int w,
+    int h,
+    int qrPx, {
+    bool invert = false,
+    bool grid = false,
+  }) {
     final y = Uint8List(w * h)..fillRange(0, w * h, invert ? 20 : 200);
     final cell = qrPx / (m.width + 8);
     for (var py = 0; py < h; py++) {
       for (var px = 0; px < w; px++) {
-        final qx = ((px - 200) / cell).floor() - 4, qy = ((py - 60) / cell).floor() - 4;
-        final inside = px >= 200 && py >= 60 && qx >= -4 && qy >= -4 &&
-            qx < m.width + 4 && qy < m.height + 4;
+        final qx = ((px - 200) / cell).floor() - 4,
+            qy = ((py - 60) / cell).floor() - 4;
+        final inside =
+            px >= 200 &&
+            py >= 60 &&
+            qx >= -4 &&
+            qy >= -4 &&
+            qx < m.width + 4 &&
+            qy < m.height + 4;
         if (!inside) continue;
-        final dark = qx >= 0 && qy >= 0 && qx < m.width && qy < m.height &&
+        final dark =
+            qx >= 0 &&
+            qy >= 0 &&
+            qx < m.width &&
+            qy < m.height &&
             m.get(qx, qy) == 1;
         var v = dark ? 10 : 255;
         if (grid) {
