@@ -36,7 +36,7 @@ class MainActivity:FlutterActivity(){
      accepted(post(replacement,byteArrayOf(1,2,3)));replacement.close()
      for(code in listOf(401,403)){stage="refusal-$code-admission"
       val refusalLink=PrivateRecoveryRpc.prepare(engine.dartExecutor.binaryMessenger);rpc=refusalLink
-      val journal=PendingEnrollment(EnrollmentSession("owner","device",0,99,99),EnrollmentIssue("original","ab".repeat(32),9000),"no-real-key",EnrollmentPhase.RESERVED)
+      val journal=PendingEnrollment(EnrollmentSession("owner","device",0,99,99),EnrollmentIssue("original","ab".repeat(32),9000),"otpanda.sensitive.v1.fixture-no-real-key",EnrollmentPhase.RESERVED)
       val wire=PrivateRecoveryWire(refusalLink){journal}
       val admitted=RecoveryAdmission(wire,android.os.SystemClock::elapsedRealtime).admit(journal)
       val request=RecoveryTransport(wire,android.os.SystemClock::elapsedRealtime).original(admitted.session,"original",admitted.revision)
