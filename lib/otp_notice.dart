@@ -2,8 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 enum OtpNoticeSeverity { error, warning, info, success }
 
-enum OtpNoticePlacement { inline, floating }
-
 /// How a notice goes away. Errors and warnings default to [manual].
 sealed class OtpNoticeDismiss {
   const OtpNoticeDismiss();
@@ -23,6 +21,19 @@ class _Persistent extends OtpNoticeDismiss {
 class _Auto extends OtpNoticeDismiss {
   const _Auto(this.duration);
   final Duration duration;
+}
+
+/// Errors and warnings never vanish on their own: an auto-dismiss request
+/// for them becomes [OtpNoticeDismiss.manual].
+OtpNoticeDismiss resolveDismiss(
+  OtpNoticeSeverity severity,
+  OtpNoticeDismiss? requested,
+) {
+  final mode = requested ?? defaultDismissFor(severity);
+  final sticky =
+      severity == OtpNoticeSeverity.error ||
+      severity == OtpNoticeSeverity.warning;
+  return sticky && mode is _Auto ? OtpNoticeDismiss.manual : mode;
 }
 
 OtpNoticeDismiss defaultDismissFor(OtpNoticeSeverity severity) =>
@@ -46,7 +57,6 @@ class OtpNotice extends StatelessWidget {
     this.onDismiss,
     this.actionLabel,
     this.onAction,
-    this.placement = OtpNoticePlacement.inline,
   });
 
   final String message;
@@ -57,7 +67,6 @@ class OtpNotice extends StatelessWidget {
   final VoidCallback? onDismiss;
   final String? actionLabel;
   final VoidCallback? onAction;
-  final OtpNoticePlacement placement;
 
   OtpNoticeDismiss get effectiveDismiss =>
       dismiss ?? defaultDismissFor(severity);
@@ -189,13 +198,15 @@ class OtpNotices {
     VoidCallback? onAction,
     String? id,
   }) {
-    final mode = dismiss ?? defaultDismissFor(severity);
+    final mode = resolveDismiss(severity, dismiss);
     if (id != null && _currentIds[_messenger] == id) {
       _messenger.removeCurrentSnackBar();
     }
     if (id != null) _currentIds[_messenger] = id;
     final duration = switch (mode) {
       _Auto(:final duration) => duration,
+      // Manual and persistent notices stay until hidden (the SnackBar needs a
+      // finite duration, so use a day).
       _ => const Duration(days: 1),
     };
     _messenger.showSnackBar(
@@ -215,7 +226,6 @@ class OtpNotices {
             dismiss: mode,
             actionLabel: actionLabel,
             onAction: onAction,
-            placement: OtpNoticePlacement.floating,
             onDismiss: mode is _Persistent
                 ? null
                 : () => _messenger.hideCurrentSnackBar(),

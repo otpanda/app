@@ -26,6 +26,19 @@ void main() {
     h.dispose();
   });
 
+  test('errors and warnings coerce autoAfter to manual', () {
+    const auto = OtpNoticeDismiss.autoAfter(Duration(seconds: 1));
+    expect(
+      resolveDismiss(OtpNoticeSeverity.error, auto),
+      OtpNoticeDismiss.manual,
+    );
+    expect(
+      resolveDismiss(OtpNoticeSeverity.warning, auto),
+      OtpNoticeDismiss.manual,
+    );
+    expect(resolveDismiss(OtpNoticeSeverity.info, auto), auto);
+  });
+
   test('dismiss defaults', () {
     expect(defaultDismissFor(OtpNoticeSeverity.error), OtpNoticeDismiss.manual);
     expect(
@@ -112,7 +125,9 @@ void main() {
     await t.pumpAndSettle(const Duration(milliseconds: 500));
     expect(find.text('one'), findsNothing);
     expect(find.text('two'), findsOneWidget);
-    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(milliseconds: 3500));
+    expect(find.text('two'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 1500));
     await t.pumpAndSettle();
     expect(find.text('two'), findsNothing);
   });
