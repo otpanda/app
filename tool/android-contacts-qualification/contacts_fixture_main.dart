@@ -44,6 +44,14 @@ Future<void> main() async {
         'emails': r.map((e) => e.email).join(','),
         'names': r.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
       });
+      // "Fixture" is in both names and in neither address: proves a name-only
+      // match and the name sort (Dana before Rami).
+      final byName = await source.suggest('Fixture');
+      await _log('name_query_result', {
+        'count': byName.length,
+        'emails': byName.map((e) => e.email).join(','),
+        'names': byName.map((e) => (e.name ?? '').replaceAll(' ', '_')).join(','),
+      });
     case 'prompt_allow' || 'prompt_deny':
       // No re-seed here: the harness revokes WRITE_CONTACTS too (holding any CONTACTS-group
       // permission makes the system auto-grant the request with no dialog). The fixture rows

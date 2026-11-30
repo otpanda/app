@@ -44,10 +44,19 @@ class ChannelContactEmails implements ContactEmailSource {
         if (x is Map && x['email'] is String)
           ContactEmailSuggestion(
             x['email'] as String,
-            x['name'] is String ? x['name'] as String : null,
+            _usableName(x['name'], x['email'] as String),
           ),
     ];
   }
+}
+
+/// A contact with no real name reports an empty name or its own address. Show
+/// only the address then, not the same text twice.
+String? _usableName(Object? name, String email) {
+  if (name is! String) return null;
+  final n = name.trim();
+  if (n.isEmpty || n.toLowerCase() == email.trim().toLowerCase()) return null;
+  return n;
 }
 
 /// Everywhere contacts cannot be read (web, desktop): no suggestions, no
