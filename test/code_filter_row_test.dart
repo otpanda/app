@@ -98,7 +98,10 @@ void main() {
     t,
   ) async {
     for (final scale in [1.0, 1.5]) {
-      for (final selected in [<String>{}, {'extra'}]) {
+      for (final selected in [
+        <String>{},
+        {'extra'},
+      ]) {
         await t.pumpWidget(
           MaterialApp(
             theme: otpandaTheme(),
@@ -251,5 +254,78 @@ void main() {
     await t.tap(find.text('Clear all'));
     await t.pumpAndSettle();
     expect(selected, isEmpty);
+  });
+
+  testWidgets('the N more label is never clipped', (t) async {
+    await t.runAsync(() async {
+      final font = FontLoader('Figtree');
+      for (final weight in ['400', '500', '600', '700']) {
+        font.addFont(
+          Future.value(
+            ByteData.sublistView(
+              File('assets/fonts/Figtree-$weight.ttf').readAsBytesSync(),
+            ),
+          ),
+        );
+      }
+      await font.load();
+    });
+    for (final scale in [1.0, 1.15, 1.3, 1.5, 2.0]) {
+      for (final width in [
+        260.0,
+        280.0,
+        300.0,
+        320.0,
+        340.0,
+        360.0,
+        380.0,
+        400.0,
+        420.0,
+        450.0,
+      ]) {
+        for (final selected in [
+          <String>{},
+          {'extra'},
+        ]) {
+          await t.pumpWidget(
+            MaterialApp(
+              theme: otpandaTheme(),
+              home: MediaQuery(
+                data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+                child: Scaffold(
+                  body: SizedBox(
+                    width: width,
+                    child: CodeFilterRow(
+                      choices: const [
+                        CodeFilterChoice('mine', 'Mine'),
+                        CodeFilterChoice('shared', 'Shared'),
+                        CodeFilterChoice('personal', 'Personal'),
+                        CodeFilterChoice('extra', 'Extra'),
+                        CodeFilterChoice('more', 'More tags'),
+                      ],
+                      selected: selected,
+                      onChanged: (_) {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+          final more = find.byKey(const Key('code-filter-more'));
+          if (more.evaluate().isEmpty) continue;
+          final label = find.descendant(of: more, matching: find.byType(Text));
+          final paragraph = t.renderObject<RenderParagraph>(label);
+          final reason = 'scale $scale width $width selected $selected';
+          expect(paragraph.didExceedMaxLines, isFalse, reason: reason);
+          // The whole label fits inside its chip, with no ellipsis.
+          expect(
+            t.getSize(label).width,
+            lessThanOrEqualTo(t.getSize(more).width),
+            reason: reason,
+          );
+        }
+      }
+    }
   });
 }

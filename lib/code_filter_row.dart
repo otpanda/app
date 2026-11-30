@@ -43,9 +43,9 @@ class CodeFilterRow extends StatelessWidget {
         return width;
       }
 
-      String moreLabel(List<CodeFilterChoice> hidden) {
+      String moreLabel(List<CodeFilterChoice> hidden, {bool compact = false}) {
         final count = hidden.where((c) => selected.contains(c.id)).length;
-        return '${hidden.length} more${count > 0 ? ' · $count selected' : ''}';
+        return '${hidden.length} more${count > 0 && !compact ? ' · $count selected' : ''}';
       }
 
       // Explicit chip padding makes measurement match the rendered chips.
@@ -66,8 +66,14 @@ class CodeFilterRow extends StatelessWidget {
         // Try the whole row first. Reserve a compact overflow control only
         // when at least one chip genuinely does not fit.
         for (count = items.length - 1; count >= 0; count--) {
-          moreWidth = (textWidth(moreLabel(items.skip(count).toList())).ceilToDouble() + 25)
-              .clamp(0.0, constraints.maxWidth);
+          // Slack beyond the chip's own padding: chips scale their label
+          // padding with the text size and add a border, and a label that
+          // is a little too wide is clipped with an ellipsis.
+          moreWidth =
+              (textWidth(moreLabel(items.skip(count).toList())).ceilToDouble() +
+                      25 +
+                      12)
+                  .clamp(0.0, constraints.maxWidth);
           if (occupied(count) + (count > 0 ? gap : 0) + moreWidth <=
               constraints.maxWidth) {
             break;
@@ -76,6 +82,13 @@ class CodeFilterRow extends StatelessWidget {
       }
       final visible = items.take(count < 0 ? 0 : count).toList();
       final hidden = items.skip(visible.length).toList();
+      // When even the whole row cannot hold the long label, drop the
+      // selected count rather than clip the label.
+      final compactMore =
+          hidden.isNotEmpty &&
+          visible.isEmpty &&
+          textWidth(moreLabel(hidden)).ceilToDouble() + 37 >
+              constraints.maxWidth;
       return Row(
         children: [
           for (final item in visible)
@@ -86,15 +99,14 @@ class CodeFilterRow extends StatelessWidget {
               child: _chip(item, style),
             ),
           if (hidden.isNotEmpty)
-            SizedBox(
-              width: constraints.maxWidth < moreWidth
-                  ? constraints.maxWidth
-                  : moreWidth,
+            // Sized by its label, up to the space left in the row, so the
+            // label is never clipped by an estimate.
+            Flexible(
               // An ActionChip with the same padding as the filter chips, so its height always matches them.
               child: ActionChip(
                 key: const Key('code-filter-more'),
                 label: Text(
-                  moreLabel(hidden),
+                  moreLabel(hidden, compact: compactMore),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
