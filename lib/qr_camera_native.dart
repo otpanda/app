@@ -24,11 +24,18 @@ class _QrCameraViewState extends State<QrCameraView> {
   bool _busy = false;
   bool _disposed = false;
   DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);
+  // Shown under the preview so a silent scanner can be told from a dead camera.
+  int _frames = 0, _tries = 0, _found = 0, _lastMs = 0;
+  String _frameInfo = 'no frames yet';
+  Timer? _ticker;
 
   @override
   void initState() {
     super.initState();
     unawaited(_start());
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   Future<void> _start() async {
@@ -78,12 +85,23 @@ class _QrCameraViewState extends State<QrCameraView> {
     _busy = true;
     _last = now;
     final plane = image.planes.first;
+    _frames++;
+    _frameInfo =
+        '${image.width}x${image.height} stride ${plane.bytesPerRow} ${image.planes.length} planes';
     final bytes = Uint8List.fromList(plane.bytes);
     final stride = plane.bytesPerRow, w = image.width, h = image.height;
+    final started = DateTime.now();
+    _tries++;
     Isolate.run(() => decodeQrLuma(bytes, stride, w, h))
         .then<String?>((text) => text, onError: (Object _) => null)
         .then((text) {
-          if (text != null && !_disposed) widget.onText(text);
+          if (_disposed) return;
+          _lastMs = DateTime.now().difference(started).inMilliseconds;
+          if (text != null) {
+            _found++;
+            widget.onText(text);
+          }
+          if (mounted) setState(() {});
         })
         .whenComplete(() => _busy = false);
   }
@@ -91,6 +109,7 @@ class _QrCameraViewState extends State<QrCameraView> {
   @override
   void dispose() {
     _disposed = true;
+    _ticker?.cancel();
     final c = _controller;
     if (c != null) {
       if (c.value.isStreamingImages) {
@@ -115,7 +134,23 @@ class _QrCameraViewState extends State<QrCameraView> {
             c.value.lockedCaptureOrientation ??
             c.value.deviceOrientation,
       ),
-      child: CameraPreview(c),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CameraPreview(c),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: Container(
+              color: const Color(0xAA000000),
+              padding: const EdgeInsets.all(4),
+              child: Text(
+                'Scanner: $_frames frames, $_tries decodes ($_lastMs ms), $_found read. $_frameInfo',
+                style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 11),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
