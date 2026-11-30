@@ -346,7 +346,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (!direct) {
           workspace.resume();
 
-          unawaited(workspace.refresh());
+          unawaited(workspace.refreshAfterReturn());
         }
       } else if (!direct) {}
       return;
@@ -400,7 +400,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       passkeysOpen = false;
     });
     navigated('codes');
-    workspace.refresh();
+    workspace.refreshAfterReturn();
   }
 
   bool busy = true;

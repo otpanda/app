@@ -85,6 +85,7 @@ Future<void> settle() async {
 }
 
 void main() {
+  settingsRoundTripTests();
   testWidgets(
     'share read interrupted by preserved suspend restarts on resume',
     (t) async {
@@ -473,5 +474,60 @@ void main() {
     expect(b2.listeners, isEmpty);
     expect(c2.sessionEnded, true);
     c2.dispose();
+  });
+}
+
+void settingsRoundTripTests() {
+  testWidgets('settings round trip with the socket up and no hint skips the re-read', (
+    tester,
+  ) async {
+    var now = 100;
+    final b = Bridge();
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    c.resume();
+    await c.refresh();
+    final reads = b.paths.length;
+    c.suspend(preserve: true);
+    now += 60000;
+    c.resume();
+    await c.refreshAfterReturn();
+    expect(b.paths.length, reads);
+    expect(c.hasLoaded, true);
+    c.dispose();
+  });
+  testWidgets('a hint while in settings makes the return read', (tester) async {
+    var now = 100;
+    final b = Bridge();
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    c.resume();
+    await c.refresh();
+    final reads = b.paths.length;
+    c.suspend(preserve: true);
+    b.hint('changed');
+    await tester.pump();
+    expect(b.paths.length, reads);
+    now += 15000;
+    c.resume();
+    await c.refreshAfterReturn();
+    expect(b.paths.length, greaterThan(reads));
+    c.dispose();
+  });
+  testWidgets('a lost or reconnected socket in settings makes the return read', (
+    tester,
+  ) async {
+    var now = 100;
+    final b = Bridge();
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    c.resume();
+    await c.refresh();
+    final reads = b.paths.length;
+    c.suspend(preserve: true);
+    b.hint('connection-lost');
+    b.hint('connection-restored');
+    now += 15000;
+    c.resume();
+    await c.refreshAfterReturn();
+    expect(b.paths.length, greaterThan(reads));
+    c.dispose();
   });
 }

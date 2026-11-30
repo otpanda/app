@@ -40,6 +40,11 @@ class ReadWorkspaceController extends ChangeNotifier {
   void Function()? _unsubscribeRealtime;
   Timer? _hintTimer;
   bool _hintPending = false;
+
+  /// A Settings round trip keeps the socket. [_awayDirty] records that a hint,
+  /// a reconnect or a loss happened meanwhile, so returning knows whether the
+  /// held view can still be trusted without a full re-read.
+  bool _away = false, _awayDirty = false, _returnClean = false;
   bool mutationUpdating = false;
   int _mutationRevision = 0;
   ReadWorkspaceController({required this.bridge, int Function()? clock})
@@ -203,7 +208,11 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   void _onHint(String reason) {
-    if (_disposed || suspended || !signedIn) return;
+    if (_disposed || !signedIn) return;
+    if (suspended) {
+      if (_away) _awayDirty = true;
+      return;
+    }
     if (reason == 'connection-lost' || reason == 'connection-restored') {
       _transportLost = reason == 'connection-lost';
       _notify();
@@ -322,6 +331,16 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+
+  /// After a Settings round trip: the socket stayed up and no hint, reconnect
+  /// or failure came meanwhile, so the held view is current and nothing is
+  /// re-read. Anything else reads as before.
+  Future<void> refreshAfterReturn() async {
+    final clean = _returnClean;
+    _returnClean = false;
+    if (clean && !suspended) return;
+    await refresh();
   }
 
   Future<void> refresh() async {
@@ -448,6 +467,9 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   void clear() {
+    _away = false;
+    _awayDirty = false;
+    _returnClean = false;
     resetSources();
     mutationUpdating = false;
     ++_epoch;
@@ -463,14 +485,21 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   void suspend({bool preserve = false}) {
+    final failing = _readFailures > 0 || _readLost;
     suspended = true;
     _cancelReadRetry();
-    _stopRealtime();
     if (preserve) {
+      _hintTimer?.cancel();
+      _hintTimer = null;
+      _hintPending = false;
+      _away = true;
+      _awayDirty = failing || loading || _transportLost || !hasLoaded;
+      _transportLost = false;
       ++_epoch;
       loading = false;
       _notify();
     } else {
+      _stopRealtime();
       clear();
     }
   }
@@ -488,6 +517,15 @@ class ReadWorkspaceController extends ChangeNotifier {
     _settingsSources = null;
     if (_disposed) return;
     suspended = false;
+    _returnClean =
+        _away &&
+        !_awayDirty &&
+        hasLoaded &&
+        signedIn &&
+        _unsubscribeRealtime != null &&
+        !_transportLost;
+    _away = false;
+    _awayDirty = false;
     if (bridge is SessionContinuityBridge) {
       store.updateSessionExpiry(
         (bridge as SessionContinuityBridge).accessExpiresAt,
