@@ -855,7 +855,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(action==='request-change')return JSON.stringify(await post(action,{enabled,warningAccepted:true}));
       if(action==='approve-change'||action==='consume-change')return JSON.stringify(await post(action,{changeId:pendingId}));
       if(action==='approve'||action==='deny'){await post(action,{pendingId});return '{}';}
-      const value={enabled,warningAccepted:true},c=await post('begin',value),response=await assertion(c);if(attempt!==generation)return '{}';await post('finish',{...value,token:c.token,response});return '{}';
+      const value={enabled,warningAccepted:true},c=await post('begin',value),response=await assertion(c);if(attempt!==generation)throw Error('Security update did not finish. Try again.');await post('finish',{...value,token:c.token,response});return '{}';
     },
     // Signed-in client second factor. status returns only rows this session may decide (with 3 choices); approve sends the chosen number; deny sends nothing else.
     clientApproval:async(action,pendingId='',number='')=>{
