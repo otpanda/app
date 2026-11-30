@@ -195,6 +195,51 @@ class OmittedBridge extends FakeTransport implements TotpBatchBridge {
   }
 }
 
+/// Batch answers held back until the test releases them, for in-flight
+/// lifecycle and invalidation races.
+class ManualBridge extends FakeTransport implements TotpBatchBridge {
+  ManualBridge(super.routes);
+  int batches = 0;
+  final pending = <Completer<SessionResponse>>[];
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) {
+    batches++;
+    final c = Completer<SessionResponse>();
+    pending.add(c);
+    return c.future;
+  }
+
+  void answerAll() {
+    final pendingNow = List.of(pending);
+    pending.clear();
+    for (final c in pendingNow) {
+      c.complete(
+        SessionResponse(
+          200,
+          jsonEncode({
+            'serverNow': 45000,
+            'coverageUntil': 600000,
+            'totalCodes': 20,
+            'entries': [
+              {
+                'entryId': 'a',
+                'period': 30,
+                'digits': 7,
+                'validFrom': 30,
+                'codes': List.filled(20, '0000001'),
+              },
+            ],
+            'omitted': [],
+          }),
+        ),
+      );
+    }
+  }
+}
+
 class CurrentOnlyBridge extends FakeTransport implements TotpBatchBridge {
   CurrentOnlyBridge(super.routes);
   int batches = 0;
@@ -519,7 +564,7 @@ void main() {
     c.dispose();
   });
   test(
-    'sleep divergence clears held codes and stale copy, background clears',
+    'sleep divergence clears held codes and stale copy',
     () async {
       var wall = 0, mono = 0;
       final bridge = BatchBridge({});
@@ -548,6 +593,141 @@ void main() {
       c.dispose();
     },
   );
+
+  test(
+    'background retains held codes, resume renews only expired coverage',
+    () async {
+      var t = 0;
+      final bridge = BatchBridge({});
+      final c = MainPageBatchController(
+        bridge: bridge,
+        policy: const BatchPolicy(
+          maxEntries: 1,
+          maxTotalCodes: 32,
+          minPeriodSeconds: 20,
+          maxPeriodSeconds: 86400,
+          maxWindowSeconds: 600,
+          minRemainingMs: 1000,
+        ),
+        active: () => true,
+        wallMilliseconds: () => t,
+        monotonicMilliseconds: () => t,
+      );
+      c.select(['a']);
+      await Future<void>.delayed(Duration.zero);
+      expect(c.current('a')?.value, '0000001');
+      expect(bridge.batches, 1);
+
+      // Background inside the validity window: held codes keep reading live
+      // (display/copy reads are not foreground-gated), the tile identity
+      // stays, and nothing refetches while hidden.
+      t = 5000;
+      c.foreground(false);
+      c.tick();
+      await Future<void>.delayed(Duration.zero);
+      expect(c.current('a')?.value, '0000001');
+      expect(c.store.hasCoverage('a'), true);
+      expect(c.expectedDigits('a'), isNotNull);
+      expect(bridge.batches, 1);
+
+      // Copy is a clipboard write, not a display read: refused while hidden
+      // even with a valid retained code.
+      expect(await c.copy('a'), false);
+
+      // Background past expiry: codes expire on their own clock, no fetch,
+      // and the expired code no longer reads. (Coverage ends at local 555000;
+      // the last held code stays valid until local 585000.)
+      t = 590000;
+      c.tick();
+      await Future<void>.delayed(Duration.zero);
+      expect(c.store.hasCoverage('a'), false);
+      expect(c.current('a'), null);
+      expect(bridge.batches, 1);
+
+      // Resume: the expired code still does not read in the instant before
+      // the renewal lands; one renewal fetches it and the code returns.
+      c.foreground(true);
+      c.tick();
+      expect(c.current('a'), null);
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.batches, 2);
+      expect(c.current('a')?.value, '0000001');
+
+      // Identity boundaries still clear everything.
+      c.invalidate();
+      expect(c.store.available(), isEmpty);
+      expect(c.current('a'), null);
+      c.dispose();
+    },
+  );
+
+  test('in-flight batch completing while hidden is accepted and reused on resume', () async {
+    var t = 0;
+    final bridge = ManualBridge({});
+    final c = MainPageBatchController(
+      bridge: bridge,
+      policy: const BatchPolicy(
+        maxEntries: 1,
+        maxTotalCodes: 32,
+        minPeriodSeconds: 20,
+        maxPeriodSeconds: 86400,
+        maxWindowSeconds: 600,
+        minRemainingMs: 1000,
+      ),
+      active: () => true,
+      wallMilliseconds: () => t,
+      monotonicMilliseconds: () => t,
+    );
+    c.select(['a']);
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.batches, 1);
+    expect(bridge.pending.length, 1);
+
+    // The answer lands while hidden: it is still the same generation, so the
+    // store takes it and no second request is needed on resume.
+    c.foreground(false);
+    bridge.answerAll();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.store.hasCoverage('a'), true);
+    expect(c.current('a')?.value, '0000001');
+    c.foreground(true);
+    t = 1000;
+    c.tick();
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.batches, 1);
+    expect(c.current('a')?.value, '0000001');
+    c.dispose();
+  });
+
+  test('late batch completion after identity invalidation is discarded', () async {
+    var t = 0;
+    final bridge = ManualBridge({});
+    final c = MainPageBatchController(
+      bridge: bridge,
+      policy: const BatchPolicy(
+        maxEntries: 1,
+        maxTotalCodes: 32,
+        minPeriodSeconds: 20,
+        maxPeriodSeconds: 86400,
+        maxWindowSeconds: 600,
+        minRemainingMs: 1000,
+      ),
+      active: () => true,
+      wallMilliseconds: () => t,
+      monotonicMilliseconds: () => t,
+    );
+    c.select(['a']);
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.batches, 1);
+
+    c.invalidate();
+    bridge.answerAll();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.store.available(), isEmpty);
+    expect(c.current('a'), null);
+    expect(c.store.hasCoverage('a'), false);
+    c.dispose();
+  });
 
   test('400ms current-only accepts, no per-tick loop, new selection and resume refetch without old success delay', () async {
     var time = 0;
@@ -982,15 +1162,402 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      // Codes are retained across backgrounding within their validity window.
+      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('No active code'), findsNothing);
+      if (Platform.isLinux) {
+        await expectLater(
+          find.byType(ProductShell),
+          matchesGoldenFile('goldens/batch-lifecycle-paused.png'),
+        );
+      }
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
+      expect(find.text('0000001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
   );
+
+  testWidgets(
+    'codes retained while paused, expired codes never render after resume and renew in place',
+    (tester) async {
+      if (Platform.isLinux && !_fontsLoaded) {
+        for (final family in ['Figtree', 'BricolageGrotesque']) {
+          final loader = FontLoader(family);
+          for (final weight
+              in (family == 'Figtree' ? [400, 500, 600, 700] : [700, 800])) {
+            final name = family == 'Figtree' ? 'Figtree' : 'BricolageGrotesque';
+            loader.addFont(
+              Future.value(
+                ByteData.sublistView(
+                  File('assets/fonts/$name-$weight.ttf').readAsBytesSync(),
+                ),
+              ),
+            );
+          }
+          await loader.load();
+        }
+        final icons = FontLoader('MaterialIcons')
+          ..addFont(
+            Future.value(
+              ByteData.sublistView(
+                File(
+                  '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+                ).readAsBytesSync(),
+              ),
+            ),
+          );
+        await icons.load();
+        final mono = FontLoader('CodeMono')
+          ..addFont(
+            Future.value(
+              ByteData.sublistView(
+                File('assets/fonts/CodeMono-Regular.ttf').readAsBytesSync(),
+              ),
+            ),
+          );
+        await mono.load();
+        _fontsLoaded = true;
+      }
+      var t = 0;
+      final bridge = BatchBridge({
+        '/v1/manage/session': SessionResponse(
+          200,
+          jsonEncode({'ownerId': 'owner', 'expiresAt': 9999999}),
+        ),
+        '/v1/manage/entries': SessionResponse(
+          200,
+          jsonEncode({
+            'entries': [
+              {
+                'entry_id': 'a',
+                'label': 'Test',
+                'service_id': 'custom-totp',
+                'capabilities': {'manage': true},
+                'account_name': 'me',
+                'totp': true,
+              },
+            ],
+          }),
+        ),
+        '/v1/manage/active-codes': const SessionResponse(200, '{"records":[]}'),
+        '/v1/manage/sources': const SessionResponse(200, '{"sources":[]}'),
+        '/v1/manage/unassigned': const SessionResponse(200, '{"records":[]}'),
+      });
+      final controller = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => 45000,
+      );
+      await controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: ProductShell(
+            controller: controller,
+            batchClock: () => t,
+            onCopyAssigned: (_) async {},
+            onCopyPrivate: (_) async {},
+            clock: () => 45000,
+            onSignedOut: () {},
+            batchPolicy: const BatchPolicy(
+              maxEntries: 1,
+              maxTotalCodes: 32,
+              minPeriodSeconds: 20,
+              maxPeriodSeconds: 86400,
+              maxWindowSeconds: 600,
+              minRemainingMs: 1000,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(bridge.batches, 1);
+      expect(find.text('0000001'), findsOneWidget);
+
+      // Paused inside the validity window: the code stays on the tile.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(find.text('0000001'), findsOneWidget);
+
+      // Time passes past expiry while paused, then resume: the expired code
+      // must not render, and the replacement loads without any manual action.
+      // Coverage ends at local 557000 here (43000 network offset); the last
+      // held code stays valid until local 587000.
+      t = 590000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.text('0000001'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      expect(bridge.batches, 2);
+      expect(find.text('0000001'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+  testWidgets(
+    'owner switch while hidden never renders retained codes on the first resume frame',
+    (tester) async {
+      if (Platform.isLinux && !_fontsLoaded) {
+        for (final family in ['Figtree', 'BricolageGrotesque']) {
+          final loader = FontLoader(family);
+          for (final weight
+              in (family == 'Figtree' ? [400, 500, 600, 700] : [700, 800])) {
+            final name = family == 'Figtree' ? 'Figtree' : 'BricolageGrotesque';
+            loader.addFont(
+              Future.value(
+                ByteData.sublistView(
+                  File('assets/fonts/$name-$weight.ttf').readAsBytesSync(),
+                ),
+              ),
+            );
+          }
+          await loader.load();
+        }
+        final icons = FontLoader('MaterialIcons')
+          ..addFont(
+            Future.value(
+              ByteData.sublistView(
+                File(
+                  '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+                ).readAsBytesSync(),
+              ),
+            ),
+          );
+        await icons.load();
+        final mono = FontLoader('CodeMono')
+          ..addFont(
+            Future.value(
+              ByteData.sublistView(
+                File('assets/fonts/CodeMono-Regular.ttf').readAsBytesSync(),
+              ),
+            ),
+          );
+        await mono.load();
+        _fontsLoaded = true;
+      }
+      var t = 0;
+      var w = 45000;
+      final bridge = BatchBridge({
+        '/v1/manage/session': SessionResponse(
+          200,
+          jsonEncode({'ownerId': 'owner', 'expiresAt': 9999999}),
+        ),
+        '/v1/manage/entries': SessionResponse(
+          200,
+          jsonEncode({
+            'entries': [
+              {
+                'entry_id': 'a',
+                'label': 'Test',
+                'service_id': 'custom-totp',
+                'capabilities': {'manage': true},
+                'account_name': 'me',
+                'totp': true,
+              },
+            ],
+          }),
+        ),
+        '/v1/manage/active-codes': const SessionResponse(200, '{"records":[]}'),
+        '/v1/manage/sources': const SessionResponse(200, '{"sources":[]}'),
+        '/v1/manage/unassigned': const SessionResponse(200, '{"records":[]}'),
+      });
+      final controller = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => w,
+      );
+      await controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: ProductShell(
+            controller: controller,
+            batchClock: () => t,
+            onCopyAssigned: (_) async {},
+            onCopyPrivate: (_) async {},
+            clock: () => w,
+            onSignedOut: () {},
+            batchPolicy: const BatchPolicy(
+              maxEntries: 1,
+              maxTotalCodes: 32,
+              minPeriodSeconds: 20,
+              maxPeriodSeconds: 86400,
+              maxWindowSeconds: 600,
+              minRemainingMs: 1000,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(bridge.batches, 1);
+      expect(find.text('0000001'), findsOneWidget);
+
+      // Hide, then the workspace moves to another owner while no frames run.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      bridge.routes['/v1/manage/session'] = SessionResponse(
+        200,
+        jsonEncode({'ownerId': 'other', 'expiresAt': 9999999}),
+      );
+      w = 61000; // Past the 15 s read throttle so the hidden refresh lands.
+      await controller.refresh();
+
+      // Resume: the very first frame must already be reconciled, with no
+      // retained code from the old owner; the new owner renews in place.
+      t = 1000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.text('0000001'), findsNothing);
+      // Past the 3 s request spacing and success holdoff so the renewal can go.
+      t = 20000;
+      await tester.pump(const Duration(seconds: 2));
+      expect(bridge.batches, 2);
+      expect(find.text('0000001'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'entry revoked while hidden never renders its retained code on the first resume frame',
+    (tester) async {
+      if (Platform.isLinux && !_fontsLoaded) {
+        for (final family in ['Figtree', 'BricolageGrotesque']) {
+          final loader = FontLoader(family);
+          for (final weight
+              in (family == 'Figtree' ? [400, 500, 600, 700] : [700, 800])) {
+            final name = family == 'Figtree' ? 'Figtree' : 'BricolageGrotesque';
+            loader.addFont(
+              Future.value(
+                ByteData.sublistView(
+                  File('assets/fonts/$name-$weight.ttf').readAsBytesSync(),
+                ),
+              ),
+            );
+          }
+          await loader.load();
+        }
+        final icons = FontLoader('MaterialIcons')
+          ..addFont(
+            Future.value(
+              ByteData.sublistView(
+                File(
+                  '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+                ).readAsBytesSync(),
+              ),
+            ),
+          );
+        await icons.load();
+        final mono = FontLoader('CodeMono')
+          ..addFont(
+            Future.value(
+              ByteData.sublistView(
+                File('assets/fonts/CodeMono-Regular.ttf').readAsBytesSync(),
+              ),
+            ),
+          );
+        await mono.load();
+        _fontsLoaded = true;
+      }
+      var t = 0;
+      var w = 45000;
+      final bridge = BatchBridge({
+        '/v1/manage/session': SessionResponse(
+          200,
+          jsonEncode({'ownerId': 'owner', 'expiresAt': 9999999}),
+        ),
+        '/v1/manage/entries': SessionResponse(
+          200,
+          jsonEncode({
+            'entries': [
+              {
+                'entry_id': 'a',
+                'label': 'Test',
+                'service_id': 'custom-totp',
+                'capabilities': {'manage': true},
+                'account_name': 'me',
+                'totp': true,
+              },
+            ],
+          }),
+        ),
+        '/v1/manage/active-codes': const SessionResponse(200, '{"records":[]}'),
+        '/v1/manage/sources': const SessionResponse(200, '{"sources":[]}'),
+        '/v1/manage/unassigned': const SessionResponse(200, '{"records":[]}'),
+      });
+      final controller = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => w,
+      );
+      await controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: ProductShell(
+            controller: controller,
+            batchClock: () => t,
+            onCopyAssigned: (_) async {},
+            onCopyPrivate: (_) async {},
+            clock: () => w,
+            onSignedOut: () {},
+            batchPolicy: const BatchPolicy(
+              maxEntries: 1,
+              maxTotalCodes: 32,
+              minPeriodSeconds: 20,
+              maxPeriodSeconds: 86400,
+              maxWindowSeconds: 600,
+              minRemainingMs: 1000,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(bridge.batches, 1);
+      expect(find.text('0000001'), findsOneWidget);
+
+      // Hide, then the entry disappears from the workspace while no frames
+      // run, as when access was revoked elsewhere.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      bridge.routes['/v1/manage/entries'] = SessionResponse(
+        200,
+        jsonEncode({'entries': []}),
+      );
+      w = 61000; // Past the 15 s read throttle so the hidden refresh lands.
+      await controller.refresh();
+
+      // Resume: the very first frame must already be reconciled, and with no
+      // authorized entries left nothing refetches.
+      t = 1000;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.text('0000001'), findsNothing);
+      expect(find.text('Test'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      expect(bridge.batches, 1);
+      expect(find.text('0000001'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+
   testWidgets('batch 503 leaves card inert and never opens a details dialog', (
     tester,
   ) async {

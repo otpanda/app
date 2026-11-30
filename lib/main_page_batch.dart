@@ -33,19 +33,37 @@ class MainPageBatchController extends ChangeNotifier {
   late int Function() _wall, _mono;
   late int _wallStart;
   bool _foreground = true;
-  bool get _safe {
+  /// Clock safety only: a wall/monotonic sleep or NTP divergence still drops
+  /// held codes and re-anchors. Shared by fetch scheduling and display reads.
+  bool get _clockOk {
     final difference = (_wall() - _wallStart - _mono()).abs();
     if (difference > 2000) {
       invalidate(notify: false);
       _wallStart = _wall() - _mono();
       return false;
     }
-    return _foreground && active();
+    return true;
   }
 
+  /// Network scheduling stays foreground-only.
+  bool get _safe => _clockOk && _foreground && active();
+
+  /// Display reads stay live while backgrounded: held codes expire on their
+  /// own clock, and identity loss clears them through [invalidate] and the
+  /// session checks inside [active]. The clipboard action stays foreground
+  /// only; see [copy].
+  bool get _readable => _clockOk && active();
+
+  /// Backgrounding keeps still-valid held codes: their clock-checked expiry
+  /// and the wall/monotonic skew guard above still apply, and tick/refresh
+  /// stay gated while hidden. Identity loss (sign-out, owner switch, session
+  /// expiry, revocation) still goes through [invalidate]. Resuming re-renders
+  /// at once from the retained store, so codes that expired while hidden are
+  /// replaced by their placeholders before any renewal lands.
   void foreground(bool value) {
+    if (_foreground == value) return;
     _foreground = value;
-    if (!value) invalidate();
+    if (value) _notify();
   }
 
   final Stopwatch _clock = Stopwatch()..start();
@@ -241,12 +259,12 @@ class MainPageBatchController extends ChangeNotifier {
     }
   }
 
-  BatchCode? current(String id) => _safe ? store.current(id) : null;
+  BatchCode? current(String id) => _readable ? store.current(id) : null;
   int? expectedDigits(String id) => store.expectedDigits(id);
-  BatchCode? tileCurrent(String id) => _safe ? store.tileCurrent(id) : null;
-  bool awaitingBoundary(String id) => _safe && store.awaitingBoundary(id);
+  BatchCode? tileCurrent(String id) => _readable ? store.tileCurrent(id) : null;
+  bool awaitingBoundary(String id) => _readable && store.awaitingBoundary(id);
   int? get nextBoundaryDelayMs {
-    if (!_safe) return null;
+    if (!_readable) return null;
     int? next;
     for (final id in _ids) {
       final delay = store.nextBoundaryDelayMs(id);
@@ -256,6 +274,9 @@ class MainPageBatchController extends ChangeNotifier {
   }
 
   Future<bool> copy(String id) async {
+    // Copy writes the clipboard: an action, foreground-only like the network
+    // scheduling gate, unlike the display reads above.
+    if (!_safe) return false;
     final code = tileCurrent(id);
     if (code == null || !code.copyable) return false;
     await Clipboard.setData(ClipboardData(text: code.value));
