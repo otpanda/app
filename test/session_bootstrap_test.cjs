@@ -1181,3 +1181,33 @@ test('requester wait socket: ticket 403 racing an approval reads status, sees ap
  const g=[];f.context.OTPandaSession.protectionWatch(r=>g.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
  assert.deepEqual(g.filter(x=>x==='closed'),['closed']);
 });
+test('a recycled page finishes a toggle whose passkey already succeeded',async()=>{
+  const saved=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW});
+  const shared=new Map();
+  const e=env({hash:'#code='+token+'&state='+state,saved,sessionValues:shared});
+  await e.context.OTPandaSession.ready;
+  e.context.navigator={credentials:{get:async()=>credential()}};
+  e.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);
+    if(step==='begin')return{ok:true,text:async()=>JSON.stringify({token,expiresAt:NOW+120000,options:{rpId:'otpanda.github.io',userVerification:'required',challenge:'A'.repeat(43),allowCredentials:[]}})};
+    if(step==='finish')return new Promise(()=>{});
+    return{ok:true,text:async()=>'{}'};};
+  const p=e.context.OTPandaSession.security('toggle',true);
+  p.catch(()=>{});
+  for(let i=0;i<500&&!shared.has('otpanda.security.toggle.v1');i++)await new Promise(r=>setImmediate(r));
+  assert.ok(shared.has('otpanda.security.toggle.v1'),'finish body was stashed before the answer');
+  // A recycled tab restores through the first-party restore round trip.
+  const e2=env({hint:true,sessionValues:shared});
+  await e2.context.OTPandaSession.ready;
+  assert.match(e2.context.location.assigned,/^https:\/\/otpanda-api.*\/auth\/restore\?/);
+  const restore=JSON.parse(e2.stored);
+  const e3=env({hash:'#code='+token+'&state='+restore.state,saved:e2.stored,sessionValues:shared});
+  await e3.context.OTPandaSession.ready;
+  assert.equal(e3.context.OTPandaSession.status(),'restored');
+  const steps=[];
+  e3.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);steps.push(step);
+    if(step==='finish'){assert.equal(JSON.parse(o.body).token,token);assert.equal(JSON.parse(o.body).enabled,true);return{ok:true,text:async()=>'{}'};}
+    return{ok:true,text:async()=>JSON.stringify({enabled:true,pending:[],changes:[]})};};
+  await e3.context.OTPandaSession.security('status');
+  assert.deepEqual(steps,['finish','status']);
+  assert.ok(!shared.has('otpanda.security.toggle.v1'));
+});
