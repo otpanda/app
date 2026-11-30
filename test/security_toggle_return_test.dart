@@ -34,7 +34,7 @@ class _Toggle extends ActionSecurityBridge {
   bool holdNextStatus = false;
   Completer<void>? commit;
   int toggles = 0;
-  bool failCommit = false, failStatus = false;
+  bool failCommit = false, failStatus = false, dropCommit = false;
   String heldMode = 'ok';
   void Function()? onStatus;
   @override
@@ -71,7 +71,8 @@ class _Toggle extends ActionSecurityBridge {
       toggles++;
       await commit?.future;
       if (failCommit) throw StateError('refused');
-      server = enabled;
+      // A recycled client context can lose the change without an error.
+      if (!dropCommit) server = enabled;
       return '{}';
     }
     return super.security(kind, enabled, pendingId);
@@ -139,6 +140,80 @@ void main() {
       );
     });
   }
+
+  testWidgets('loading tile keeps static text; only the state loads', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..holdNextStatus = true;
+    await open0(t, b);
+    await t.pump();
+    // Static copy is never skeletonized and nothing reserves height for a
+    // longer variant: the description is visible while the state loads.
+    expect(
+      find.textContaining('number match on another signed-in device'),
+      findsOneWidget,
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      find.widgetWithText(SwitchListTile, 'Extra verification on new devices'),
+      findsNothing,
+    );
+    b.holds.single.complete('');
+    await t.pumpAndSettle();
+    expect(_switchOn(t), false);
+  });
+
+  testWidgets('a recycled read keeps the last known position, disabled', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await open(t, b);
+    expect(_switchOn(t), false);
+    final dynamic state = t.state(find.byType(BrowserAccountPage));
+    b.holdNextStatus = true;
+    state.setState(() {
+      state.securityInfo = null;
+    });
+    state.refreshSecurity();
+    await t.pump();
+    // The cached position shows disabled, never a spinner or skeleton.
+    final sw = t.widget<Switch>(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Extra verification on new devices'),
+        matching: find.byType(Switch),
+      ),
+    );
+    expect(sw.value, false);
+    expect(sw.onChanged, isNull);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.textContaining('number match on another signed-in device'),
+      findsOneWidget,
+    );
+    b.holds.single.complete('');
+    await t.pumpAndSettle();
+    expect(_switchOn(t), false);
+  });
+
+  testWidgets('a silently dropped change is called out, not shown as off', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..dropCommit = true;
+    await open(t, b);
+    await _confirm(t);
+    await t.pumpAndSettle();
+    expect(b.toggles, 1);
+    expect(b.server, false);
+    expect(find.textContaining('did not go through'), findsOneWidget);
+  });
 
   testWidgets('a failing fresh read is reported, not hidden', (t) async {
     final b = _Toggle()
@@ -233,6 +308,38 @@ void main() {
       find.text('Could not complete that request. Try again.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a failed toggle keeps the last known position while re-reading', (
+    t,
+  ) async {
+    final b = _Toggle()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..failCommit = true;
+    await open(t, b);
+    b.holdNextStatus = true;
+    await _confirm(t);
+    await t.pump();
+    // The failed commit wiped the state but not the cached position: the tile
+    // shows it, disabled, until the re-read lands, never a spinner or a gap.
+    final sw = t.widget<Switch>(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Extra verification on new devices'),
+        matching: find.byType(Switch),
+      ),
+    );
+    expect(sw.value, false);
+    expect(sw.onChanged, isNull);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.text('Could not complete that request. Try again.'),
+      findsOneWidget,
+    );
+    b.failCommit = false;
+    b.holds.single.complete('');
+    await t.pumpAndSettle();
+    expect(_switchOn(t), false);
   });
 
   testWidgets('identity changes while an old read is held: new identity reads', (

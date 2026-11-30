@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/lost_access_page.dart';
@@ -14,8 +16,10 @@ class FakeRecovery implements RecoveryBridge {
   bool get recoveryAvailable => true;
   @override
   bool get enrolledClientApprovalAvailable => false;
+  Future<RecoveryStatus> Function()? statusReader;
   @override
-  Future<RecoveryStatus> recoveryStatus() async => state;
+  Future<RecoveryStatus> recoveryStatus() =>
+      statusReader?.call() ?? Future.value(state);
   @override
   Future<void> recoveryChange(RecoveryChange c) async {
     log.add('change:${c.kind.wire}:${c.target}:${c.warningAccepted}');
@@ -84,6 +88,65 @@ Future<void> panel(WidgetTester t, FakeRecovery f) async {
 }
 
 void main() {
+  testWidgets('loading email tile keeps static text; only the state loads', (
+    t,
+  ) async {
+    final hold = Completer<RecoveryStatus>();
+    final f = FakeRecovery(st());
+    var held = true;
+    f.statusReader = () => held ? hold.future : Future.value(f.state);
+    t.view.physicalSize = const Size(400, 1800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecoveryPanel(
+              key: UniqueKey(),
+              bridge: f,
+              sectionCard: (title, children) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [Text(title), ...children],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(
+      find.text('Email-only recovery'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('regain access with only your email'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('not available yet'),
+      findsOneWidget,
+    );
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    expect(
+      find.widgetWithText(SwitchListTile, 'Email-only recovery'),
+      findsNothing,
+    );
+    held = false;
+    hold.complete(f.state);
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<SwitchListTile>(
+            find.widgetWithText(SwitchListTile, 'Email-only recovery'),
+          )
+          .value,
+      false,
+    );
+  });
+
+
   test('status parser is strict', () {
     expect(() => RecoveryStatus.fromJson({'x': 1}), throwsFormatException);
     final s = RecoveryStatus.fromJson({

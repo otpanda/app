@@ -1181,3 +1181,109 @@ test('requester wait socket: ticket 403 racing an approval reads status, sees ap
  const g=[];f.context.OTPandaSession.protectionWatch(r=>g.push(r));for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));
  assert.deepEqual(g.filter(x=>x==='closed'),['closed']);
 });
+test('a recycled page finishes a toggle whose passkey already succeeded',async()=>{
+  const saved=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW});
+  const shared=new Map();
+  const e=env({hash:'#code='+token+'&state='+state,saved,sessionValues:shared});
+  await e.context.OTPandaSession.ready;
+  e.context.navigator={credentials:{get:async()=>credential()}};
+  e.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);
+    if(step==='begin')return{ok:true,text:async()=>JSON.stringify({token,expiresAt:NOW+120000,options:{rpId:'otpanda.github.io',userVerification:'required',challenge:'A'.repeat(43),allowCredentials:[]}})};
+    if(step==='finish')return new Promise(()=>{});
+    return{ok:true,text:async()=>'{}'};};
+  const p=e.context.OTPandaSession.security('toggle',true);
+  p.catch(()=>{});
+  for(let i=0;i<500&&!shared.has('otpanda.security.toggle.v1');i++)await new Promise(r=>setImmediate(r));
+  assert.ok(shared.has('otpanda.security.toggle.v1'),'finish body was stashed before the answer');
+  // A recycled tab restores through the first-party restore round trip.
+  const e2=env({hint:true,sessionValues:shared});
+  await e2.context.OTPandaSession.ready;
+  assert.match(e2.context.location.assigned,/^https:\/\/otpanda-api.*\/auth\/restore\?/);
+  const restore=JSON.parse(e2.stored);
+  const e3=env({hash:'#code='+token+'&state='+restore.state,saved:e2.stored,sessionValues:shared});
+  await e3.context.OTPandaSession.ready;
+  assert.equal(e3.context.OTPandaSession.status(),'restored');
+  const steps=[];
+  e3.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);steps.push(step);
+    if(step==='finish'){assert.equal(JSON.parse(o.body).token,token);assert.equal(JSON.parse(o.body).enabled,true);return{ok:true,text:async()=>'{}'};}
+    return{ok:true,text:async()=>JSON.stringify({enabled:true,pending:[],changes:[]})};};
+  await e3.context.OTPandaSession.security('status');
+  assert.deepEqual(steps,['finish','status']);
+  assert.ok(!shared.has('otpanda.security.toggle.v1'));
+});
+const toggleStash=(created=NOW)=>JSON.stringify({created,body:{enabled:true,warningAccepted:true,token,response:{id:'AQID'}}});
+async function restoredEnv(shared){const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),sessionValues:shared});await e.context.OTPandaSession.ready;return e;}
+test('a refused toggle finish is final and never replays',async()=>{
+  const shared=new Map();
+  const e=await restoredEnv(shared);
+  e.context.navigator={credentials:{get:async()=>credential()}};
+  e.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);
+    if(step==='begin')return{ok:true,status:200,text:async()=>JSON.stringify({token,expiresAt:NOW+120000,options:{rpId:'otpanda.github.io',userVerification:'required',challenge:'A'.repeat(43),allowCredentials:[]}})};
+    if(step==='finish')return{ok:false,status:403,text:async()=>'{}'};
+    return{ok:true,status:200,text:async()=>JSON.stringify({enabled:false,pending:[],changes:[]})};};
+  await assert.rejects(e.context.OTPandaSession.security('toggle',true));
+  assert.ok(!shared.has('otpanda.security.toggle.v1'),'refused finish dropped the stash');
+  const steps=[];
+  e.context.fetch=async(url,o)=>{steps.push(url.split('/').at(-1));return{ok:true,status:200,text:async()=>JSON.stringify({enabled:false,pending:[],changes:[]})};};
+  await e.context.OTPandaSession.security('status');
+  await e.context.OTPandaSession.security('status');
+  assert.deepEqual(steps,['status','status']);
+});
+test('sign-out clears a stashed toggle finish; a new sign-in never replays it',async()=>{
+  const shared=new Map();
+  const e=await restoredEnv(shared);
+  e.context.navigator={credentials:{get:async()=>credential()}};
+  e.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);
+    if(step==='begin')return{ok:true,status:200,text:async()=>JSON.stringify({token,expiresAt:NOW+120000,options:{rpId:'otpanda.github.io',userVerification:'required',challenge:'A'.repeat(43),allowCredentials:[]}})};
+    if(step==='finish')return new Promise(()=>{});
+    return{ok:true,status:200,text:async()=>'{}'};};
+  const p=e.context.OTPandaSession.security('toggle',true);
+  p.catch(()=>{});
+  for(let i=0;i<500&&!shared.has('otpanda.security.toggle.v1');i++)await new Promise(r=>setImmediate(r));
+  assert.ok(shared.has('otpanda.security.toggle.v1'));
+  e.context.OTPandaSession.clear();
+  assert.ok(!shared.has('otpanda.security.toggle.v1'),'sign-out cleared the stash');
+  const e2=await restoredEnv(shared);
+  const steps=[];
+  e2.context.fetch=async(url,o)=>{steps.push(url.split('/').at(-1));return{ok:true,status:200,text:async()=>JSON.stringify({enabled:false,pending:[],changes:[]})};};
+  await e2.context.OTPandaSession.security('status');
+  assert.deepEqual(steps,['status']);
+});
+test('a malformed or expired toggle stash is dropped without a finish',async()=>{
+  for(const bad of ['not json','{"junk":1}',JSON.stringify({created:NOW-121000,body:{enabled:true,warningAccepted:true,token,response:{id:'AQID'}}}),JSON.stringify({created:NOW,body:{enabled:'yes'}})]){
+    const shared=new Map([['otpanda.security.toggle.v1',bad]]);
+    const e=await restoredEnv(shared);
+    const steps=[];
+    e.context.fetch=async(url,o)=>{steps.push(url.split('/').at(-1));return{ok:true,status:200,text:async()=>JSON.stringify({enabled:false,pending:[],changes:[]})};};
+    await e.context.OTPandaSession.security('status');
+    assert.deepEqual(steps,['status']);
+    assert.ok(!shared.has('otpanda.security.toggle.v1'),'bad stash removed');
+  }
+});
+test('concurrent status reads replay a stashed toggle finish once',async()=>{
+  const shared=new Map([['otpanda.security.toggle.v1',toggleStash()]]);
+  const e=await restoredEnv(shared);
+  const steps=[];
+  e.context.fetch=async(url,o)=>{const step=url.split('/').at(-1);steps.push(step);return{ok:true,status:200,text:async()=>step==='finish'?'{}':JSON.stringify({enabled:true,pending:[],changes:[]})};};
+  await Promise.all([e.context.OTPandaSession.security('status'),e.context.OTPandaSession.security('status')]);
+  assert.deepEqual(steps.filter(s=>s==='finish').length,1);
+  assert.ok(!shared.has('otpanda.security.toggle.v1'));
+  await e.context.OTPandaSession.security('status');
+  assert.deepEqual(steps.filter(s=>s==='finish').length,1);
+});
+async function refusedFinishEnv(shared,finishResponse){
+  const e=await restoredEnv(shared);
+  e.context.navigator={credentials:{get:async()=>credential()}};
+  e.context.fetch=async(url)=>{const step=url.split('/').at(-1);
+    if(step==='begin')return{ok:true,status:200,text:async()=>JSON.stringify({token,expiresAt:NOW+120000,options:{rpId:'otpanda.github.io',userVerification:'required',challenge:'A'.repeat(43),allowCredentials:[]}})};
+    return finishResponse;};
+  return e;
+}
+test('5xx and 401 on finish keep the stash; non-JSON 403 drops it',async()=>{
+  for(const [status,keeps] of [[500,true],[401,true],[429,true],[403,false],[409,false]]){
+    const shared=new Map();
+    const e=await refusedFinishEnv(shared,{ok:false,status,text:async()=>'<html>nope</html>'});
+    await assert.rejects(e.context.OTPandaSession.security('toggle',true));
+    assert.equal(shared.has('otpanda.security.toggle.v1'),keeps,'status '+status);
+  }
+});

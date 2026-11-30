@@ -59,10 +59,11 @@ import 'profile_cache.dart';
 import 'session_contract.dart';
 import 'settings_hub.dart';
 
-const _verificationCopy = [
-  'On a new device, Google sign-in also needs a passkey, or a number match on another eligible signed-in device. Remembered devices skip this. Changing this setting needs a passkey.',
-  'Google sign-in alone is enough. Turn this on for another check on new devices.',
-];
+// One static, state-neutral description: it never loads, so it is never
+// skeletonized and never reserves height for a longer variant. Only the
+// toggle state itself loads.
+const _verificationCopy =
+    'On new devices, also require a passkey or a number match on another signed-in device. Remembered devices skip this. Changing this setting needs a passkey.';
 
 /// The read-back kept being overtaken by newer changes and hit its cap.
 class _SecurityUnconfirmed implements Exception {
@@ -403,6 +404,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   int? accountExpiresAt;
   Map<String, dynamic>? overview, securityInfo;
 
+  /// Last live-read extra-verification position for this sign-in, shown while
+  /// a later read is still in flight so the toggle rarely skeletons. Display
+  /// only: the live read decides the tile, and changing the setting always
+  /// runs the passkey ceremony against the server.
+  bool? lastExtraVerification;
+  String? lastExtraVerificationOwner;
+
   /// Static identity from this sign-in's cache (see ProfileCacheBridge). It only
   /// feeds the header; passkeys, Google status and the rest always come from the
   /// live overview.
@@ -689,10 +697,26 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     } catch (_) {
       if (!mounted || attempt != revision) return;
+      // A failed action on a session that survives is the same owner: keep the
+      // last known extra-verification position so the tile shows it, disabled,
+      // while the settings re-read, instead of falling back to a spinner.
+      final keptOwner = sessionOwner;
+      final keptPosition = lastExtraVerification;
       clearOrganization();
       store.clear();
       status = bridge.status;
       message = 'Could not complete that request. Try again.';
+      // The failed action wiped the security state; an open Account &
+      // security page re-reads it so the tile recovers instead of sticking.
+      if (status == 'restored' && accountPagesShown > 0) {
+        if (keptOwner != null && keptPosition != null) {
+          sessionOwner = keptOwner;
+          lastExtraVerification = keptPosition;
+          lastExtraVerificationOwner = keptOwner;
+        }
+        securityRequested = true;
+        unawaited(refreshSecurity());
+      }
     } finally {
       if (mounted && attempt == revision) {
         setState(() => busy = false);
@@ -1284,6 +1308,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               securityInfo = value;
               securityFailed = false;
               securityOpen = true;
+              lastExtraVerification = value['enabled'] as bool;
+              lastExtraVerificationOwner = sessionOwner;
             });
           }
         } catch (e) {
@@ -1351,6 +1377,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         await b.security('toggle', enabled);
       }
       await confirmSecurity(committed: !otherClient);
+      // A dropped change must never read as a silent no-op: when the
+      // read-back contradicts the requested position, say so.
+      if (!otherClient &&
+          mounted &&
+          !securityFailed &&
+          securityInfo != null &&
+          securityInfo!['enabled'] is bool &&
+          securityInfo!['enabled'] != enabled) {
+        setState(
+          () => message =
+              'That change did not go through. Check the setting, then try again.',
+        );
+      }
     });
   }
 
@@ -1379,6 +1418,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     overviewAttempted = false;
     overviewStale = false;
     overviewFetchedAt = null;
+    // The cached extra-verification position belongs to the old identity.
+    lastExtraVerification = null;
+    lastExtraVerificationOwner = null;
   }
 
   void clearOrganization() {
@@ -1913,12 +1955,26 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           ),
         )
       else if (securityInfo == null)
-        const SwitchListTile(
+        ListTile(
           contentPadding: EdgeInsets.zero,
-          title: Text('Extra verification on new devices'),
-          subtitle: StableText(shown: null, versions: _verificationCopy),
-          value: false,
-          onChanged: null,
+          title: const Text('Extra verification on new devices'),
+          subtitle: const Text(_verificationCopy),
+          // Only the state loads: a spinner when it was never read, else the
+          // last known position for this sign-in, disabled until the live
+          // read lands. The cached position is display-only, never an
+          // authorization input.
+          trailing: lastExtraVerificationOwner != null &&
+                  lastExtraVerificationOwner == sessionOwner &&
+                  lastExtraVerification != null
+              ? Switch(value: lastExtraVerification!, onChanged: null)
+              : const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
         )
       else ...[
         if (securityFailed)
@@ -1934,12 +1990,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Extra verification on new devices'),
-          subtitle: StableText(
-            shown: securityInfo!['enabled'] == true
-                ? _verificationCopy[0]
-                : _verificationCopy[1],
-            versions: _verificationCopy,
-          ),
+          subtitle: const Text(_verificationCopy),
           value: securityInfo!['enabled'] as bool,
           onChanged: busy ? null : (enabled) => changeSecurity(enabled, false),
         ),

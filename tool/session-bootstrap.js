@@ -10,6 +10,10 @@
   const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.labels', 'https://www.googleapis.com/auth/gmail.settings.basic'];
   const sameScopes = v => { if (typeof v !== 'string') return false; const p = v.split(' '); return p.length === GMAIL_SCOPES.length && new Set(p).size === p.length && GMAIL_SCOPES.every(x => p.includes(x)); };
   const KEY = 'otpanda.restore.tab.v1';
+  // A started extra-verification toggle: persisted before the passkey prompt so a
+  // recycled page can still finish a ceremony whose assertion already happened.
+  // Never an authorization input; the finish POST alone changes the setting.
+  const TOGGLE_KEY = 'otpanda.security.toggle.v1';
   const READ_RESTORE_KEY = 'otpanda.read.restore.v1';
   // Static identity (email, picture) cached for this sign-in only. It dies with the
   // session-present flag and is never read without matching owner and session ids.
@@ -36,7 +40,7 @@
   let signingKey, renewal, renewing, restoring, serverOffset=0, renewalRetryAt=0;
   const serverNow=()=>Date.now()+serverOffset;
   let authPendingAction='',authFailure='',authFailureStage='invalid-return';
-  let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight,protectionNumber='';
+  let linkResult, access, expires = 0, status = 'idle', generation = 0, loginPending, entryEmail='',enrollment,googlePending,protectionPending,protectionDone,protectionFlight,protectionNumber='',toggleResume;
   // Tab-only invite secret. Capture before routing, pending callback handling or any await.
   let inviteToken,inviteBound,inviteIdentity,inviteAutomatic=false;
   const INVITE_KEY='otpanda.invite.tab.v1';
@@ -95,7 +99,7 @@
     return locks?navigator.locks.request('otpanda-restore-lease',critical):critical();
   };
   let realtime;const watchers=new Set();
-  const clear = () => { protectionNumber='';for(const o of [...mine])releaseLease(o);mine.clear();authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++;phoneSession=false;memoryPhoneProfile=undefined; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
+  const clear = () => { protectionNumber='';try{sessionStorage.removeItem(TOGGLE_KEY);}catch{}for(const o of [...mine])releaseLease(o);mine.clear();authPendingAction='';authFailure='';dropInvite(); for(const f of [...watchers])f();watchers.clear();realtime?.suspend();assignment?.clear();rules?.clear();generation++;phoneSession=false;memoryPhoneProfile=undefined; renewalRetryAt=0;signingKey=undefined;renewal=undefined;renewing=undefined;restoring=undefined;access = undefined; expires = 0; loginPending=undefined;enrollment=undefined;googlePending=undefined;protectionPending=undefined; };
   // Bound bytes as they arrive. A post-buffer string length check is too late.
   const readBounded = async (response, limit) => {
     const advertised=response.headers?.get('content-length');
@@ -850,12 +854,30 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     },
     security:async(action,enabled=false,pendingId='')=>{
       const attempt=generation,token=serverNow()<expires?access:undefined;if(!token||!['status','toggle','approve','deny','request-change','approve-change','consume-change'].includes(action))throw Error('Sign in again.');
-      const post=async(path,value)=>{const r=await fetch(API+'/v1/manage/security/'+path,{method:path==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(path==='status'?{}:{'Content-Type':'application/json'})},...(path==='status'?{}:{body:JSON.stringify(value)})});const v=JSON.parse(await readBounded(r,16384));if(!r.ok||attempt!==generation)throw Error('Security update did not finish. Try again.');return v;};
-      if(action==='status')return JSON.stringify(await post('status'));
+      const post=async(path,value)=>{const r=await fetch(API+'/v1/manage/security/'+path,{method:path==='status'?'GET':'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,...(path==='status'?{}:{'Content-Type':'application/json'})},...(path==='status'?{}:{body:JSON.stringify(value)})});const text=await readBounded(r,16384);if(!r.ok)throw Object.assign(Error('Security update did not finish. Try again.'),{status:r.status});const v=JSON.parse(text);if(attempt!==generation)throw Error('Security update did not finish. Try again.');return v;};
+      // Only these statuses retire the ceremony for good; 401, 408, 429, 5xx and
+      // lost answers keep the stash for the next status read.
+      const finalRefusal=s=>[400,403,404,409,410,422].includes(s);
+      // The finish body is stashed once the assertion exists and kept until the
+      // server answers definitively: the ceremony is one-use, lives 120 s and is
+      // bound to this session's user (otpanda-api src/passkey-service.js:7,52,
+      // 60-62,88 and src/extra-verification-http.js:21,24). A refused finish
+      // (4xx) is final, so the stash is dropped; a lost answer, a 5xx or a
+      // recycled page keeps it so the next status read completes the change
+      // instead of falling back to a silent OFF. A stale or foreign stash is
+      // dropped unread: past 120 s the server has already expired the ceremony,
+      // and sign-out clears it (clear()).
+      const stashToggle=v=>{try{if(v)sessionStorage.setItem(TOGGLE_KEY,JSON.stringify(v));else sessionStorage.removeItem(TOGGLE_KEY);}catch{}};
+      const stashedToggle=()=>{try{const v=JSON.parse(sessionStorage.getItem(TOGGLE_KEY)??'null'),b=v?.body;if(!Number.isSafeInteger(v?.created)||Date.now()-v.created>=120000)return null;return b&&typeof b.token==='string'&&typeof b.enabled==='boolean'&&typeof b.warningAccepted==='boolean'&&b.response?b:null;}catch{return null;}};
+      const finishToggle=async body=>{stashToggle({created:Date.now(),body});try{const v=await post('finish',body);stashToggle(null);return v;}catch(e){if(finalRefusal(e?.status))stashToggle(null);throw e;}};
+      // Concurrent status reads share one resume flight, so a stashed finish is
+      // posted at most once per page.
+      const resumeToggle=()=>{toggleResume??=(async()=>{const body=stashedToggle();if(!body){stashToggle(null);return;}try{await post('finish',body);stashToggle(null);}catch(e){if(finalRefusal(e?.status))stashToggle(null);}})().finally(()=>{toggleResume=undefined;});return toggleResume;};
+      if(action==='status'){await resumeToggle();return JSON.stringify(await post('status'));}
       if(action==='request-change')return JSON.stringify(await post(action,{enabled,warningAccepted:true}));
       if(action==='approve-change'||action==='consume-change')return JSON.stringify(await post(action,{changeId:pendingId}));
       if(action==='approve'||action==='deny'){await post(action,{pendingId});return '{}';}
-      const value={enabled,warningAccepted:true},c=await post('begin',value),response=await assertion(c);if(attempt!==generation)return '{}';await post('finish',{...value,token:c.token,response});return '{}';
+      const value={enabled,warningAccepted:true},c=await post('begin',value),response=await assertion(c);if(attempt!==generation)throw Error('Security update did not finish. Try again.');await finishToggle({...value,token:c.token,response});return '{}';
     },
     // Signed-in client second factor. status returns only rows this session may decide (with 3 choices); approve sends the chosen number; deny sends nothing else.
     clientApproval:async(action,pendingId='',number='')=>{
