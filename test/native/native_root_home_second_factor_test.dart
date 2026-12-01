@@ -222,7 +222,13 @@ void main() {
       // A new request arrives; the app is backgrounded then resumed (the
       // in-app refetch path). Real realtime hints are covered elsewhere.
       pending = '[${row('p2')}]';
+      // Follow the real app lifecycle. Selectable notice text observes every
+      // transition, so a synthetic paused -> resumed jump is invalid.
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await settle(t);
       expect(find.byKey(const ValueKey('client-approval-p2')), findsOneWidget);
