@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/otpauth.dart';
 import 'package:otpanda_client/qr_camera.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -372,6 +373,63 @@ void main() {
       parseSetupKey('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&evil=1'),
       isNull,
     );
+  });
+  testWidgets(
+    'camera permission off is a warning notice, kept until the user acts, '
+    'and fits a 320px dialog at 2x text',
+    (t) async {
+      await open(t);
+      t.view.physicalSize = const Size(320, 640);
+      problem(QrCameraProblem.permissionDenied);
+      await t.pump();
+      final n = t.widget<OtpNotice>(find.byKey(const Key('camera-problem')));
+      expect(n.severity, OtpNoticeSeverity.warning);
+      expect(
+        n.message,
+        'Camera permission is off. Allow camera access in settings, or enter the key manually.',
+      );
+      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(
+        find.byIcon(OtpNotice.iconFor(OtpNoticeSeverity.warning)),
+        findsOneWidget,
+      );
+      // The camera area has a fixed height: the notice scrolls rather than
+      // overflowing at large text.
+      await t.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 640),
+            textScaler: TextScaler.linear(2),
+          ),
+          child: MaterialApp(
+            home: Builder(
+              builder: (c) => Scaffold(
+                body: TextButton(
+                  onPressed: () => addTotpDialog(c, bridge, camera: fakeCamera),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('open'));
+      await t.pumpAndSettle();
+      problem(QrCameraProblem.permissionDenied);
+      await t.pump();
+      expect(find.byKey(const Key('camera-problem')), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('no camera at all is an info notice, not an error', (t) async {
+    await open(t);
+    problem(QrCameraProblem.unavailable);
+    await t.pump();
+    final n = t.widget<OtpNotice>(find.byKey(const Key('no-camera-note')));
+    expect(n.severity, OtpNoticeSeverity.info);
+    expect(n.message, 'No camera found. Enter the key manually.');
+    expect(n.dismiss, OtpNoticeDismiss.persistent);
   });
 }
 
