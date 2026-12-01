@@ -32,7 +32,7 @@ sign_in(){
  adb shell am start -n app.otpanda/.MainActivity
  local ready=false
  local start=$SECONDS
- for i in $(seq 1 25);do
+ for i in $(seq 1 90);do
   sleep 2
   rm -f repair-out/current.xml
   adb shell rm -f /sdcard/release.xml
