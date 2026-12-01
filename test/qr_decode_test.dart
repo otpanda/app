@@ -88,6 +88,15 @@ void main() {
     expect(o.text, signin);
   });
 
+  test('the real 1920x1080 frame (2073600 bytes) is decoded on an isolate', () async {
+    final frame = cameraFrame(signin);
+    expect(frame.length, 2073600);
+    // Same call the camera view makes: only plain values cross to the isolate.
+    final o = await decodeQrLumaInIsolate(frame, 1920, 1920, 1080);
+    expect(o.status, QrDecodeStatus.found);
+    expect(o.text, signin);
+  });
+
   test('a buffer shorter than stride x height is searched as far as it goes', () {
     final full = cameraFrame(signin);
     // Missing the bottom 100 rows, below the QR.

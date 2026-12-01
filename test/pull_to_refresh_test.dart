@@ -66,7 +66,7 @@ void main() {
     expect(n, 1);
   });
 
-  testWidgets('indicator comes out of the top edge, above the page content', (
+  testWidgets('indicator travels below the app bar, over the page content', (
     t,
   ) async {
     await t.pumpWidget(host(() async {}));
@@ -78,9 +78,13 @@ void main() {
     await t.pump();
     await g.moveBy(const Offset(0, 40));
     await t.pump();
+    await g.moveBy(const Offset(0, 120));
+    await t.pump();
     final ind = find.byKey(const Key('pull-reload-indicator'));
     expect(ind, findsOneWidget);
-    expect(t.getTopLeft(ind).dy, lessThan(t.getTopLeft(find.text('Home')).dy));
+    final bar = t.getBottomLeft(find.byType(AppBar).first).dy;
+    expect(t.getTopLeft(ind).dy, greaterThan(bar));
+    expect(t.getBottomLeft(ind).dy, greaterThan(bar + 40));
     await g.up();
     await t.pumpAndSettle();
     expect(ind, findsNothing);
