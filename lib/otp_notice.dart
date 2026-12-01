@@ -1,4 +1,5 @@
 import 'otp_error_message.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 enum OtpNoticeSeverity { error, warning, info, success }
@@ -173,7 +174,10 @@ class OtpNotice extends StatelessWidget {
                           ],
                         ),
                       ),
-                    if (actionLabel != null && onAction != null)
+                    if (actionLabel != null)
+                      // A null onAction renders disabled, not hidden: the
+                      // action stays visible while it cannot be used (for
+                      // example while the read it triggers is in flight).
                       TextButton(
                         onPressed: onAction,
                         style: TextButton.styleFrom(foregroundColor: fg),

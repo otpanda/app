@@ -1,7 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/otp_notice.dart';
+import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/settings_hub.dart' show settingsPasskeysRoute;
 
 import 'security_updates_test.dart' show SecurityBridge, open;
@@ -15,13 +19,6 @@ void narrow(WidgetTester t) {
     t.view.reset();
     t.platformDispatcher.clearTextScaleFactorTestValue();
   });
-}
-
-// Page chrome (the app-bar actions row and the Google sign-in row) overflows
-// at 320px/2x on main, before these notices existed. Drain that known noise;
-// the notice's own layout is checked by rendering it alone in [checkAlone].
-void drainChromeOverflow(WidgetTester t) {
-  t.takeException();
 }
 
 // The notice alone in its real in-card slot (248px at a 320px screen) must
@@ -41,6 +38,29 @@ Future<void> checkAlone(WidgetTester t, OtpNotice n) async {
   expect(t.takeException(), isNull);
 }
 
+// First account read is a good overview; later reads return the wrong shape,
+// which the page treats as a failed refresh over stale state.
+class StaleBridge extends SecurityBridge {
+  bool staleReads = false;
+  @override
+  Future<SessionResponse> read(String path) async {
+    if (path == '/v1/manage/account') {
+      return SessionResponse(
+        200,
+        staleReads
+            ? jsonEncode({'records': []})
+            : jsonEncode({
+                'email': 'fixture@example.test',
+                'passkeys': 1,
+                'google': true,
+                'recoveryDevices': 0,
+              }),
+      );
+    }
+    return super.read(path);
+  }
+}
+
 void main() {
   testWidgets(
     'first security read failure is a persistent error notice (320px, 2x text)',
@@ -51,7 +71,7 @@ void main() {
         ..clockNow = 100000
         ..fail = true;
       await open(t, b);
-      drainChromeOverflow(t);
+      expect(t.takeException(), isNull);
       final n = t.widget<OtpNotice>(
         find.byKey(const Key('security-load-failed')),
       );
@@ -77,7 +97,7 @@ void main() {
       b.hint();
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      drainChromeOverflow(t);
+      expect(t.takeException(), isNull);
       final n = t.widget<OtpNotice>(
         find.byKey(const Key('security-refresh-failed')),
       );
@@ -110,7 +130,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      drainChromeOverflow(t);
+      expect(t.takeException(), isNull);
       final n = t.widget<OtpNotice>(
         find.byKey(const Key('passkeys-unavailable')),
       );
@@ -121,4 +141,91 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets(
+    'a stale overview is a persistent warning notice (320px, 2x text)',
+    (t) async {
+      narrow(t);
+      final b = StaleBridge()
+        ..status = 'restored'
+        ..clockNow = 100000;
+      await open(t, b);
+      expect(find.byKey(const Key('overview-stale')), findsNothing);
+      b.staleReads = true;
+      b.hint();
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final n = t.widget<OtpNotice>(find.byKey(const Key('overview-stale')));
+      expect(n.severity, OtpNoticeSeverity.warning);
+      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.message, 'Could not refresh. What is shown may be out of date.');
+      await checkAlone(t, n);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Retry starts a new read; while it runs Retry is disabled and inert',
+    (t) async {
+      narrow(t);
+      final b = SecurityBridge()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..fail = true;
+      await open(t, b);
+      expect(t.takeException(), isNull);
+      final notice = find.byKey(const Key('security-load-failed'));
+      await t.ensureVisible(find.text('Retry'));
+      await t.pumpAndSettle();
+      final before = b.checks;
+      b.fail = false;
+      b.held = Completer<String>();
+      await t.tap(find.text('Retry'));
+      await t.pump();
+      expect(b.checks, before + 1);
+      final button = t.widget<TextButton>(
+        find.descendant(of: notice, matching: find.byType(TextButton)),
+      );
+      expect(
+        button.onPressed,
+        isNull,
+        reason: 'Retry shows disabled during the read',
+      );
+      await t.tap(find.text('Retry'));
+      await t.pump();
+      expect(b.checks, before + 1, reason: 'a disabled Retry reads nothing');
+      b.held!.complete(
+        jsonEncode({'enabled': true, 'pending': [], 'changes': []}),
+      );
+      await t.pumpAndSettle();
+      expect(notice, findsNothing);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('the refresh-failure Retry starts a new read', (t) async {
+    narrow(t);
+    final b = SecurityBridge()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await open(t, b);
+    b.fail = true;
+    b.hint();
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final notice = find.byKey(const Key('security-refresh-failed'));
+    await t.ensureVisible(find.text('Retry'));
+    await t.pumpAndSettle();
+    final before = b.checks;
+    b.fail = false;
+    await t.tap(find.text('Retry'));
+    await t.pumpAndSettle();
+    expect(b.checks, before + 1);
+    expect(notice, findsNothing);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+  });
 }

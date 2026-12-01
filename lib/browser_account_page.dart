@@ -1242,6 +1242,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  /// Retry for the security status notices. A tap while a read is in flight
+  /// changes nothing: the flight already owns the next read.
+  void retrySecurity() {
+    if (securityLoading) return;
+    unawaited(refreshSecurity());
+    // The flight has marked itself loading by now; rebuild so Retry shows
+    // disabled until the read lands.
+    setState(() {});
+  }
+
   Future<void>? securityFlight;
   // The flight belongs to one identity (organizationEpoch). A call made under a
   // different epoch never joins it, and a finished old flight never clears the
@@ -1307,7 +1317,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       listenSecurity(catchUp: false);
     }
     securityLoading = true;
-    securityFailed = false;
+    // securityFailed stays as it is while the read runs: a retry keeps its
+    // notice on screen (with Retry disabled) until the read lands.
     Object? lastError;
     var reads = 0;
     try {
@@ -1861,6 +1872,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             // On a very narrow card the 40 px icon slot and a button with an icon
             // leave the status text one word wide, so the button drops its icon.
             final narrow = box.maxWidth < 300;
+            // Large text in a tight slot cannot fit the action beside the
+            // status at all: the action drops below it instead of squeezing
+            // the text to one letter per line or overflowing the card.
+            final stack =
+                MediaQuery.textScalerOf(context).scale(1) > 1.5 &&
+                box.maxWidth < 360;
             Widget button(IconData icon, String label, VoidCallback? press) =>
                 narrow
                 ? OutlinedButton(onPressed: press, child: Text(label))
@@ -1869,88 +1886,105 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     icon: Icon(icon),
                     label: Text(label),
                   );
-            return Row(
+            // Same leading slot as a ListTile row (a test pins the match), so
+            // the icons and titles of every sign-in method line up.
+            const icon = SizedBox(
+              width: 40,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _GoogleMark(),
+              ),
+            );
+            final text = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Same leading slot as a ListTile row (a test pins the match), so
-                // the icons and titles of every sign-in method line up.
-                const SizedBox(
-                  width: 40,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: _GoogleMark(),
+                Text(
+                  'Google',
+                  // Same base style a ListTile title uses, so it matches
+                  // the rows above it.
+                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: context.pal.ink,
                   ),
                 ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Google',
-                        // Same base style a ListTile title uses, so it matches
-                        // the rows above it.
-                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: context.pal.ink,
+                loading
+                    ? ExcludeSemantics(
+                        child: Text(
+                          'Connected',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.transparent,
+                            backgroundColor: context.pal.line,
+                          ),
                         ),
+                      )
+                    : Text(
+                        google != true
+                            ? 'Not connected'
+                            : _hasPasskey
+                            ? 'Connected'
+                            : 'Connected. Add a passkey to disconnect.',
+                        maxLines: google != true || _hasPasskey ? 1 : null,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: context.pal.muted),
                       ),
-                      loading
-                          ? ExcludeSemantics(
-                              child: Text(
-                                'Connected',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.transparent,
-                                  backgroundColor: context.pal.line,
-                                ),
-                              ),
-                            )
-                          : Text(
-                              google != true
-                                  ? 'Not connected'
-                                  : _hasPasskey
-                                  ? 'Connected'
-                                  : 'Connected. Add a passkey to disconnect.',
-                              maxLines: google != true || _hasPasskey
-                                  ? 1
-                                  : null,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: context.pal.muted),
-                            ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (loading)
-                  // Invisible, but as tall as the real button, so the row does
-                  // not change height when the status arrives.
-                  ExcludeSemantics(
+              ],
+            );
+            final action = loading
+                // Invisible, but as tall as the real button, so the row does
+                // not change height when the status arrives.
+                ? ExcludeSemantics(
                     child: Opacity(
                       opacity: 0,
                       child: button(Icons.link_off, 'Disconnect', null),
                     ),
                   )
-                else if (google == true)
-                  if (_canDisconnectGoogle)
-                    button(
-                      Icons.link_off,
-                      'Disconnect',
-                      busy || !_hasPasskey ? null : disconnectGoogle,
-                    )
-                  else
-                    const SizedBox(height: 40)
-                else if (bridge is GoogleConnectBridge &&
-                    (bridge as GoogleConnectBridge).googleConnectAvailable)
-                  button(Icons.link, 'Connect', busy ? null : connectGoogle)
-                else
-                  // A signed-in bridge without the signed-in connect never falls
-                  // back to the signed-out Google sign-in, which would log out.
-                  ExcludeSemantics(
+                : google == true
+                ? (_canDisconnectGoogle
+                      ? button(
+                          Icons.link_off,
+                          'Disconnect',
+                          busy || !_hasPasskey ? null : disconnectGoogle,
+                        )
+                      // Stacked: the icon slot already gives the row a
+                      // ListTile's height, so no spacer is needed below.
+                      : (stack ? null : const SizedBox(height: 40)))
+                : (bridge is GoogleConnectBridge &&
+                      (bridge as GoogleConnectBridge).googleConnectAvailable)
+                ? button(Icons.link, 'Connect', busy ? null : connectGoogle)
+                // A signed-in bridge without the signed-in connect never falls
+                // back to the signed-out Google sign-in, which would log out.
+                : ExcludeSemantics(
                     child: Opacity(
                       opacity: 0,
                       child: button(Icons.link_off, 'Disconnect', null),
                     ),
+                  );
+            if (stack) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      icon,
+                      Expanded(child: text),
+                    ],
                   ),
+                  if (action != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 40),
+                      child: action,
+                    ),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                icon,
+                Expanded(child: text),
+                const SizedBox(width: 8),
+                ?action,
               ],
             );
           },
@@ -1980,9 +2014,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           message: 'Verification settings could not load.',
           dismiss: OtpNoticeDismiss.persistent,
           actionLabel: 'Retry',
-          onAction: () {
-            if (!securityLoading) refreshSecurity();
-          },
+          // Null while a read is in flight: Retry shows disabled.
+          onAction: securityLoading ? null : retrySecurity,
         )
       else if (securityInfo == null)
         ListTile(
@@ -2018,9 +2051,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               message: 'The last checked state is shown.',
               dismiss: OtpNoticeDismiss.persistent,
               actionLabel: 'Retry',
-              onAction: () {
-                if (!securityLoading) refreshSecurity();
-              },
+              // Null while a read is in flight: Retry shows disabled.
+              onAction: securityLoading ? null : retrySecurity,
             ),
           ),
         SwitchListTile(
@@ -2115,9 +2147,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       children: [
         if (overviewStale && overview != null)
           const Padding(
-            key: Key('overview-stale'),
             padding: EdgeInsets.only(bottom: 8),
-            child: Text('Could not refresh. What is shown may be out of date.'),
+            child: OtpNotice(
+              key: Key('overview-stale'),
+              severity: OtpNoticeSeverity.warning,
+              message: 'Could not refresh. What is shown may be out of date.',
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
           ),
         signInMethods(),
         if (r != null)
@@ -2565,7 +2601,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       ),
                     )
                   : () => navigated('demo'),
-              child: const Text('Temporary demo'),
+              // At large text on a narrow screen the full label pushes the
+              // title out of the app bar; the action stays, shorter.
+              child: Text(
+                MediaQuery.textScalerOf(context).scale(1) > 1.5 &&
+                        MediaQuery.widthOf(context) < 480
+                    ? 'Demo'
+                    : 'Temporary demo',
+                semanticsLabel: 'Temporary demo',
+              ),
             ),
           ],
         ),
