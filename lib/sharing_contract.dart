@@ -29,13 +29,18 @@ class PendingInvite {
   final AccessMode mode;
   final bool canDelegate;
   final int createdAt, expiresAt;
+
+  /// True for an invitation bound to an email address, false for a link.
+  /// Null when the server does not say (older API): show no icon then.
+  final bool? byEmail;
   const PendingInvite(
     this.inviteId,
     this.mode,
     this.canDelegate,
     this.createdAt,
-    this.expiresAt,
-  );
+    this.expiresAt, [
+    this.byEmail,
+  ]);
 }
 
 class InviteAccepted {
@@ -167,6 +172,7 @@ class SharingClient {
         x['canDelegate'] as bool,
         _num(x['createdAt']),
         _num(x['expiresAt']),
+        x['byEmail'] is bool ? x['byEmail'] as bool : null,
       );
     }).toList();
   }
