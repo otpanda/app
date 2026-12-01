@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme, otpandaDarkTheme;
 import 'package:otpanda_client/native/native_contacts.dart';
@@ -45,6 +46,19 @@ class Recording implements ManagementTransport {
                     ? '{"entries":[]}'
                     : '{"ok":true}')),
     );
+  }
+}
+
+class RevokeFails extends Recording {
+  RevokeFails(super.replies);
+  @override
+  Future<SessionResponse> request(
+    String path,
+    String method,
+    Map<String, Object?>? body,
+  ) {
+    if (path.endsWith('grant/revoke')) throw StateError('network');
+    return super.request(path, method, body);
   }
 }
 
@@ -88,8 +102,9 @@ Future<Recording> open(
   List<String> copied, {
   Future<void> Function(String)? share,
   bool dark = false,
+  Recording? using,
 }) async {
-  final rec = Recording(replies);
+  final rec = using ?? Recording(replies);
   t.view.physicalSize = const Size(900, 1600);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
@@ -513,7 +528,10 @@ void main() {
       '/v1/manage/sharing/invite/list': '{"invites":[{"inviteId":"lost1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000}]}',
     }, []);
     expect(find.byKey(const Key('pending-invite-lost1')), findsOneWidget);
-    expect(t.widget(find.byKey(const Key('pending-invite-lost1'))), isA<Card>());
+    expect(
+      t.widget(find.byKey(const Key('pending-invite-lost1'))),
+      isA<Card>(),
+    );
     expect(find.byKey(const Key('revoke-invite-lost1')), findsNothing);
     await t.tap(find.byKey(const PageStorageKey('invite-details-lost1')));
     await t.pumpAndSettle();
@@ -622,6 +640,34 @@ void main() {
       expect(rec.calls.any((c) => c.$1.endsWith('invite/create')), isFalse);
     },
   );
+
+  testWidgets('a failed change leaves a closable error notice on the page', (
+    t,
+  ) async {
+    final replies = {
+      '/v1/manage/sharing/contacts/list': contactsJson(
+        grant: {'mode': 'all', 'canDelegate': false},
+      ),
+    };
+    await open(t, replies, [], using: RevokeFails(replies));
+    expect(find.byKey(const Key('sharing-notice')), findsNothing);
+    await t.tap(find.byKey(Key('revoke-$ref')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('revoke-yes')));
+    await t.pumpAndSettle();
+    final notice = find.byKey(const Key('sharing-notice'));
+    await t.scrollUntilVisible(
+      notice,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(t.widget<OtpNotice>(notice).severity, OtpNoticeSeverity.error);
+    await t.tap(
+      find.descendant(of: notice, matching: find.byTooltip('Dismiss')),
+    );
+    await t.pumpAndSettle();
+    expect(notice, findsNothing);
+  });
 
   testWidgets('stop sharing asks first, then revokes by ref', (t) async {
     final rec = await open(t, {

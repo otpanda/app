@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import 'browser_session_contract.dart';
+import 'otp_notice.dart';
 
 /// One request a signed-in client may decide. The server decides eligibility
 /// and expiry; this client never hides a row by comparing an absolute time to
@@ -64,6 +65,7 @@ class _State extends State<ClientSecondFactorPending>
   bool loading = false, disposed = false, again = false, foreground = true;
   int generation = 0;
   String? notice;
+  OtpNoticeSeverity noticeSeverity = OtpNoticeSeverity.info;
   bool refreshFailed = false;
   @override
   void didUpdateWidget(ClientSecondFactorPending old) {
@@ -117,9 +119,9 @@ class _State extends State<ClientSecondFactorPending>
         });
         refetch?.cancel();
         if (rows.isNotEmpty) {
-          final soonest = rows.map((r) => r.expiresInMs).reduce(
-            (a, b) => a < b ? a : b,
-          );
+          final soonest = rows
+              .map((r) => r.expiresInMs)
+              .reduce((a, b) => a < b ? a : b);
           refetch = Timer(
             Duration(milliseconds: soonest < 1000 ? 1000 : soonest + 500),
             () => unawaited(load()),
@@ -158,26 +160,35 @@ class _State extends State<ClientSecondFactorPending>
     if (!mounted || generation != current) return;
     // An unknown outcome is never presented as expired or denied: refetch and
     // say only what the server shows.
-    setState(
-      () => notice = switch (result) {
+    setState(() {
+      notice = switch (result) {
         'approved' => 'Approved. The other device will sign in.',
-        'denied' => number == null
-            ? 'Request denied.'
-            : 'Wrong number. The request was denied.',
+        'denied' =>
+          number == null
+              ? 'Request denied.'
+              : 'Wrong number. The request was denied.',
         _ => null,
-      },
-    );
+      };
+      noticeSeverity = switch (result) {
+        'approved' => OtpNoticeSeverity.success,
+        'denied' when number != null => OtpNoticeSeverity.warning,
+        _ => OtpNoticeSeverity.info,
+      };
+    });
     await load();
     if (!mounted || generation != current) return;
     if (result == 'error') {
       final still = requests.any((q) => q.pendingId == r.pendingId);
-      setState(
-        () => notice = still
+      setState(() {
+        notice = still
             ? 'Could not reach the server. The request is still waiting; try again.'
             : refreshFailed
             ? 'Could not confirm the result. Check your connection.'
-            : 'This request is no longer pending.',
-      );
+            : 'This request is no longer pending.';
+        noticeSeverity = still || refreshFailed
+            ? OtpNoticeSeverity.error
+            : OtpNoticeSeverity.info;
+      });
     }
   }
 
@@ -237,16 +248,25 @@ class _State extends State<ClientSecondFactorPending>
   Widget build(BuildContext context) => Column(
     children: [
       if (refreshFailed)
-        const ListTile(
-          key: ValueKey('client-approval-refresh-failed'),
-          leading: Icon(Icons.sync_problem),
-          title: Text('Could not refresh sign-in requests. Retrying.'),
+        const Padding(
+          padding: EdgeInsets.only(bottom: 8),
+          child: OtpNotice(
+            key: ValueKey('client-approval-refresh-failed'),
+            severity: OtpNoticeSeverity.warning,
+            message: 'Could not refresh sign-in requests. Retrying.',
+            dismiss: OtpNoticeDismiss.persistent,
+          ),
         ),
       if (notice != null)
-        ListTile(
-          leading: const Icon(Icons.info_outline),
-          title: Text(notice!),
-          onTap: () => setState(() => notice = null),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: OtpNotice(
+            key: const ValueKey('client-approval-notice'),
+            severity: noticeSeverity,
+            message: notice!,
+            dismiss: OtpNoticeDismiss.manual,
+            onDismiss: () => setState(() => notice = null),
+          ),
         ),
       for (final r in requests)
         ListTile(

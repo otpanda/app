@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/client_second_factor_pending.dart';
+import 'package:otpanda_client/otp_notice.dart';
 
 class Live implements RealtimeBridge {
   void Function(String)? listener;
@@ -126,5 +127,71 @@ void main() {
     live.listener!('changed');
     await t.pumpAndSettle();
     expect(f.calls.length, before + 1);
+  });
+
+  Widget host(Fake f, Live live) => MaterialApp(
+    home: Scaffold(
+      body: ClientSecondFactorPending(approver: f, realtime: live),
+    ),
+  );
+  OtpNoticeSeverity? severityOf(WidgetTester t, String key) =>
+      t.widgetList<OtpNotice>(find.byKey(ValueKey(key))).firstOrNull?.severity;
+
+  testWidgets('refresh failure is a warning notice, not a list tile', (
+    t,
+  ) async {
+    final f = Failing(), live = Live();
+    await t.pumpWidget(host(f, live));
+    await t.pumpAndSettle();
+    f.fail = true;
+    live.listener!('changed');
+    await t.pump();
+    await t.pump();
+    expect(
+      severityOf(t, 'client-approval-refresh-failed'),
+      OtpNoticeSeverity.warning,
+    );
+  });
+  for (final c in [
+    ('approved', 22, OtpNoticeSeverity.success, 'Approved. The other device'),
+    ('denied', null, OtpNoticeSeverity.info, 'Request denied.'),
+    ('denied', 22, OtpNoticeSeverity.warning, 'Wrong number.'),
+  ]) {
+    testWidgets(
+      'outcome ${c.$1} ${c.$2} shows a ${c.$3.name} notice, closable',
+      (t) async {
+        final f = Fake()..approveResult = c.$1, live = Live();
+        await t.pumpWidget(host(f, live));
+        await t.pumpAndSettle();
+        if (c.$2 == null) {
+          await t.tap(find.byKey(const ValueKey('card-deny')));
+        } else {
+          await t.tap(find.byKey(const ValueKey('card-approve')));
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(ValueKey('choice-${c.$2}')));
+        }
+        await t.pumpAndSettle();
+        expect(severityOf(t, 'client-approval-notice'), c.$3);
+        expect(find.textContaining(c.$4), findsOneWidget);
+        await t.tap(find.byTooltip('Dismiss'));
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('client-approval-notice')),
+          findsNothing,
+        );
+      },
+    );
+  }
+  testWidgets('an unreachable server while deciding is an error notice', (
+    t,
+  ) async {
+    final f = Failing(), live = Live();
+    await t.pumpWidget(host(f, live));
+    await t.pumpAndSettle();
+    f.fail = true;
+    await t.tap(find.byKey(const ValueKey('card-deny')));
+    await t.pumpAndSettle();
+    expect(severityOf(t, 'client-approval-notice'), OtpNoticeSeverity.error);
+    expect(find.textContaining('Could not reach the server'), findsOneWidget);
   });
 }
