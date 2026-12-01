@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/native/native_app_lock.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/native/native_local_lock_recovery.dart';
 
 // Synthetic platform replies. These prove the Dart lock flow and screen, not
@@ -202,6 +203,10 @@ void main() {
     await t.pumpAndSettle();
     expect(d.verifies, 1);
     expect(find.textContaining('not set up'), findsOneWidget);
+    final notice = t.widget<OtpNotice>(find.byKey(const Key('lock-error')));
+    expect(notice.severity, OtpNoticeSeverity.error);
+    expect(notice.effectiveDismiss, OtpNoticeDismiss.persistent);
+    expect(find.byTooltip('Dismiss'), findsNothing);
     c.dispose();
   });
 

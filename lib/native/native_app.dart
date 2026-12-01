@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../branding.dart';
+import '../otp_notice.dart';
 import '../app_theme.dart';
 import '../theme_controller.dart';
 import '../auth_entry.dart';
@@ -288,20 +289,12 @@ class _State extends State<NativeSessionPage> {
                       ),
                     if (err != null) ...[
                       const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: context.pal.line),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          err,
-                          key: const Key('native-error'),
-                          style: TextStyle(
-                            color: context.pal.ink,
-                            fontSize: 13,
-                          ),
-                        ),
+                      // The controller owns lastError and clears it on the
+                      // next attempt, so the notice has no close button.
+                      OtpNotice(
+                        key: const Key('native-error'),
+                        message: err,
+                        dismiss: OtpNoticeDismiss.persistent,
                       ),
                     ],
                     if (widget.version.isNotEmpty) ...[
