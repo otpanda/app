@@ -910,6 +910,10 @@ class _SharingPageState extends State<SharingPage> {
   }
 }
 
+/// Most contact suggestions the share dialog lists. They scroll, so the cap
+/// only bounds the work; the Android lookup returns the same number.
+const maxContactSuggestions = 30;
+
 /// Typed-email field with Android system-contact suggestions. The contact
 /// permission prompt only appears when the owner asks for suggestions (just
 /// in time); a denial simply leaves manual entry.
@@ -1005,11 +1009,22 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
               icon: const Icon(Icons.contacts_outlined),
               label: const Text('Suggest from my contacts'),
             ),
-          for (final s in suggestions.take(6))
-            _suggestionTile(s, () {
-              controller.text = s.email;
-              setState(() => suggestions = const []);
-            }),
+          // Scrolls inside the space the dialog has left, so a short screen or
+          // an open keyboard never overflows the dialog.
+          if (suggestions.isNotEmpty)
+            Flexible(
+              child: ListView(
+                key: const Key('suggestion-list'),
+                shrinkWrap: true,
+                children: [
+                  for (final s in suggestions.take(maxContactSuggestions))
+                    _suggestionTile(s, () {
+                      controller.text = s.email;
+                      setState(() => suggestions = const []);
+                    }),
+                ],
+              ),
+            ),
         ],
       ),
     ),

@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 object ContactSuggestionsHost {
     private const val CHANNEL="app.otpanda/contacts"
     private const val REQ=7007
-    private const val LIMIT=8
+    private const val LIMIT=30
     private val executor=Executors.newSingleThreadExecutor()
     private val main=Handler(Looper.getMainLooper())
     private var pending:MethodChannel.Result?=null
