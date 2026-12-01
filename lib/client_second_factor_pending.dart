@@ -45,6 +45,9 @@ class ClientApprovalRequest {
 /// requesting screen. Refetches on realtime 'changed'/'connect', app resume and
 /// a timer at the earliest server-relative expiry. In-app only: no claim is made
 /// about delivery while the app is closed.
+/// Below this width the request card stacks its buttons under the text.
+const _wideCard = 520.0;
+
 class ClientSecondFactorPending extends StatefulWidget {
   const ClientSecondFactorPending({
     super.key,
@@ -269,14 +272,10 @@ class _State extends State<ClientSecondFactorPending>
           ),
         ),
       for (final r in requests)
-        ListTile(
+        LayoutBuilder(
           key: ValueKey('client-approval-${r.pendingId}'),
-          leading: const Icon(Icons.login),
-          title: const Text('Someone is signing in to your account'),
-          subtitle: const Text('Approve only if you started it.'),
-          trailing: Wrap(
-            spacing: 8,
-            children: [
+          builder: (context, box) {
+            final actions = [
               TextButton(
                 key: const ValueKey('card-deny'),
                 onPressed: () => decide(r, null),
@@ -287,8 +286,53 @@ class _State extends State<ClientSecondFactorPending>
                 onPressed: () => open(r),
                 child: const Text('Approve'),
               ),
-            ],
-          ),
+            ];
+            const title = Text('Someone is signing in to your account');
+            const subtitle = Text('Approve only if you started it.');
+            if (box.maxWidth >= _wideCard) {
+              return ListTile(
+                leading: const Icon(Icons.login),
+                title: title,
+                subtitle: subtitle,
+                trailing: Wrap(spacing: 8, children: actions),
+              );
+            }
+            // Narrow: the text gets the full row and the buttons sit below it,
+            // so nothing is squeezed into a one-word column.
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.only(top: 2, right: 16),
+                        child: Icon(Icons.login),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [title, SizedBox(height: 2), subtitle],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: actions,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
     ],
   );
