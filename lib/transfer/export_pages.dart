@@ -1,3 +1,4 @@
+import '../otp_notice.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -128,6 +129,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
   bool busy = false;
   _Choice? chosen;
   String message = '';
+  OtpNoticeSeverity messageSeverity = OtpNoticeSeverity.error;
   int exportGeneration = 0;
   bool foreground = true;
 
@@ -225,6 +227,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         uris = null;
         notes = const [];
         shown = 0;
+        messageSeverity = OtpNoticeSeverity.info;
         message = quiet ? '' : 'Hidden. Choose a format and confirm with your passkey to show them again.';
       });
     }
@@ -255,6 +258,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
       busy = true;
       chosen = choice;
       message = '';
+      messageSeverity = OtpNoticeSeverity.error;
     });
     List<ExportedEntry>? all;
     try {
@@ -345,6 +349,8 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
     } on ExportAuthException catch (e) {
       await settle();
       if (active()) {
+        messageSeverity = e.outcome == ExportAuthOutcome.cancelled
+            ? OtpNoticeSeverity.info : OtpNoticeSeverity.error;
         setState(
           () => message = switch (e.outcome) {
             ExportAuthOutcome.cancelled => 'Cancelled. Nothing was shown.',
@@ -450,6 +456,9 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
         if (ok && unavailableCount > 0)
           'Not included: $unavailableCount account${unavailableCount == 1 ? '' : 's'} that could not be exported. This is not a complete export. Nothing was changed.',
       ].join(' ');
+      messageSeverity = ok
+          ? unavailableCount > 0 ? OtpNoticeSeverity.warning : OtpNoticeSeverity.success
+          : OtpNoticeSeverity.error;
       return ok
           ? (extra.isEmpty ? widget.savedText : '${widget.savedText} $extra')
           : widget.saveFailureText;
@@ -541,7 +550,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
             if (message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Text(message, key: const Key('export-message')),
+                child: OtpNotice(message: message, key: const Key('export-message'), severity: messageSeverity, dismiss: OtpNoticeDismiss.persistent),
               ),
             if (!atQr) ...[
               const Text(

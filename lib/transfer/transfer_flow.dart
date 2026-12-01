@@ -1,3 +1,4 @@
+import '../otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../offline_totp/import_outcome.dart';
@@ -126,7 +127,7 @@ class _TransferFlowState extends State<TransferFlow> {
   Widget build(BuildContext context) => Column(
     children: [
       if (message.isNotEmpty)
-        Padding(padding: const EdgeInsets.all(16), child: Text(message)),
+        Padding(padding: const EdgeInsets.all(16), child: OtpNotice(message: message, dismiss: OtpNoticeDismiss.persistent)),
       Expanded(
         child: TransferCodesPage(
           onScanImport: scan,
