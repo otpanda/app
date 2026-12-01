@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 
 import 'package:material_ui/material_ui.dart';
+
+import 'extension_autofill_feedback.dart';
 
 @JS('OTPandaAutofill')
 external JSAny? get _autofill;
@@ -27,11 +30,33 @@ class _AutofillDialog extends StatefulWidget {
 class _AutofillDialogState extends State<_AutofillDialog> {
   bool busy = true;
   int total = 0, granted = 0;
-  String message = '';
+  AutofillFeedback? feedback;
+  Timer? fade;
+
+  /// Sets or clears the dialog's feedback line. Confirmations and plain
+  /// information fade by themselves; failures and prompts stay.
+  void say(AutofillFeedback? next) {
+    fade?.cancel();
+    feedback = next;
+    if (next != null && !next.sticky) {
+      fade = Timer(autofillFeedbackFade, () {
+        if (mounted && identical(feedback, next)) {
+          setState(() => feedback = null);
+        }
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     refresh();
+  }
+
+  @override
+  void dispose() {
+    fade?.cancel();
+    super.dispose();
   }
 
   Future<void> refresh() async {
@@ -47,14 +72,13 @@ class _AutofillDialogState extends State<_AutofillDialog> {
       if (data['error'] != null &&
           data['error'] != false &&
           data['error'] != '') {
-        message = 'Could not load sites. Refresh to try again.';
+        say(AutofillFeedback.loadFailed);
       }
       if (data['truncated'] == true) {
-        message =
-            'Showing the first ${data['requested'] ?? 500} of $total matching sites.';
+        say(AutofillFeedback.truncated(data['requested'] ?? 500, total));
       }
     } catch (_) {
-      message = 'Could not load sites. Refresh to try again.';
+      say(AutofillFeedback.loadFailed);
     }
     if (mounted) setState(() => busy = false);
   }
@@ -66,26 +90,19 @@ class _AutofillDialogState extends State<_AutofillDialog> {
     try {
       pending = _request();
     } catch (_) {
-      setState(() => message = 'Autofill is not available in this preview.');
+      setState(() => say(AutofillFeedback.unavailable));
       return;
     }
     setState(() {
       busy = true;
-      message = '';
+      say(null);
     });
     () async {
       try {
         final result = (await pending.toDart).toDart;
-        message = switch (result) {
-          'granted' => 'Autofill is on for the sites you allowed.',
-          'declined' => 'No new website access was allowed.',
-          'none' => 'No matching saved sites yet.',
-          'needs-gesture' ||
-          'refresh' => 'Refresh, then press Allow autofill again.',
-          _ => 'Could not change website access. Refresh and try again.',
-        };
+        say(AutofillFeedback.forAllow(result));
       } catch (_) {
-        message = 'Could not change website access. Refresh and try again.';
+        say(AutofillFeedback.changeFailed);
       }
       if (mounted) refresh();
     }();
@@ -94,15 +111,13 @@ class _AutofillDialogState extends State<_AutofillDialog> {
   Future<void> revoke() async {
     setState(() {
       busy = true;
-      message = '';
+      say(null);
     });
     try {
       final result = (await _revoke().toDart).dartify();
-      message = result == true || result == 'removed' || result == 'none'
-          ? 'Autofill website access is off.'
-          : 'Could not remove website access. Try again.';
+      say(AutofillFeedback.forRevoke(result));
     } catch (_) {
-      message = 'Could not remove website access. Try again.';
+      say(AutofillFeedback.removeFailed);
     }
     if (mounted) refresh();
   }
@@ -131,9 +146,12 @@ class _AutofillDialogState extends State<_AutofillDialog> {
             const Text(
               'Your browser asks before adding access. No click is needed for each fill. Signing out pauses autofill but keeps website access. Turn it off here to remove that access.',
             ),
-            if (message.isNotEmpty) ...[
+            if (feedback != null) ...[
               const SizedBox(height: 12),
-              Text(message),
+              AutofillFeedbackNotice(
+                feedback: feedback!,
+                onDismiss: () => setState(() => say(null)),
+              ),
             ],
           ],
         ),
