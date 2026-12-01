@@ -1,3 +1,4 @@
+import '../otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'export_entry.dart';
@@ -155,7 +156,10 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Could not load your accounts.'),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: OtpNotice(message: 'Could not load your accounts.', dismiss: OtpNoticeDismiss.persistent),
+            ),
             TextButton(onPressed: load, child: const Text('Try again')),
           ],
         ),

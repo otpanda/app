@@ -1,3 +1,4 @@
+import 'otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'gmail_source.dart';
@@ -85,7 +86,7 @@ class _SourceSettingsState extends State<SourceSettings>
               RedactedText('Mailboxes and phones that receive codes'),
             ]),
           if (controller.sourcesMessage.isNotEmpty)
-            settingsCard('Sources', [Text(controller.sourcesMessage)]),
+            settingsCard('Sources', [OtpNotice(message: controller.sourcesMessage, dismiss: OtpNoticeDismiss.persistent)]),
           if (controller.sourcesLoaded &&
               controller.sourcesMessage.isEmpty &&
               controller.settingsSources.isEmpty)
