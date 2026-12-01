@@ -26,6 +26,8 @@ class _QrCameraViewState extends State<QrCameraView> {
   DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);
   // Shown under the preview so a silent scanner can be told from a dead camera.
   int _frames = 0, _tries = 0, _found = 0, _lastMs = 0;
+  int _bad = 0, _errors = 0, _lastBytes = 0, _lastRows = 0;
+  String _lastError = '';
   String _frameInfo = 'no frames yet';
   Timer? _ticker;
 
@@ -92,14 +94,30 @@ class _QrCameraViewState extends State<QrCameraView> {
     final stride = plane.bytesPerRow, w = image.width, h = image.height;
     final started = DateTime.now();
     _tries++;
-    Isolate.run(() => decodeQrLuma(bytes, stride, w, h))
-        .then<String?>((text) => text, onError: (Object _) => null)
-        .then((text) {
+    _lastBytes = bytes.length;
+    Isolate.run(() => decodeQrLumaDetailed(bytes, stride, w, h))
+        .then<QrDecodeOutcome>(
+          (o) => o,
+          onError: (Object e) => QrDecodeOutcome(
+            QrDecodeStatus.error,
+            error: e.runtimeType.toString(),
+          ),
+        )
+        .then((o) {
           if (_disposed) return;
           _lastMs = DateTime.now().difference(started).inMilliseconds;
-          if (text != null) {
-            _found++;
-            widget.onText(text);
+          _lastRows = o.rowsUsed;
+          switch (o.status) {
+            case QrDecodeStatus.found:
+              _found++;
+              widget.onText(o.text!);
+            case QrDecodeStatus.badBuffer:
+              _bad++;
+            case QrDecodeStatus.error:
+              _errors++;
+              _lastError = o.error ?? '';
+            case QrDecodeStatus.notFound:
+              break;
           }
           if (mounted) setState(() {});
         })
@@ -144,7 +162,18 @@ class _QrCameraViewState extends State<QrCameraView> {
               color: const Color(0xAA000000),
               padding: const EdgeInsets.all(4),
               child: Text(
-                'Scanner: $_frames frames, $_tries decodes ($_lastMs ms), $_found read. $_frameInfo',
+                scannerStripText(
+                  frames: _frames,
+                  tries: _tries,
+                  lastMs: _lastMs,
+                  found: _found,
+                  badBuffer: _bad,
+                  errors: _errors,
+                  lastError: _lastError,
+                  frameInfo: _frameInfo,
+                  bytes: _lastBytes,
+                  rows: _lastRows,
+                ),
                 style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 11),
               ),
             ),
@@ -154,3 +183,21 @@ class _QrCameraViewState extends State<QrCameraView> {
     );
   }
 }
+
+/// Diagnostics line under the preview. Counts rejected buffers and decoder
+/// errors separately from frames that were searched and had no code.
+String scannerStripText({
+  required int frames,
+  required int tries,
+  required int lastMs,
+  required int found,
+  required int badBuffer,
+  required int errors,
+  required String lastError,
+  required String frameInfo,
+  required int bytes,
+  required int rows,
+}) =>
+    'Scanner: $frames frames, $tries decodes ($lastMs ms), $found read, '
+    '$badBuffer bad buffer, $errors errors${lastError.isEmpty ? '' : ' ($lastError)'}. '
+    '$frameInfo, $bytes bytes, $rows rows searched';
