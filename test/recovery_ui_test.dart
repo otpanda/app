@@ -212,6 +212,9 @@ void main() {
     await t.tap(find.text('Turn on'));
     await t.pumpAndSettle();
     expect(f.log, ['change:email-escape-on:null:true']);
+    // The switch carries the state: no extra "is on" notice.
+    expect(find.text('Email-only recovery is on.'), findsNothing);
+    expect(find.byKey(const Key('recovery-message')), findsNothing);
   });
 
   testWidgets('extra verification does not block turning recovery on', (
@@ -246,6 +249,8 @@ void main() {
     await t.tap(find.text('Turn off'));
     await t.pumpAndSettle();
     expect(f.log, ['change:email-escape-off:null:false']);
+    expect(find.text('Email-only recovery is off.'), findsNothing);
+    expect(find.byKey(const Key('recovery-message')), findsNothing);
   });
 
   testWidgets(
