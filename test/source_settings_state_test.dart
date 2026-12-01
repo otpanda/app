@@ -1,3 +1,4 @@
+import 'package:otpanda_client/otp_notice.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -237,6 +238,8 @@ void main() {
       expect(c.settingsSources, isEmpty);
       expect(c.sourcesLoaded, isTrue);
       expect(c.sourcesMessage, contains('Could not load sources'));
+      expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
+      expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.persistent);
       await t.pumpWidget(const SizedBox());
       c.dispose();
     },

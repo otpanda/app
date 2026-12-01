@@ -1,5 +1,9 @@
+import 'package:otpanda_client/otp_notice.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -84,6 +88,37 @@ Widget _page(List<ExportCandidate> c, List<List<String>> made, {_Tr? tr}) =>
     );
 
 void main() {
+  setUpAll(() async {
+    for (final entry in {'Figtree':['Figtree-400.ttf','Figtree-500.ttf','Figtree-600.ttf','Figtree-700.ttf'], 'BricolageGrotesque':['BricolageGrotesque-700.ttf','BricolageGrotesque-800.ttf'], 'MaterialIcons':['MaterialIcons-Regular.otf']}.entries) {
+      final font = FontLoader(entry.key);
+      for (final name in entry.value) {
+        final path = entry.key == 'MaterialIcons' ? '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf' : 'assets/fonts/$name';
+        font.addFont(Future.value(ByteData.sublistView(File(path).readAsBytesSync())));
+      }
+      await font.load();
+    }
+  });
+  testWidgets('load failure notice fits 320px at 2x text', (t) async {
+    t.view.physicalSize = const Size(320, 700);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(
+      theme: buildOtpandaTheme(Brightness.light),
+      builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(2)), child: child!),
+      home: ExportSelectionPage(loadCandidates: () async => throw StateError('unavailable'), makeSource: (_) => throw StateError('unused')),
+    ));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await t.runAsync(() async {
+      final image = await t.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first).toImage();
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      Directory('build/test-evidence').createSync(recursive: true);
+      await File('build/test-evidence/export-selection-notice-320.png').writeAsBytes(bytes!.buffer.asUint8List());
+      image.dispose();
+    });
+  });
+
   group('capacity from real shapes', () {
     final assertion = {
       'id': 'i' * 86,
@@ -263,6 +298,8 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.text('Could not load your accounts.'), findsOneWidget);
+    expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
+    expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.persistent);
     fail = false;
     await t.tap(find.text('Try again'));
     await t.pumpAndSettle();
