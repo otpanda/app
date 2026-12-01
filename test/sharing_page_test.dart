@@ -579,9 +579,13 @@ void main() {
       t.widget(find.byKey(const Key('pending-invite-lost1'))),
       isA<Card>(),
     );
-    expect(find.byKey(const Key('revoke-invite-lost1')), findsNothing);
-    await t.tap(find.byKey(const PageStorageKey('invite-details-lost1')));
-    await t.pumpAndSettle();
+    // Always expanded: no accordion, details and Revoke are visible at once.
+    expect(find.byType(ExpansionTile), findsNothing);
+    expect(find.byKey(const Key('revoke-invite-lost1')), findsOneWidget);
+    expect(find.textContaining('Created'), findsOneWidget);
+    expect(find.textContaining('Expires'), findsOneWidget);
+    // An older API says nothing about the kind: no icon, never a wrong one.
+    expect(find.byKey(const Key('invite-kind-lost1')), findsNothing);
     expect(find.textContaining('UTC'), findsNothing);
     if (Platform.environment['SCREENSHOT_DIR'] != null) {
       t.view.physicalSize = const Size(390, 844);
@@ -604,6 +608,26 @@ void main() {
     expect(rec.calls.where((c) => c.$1.endsWith('invite/revoke')).single.$2, {
       'inviteId': 'lost1',
     });
+  });
+
+  testWidgets('pending invitations show a link or email icon', (t) async {
+    await open(t, {
+      '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      '/v1/manage/sharing/invite/list': '{"invites":['
+          '{"inviteId":"l1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000,"byEmail":false},'
+          '{"inviteId":"e1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000,"byEmail":true}]}',
+    }, []);
+    expect(
+      t.widget<Icon>(find.byKey(const Key('invite-kind-l1'))).icon,
+      Icons.link,
+    );
+    expect(
+      t.widget<Icon>(find.byKey(const Key('invite-kind-e1'))).icon,
+      Icons.alternate_email,
+    );
+    expect(find.byType(ExpansionTile), findsNothing);
+    expect(find.byKey(const Key('revoke-invite-l1')), findsOneWidget);
+    expect(find.byKey(const Key('revoke-invite-e1')), findsOneWidget);
   });
 
   testWidgets('first share is an invite link shown once and copyable', (

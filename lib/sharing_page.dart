@@ -674,22 +674,50 @@ class _SharingPageState extends State<SharingPage> {
               margin: const EdgeInsets.only(top: 10),
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: ExpansionTile(
-                  key: PageStorageKey('invite-details-${invite.inviteId}'),
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: EdgeInsets.zero,
-                  title: Text(
-                    modeLabel(invite.mode),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text('Expires ${invitationTime(invite.expiresAt)}'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        'Created ${invitationTime(invite.createdAt)}'
-                        '${invite.canDelegate ? '\nMachine sharing allowed' : ''}',
-                      ),
+                    Row(
+                      children: [
+                        if (invite.byEmail != null) ...[
+                          Tooltip(
+                            message: invite.byEmail!
+                                ? 'Email invitation'
+                                : 'Link invitation',
+                            child: Icon(
+                              invite.byEmail!
+                                  ? Icons.alternate_email
+                                  : Icons.link,
+                              key: Key('invite-kind-${invite.inviteId}'),
+                              semanticLabel: invite.byEmail!
+                                  ? 'Email invitation'
+                                  : 'Link invitation',
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                        ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                modeLabel(invite.mode),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                'Expires ${invitationTime(invite.expiresAt)}',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Created ${invitationTime(invite.createdAt)}'
+                      '${invite.canDelegate ? '\nMachine sharing allowed' : ''}',
                     ),
                     Align(
                       alignment: Alignment.centerRight,
