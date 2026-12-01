@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
@@ -95,7 +94,7 @@ class _QrCameraViewState extends State<QrCameraView> {
     final started = DateTime.now();
     _tries++;
     _lastBytes = bytes.length;
-    Isolate.run(() => decodeQrLumaDetailed(bytes, stride, w, h))
+    decodeQrLumaInIsolate(bytes, stride, w, h)
         .then<QrDecodeOutcome>(
           (o) => o,
           onError: (Object e) => QrDecodeOutcome(
@@ -145,41 +144,50 @@ class _QrCameraViewState extends State<QrCameraView> {
     if (c == null || !c.value.isInitialized) {
       return const Center(child: CircularProgressIndicator());
     }
-    return QrPreviewFit(
-      aspectRatio: displayedPreviewRatio(
-        c.value.aspectRatio,
-        c.value.previewPauseOrientation ??
-            c.value.lockedCaptureOrientation ??
-            c.value.deviceOrientation,
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          CameraPreview(c),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: Container(
-              color: const Color(0xAA000000),
-              padding: const EdgeInsets.all(4),
-              child: Text(
-                scannerStripText(
-                  frames: _frames,
-                  tries: _tries,
-                  lastMs: _lastMs,
-                  found: _found,
-                  badBuffer: _bad,
-                  errors: _errors,
-                  lastError: _lastError,
-                  frameInfo: _frameInfo,
-                  bytes: _lastBytes,
-                  rows: _lastRows,
-                ),
-                style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 11),
-              ),
-            ),
+    final strip = Align(
+      alignment: Alignment.bottomCenter,
+      child: Container(
+        width: double.infinity,
+        color: const Color(0xAA000000),
+        padding: EdgeInsets.fromLTRB(
+          8,
+          4,
+          8,
+          4 + MediaQuery.viewPaddingOf(context).bottom,
+        ),
+        child: Text(
+          scannerStripText(
+            frames: _frames,
+            tries: _tries,
+            lastMs: _lastMs,
+            found: _found,
+            badBuffer: _bad,
+            errors: _errors,
+            lastError: _lastError,
+            frameInfo: _frameInfo,
+            bytes: _lastBytes,
+            rows: _lastRows,
           ),
-        ],
+          style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 11),
+        ),
       ),
+    );
+    // The strip sits outside the preview fit, which can be wider than the
+    // screen, so the text always stays inside the visible area.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        QrPreviewFit(
+          aspectRatio: displayedPreviewRatio(
+            c.value.aspectRatio,
+            c.value.previewPauseOrientation ??
+                c.value.lockedCaptureOrientation ??
+                c.value.deviceOrientation,
+          ),
+          child: CameraPreview(c),
+        ),
+        strip,
+      ],
     );
   }
 }

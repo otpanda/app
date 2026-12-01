@@ -171,51 +171,53 @@ void main() {
     return 'no failure';
   }
 
-  test('a refused begin names step 1 with the status and code', () async {
+  test('a refused begin says nothing changed, in plain words', () async {
     replies['/v1/manage/security/begin'] = (
       status: 403,
       body: {'error': 'passkey_required'},
     );
     final m = await failure();
-    expect(m, contains('Step 1 of 3'));
-    expect(m, contains('403'));
-    expect(m, contains('passkey_required'));
+    expect(m, contains('did not accept'));
+    expect(m, contains('Nothing changed'));
+    expect(m, isNot(contains('403')));
+    expect(m, isNot(contains('passkey_required')));
     expect(pk.requests, isEmpty);
   });
 
-  test('an unreachable server at begin names step 1', () async {
-    expect(await failure(), contains('Step 1 of 3'));
+  test('an unreachable server at begin says so plainly', () async {
+    final m = await failure();
+    expect(m, contains('Could not reach the server'));
+    expect(m, isNot(contains('Step')));
   });
 
-  test('a passkey error keeps its Android code at step 2', () async {
+  test('a passkey error is plain, with no Android code', () async {
     replies['/v1/manage/security/begin'] = (status: 200, body: begin());
     pk.error = const PasskeyException(
       'GetCredentialProviderConfigurationException',
     );
     final m = await failure();
-    expect(m, contains('Step 2 of 3'));
-    expect(m, contains('GetCredentialProviderConfigurationException'));
+    expect(m, contains('passkey could not be used'));
+    expect(m, isNot(contains('GetCredential')));
     expect(sent.length, 1);
   });
 
-  test('a cancelled passkey prompt is its own message at step 2', () async {
+  test('a cancelled passkey prompt has its own message', () async {
     replies['/v1/manage/security/begin'] = (status: 200, body: begin());
     pk.out = null;
     final m = await failure();
-    expect(m, contains('Step 2 of 3'));
     expect(m, contains('cancelled'));
+    expect(m, isNot(contains('Step')));
     expect(sent.length, 1);
   });
 
-  test('a refused finish names step 3 and says nothing changed', () async {
+  test('a refused finish says nothing changed', () async {
     replies['/v1/manage/security/begin'] = (status: 200, body: begin());
     replies['/v1/manage/security/finish'] = (
       status: 400,
       body: {'error': 'bad_assertion'},
     );
     final m = await failure();
-    expect(m, contains('Step 3 of 3'));
-    expect(m, contains('bad_assertion'));
+    expect(m, isNot(contains('bad_assertion')));
     expect(m, contains('Nothing changed'));
   });
 

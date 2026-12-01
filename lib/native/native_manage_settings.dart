@@ -192,8 +192,8 @@ class NativeManageSettings {
   }
 
   /// Extra verification on new devices on/off (passkey step-up). Each stage
-  /// fails with its own readable [StepFailure], so a failure says which of the
-  /// three steps (start, passkey, confirm) stopped and why.
+  /// fails with a plain-language [StepFailure] that says whether anything
+  /// changed. No step numbers, status codes or internal names.
   Future<void> setExtraVerification(bool enabled) async {
     final base = {'enabled': enabled, 'warningAccepted': true};
     final ({int status, Map<String, dynamic>? body}) b;
@@ -201,15 +201,14 @@ class NativeManageSettings {
       b = await request('POST', '/v1/manage/security/begin', base);
     } catch (_) {
       throw const StepFailure(
-        'Step 1 of 3 (start) failed: no connection to the server.',
+        'Could not reach the server. Check your connection and try again. Nothing changed.',
       );
     }
     final begin = b.body;
     if (b.status != 200 || begin == null) {
       final e = b.body?['error'];
       throw StepFailure(
-        'Step 1 of 3 (start) was refused by the server (HTTP ${b.status}'
-        '${e is String ? ', $e' : ''}).',
+        'The server did not accept this change. Nothing changed.',
       );
     }
     final Map<String, dynamic>? response;
@@ -217,16 +216,16 @@ class NativeManageSettings {
       response = await _assertCoded(begin);
     } on PasskeyException catch (e) {
       throw StepFailure(
-        'Step 2 of 3 (passkey) failed: Android reported ${e.code}. Nothing changed.',
+        'Your passkey could not be used. Nothing changed.',
       );
     } on StateError catch (e) {
       throw StepFailure(
-        'Step 2 of 3 (passkey) failed: ${e.message}. Nothing changed.',
+        'Your passkey could not be used. Nothing changed.',
       );
     }
     if (response == null) {
       throw const StepFailure(
-        'Step 2 of 3 (passkey): the passkey prompt was cancelled or closed before it finished. Nothing changed.',
+        'The passkey prompt was cancelled. Nothing changed.',
       );
     }
     final ({int status, Map<String, dynamic>? body}) f;
@@ -238,19 +237,18 @@ class NativeManageSettings {
       });
     } catch (_) {
       throw const StepFailure(
-        'Step 3 of 3 (confirm): lost connection before the server answered. The setting may or may not have changed.',
+        'Lost connection before the server confirmed. The setting may or may not have changed, so check it and try again.',
       );
     }
     if (f.status >= 200 && f.status < 300 && f.body != null) return;
     final e = f.body?['error'];
     if (f.status >= 500 || f.status == 408 || f.status == 0) {
       throw StepFailure(
-        'Step 3 of 3 (confirm): the server failed (HTTP ${f.status}). The setting may or may not have changed.',
+        'The server had a problem. The setting may or may not have changed, so check it and try again.',
       );
     }
     throw StepFailure(
-      'Step 3 of 3 (confirm) was refused by the server (HTTP ${f.status}'
-      '${e is String ? ', $e' : ''}). Nothing changed.',
+      'The server did not accept this change. Nothing changed.',
     );
   }
 

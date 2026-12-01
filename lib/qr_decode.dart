@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:zxing2/qrcode.dart';
@@ -126,3 +127,17 @@ String? _decodeArgb(Int32List argb, int w, int h) {
   }
   return null;
 }
+
+/// Runs [decodeQrLumaDetailed] on another isolate.
+///
+/// Kept at top level on purpose: a closure made inside a widget's method
+/// shares one scope with everything else in that method (the camera image,
+/// the widget itself), so spawning it tried to send those unsendable objects
+/// and threw ArgumentError on every frame. Here the closure can only see the
+/// four plain values it is given.
+Future<QrDecodeOutcome> decodeQrLumaInIsolate(
+  Uint8List y,
+  int rowStride,
+  int width,
+  int height,
+) => Isolate.run(() => decodeQrLumaDetailed(y, rowStride, width, height));
