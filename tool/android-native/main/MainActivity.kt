@@ -18,6 +18,9 @@ open class MainActivity : FlutterActivity() {
     private companion object { const val STOP_RESET_MS = 60_000L }
     private var channel: MethodChannel? = null
     private var pendingLink: String? = null
+    // A page link (https://otpanda.github.io/app/#/route) carries only a route fragment; Dart re-validates it.
+    private var pageChannel: MethodChannel? = null
+    private var pendingPageLink: String? = null
     private val prefs get() = getSharedPreferences("otpanda_native", Context.MODE_PRIVATE)
     private val aliases = arrayOf("otpanda_renewal_a", "otpanda_renewal_b")
 
@@ -75,6 +78,14 @@ open class MainActivity : FlutterActivity() {
                 }
             } catch (e: Exception) {
                 result.error("keystore", e.javaClass.simpleName, null)
+            }
+        }
+        val pc = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.otpanda/links")
+        pageChannel = pc
+        pc.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "takePageLink" -> { val l = pendingPageLink; pendingPageLink = null; result.success(l) }
+                else -> result.notImplemented()
             }
         }
         ContactSuggestionsHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -196,6 +207,13 @@ open class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         captureLink(intent)
+        pendingPageLink?.let { l ->
+            pageChannel?.invokeMethod("pageLink", l, object : MethodChannel.Result {
+                override fun success(r: Any?) { if (pendingPageLink == l) pendingPageLink = null }
+                override fun error(c: String, m: String?, d: Any?) {}
+                override fun notImplemented() {}
+            })
+        }
         // The link stays pending until Dart acknowledges it; Dart also polls
         // takeInitialLink on resume, so a link is never lost to a late engine.
         pendingLink?.let { l ->
@@ -215,6 +233,12 @@ open class MainActivity : FlutterActivity() {
             d.userInfo == null && (d.port == -1 || d.port == 443) &&
             d.path == "/app-return") {
             pendingLink = d.toString()
+        } else if (i.action == Intent.ACTION_VIEW && d.scheme == "https" &&
+            d.host == "otpanda.github.io" &&
+            d.userInfo == null && (d.port == -1 || d.port == 443) &&
+            (d.path == "/app" || d.path == "/app/")) {
+            // Only the fragment travels to Dart (a page route); the query string never does.
+            pendingPageLink = d.fragment?.takeIf { it.length <= 1500 }
         }
     }
 
