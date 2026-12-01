@@ -709,15 +709,15 @@ class _SharingPageState extends State<SharingPage> {
                               Text(
                                 'Expires ${invitationTime(invite.expiresAt)}',
                               ),
+                              Text(
+                                'Created ${invitationTime(invite.createdAt)}',
+                              ),
+                              if (invite.canDelegate)
+                                const Text('Machine sharing allowed'),
                             ],
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Created ${invitationTime(invite.createdAt)}'
-                      '${invite.canDelegate ? '\nMachine sharing allowed' : ''}',
                     ),
                     Align(
                       alignment: Alignment.centerRight,
