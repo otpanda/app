@@ -1,4 +1,5 @@
 import '../otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
@@ -524,18 +525,10 @@ class LockScreen extends StatelessWidget {
                   ),
                   if (c.error != null) ...[
                     const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: pal.card,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: pal.line),
-                      ),
-                      child: Text(
-                        c.error!,
-                        textAlign: TextAlign.center,
-                        style: text.bodySmall?.copyWith(color: pal.danger),
-                      ),
+                    OtpNotice(
+                      key: const Key('lock-error'),
+                      message: c.error!,
+                      dismiss: OtpNoticeDismiss.persistent,
                     ),
                   ],
                   const SizedBox(height: 24),
@@ -590,7 +583,10 @@ class LocalLockSetting extends StatelessWidget {
         if (controller.error != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: OtpNotice(message: controller.error!, dismiss: OtpNoticeDismiss.persistent),
+            child: OtpNotice(
+              message: controller.error!,
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
           ),
         if (controller.passkeyDisableOffered)
           TextButton(

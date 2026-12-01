@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart'
 import 'package:otpanda_client/auth_entry.dart';
 import 'package:flutter/widgets.dart' show Key, Size, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/native/native_app.dart';
 import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_passkey.dart';
@@ -161,6 +162,33 @@ void main() {
     expect(find.text('Cannot reach OTPanda'), findsOneWidget);
     expect(find.byKey(const Key('native-retry')), findsOneWidget);
     expect(st.id, 'DEV');
+  });
+
+  testWidgets('an outage error is an error OtpNotice with no close button', (
+    t,
+  ) async {
+    st.id = 'DEV';
+    renewStatus = 503;
+    await pumpApp(t, ctl());
+    final notice = t.widget<OtpNotice>(find.byKey(const Key('native-error')));
+    expect(notice.severity, OtpNoticeSeverity.error);
+    expect(notice.message, 'OTPanda could not be reached. Try again later.');
+    expect(notice.effectiveDismiss, OtpNoticeDismiss.persistent);
+    expect(find.byTooltip('Dismiss'), findsNothing);
+  });
+
+  testWidgets('error notice fits at 320px with 2x text', (t) async {
+    st.id = 'DEV';
+    renewStatus = 503;
+    t.view.physicalSize = const Size(320, 700);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    await t.pumpWidget(NativeApp(controller: ctl(), googleAvailable: true));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('native-error')), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 
   group('shared sign-in screen (same AuthEntry as web)', () {
