@@ -91,6 +91,15 @@ void main() {
     expect(find.text('technical'), findsOneWidget);
   });
 
+  testWidgets('a label without an action renders a disabled button', (t) async {
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'a', actionLabel: 'Retry')),
+    );
+    final button = t.widget<TextButton>(find.byType(TextButton));
+    expect(button.onPressed, isNull);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
   testWidgets('floating error stays past 30s until dismissed', (t) async {
     await t.pumpWidget(
       host(
