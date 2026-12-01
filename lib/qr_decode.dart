@@ -17,20 +17,68 @@ String? decodeQrLuma(
   int width,
   int height, {
   List<int> scales = const [1, 2, 3],
+}) => decodeQrLumaDetailed(y, rowStride, width, height, scales: scales).text;
+
+/// Why a frame produced no text. Shown on the scanner strip so a silent
+/// scanner can be told apart from a camera or decoder problem.
+enum QrDecodeStatus { found, notFound, badBuffer, error }
+
+class QrDecodeOutcome {
+  const QrDecodeOutcome(
+    this.status, {
+    this.text,
+    this.rowsUsed = 0,
+    this.error,
+  });
+  final QrDecodeStatus status;
+  final String? text;
+
+  /// Rows of the frame that were searched (less than the frame height when
+  /// the buffer was shorter than stride x height).
+  final int rowsUsed;
+  final String? error;
+}
+
+/// Like [decodeQrLuma] but says why nothing was read. A buffer shorter than
+/// stride x height is searched as far as it goes instead of being dropped;
+/// anything thrown is reported, never swallowed.
+QrDecodeOutcome decodeQrLumaDetailed(
+  Uint8List y,
+  int rowStride,
+  int width,
+  int height, {
+  List<int> scales = const [1, 2, 3],
 }) {
-  if (width <= 0 || height <= 0 || rowStride < width) return null;
-  if (y.length < rowStride * (height - 1) + width) return null;
+  if (width <= 0 || height <= 0 || rowStride < width) {
+    return const QrDecodeOutcome(QrDecodeStatus.badBuffer);
+  }
+  // The last row only needs [width] bytes, not a full stride.
+  var rows = height;
+  if (y.length < rowStride * (height - 1) + width) {
+    rows = y.length < width ? 0 : (y.length - width) ~/ rowStride + 1;
+  }
+  if (rows < 21) return const QrDecodeOutcome(QrDecodeStatus.badBuffer);
   try {
     for (final factor in scales) {
-      final w = width ~/ factor, h = height ~/ factor;
+      final w = width ~/ factor, h = rows ~/ factor;
       if (w < 21 || h < 21) break;
       final argb = _toArgb(y, rowStride, width, w, h, factor);
       final text = _decodeArgb(argb, w, h);
-      if (text != null) return text;
+      if (text != null) {
+        return QrDecodeOutcome(
+          QrDecodeStatus.found,
+          text: text,
+          rowsUsed: rows,
+        );
+      }
     }
-    return null;
-  } on ArgumentError {
-    return null;
+    return QrDecodeOutcome(QrDecodeStatus.notFound, rowsUsed: rows);
+  } catch (e) {
+    return QrDecodeOutcome(
+      QrDecodeStatus.error,
+      rowsUsed: rows,
+      error: e.runtimeType.toString(),
+    );
   }
 }
 
