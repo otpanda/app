@@ -503,12 +503,6 @@ class _ProductShellState extends State<ProductShell>
 
   Future<void> refresh() => widget.controller.refresh();
 
-  /// Mobile-web pull reloads the document. Native hosts have no pageReload
-  /// callback and never install the pull wrapper.
-  Future<void> pull() async {
-    await widget.pageReload?.call();
-  }
-
   String spaced(String c) => c.length == 6
       ? '${c.substring(0, 3)} ${c.substring(3)}'
       : c.length == 8
@@ -2275,7 +2269,6 @@ class _ProductShellState extends State<ProductShell>
             ],
           ),
         ),
-        onRefresh: widget.pageReload == null ? null : pull,
         child: list,
       );
       final accountButton = IconButton(

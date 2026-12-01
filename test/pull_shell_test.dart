@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/main.dart';
 import 'package:otpanda_client/product_shell.dart';
+import 'package:otpanda_client/pull_to_refresh.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 
 import 'product_shell_test.dart' show FakeTransport, routes;
@@ -24,6 +25,8 @@ Future<(FakeTransport, int Function(), void Function(int))> setup(
   await t.pumpWidget(
     MaterialApp(
       theme: otpandaTheme(),
+      builder: (context, child) =>
+          PullReloadHost(onReload: reload, child: child!),
       home: ProductShell(
         controller: c,
         onCopyAssigned: (_) async {},
@@ -112,6 +115,8 @@ void main() {
     await t.pumpWidget(
       MaterialApp(
         theme: otpandaTheme().copyWith(platform: TargetPlatform.windows),
+        builder: (context, child) =>
+            PullReloadHost(onReload: () async => reloads++, child: child!),
         home: ProductShell(
           controller: c,
           onCopyAssigned: (_) async {},

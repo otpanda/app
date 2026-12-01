@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'pull_to_refresh.dart';
 
 /// Observes real list scrolls without consuming a gesture or overscroll.
-/// Place below the fixed app bar and around the existing refresh wrapper.
+/// Place below the fixed app bar. A drag with the filters hidden only reveals
+/// them: it tells the app-wide [PullReloadHost] not to reload.
 /// Desktop is always visible; mobile starts with no row space reserved.
 class RevealedFilterList extends StatefulWidget {
   const RevealedFilterList({
@@ -11,11 +12,9 @@ class RevealedFilterList extends StatefulWidget {
     required this.mobile,
     required this.filters,
     required this.child,
-    this.onRefresh,
   });
   final bool mobile;
   final Widget filters, child;
-  final Future<void> Function()? onRefresh;
   @override
   State<RevealedFilterList> createState() => _RevealedFilterListState();
 }
@@ -35,7 +34,11 @@ class _RevealedFilterListState extends State<RevealedFilterList> {
                 n.metrics.axis != Axis.vertical) {
               return false;
             }
-            if (n is ScrollStartNotification) travel = 0;
+            if (n is ScrollStartNotification) {
+              travel = 0;
+              // A pull with the filters hidden only reveals them.
+              if (!shown) const PullReloadVeto().dispatch(context);
+            }
             if ((n is ScrollUpdateNotification && n.dragDetails != null) ||
                 (n is OverscrollNotification && n.dragDetails != null)) {
               final delta = n is OverscrollNotification
@@ -53,16 +56,10 @@ class _RevealedFilterListState extends State<RevealedFilterList> {
                 }
               }
             }
-            // RefreshIndicator and the scrollable still receive the notification.
+            // The scrollable and the page reload host still receive it.
             return false;
           },
-          child: widget.onRefresh == null
-              ? widget.child
-              : PullToRefresh(
-                  onRefresh: widget.onRefresh!,
-                  canStart: () => !widget.mobile || shown,
-                  child: widget.child,
-                ),
+          child: widget.child,
         ),
       ),
     ],
