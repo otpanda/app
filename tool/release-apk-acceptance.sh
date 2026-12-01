@@ -32,7 +32,7 @@ sign_in(){
  adb shell am start -n app.otpanda/.MainActivity
  local ready=false
  local start=$SECONDS
- for i in $(seq 1 25);do
+ for i in $(seq 1 90);do
   sleep 2
   rm -f repair-out/current.xml
   adb shell rm -f /sdcard/release.xml
@@ -57,8 +57,14 @@ sign_in(){
   sleep 1
  done
  test "$frame_ok" = true || { echo "No meaningful app frame within bounded capture window"; return 1; }
- adb shell uiautomator dump /sdcard/release.xml
- adb pull /sdcard/release.xml repair-out/current.xml
+ # The final dump must show the app, not a system "isn't responding" dialog
+ # that appeared after the frame check. Dismiss it and dump again.
+ for settle in $(seq 1 10);do
+  adb shell uiautomator dump /sdcard/release.xml
+  adb pull /sdcard/release.xml repair-out/current.xml
+  grep -q "isn't responding" repair-out/current.xml || break
+  dismiss_anr repair-out/current.xml
+ done
  test -f repair-out/current.xml && cp repair-out/current.xml "repair-out/$name-signin.xml"
  if grep -Eq 'Sign-in on this device is not ready|Open OTPanda in your browser|This development build cannot sign in' repair-out/current.xml;then return 1;fi
  test "$ready" = true
