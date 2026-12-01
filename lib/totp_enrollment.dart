@@ -140,7 +140,8 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
                   ? 'Checking automatically...'
                   : 'Expires in $left seconds',
             ),
-            if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+            if (error.isNotEmpty)
+              OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
             IconButton(
               tooltip: 'Copy code',
               onPressed: code == null
@@ -274,6 +275,7 @@ class _AddTotpState extends State<_AddTotp> {
   @override
   void initState() {
     super.initState();
+    _loadDirectory();
     if (widget.importSaverNow != null) {
       _identityWatch = Timer.periodic(
         const Duration(seconds: 1),
@@ -463,7 +465,8 @@ class _AddTotpState extends State<_AddTotp> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => error = 'Could not add authenticator. Check the key and try again.',
+          () => error =
+              'Could not add authenticator. Check the key and try again.',
         );
       }
     } finally {
@@ -538,7 +541,10 @@ class _AddTotpState extends State<_AddTotp> {
         if (!manual && scanError.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: OtpNotice(message: scanError, dismiss: OtpNoticeDismiss.persistent),
+            child: OtpNotice(
+              message: scanError,
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
           ),
         const SizedBox(height: 8),
         TextButton(
@@ -568,48 +574,91 @@ class _AddTotpState extends State<_AddTotp> {
     );
   }
 
-  Future<void> pickService() async {
-    final selected = await showDialog<PublicService>(
-      context: context,
-      builder: (_) => PublicServicePicker(directory: widget.directory),
-    );
-    if (selected != null && mounted) {
-      setState(() {
-        chosen = selected;
-        label.text = selected.name;
-      });
-    }
+  ServiceDirectory get _directory =>
+      widget.directory ?? ServiceDirectory.instance;
+
+  /// Matches shown under the display name while no service is chosen.
+  List<PublicService> suggestions = const [];
+  bool _directoryReady = false;
+
+  void _loadDirectory() {
+    if (_directoryReady) return;
+    _directory.ensureReady().then((_) {
+      if (!mounted) return;
+      _directoryReady = true;
+      _suggest(label.text);
+    }, onError: (Object _) {});
   }
 
-  Widget servicePicker() => chosen == null
-      ? Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            key: const Key('find-service'),
-            icon: const Icon(Icons.search),
-            label: const Text('Find a service'),
-            onPressed: busy ? null : pickService,
-          ),
-        )
-      : ListTile(
-          key: const Key('chosen-service'),
-          contentPadding: EdgeInsets.zero,
-          leading: ServiceAvatar(
-            service: chosen!.name,
-            serviceId: chosen!.id,
-            color: context.pal.avatars.first,
-            ink: context.pal.avatarInk,
-            directory: widget.directory,
-          ),
-          title: Text(chosen!.name),
-          subtitle: Text(chosen!.host),
-          trailing: IconButton(
-            key: const Key('remove-service'),
-            tooltip: 'Remove service',
-            icon: const Icon(Icons.close),
-            onPressed: busy ? null : () => setState(() => chosen = null),
-          ),
-        );
+  /// Autofill-style suggestions from what the user types. None while a
+  /// service is chosen, and none until two characters are typed.
+  void _suggest(String text) {
+    final q = text.trim();
+    final next = chosen != null || !_directoryReady || q.length < 2
+        ? const <PublicService>[]
+        : PublicServiceCatalog.fromDirectory(
+            _directory.services,
+            _directory.fetchedAtMs,
+          ).search(q).take(5).toList(growable: false);
+    if (mounted) setState(() => suggestions = next);
+  }
+
+  void _choose(PublicService selected) {
+    setState(() {
+      chosen = selected;
+      label.text = selected.name;
+      suggestions = const [];
+    });
+  }
+
+  Widget _serviceTile(PublicService s, {Widget? trailing, Key? key}) =>
+      ListTile(
+        key: key,
+        contentPadding: EdgeInsets.zero,
+        leading: ServiceAvatar(
+          service: s.name,
+          serviceId: s.id,
+          color: context.pal.avatars.first,
+          ink: context.pal.avatarInk,
+          directory: widget.directory,
+        ),
+        title: Text(s.name),
+        subtitle: Text(s.host),
+        trailing: trailing,
+      );
+
+  Widget chosenService() => _serviceTile(
+    chosen!,
+    key: const Key('chosen-service'),
+    trailing: IconButton(
+      key: const Key('remove-service'),
+      tooltip: 'Remove service',
+      icon: const Icon(Icons.close),
+      onPressed: busy
+          ? null
+          : () => setState(() {
+              chosen = null;
+              suggestions = const [];
+            }),
+    ),
+  );
+
+  Widget suggestionList() => Column(
+    key: const Key('service-suggestions'),
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final s in suggestions)
+        InkWell(
+          key: Key('suggest-${s.id}'),
+          onTap: busy ? null : () => _choose(s),
+          child: _serviceTile(s),
+        ),
+      const Text(
+        'Data sourced from 2FA Directory by 2factorauth. MIT license. https://2fa.directory',
+        style: TextStyle(fontSize: 11),
+      ),
+    ],
+  );
 
   Widget stageTwo() => Column(
     mainAxisSize: MainAxisSize.min,
@@ -619,21 +668,24 @@ class _AddTotpState extends State<_AddTotp> {
         'The key is encrypted in your cloud account so OTPanda can generate codes.',
       ),
       const SizedBox(height: 8),
-      servicePicker(),
       if (found?.issuer != null) Text('Issuer: ${found!.issuer}'),
       TextField(
         controller: label,
         maxLength: 120,
         enabled: !busy,
         decoration: const InputDecoration(labelText: 'Display name'),
+        onChanged: _suggest,
       ),
+      if (chosen != null) chosenService(),
+      if (suggestions.isNotEmpty) suggestionList(),
       TextField(
         controller: account,
         maxLength: 120,
         enabled: !busy,
         decoration: const InputDecoration(labelText: 'Account (optional)'),
       ),
-      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+      if (error.isNotEmpty)
+        OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
       if (busy) const LinearProgressIndicator(),
     ],
   );
@@ -658,10 +710,7 @@ class _AddTotpState extends State<_AddTotp> {
           child: const Text('Cancel'),
         ),
         if (found != null)
-          FilledButton(
-            onPressed: busy ? null : save,
-            child: const Text('Add'),
-          ),
+          FilledButton(onPressed: busy ? null : save, child: const Text('Add')),
       ],
     ),
   );
