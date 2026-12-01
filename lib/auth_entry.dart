@@ -40,6 +40,7 @@ class _AuthEntryState extends State<AuthEntry> {
   final email = TextEditingController(), proof = TextEditingController();
   bool emailOpen = false, remember = true, googleCodeSent = false;
   String? error;
+  OtpNoticeSeverity errorSeverity = OtpNoticeSeverity.error;
   String? pendingAction;
   String? get activeAction {
     if (pendingAction != null) return pendingAction;
@@ -117,7 +118,10 @@ class _AuthEntryState extends State<AuthEntry> {
   Future<void> submit() async {
     final address = email.text.trim();
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(address)) {
-      setState(() => error = 'Enter your email address.');
+      setState(() {
+        error = 'Enter your email address.';
+        errorSeverity = OtpNoticeSeverity.error;
+      });
       return;
     }
     if (code &&
@@ -125,7 +129,10 @@ class _AuthEntryState extends State<AuthEntry> {
           r'^[A-HJ-NP-Z2-9]{8}$',
           caseSensitive: false,
         ).hasMatch(proof.text.replaceAll(' ', '').replaceAll('-', '').trim())) {
-      setState(() => error = 'Enter the 8-character code from your email.');
+      setState(() {
+        error = 'Enter the 8-character code from your email.';
+        errorSeverity = OtpNoticeSeverity.error;
+      });
       return;
     }
     if (widget.bridge case AuthEntryBridge b) {
@@ -503,14 +510,16 @@ class _AuthEntryState extends State<AuthEntry> {
                         final result = await (widget.bridge as AuthEntryBridge)
                             .protectionContinue('check');
                         if (result == 'retry' && mounted) {
-                          setState(
-                            () => error = 'Could not check just now. Try again in a moment.',
-                          );
+                          setState(() {
+                            error = 'Could not check just now. Try again in a moment.';
+                            errorSeverity = OtpNoticeSeverity.error;
+                          });
                         }
                         if (result == 'waiting' && mounted) {
-                          setState(
-                            () => error = 'Waiting for approval. Open OTPanda on a device you are already signed in on and pick the number shown here.',
-                          );
+                          setState(() {
+                            error = 'Waiting for approval. Open OTPanda on a device you are already signed in on and pick the number shown here.';
+                            errorSeverity = OtpNoticeSeverity.info;
+                          });
                         }
                       }),
                 child: const Text('I approved on another device'),
@@ -612,6 +621,8 @@ class _AuthEntryState extends State<AuthEntry> {
               Padding(
                 padding: const EdgeInsets.only(top: 16),
                 child: OtpNotice(
+                  key: const ValueKey('auth-error'),
+                  severity: errorSeverity,
                   message: error!,
                   dismiss: OtpNoticeDismiss.persistent,
                 ),
