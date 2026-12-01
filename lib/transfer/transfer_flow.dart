@@ -36,6 +36,7 @@ class TransferFlow extends StatefulWidget {
 }
 
 class _TransferFlowState extends State<TransferFlow> {
+  static const inviteHint = 'Open this sharing link in OTPanda to accept it.';
   String message = '';
   bool busy = false;
   Future<void> review(ImportOutcome outcome) async {
@@ -76,7 +77,7 @@ class _TransferFlowState extends State<TransferFlow> {
           await widget.onInvite!(token);
         } else if (mounted) {
           setState(
-            () => message = 'Open this sharing link in OTPanda to accept it.',
+            () => message = inviteHint,
           );
         }
       case ScannedMigration(:final outcome):
@@ -127,7 +128,7 @@ class _TransferFlowState extends State<TransferFlow> {
   Widget build(BuildContext context) => Column(
     children: [
       if (message.isNotEmpty)
-        Padding(padding: const EdgeInsets.all(16), child: OtpNotice(message: message, dismiss: OtpNoticeDismiss.persistent)),
+        Padding(padding: const EdgeInsets.all(16), child: OtpNotice(message: message, severity: message == inviteHint ? OtpNoticeSeverity.info : OtpNoticeSeverity.error, dismiss: OtpNoticeDismiss.persistent)),
       Expanded(
         child: TransferCodesPage(
           onScanImport: scan,
