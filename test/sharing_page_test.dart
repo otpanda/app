@@ -101,6 +101,7 @@ Future<Recording> open(
   Map<String, String> replies,
   List<String> copied, {
   Future<void> Function(String)? share,
+  Future<void> Function(String)? copy,
   bool dark = false,
   Recording? using,
 }) async {
@@ -116,7 +117,7 @@ Future<Recording> open(
           body: SharingPage(
             client: SharingClient(rec),
             entries: entries,
-            copy: (s) async => copied.add(s),
+            copy: copy ?? (s) async => copied.add(s),
             share: share ?? (_) async {},
           ),
         ),
@@ -460,6 +461,52 @@ void main() {
         find.textContaining('copied instead'),
         mode == 'error' ? findsOneWidget : findsNothing,
       );
+      expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
+      if (mode == 'error') {
+        final n = t.widget<OtpNotice>(find.byKey(const Key('share-notice')));
+        expect(n.severity, OtpNoticeSeverity.warning);
+        expect(n.message, contains('copied instead'));
+      }
+    });
+  }
+
+  for (final narrow in [false, true]) {
+    testWidgets('share and copy both failing is an error notice'
+        '${narrow ? ' at 320px, 2x text' : ''}', (t) async {
+      final rec = await open(
+        t,
+        {
+          '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+          '/v1/manage/sharing/invite/create':
+              '{"token":"tok123","inviteId":"i1","expiresAt":9}',
+        },
+        <String>[],
+        share: (_) async => throw UnsupportedError('unsupported'),
+        copy: (_) async => throw StateError('no clipboard'),
+      );
+      if (narrow) {
+        t.view.physicalSize = const Size(320, 1600);
+        t.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      }
+      await t.tap(find.byKey(const Key('invite-button')));
+      await t.pumpAndSettle();
+      if (find.byKey(const Key('terms-confirm')).evaluate().isNotEmpty &&
+          t
+                  .widget<FilledButton>(find.byKey(const Key('terms-confirm')))
+                  .onPressed ==
+              null) {
+        await t.tap(find.byKey(const Key('mode-all')));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.byKey(const Key('terms-confirm')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('secret-share')));
+      await t.pumpAndSettle();
+      final n = t.widget<OtpNotice>(find.byKey(const Key('share-notice')));
+      expect(n.severity, OtpNoticeSeverity.error);
+      expect(n.message, startsWith('Sharing and copying failed'));
+      expect(t.takeException(), isNull);
       expect(rec.calls.where((c) => c.$1.endsWith('invite/create')).length, 1);
     });
   }

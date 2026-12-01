@@ -1,4 +1,5 @@
 import 'otp_notice.dart';
+import 'otp_error.dart';
 import 'rule_action_dialog.dart';
 import 'rules_capability.dart';
 
@@ -53,6 +54,9 @@ class ProductShell extends StatefulWidget {
   final bool showTileTags;
   final bool organizationBusy;
   final String organizationMessage;
+
+  /// False for an outcome that is not a failure (shown as info).
+  final bool organizationMessageIsError;
   final BatchPolicy? batchPolicy;
 
   /// Holds the batch controller across this view being removed and rebuilt.
@@ -98,6 +102,7 @@ class ProductShell extends StatefulWidget {
     this.showTileTags = false,
     this.organizationBusy = false,
     this.organizationMessage = '',
+    this.organizationMessageIsError = true,
     this.copyHintStore,
     this.batchPolicy,
     this.batchSlot,
@@ -2202,12 +2207,20 @@ class _ProductShellState extends State<ProductShell>
           if (widget.organizationMessage.isNotEmpty)
             Padding(
               padding: const EdgeInsets.all(12),
-              child: Text(widget.organizationMessage),
+              child: OtpError(
+                widget.organizationMessage,
+                key: const Key('organization-message'),
+                notice: !widget.organizationMessageIsError,
+              ),
             ),
           body(),
           const SizedBox(height: 20),
           if (widget.controller.connectionLost) ...[
-            const Text('Connection to the server was lost. Reload the page.'),
+            const OtpNotice(
+              key: Key('connection-lost'),
+              message: 'Connection to the server was lost. Reload the page.',
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
             if (widget.pageReload != null)
               TextButton.icon(
                 key: const Key('connection-reload'),
