@@ -123,7 +123,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('This is a sign-in code'), findsOneWidget);
     expect(find.textContaining('Sign in another device'), findsOneWidget);
-    expect(find.text('Verify and add'), findsNothing);
+    expect(find.text('Add'), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('scan and manual seven-digit URI save exact non-default period', (
@@ -144,8 +144,8 @@ void main() {
         scan(uri);
       }
       await t.pumpAndSettle();
-      expect(find.text('Verify and add'), findsOneWidget);
-      await t.tap(find.text('Verify and add'));
+      expect(find.text('Add'), findsOneWidget);
+      await t.tap(find.text('Add'));
       await t.pumpAndSettle();
       expect(bridge.adds.single, ['Seven', 'alice', uri]);
       await t.pumpWidget(const SizedBox());
@@ -159,7 +159,7 @@ void main() {
       expect(cameras, 1);
       expect(find.byType(TextField), findsNothing);
       expect(find.text('Next'), findsNothing);
-      expect(find.text('Verify and add'), findsNothing);
+      expect(find.text('Add'), findsNothing);
       expect(find.text('Enter key manually'), findsOneWidget);
       await _shot('add_authenticator_camera');
     },
@@ -175,11 +175,11 @@ void main() {
         find.text('That QR code is not an authenticator setup code.'),
         findsOneWidget,
       );
-      expect(find.text('Verify and add'), findsNothing);
+      expect(find.text('Add'), findsNothing);
       scan(_uri);
       await t.pumpAndSettle();
       expect(disposed, 1, reason: 'camera is released when the stage changes');
-      expect(find.text('Verify and add'), findsOneWidget);
+      expect(find.text('Add'), findsOneWidget);
       expect(find.text('GitHub'), findsOneWidget);
       expect(find.text('bob@example.test'), findsOneWidget);
       expect(find.text('JBSWY3DPEHPK3PXP'), findsNothing);
@@ -187,7 +187,7 @@ void main() {
       await t.pump();
       expect(bridge.adds, isEmpty);
       await _shot('add_authenticator_details');
-      await t.tap(find.text('Verify and add'));
+      await t.tap(find.text('Add'));
       await t.pumpAndSettle();
       expect(bridge.adds, [
         ['GitHub', 'bob@example.test', _uri],
@@ -231,13 +231,13 @@ void main() {
       await t.pump();
       await t.tap(find.text('Next'));
       await t.pumpAndSettle();
-      expect(find.text('Verify and add'), findsOneWidget);
+      expect(find.text('Add'), findsOneWidget);
       expect(
         t.widget<TextField>(find.byType(TextField).at(0)).controller!.text,
         isEmpty,
       );
       await t.enterText(find.byType(TextField).at(0), 'Mine');
-      await t.tap(find.text('Verify and add'));
+      await t.tap(find.text('Add'));
       await t.pumpAndSettle();
       expect(bridge.adds.single, ['Mine', '', 'JBSWY3DPEHPK3PXP']);
     },
@@ -276,7 +276,7 @@ void main() {
       await t.pumpAndSettle();
       scan(_uri);
       await t.pumpAndSettle();
-      await t.tap(find.text('Verify and add'));
+      await t.tap(find.text('Add'));
       await t.pump();
       expect(bridge.adds, hasLength(1));
       // Outside tap (barrier) and back/route pop are both refused while busy.
@@ -307,7 +307,7 @@ void main() {
     scan(_uri);
     await t.pumpAndSettle();
     bridge.failNext = true;
-    await t.tap(find.text('Verify and add'));
+    await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(bridge.adds, hasLength(1));
     expect(find.byType(AlertDialog), findsOneWidget);
@@ -333,7 +333,7 @@ void main() {
       expect(cameras, 2, reason: 'a new camera view was started');
       scan(_uri);
       await t.pumpAndSettle();
-      expect(find.text('Verify and add'), findsOneWidget);
+      expect(find.text('Add'), findsOneWidget);
     },
   );
 

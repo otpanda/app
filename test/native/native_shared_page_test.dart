@@ -196,7 +196,7 @@ void main() {
       expect(find.textContaining('112 233'), findsWidgets);
       expect(calls, contains('GET /v1/manage/active-codes'));
       expect(calls.every((s) => s.startsWith('GET ')), isTrue);
-      expect(find.byTooltip('Add authenticator'), findsNothing);
+      expect(find.byTooltip('Add authenticator'), findsOneWidget);
       // Pixel baseline is the Linux CI render; font rasterization differs on
       // Windows and macOS. Every functional assertion above runs on all OSes.
       expect(

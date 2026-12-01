@@ -100,7 +100,7 @@ void main() {
     await pick(t);
     expect(find.byKey(const Key('chosen-service')), findsOneWidget);
     expect(find.widgetWithText(TextField, 'GitHub'), findsOneWidget);
-    await t.tap(find.text('Verify and add'));
+    await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(b.adds.single, ['GitHub', '', 'github.com']);
   });
@@ -116,7 +116,7 @@ void main() {
     await t.tap(find.byKey(const Key('remove-service')));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('find-service')), findsOneWidget);
-    await t.tap(find.text('Verify and add'));
+    await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(b.adds.single, ['Work GitHub', '', null]);
   });
@@ -124,7 +124,7 @@ void main() {
   testWidgets('no pick sends no catalogue identity', (t) async {
     final b = await _open(t);
     await t.enterText(find.widgetWithText(TextField, 'Display name'), 'Mine');
-    await t.tap(find.text('Verify and add'));
+    await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(b.adds.single, ['Mine', '', null]);
   });

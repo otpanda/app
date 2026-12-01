@@ -178,48 +178,33 @@ void main() {
   });
 
   test(
-    'add TOTP: begin, OS passkey assertion, finish, returns entry id',
+    'add TOTP: one direct request, no passkey step, returns entry id',
     () async {
       final pk = _Pk(true, _assertion);
       final b = bridgeFor(await signedIn(), pk);
       expect(b.canAddTotp, isTrue);
       expect(await b.addTotp('L', 'a@x.test', 'JBSWY3DPEHPK3PXP'), 'entry-1');
-      expect(calls, [
-        'POST /v1/manage/totp/begin tok',
-        'POST /v1/manage/totp tok',
-      ]);
-      final req = jsonDecode(pk.requests.single) as Map;
-      expect(req['rpId'], 'otpanda.github.io');
-      expect(req['userVerification'], 'required');
-      expect(req['timeout'], 60000);
-      expect(req['allowCredentials'], [
-        {'type': 'public-key', 'id': 'abc_-'},
-      ]);
-      final fin = bodies.last;
-      expect(fin['token'], _tok());
-      expect(fin['label'], 'L');
-      expect(fin['secret'], 'JBSWY3DPEHPK3PXP');
-      final r = fin['response'] as Map;
-      expect(r['clientExtensionResults'], isEmpty);
-      expect(r.containsKey('extra'), isFalse);
-      expect(bodies.first.containsKey('token'), isFalse);
+      expect(calls, ['POST /v1/manage/totp tok']);
+      expect(pk.requests, isEmpty);
+      final body = bodies.single;
+      expect(body['label'], 'L');
+      expect(body['secret'], 'JBSWY3DPEHPK3PXP');
+      expect(body.containsKey('token'), isFalse);
+      expect(body.containsKey('response'), isFalse);
     },
   );
 
-  test('no provider hides the action and refuses before any request', () async {
+  test('adding works with no passkey provider on the device', () async {
     for (final pk in [null, _Pk(false, null)]) {
+      calls.clear();
       final b = bridgeFor(await signedIn(), pk);
-      expect(b.canAddTotp, isFalse);
-      await expectLater(b.addTotp('L', 'a', 'S'), throwsStateError);
+      expect(b.canAddTotp, isTrue);
+      expect(await b.addTotp('L', 'a', 'S'), 'entry-1');
+      expect(calls, ['POST /v1/manage/totp tok']);
     }
-    expect(calls, isEmpty);
   });
 
-  test('cancel never finishes; failed finish and bad options throw', () async {
-    final cancel = _Pk(true, null);
-    final b = bridgeFor(await signedIn(), cancel);
-    await expectLater(b.addTotp('L', 'a', 'S'), throwsStateError);
-    expect(calls.length, 1);
+  test('failed add throws; bad passkey options are still refused', () async {
     finishStatus = 403;
     final fail = bridgeFor(await signedIn(), _Pk(true, _assertion));
     await expectLater(
@@ -253,45 +238,41 @@ void main() {
     );
   });
 
-  testWidgets(
-    'QR scan prefills the shared Add dialog and saves through native step-up',
-    (t) async {
-      final pk = _Pk(true, _assertion);
-      final b = bridgeFor(await signedIn(), pk);
-      String? saved;
-      await t.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (c) => TextButton(
-              onPressed: () async => saved = await addTotpDialog(
-                c,
-                b,
-                camera: (onText, onError) {
-                  scheduleMicrotask(
-                    () => onText(
-                      'otpauth://totp/Example:a@x.test?secret=JBSWY3DPEHPK3PXP&issuer=Example',
-                    ),
-                  );
-                  return const SizedBox.expand();
-                },
-              ),
-              child: const Text('open'),
+  testWidgets('QR scan prefills the shared Add dialog and saves directly', (
+    t,
+  ) async {
+    final pk = _Pk(true, _assertion);
+    final b = bridgeFor(await signedIn(), pk);
+    String? saved;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () async => saved = await addTotpDialog(
+              c,
+              b,
+              camera: (onText, onError) {
+                scheduleMicrotask(
+                  () => onText(
+                    'otpauth://totp/Example:a@x.test?secret=JBSWY3DPEHPK3PXP&issuer=Example',
+                  ),
+                );
+                return const SizedBox.expand();
+              },
             ),
+            child: const Text('open'),
           ),
         ),
-      );
-      await t.tap(find.text('open'));
-      await t.pumpAndSettle();
-      await t.pumpAndSettle();
-      await t.tap(find.text('Verify and add'));
-      await t.pumpAndSettle();
-      expect(saved, 'entry-1');
-      expect(bodies.first['label'], 'Example');
-      expect(bodies.first['secret'], startsWith('otpauth://totp/'));
-      expect(calls, [
-        'POST /v1/manage/totp/begin tok',
-        'POST /v1/manage/totp tok',
-      ]);
-    },
-  );
+      ),
+    );
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Add'));
+    await t.pumpAndSettle();
+    expect(saved, 'entry-1');
+    expect(bodies.first['label'], 'Example');
+    expect(bodies.first['secret'], startsWith('otpauth://totp/'));
+    expect(calls, ['POST /v1/manage/totp tok']);
+  });
 }
