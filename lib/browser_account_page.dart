@@ -1973,14 +1973,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (bridge is! AuthEntryBridge) return const [];
     return [
       if (securityInfo == null && securityFailed)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Extra verification on new devices'),
-          subtitle: const Text('Verification settings could not load.'),
-          trailing: TextButton(
-            onPressed: securityLoading ? null : refreshSecurity,
-            child: const Text('Retry'),
-          ),
+        // The owner (the security read) clears this on the next good read.
+        OtpNotice(
+          key: const Key('security-load-failed'),
+          title: 'Extra verification on new devices',
+          message: 'Verification settings could not load.',
+          dismiss: OtpNoticeDismiss.persistent,
+          actionLabel: 'Retry',
+          onAction: () {
+            if (!securityLoading) refreshSecurity();
+          },
         )
       else if (securityInfo == null)
         ListTile(
@@ -2007,13 +2009,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         )
       else ...[
         if (securityFailed)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Verification settings could not refresh.'),
-            subtitle: const Text('The last checked state is shown.'),
-            trailing: TextButton(
-              onPressed: securityLoading ? null : refreshSecurity,
-              child: const Text('Retry'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: OtpNotice(
+              key: const Key('security-refresh-failed'),
+              severity: OtpNoticeSeverity.warning,
+              title: 'Verification settings could not refresh.',
+              message: 'The last checked state is shown.',
+              dismiss: OtpNoticeDismiss.persistent,
+              actionLabel: 'Retry',
+              onAction: () {
+                if (!securityLoading) refreshSecurity();
+              },
             ),
           ),
         SwitchListTile(
@@ -2154,7 +2161,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final r = _recovery;
     return r == null
         ? settingsCard('Passkeys', const [
-            Text('Passkeys could not load here.'),
+            OtpNotice(
+              key: Key('passkeys-unavailable'),
+              message: 'Passkeys could not load here.',
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
           ])
         : RecoveryPanel(
             bridge: r,
