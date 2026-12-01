@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/pull_to_refresh.dart';
 import 'package:otpanda_client/revealed_filter_list.dart';
 
 void main() {
@@ -12,13 +13,16 @@ void main() {
     await t.pumpWidget(
       MaterialApp(
         theme: ThemeData(platform: TargetPlatform.android),
+        builder: (context, child) => PullReloadHost(
+          onReload: () async {
+            refreshed++;
+          },
+          child: child!,
+        ),
         home: Scaffold(
           body: RevealedFilterList(
             mobile: true,
             filters: const Text('Filter row'),
-            onRefresh: () async {
-              refreshed++;
-            },
             child: ListView.builder(
               controller: scroll,
               physics: const AlwaysScrollableScrollPhysics(),

@@ -1,4 +1,8 @@
 import 'otp_notice.dart';
+import 'pull_to_refresh.dart';
+import 'page_reload_stub.dart'
+    if (dart.library.js_interop) 'page_reload_web.dart'
+    as platform;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -91,10 +95,14 @@ class OTPandaApp extends StatelessWidget {
       darkTheme: dark,
       themeMode: mode,
       // The host owns browser history. Flutter must not overwrite #/ URLs.
-      builder: (context, child) => Navigator(
-        reportsRouteUpdateToEngine: false,
-        onGenerateRoute: (_) =>
-            MaterialPageRoute<void>(builder: (_) => const AccountEntryRouter()),
+      builder: (context, child) => PullReloadHost(
+        onReload: platform.pageReload,
+        child: Navigator(
+          reportsRouteUpdateToEngine: false,
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => const AccountEntryRouter(),
+          ),
+        ),
       ),
     ),
   );
