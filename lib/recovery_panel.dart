@@ -1,4 +1,5 @@
 import 'otp_error.dart';
+import 'otp_notice.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -563,14 +564,21 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           const LinearProgressIndicator(),
         if (s == null) ...loadingGroups(),
         if (failed)
-          Row(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Expanded(child: Text('Recovery settings could not load.')),
+              const OtpNotice(
+                key: Key('recovery-load-failed'),
+                message: 'Recovery settings could not load.',
+                dismiss: OtpNoticeDismiss.persistent,
+              ),
+              const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: busy ? null : load,
                 icon: const Icon(Icons.refresh),
                 label: const Text('Try again'),
               ),
+              const SizedBox(height: 8),
             ],
           ),
         if (message.isNotEmpty)

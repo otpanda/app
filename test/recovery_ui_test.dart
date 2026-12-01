@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/lost_access_page.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/recovery_contract.dart';
 import 'package:otpanda_client/recovery_panel.dart';
 
@@ -503,6 +504,60 @@ void main() {
       expect(landed, isNotNull);
       expect(sw().value, true);
       expect(sw().onChanged, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'a failed load is a persistent error notice with Try again, fits 320px at 2x text',
+    (t) async {
+      t.view.physicalSize = const Size(320, 640);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      var reads = 0;
+      final bridge = FakeRecovery(st())
+        ..statusReader = () {
+          reads++;
+          return Future<RecoveryStatus>.error(StateError('offline'));
+        };
+      await t.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 640),
+            textScaler: TextScaler.linear(2),
+          ),
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: RecoveryPanel(
+                  bridge: bridge,
+                  sections: const {RecoverySection.emailRecovery},
+                  sectionCard: (title, kids) =>
+                      Column(children: [Text(title), ...kids]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final n = t.widget<OtpNotice>(
+        find.byKey(const Key('recovery-load-failed')),
+      );
+      expect(n.severity, OtpNoticeSeverity.error);
+      expect(n.message, 'Recovery settings could not load.');
+      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(
+        find.byIcon(OtpNotice.iconFor(OtpNoticeSeverity.error)),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+      expect(find.byTooltip('Dismiss'), findsNothing);
+      await t.ensureVisible(find.text('Try again'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Try again'));
+      await t.pumpAndSettle();
+      expect(reads, 2);
     },
   );
 }

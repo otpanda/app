@@ -543,13 +543,17 @@ class _AddTotpState extends State<_AddTotp> {
               child: problem == null
                   ? widget.camera(onScan, onProblem)
                   : Center(
-                      child: Padding(
+                      child: SingleChildScrollView(
                         padding: const EdgeInsets.all(16),
-                        child: Text(
-                          problem == QrCameraProblem.permissionDenied
+                        child: OtpNotice(
+                          key: const Key('camera-problem'),
+                          message: problem == QrCameraProblem.permissionDenied
                               ? 'Camera permission is off. Allow camera access in settings, or enter the key manually.'
                               : 'The camera is not available. Enter the key manually.',
-                          textAlign: TextAlign.center,
+                          severity: problem == QrCameraProblem.permissionDenied
+                              ? OtpNoticeSeverity.warning
+                              : OtpNoticeSeverity.error,
+                          dismiss: OtpNoticeDismiss.persistent,
                         ),
                       ),
                     ),
@@ -559,9 +563,11 @@ class _AddTotpState extends State<_AddTotp> {
           if (noCamera)
             const Padding(
               padding: EdgeInsets.only(bottom: 8),
-              child: Text(
-                'No camera found. Enter the key manually.',
+              child: OtpNotice(
                 key: Key('no-camera-note'),
+                message: 'No camera found. Enter the key manually.',
+                severity: OtpNoticeSeverity.info,
+                dismiss: OtpNoticeDismiss.persistent,
               ),
             ),
           TextField(
