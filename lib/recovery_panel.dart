@@ -233,7 +233,8 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       () => widget.bridge.recoveryChange(
         const RecoveryChange(RecoveryKind.emailEscapeOn, warningAccepted: true),
       ),
-      'Email-only recovery is on.',
+      // The switch already shows the state; no extra notice.
+      '',
     );
   }
 
@@ -249,7 +250,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       () => widget.bridge.recoveryChange(
         const RecoveryChange(RecoveryKind.emailEscapeOff),
       ),
-      'Email-only recovery is off.',
+      '',
     );
   }
 
