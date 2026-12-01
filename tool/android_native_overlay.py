@@ -47,6 +47,19 @@ dependencies {
 '''
     g.write_text(s)
 m = Path('android/app/src/main/AndroidManifest.xml'); t = m.read_text()
+if 'android:host="otpanda.github.io"' not in t:
+    # Page links: https://otpanda.github.io/app/ opens the app when it is installed. The site
+    # proves the association with /.well-known/assetlinks.json; both flavors share one signing key.
+    plf = '''            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="otpanda.github.io" android:path="/app"/>
+                <data android:scheme="https" android:host="otpanda.github.io" android:path="/app/"/>
+            </intent-filter>
+'''
+    t = t.replace('        </activity>', plf + '        </activity>', 1)
+    m.write_text(t)
 if 'android:path="/app-return"' not in t:
     flt = '''            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW"/>

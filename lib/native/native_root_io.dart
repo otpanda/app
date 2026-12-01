@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../transfer/android_export_saver.dart';
 import 'foreground_settle.dart';
 import '../transfer/native_export_flow.dart';
@@ -33,6 +34,7 @@ import 'native_app_lock.dart';
 import 'native_local_lock_recovery.dart';
 import 'native_local_lock_session.dart';
 import 'native_navigation.dart';
+import 'page_links.dart';
 import 'native_auth.dart';
 import 'native_device_proof.dart';
 import 'native_device_startup.dart';
@@ -134,6 +136,34 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final lockNavigation = LockNavigationObserver(localLock);
   void _lockChanged() {
     navigationHistory.blocked = !localLock.ready || localLock.locked;
+    _applyPageRoute();
+  }
+
+  // A page link opens its page only when signed in and unlocked, and only for a
+  // few minutes after it arrived. It never runs an action.
+  late final PageLinkInbox _pageLinks;
+  String? _pendingPageRoute;
+  DateTime? _pendingPageAt;
+  void _pageRoute(String route) {
+    _pendingPageRoute = route;
+    _pendingPageAt = DateTime.now();
+    _applyPageRoute();
+  }
+
+  void _applyPageRoute() {
+    final route = _pendingPageRoute, at = _pendingPageAt;
+    if (route == null || at == null) return;
+    if (DateTime.now().difference(at) > const Duration(minutes: 10)) {
+      _pendingPageRoute = null;
+      return;
+    }
+    if (controller.phase != NativeSessionPhase.signedIn ||
+        !localLock.ready ||
+        localLock.locked) {
+      return;
+    }
+    _pendingPageRoute = null;
+    navigationHistory.navigate(route);
   }
 
   final navigationHistory = NativeNavigationHistory();
@@ -148,6 +178,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     super.initState();
     _lockChanged();
     localLock.addListener(_lockChanged);
+    _pageLinks = PageLinkInbox(onRoute: _pageRoute);
+    unawaited(_pageLinks.takePending());
     WidgetsBinding.instance.addObserver(this);
     controller =
         widget.sessionOverride ??
@@ -292,6 +324,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       case NativeSessionPhase.signedIn:
         devices.sessionChanged(controller.session);
         startup.sessionChanged(controller.session);
+        _applyPageRoute();
       case NativeSessionPhase.signedOut:
       case NativeSessionPhase.signInRequired:
         navigationHistory.clear();
@@ -324,6 +357,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.disposeRealtime();
     _foreground.dispose();
     _importPicker.cancel();
+    _pageLinks.dispose();
     navigationHistory.dispose();
     localLock.removeListener(_lockChanged);
     lockNavigation.dispose();
