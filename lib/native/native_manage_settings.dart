@@ -206,7 +206,6 @@ class NativeManageSettings {
     }
     final begin = b.body;
     if (b.status != 200 || begin == null) {
-      final e = b.body?['error'];
       throw StepFailure(
         'The server did not accept this change. Nothing changed.',
       );
@@ -214,11 +213,11 @@ class NativeManageSettings {
     final Map<String, dynamic>? response;
     try {
       response = await _assertCoded(begin);
-    } on PasskeyException catch (e) {
+    } on PasskeyException {
       throw StepFailure(
         'Your passkey could not be used. Nothing changed.',
       );
-    } on StateError catch (e) {
+    } on StateError {
       throw StepFailure(
         'Your passkey could not be used. Nothing changed.',
       );
@@ -241,7 +240,6 @@ class NativeManageSettings {
       );
     }
     if (f.status >= 200 && f.status < 300 && f.body != null) return;
-    final e = f.body?['error'];
     if (f.status >= 500 || f.status == 408 || f.status == 0) {
       throw StepFailure(
         'The server had a problem. The setting may or may not have changed, so check it and try again.',
