@@ -1,3 +1,4 @@
+import 'otp_error_message.dart';
 import 'package:material_ui/material_ui.dart';
 
 enum OtpNoticeSeverity { error, warning, info, success }
@@ -58,6 +59,23 @@ class OtpNotice extends StatelessWidget {
     this.actionLabel,
     this.onAction,
   });
+
+  factory OtpNotice.fromError(
+    Object error, {
+    Key? key,
+    String fallback = 'Could not complete that request. Try again.',
+    OtpNoticeDismiss? dismiss,
+    VoidCallback? onDismiss,
+  }) {
+    final mapped = OtpErrorMessage.fromError(error, fallback: fallback);
+    return OtpNotice(
+      key: key,
+      message: mapped.message,
+      detail: mapped.detail,
+      dismiss: dismiss,
+      onDismiss: onDismiss,
+    );
+  }
 
   final String message;
   final OtpNoticeSeverity severity;

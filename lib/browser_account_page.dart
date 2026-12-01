@@ -1,3 +1,4 @@
+import 'otp_error_message.dart';
 import 'otp_error.dart';
 import 'otp_notice.dart';
 import 'native/native_contacts.dart';
@@ -729,9 +730,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       store.clear();
       status = bridge.status;
       messageIsError = true;
-      message = error is StepFailure
-          ? error.message
-          : 'Could not complete that request. Try again.';
+      message = OtpErrorMessage.fromError(error).message;
       // The failed action wiped the security state; an open Account &
       // security page re-reads it so the tile recovers instead of sticking.
       if (status == 'restored' && accountPagesShown > 0) {
