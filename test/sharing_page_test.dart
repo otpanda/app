@@ -625,6 +625,16 @@ void main() {
       t.widget<Icon>(find.byKey(const Key('invite-kind-e1'))).icon,
       Icons.alternate_email,
     );
+    // Expires and Created share one left edge, beside the icon.
+    final card = find.byKey(const Key('pending-invite-l1'));
+    final expires = t.getTopLeft(
+      find.descendant(of: card, matching: find.textContaining('Expires')),
+    );
+    final created = t.getTopLeft(
+      find.descendant(of: card, matching: find.textContaining('Created')),
+    );
+    expect(created.dx, expires.dx);
+    expect(created.dy, greaterThan(expires.dy));
     expect(find.byType(ExpansionTile), findsNothing);
     expect(find.byKey(const Key('revoke-invite-l1')), findsOneWidget);
     expect(find.byKey(const Key('revoke-invite-e1')), findsOneWidget);
