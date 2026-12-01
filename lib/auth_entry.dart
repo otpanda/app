@@ -167,7 +167,11 @@ class _AuthEntryState extends State<AuthEntry> {
             if (widget.message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(widget.message),
+                child: OtpNotice(
+                  key: const ValueKey('auth-message'),
+                  message: widget.message,
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
               ),
             const SizedBox(height: 24),
             Text(
@@ -522,21 +526,33 @@ class _AuthEntryState extends State<AuthEntry> {
               ),
             ],
             if (status == 'legacy-account')
-              const Text(
-                'This Google identity belongs to an earlier OTPanda account. Its data is preserved. Use your existing sign-in method; this account will not be replaced.',
+              const Padding(
+                padding: EdgeInsets.only(top: 18),
+                child: OtpNotice(
+                  key: ValueKey('auth-status-notice'),
+                  severity: OtpNoticeSeverity.info,
+                  message: 'This Google identity belongs to an earlier OTPanda account. Its data is preserved. Use your existing sign-in method; this account will not be replaced.',
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
               ),
             if (status == 'existing-account')
               const Padding(
                 padding: EdgeInsets.only(top: 18),
-                child: Text(
-                  'Your account is ready. Use its passkey or linked Google account to sign in.',
+                child: OtpNotice(
+                  key: ValueKey('auth-status-notice'),
+                  severity: OtpNoticeSeverity.info,
+                  message: 'Your account is ready. Use its passkey or linked Google account to sign in.',
+                  dismiss: OtpNoticeDismiss.persistent,
                 ),
               ),
             if (status == 'logout-incomplete') ...[
               const Padding(
                 padding: EdgeInsets.only(top: 18),
-                child: Text(
-                  'Sign-out could not be confirmed. This browser may still have a server session. Try signing out again before leaving a shared device.',
+                child: OtpNotice(
+                  key: ValueKey('auth-status-notice'),
+                  severity: OtpNoticeSeverity.warning,
+                  message: 'Sign-out could not be confirmed. This browser may still have a server session. Try signing out again before leaving a shared device.',
+                  dismiss: OtpNoticeDismiss.persistent,
                 ),
               ),
               TextButton(
@@ -564,7 +580,12 @@ class _AuthEntryState extends State<AuthEntry> {
                 ),
               ),
             if (status == 'unsupported')
-              const Text('Open OTPanda in your browser to continue.'),
+              const OtpNotice(
+                key: ValueKey('auth-status-notice'),
+                severity: OtpNoticeSeverity.info,
+                message: 'Open OTPanda in your browser to continue.',
+                dismiss: OtpNoticeDismiss.persistent,
+              ),
             if ([
               'restart',
               'retry',
@@ -575,8 +596,10 @@ class _AuthEntryState extends State<AuthEntry> {
             ].contains(status))
               Padding(
                 padding: const EdgeInsets.only(top: 18),
-                child: Text(
-                  status == 'code-invalid'
+                child: OtpNotice(
+                  key: const ValueKey('auth-status-notice'),
+                  dismiss: OtpNoticeDismiss.persistent,
+                  message: status == 'code-invalid'
                       ? 'That code could not be verified. Try again or request a new one.'
                       : status == 'check-clock-or-restart'
                       ? 'Check your device date and time, then try again.'
@@ -588,7 +611,10 @@ class _AuthEntryState extends State<AuthEntry> {
             if (error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
-                child: OtpNotice(message: error!, dismiss: OtpNoticeDismiss.persistent),
+                child: OtpNotice(
+                  message: error!,
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
               ),
           ],
         ),

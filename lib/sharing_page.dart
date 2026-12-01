@@ -1,4 +1,5 @@
 import 'otp_notice.dart';
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -677,21 +678,29 @@ class _SharingPageState extends State<SharingPage> {
                   key: PageStorageKey('invite-details-${invite.inviteId}'),
                   tilePadding: EdgeInsets.zero,
                   childrenPadding: EdgeInsets.zero,
-                  title: Text(modeLabel(invite.mode),
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                  title: Text(
+                    modeLabel(invite.mode),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   subtitle: Text('Expires ${invitationTime(invite.expiresAt)}'),
                   children: [
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: Text('Created ${invitationTime(invite.createdAt)}'
-                        '${invite.canDelegate ? '\nMachine sharing allowed' : ''}'),
+                      child: Text(
+                        'Created ${invitationTime(invite.createdAt)}'
+                        '${invite.canDelegate ? '\nMachine sharing allowed' : ''}',
+                      ),
                     ),
                     Align(
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
                         key: Key('revoke-invite-${invite.inviteId}'),
-                        onPressed: busy ? null : () => _run(
-                          () => widget.client.revokeInvite(invite.inviteId)),
+                        onPressed: busy
+                            ? null
+                            : () => _run(
+                                () =>
+                                    widget.client.revokeInvite(invite.inviteId),
+                              ),
                         icon: const Icon(Icons.block, size: 18),
                         label: const Text('Revoke'),
                       ),
@@ -705,7 +714,13 @@ class _SharingPageState extends State<SharingPage> {
         if (loadError.isNotEmpty)
           Row(
             children: [
-              Expanded(child: OtpNotice(message: loadError, key: const Key('load-error'), dismiss: OtpNoticeDismiss.persistent)),
+              Expanded(
+                child: OtpNotice(
+                  message: loadError,
+                  key: const Key('load-error'),
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
+              ),
               TextButton(
                 key: const Key('load-retry'),
                 onPressed: load,
@@ -727,7 +742,12 @@ class _SharingPageState extends State<SharingPage> {
         if (notice.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(notice, key: const Key('sharing-notice')),
+            child: OtpNotice(
+              message: notice,
+              key: const Key('sharing-notice'),
+              dismiss: OtpNoticeDismiss.manual,
+              onDismiss: () => setState(() => notice = ''),
+            ),
           ),
         const SizedBox(height: 28),
         Text(
@@ -755,7 +775,11 @@ class _SharingPageState extends State<SharingPage> {
           Row(
             children: [
               Expanded(
-                child: OtpNotice(message: machineError, key: const Key('machine-error'), dismiss: OtpNoticeDismiss.persistent),
+                child: OtpNotice(
+                  message: machineError,
+                  key: const Key('machine-error'),
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
               ),
               TextButton(
                 key: const Key('machine-retry'),
@@ -1246,7 +1270,12 @@ class _TermsDialogState extends State<_TermsDialog> {
                 value: delegate,
                 onChanged: (v) => setState(() => delegate = v),
               ),
-            if (error.isNotEmpty) OtpNotice(message: error, key: const Key('terms-error'), dismiss: OtpNoticeDismiss.persistent),
+            if (error.isNotEmpty)
+              OtpNotice(
+                message: error,
+                key: const Key('terms-error'),
+                dismiss: OtpNoticeDismiss.persistent,
+              ),
           ],
         ),
       ),
