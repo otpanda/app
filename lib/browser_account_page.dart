@@ -2452,6 +2452,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         organization: organizationReady ? organization : null,
         organizationBusy: organizationBusy,
         organizationMessage: message,
+        organizationMessageIsError: messageIsError,
         onOrganizationChanged: () {
           unawaited(saveOrganization().catchError((Object _) => false));
         },

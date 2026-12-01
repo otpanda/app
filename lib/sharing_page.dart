@@ -1343,6 +1343,7 @@ class _SecretDialog extends StatefulWidget {
 class _SecretDialogState extends State<_SecretDialog> {
   bool copied = false, sharing = false;
   String? shareNotice;
+  OtpNoticeSeverity shareSeverity = OtpNoticeSeverity.error;
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.title),
@@ -1362,7 +1363,12 @@ class _SecretDialogState extends State<_SecretDialog> {
             SelectableText(widget.secret, key: const Key('secret-text')),
             if (shareNotice != null) ...[
               const SizedBox(height: 8),
-              Text(shareNotice!, style: const TextStyle(fontSize: 12)),
+              OtpNotice(
+                key: const Key('share-notice'),
+                severity: shareSeverity,
+                message: shareNotice!,
+                dismiss: OtpNoticeDismiss.persistent,
+              ),
             ],
           ],
         ),
@@ -1387,6 +1393,7 @@ class _SecretDialogState extends State<_SecretDialog> {
                       if (mounted) {
                         setState(() {
                           copied = true;
+                          shareSeverity = OtpNoticeSeverity.warning;
                           shareNotice =
                               'Sharing could not open, so the ${widget.valueLabel} was copied instead.';
                         });
@@ -1394,6 +1401,7 @@ class _SecretDialogState extends State<_SecretDialog> {
                     } catch (_) {
                       if (mounted) {
                         setState(() {
+                          shareSeverity = OtpNoticeSeverity.error;
                           shareNotice =
                               'Sharing and copying failed. Select the ${widget.valueLabel} to copy it manually.';
                         });
