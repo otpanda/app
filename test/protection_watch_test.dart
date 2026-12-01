@@ -34,6 +34,10 @@ class WaitBridge
 }
 
 Future<void> open(WidgetTester t, WaitBridge b, {Object? thrown}) async {
+  t.view.physicalSize = const Size(800, 1000);
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.resetPhysicalSize);
+  addTearDown(t.view.resetDevicePixelRatio);
   await t.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -149,6 +153,10 @@ void main() {
     t,
   ) async {
     final b = _Plain();
+    t.view.physicalSize = const Size(800, 1000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
     await t.pumpWidget(
       MaterialApp(
         home: Scaffold(
