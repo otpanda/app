@@ -194,4 +194,54 @@ void main() {
     expect(severityOf(t, 'client-approval-notice'), OtpNoticeSeverity.error);
     expect(find.textContaining('Could not reach the server'), findsOneWidget);
   });
+  for (final (width, scale) in [(320.0, 1.0), (320.0, 2.0), (360.0, 2.0)]) {
+    testWidgets('narrow card at ${width.toInt()}px, ${scale}x text stacks', (
+      t,
+    ) async {
+      t.view.physicalSize = Size(width, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          builder: (c, w) => MediaQuery(
+            data: MediaQuery.of(c)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: w!,
+          ),
+          home: Scaffold(
+            body: ClientSecondFactorPending(approver: Fake(), realtime: Live()),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final title = t.getRect(
+        find.text('Someone is signing in to your account'),
+      );
+      final approve = t.getRect(find.byKey(const ValueKey('card-approve')));
+      final deny = t.getRect(find.byKey(const ValueKey('card-deny')));
+      expect(approve.top, greaterThanOrEqualTo(title.bottom));
+      for (final r in [title, approve, deny]) {
+        expect(r.left, greaterThanOrEqualTo(0));
+        expect(r.right, lessThanOrEqualTo(width));
+      }
+    });
+  }
+  testWidgets('wide card keeps the buttons beside the text', (t) async {
+    t.view.physicalSize = const Size(800, 600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ClientSecondFactorPending(approver: Fake(), realtime: Live()),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final title = t.getRect(find.text('Someone is signing in to your account'));
+    final approve = t.getRect(find.byKey(const ValueKey('card-approve')));
+    expect(approve.top, lessThan(title.bottom));
+    expect(approve.left, greaterThan(title.right));
+  });
 }
