@@ -1280,6 +1280,50 @@ void shareByEmailTests() {
       );
     });
 
+    testWidgets('many suggestions scroll inside a short dialog, no overflow', (
+      t,
+    ) async {
+      final source = FakeContacts(
+        results: [
+          for (var i = 1; i <= 40; i++)
+            ContactEmailSuggestion('p$i@example.test', 'Person $i'),
+        ],
+      );
+      await openEmail(t, source);
+      // A short screen, like an open keyboard leaves.
+      t.view.physicalSize = const Size(360, 420);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.tap(find.byKey(const Key('share-email-button')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const Key('suggestion-list')), findsOneWidget);
+      expect(
+        find.byKey(const Key('suggestion-p1@example.test')),
+        findsOneWidget,
+      );
+      // The last allowed one is reachable by scrolling; the cap holds.
+      await t.scrollUntilVisible(
+        find.byKey(const Key('suggestion-p30@example.test')),
+        80,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('suggestion-list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(t.takeException(), isNull);
+      expect(
+        find.byKey(const Key('suggestion-p30@example.test')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('suggestion-p31@example.test')),
+        findsNothing,
+      );
+      // The dialog buttons stay on screen.
+      expect(find.byKey(const Key('share-email-next')), findsOneWidget);
+    });
+
     testWidgets(
       'suggestion shows the contact name first and the address below it',
       (t) async {
