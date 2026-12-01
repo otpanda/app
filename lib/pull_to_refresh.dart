@@ -10,7 +10,7 @@ class PullReloadVeto extends Notification {
 ///
 /// Wraps the whole app, so every full page gets the same gesture: a downward
 /// drag that starts with the page scrolled to the top. The indicator comes
-/// out from the top edge of the screen (below the status bar). Dialogs and
+/// out from the top edge of the screen and travels well below the app bar. Dialogs and
 /// sheets never trigger it. This widget only reports the gesture through
 /// [onReload]; with a null [onReload] or on desktop it adds nothing.
 class PullReloadHost extends StatefulWidget {
@@ -25,6 +25,11 @@ class PullReloadHost extends StatefulWidget {
 
   /// Overscroll distance (logical pixels) that arms the reload.
   static const distance = 90.0;
+
+  /// How far the indicator travels down from its start, in logical pixels.
+  /// Long enough to clear the app bar and sit over the page content, like
+  /// the native Firefox reloader.
+  static const travel = 150.0;
 
   /// Touch platforms only. Desktop browsers have no pull gesture.
   static bool isMobile(BuildContext context) =>
@@ -113,7 +118,7 @@ class _PullReloadHostState extends State<PullReloadHost> {
             Positioned.fill(child: widget.child),
             if (visible)
               Positioned(
-                top: top - 44 + 52 * (reloading ? 1 : progress),
+                top: top - 44 + PullReloadHost.travel * (reloading ? 1 : progress),
                 left: 0,
                 right: 0,
                 child: IgnorePointer(

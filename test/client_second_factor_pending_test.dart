@@ -93,6 +93,40 @@ void main() {
     );
     expect(rows.map((r) => r.pendingId), ['a']);
   });
+  testWidgets('number choices stay on one line on a narrow, large-text phone', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(320, 640);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final f = Fake(), live = Live();
+    await t.pumpWidget(
+      MaterialApp(
+        builder: (c, w) => MediaQuery(
+          data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: w!,
+        ),
+        home: Scaffold(
+          body: ClientSecondFactorPending(approver: f, realtime: live),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('card-approve')));
+    await t.pumpAndSettle();
+    final ys = [
+      for (final n in ['11', '22', '33'])
+        t.getTopLeft(find.byKey(ValueKey('choice-$n'))).dy,
+    ];
+    expect(ys.toSet().length, 1, reason: 'all on one row');
+    final dialog = t.getRect(find.byType(AlertDialog));
+    for (final n in ['11', '22', '33']) {
+      final r = t.getRect(find.byKey(ValueKey('choice-$n')));
+      expect(r.left, greaterThanOrEqualTo(dialog.left));
+      expect(r.right, lessThanOrEqualTo(dialog.right));
+    }
+    expect(t.takeException(), isNull);
+  });
   testWidgets('card shows, number pick approves, deny sends deny', (t) async {
     final f = Fake(), live = Live();
     await t.pumpWidget(

@@ -203,26 +203,38 @@ class _State extends State<ClientSecondFactorPending>
           'Which number is on the other screen?',
           textAlign: TextAlign.center,
         ),
-        content: Wrap(
-          alignment: WrapAlignment.center,
-          runAlignment: WrapAlignment.center,
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            for (final n in r.choices)
-              FilledButton(
-                key: ValueKey('choice-$n'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(88, 72),
-                  textStyle: const TextStyle(
-                    fontSize: 36,
-                    fontWeight: FontWeight.w800,
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Row(
+            children: [
+              for (var k = 0; k < r.choices.length; k++) ...[
+                if (k > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    key: ValueKey('choice-${r.choices[k]}'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 72),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: () => Navigator.of(c).pop(r.choices[k]),
+                    // One line always: shrink the digits rather than wrap.
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        r.choices[k],
+                        maxLines: 1,
+                        softWrap: false,
+                        style: const TextStyle(
+                          fontSize: 36,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-                onPressed: () => Navigator.of(c).pop(n),
-                child: Text(n),
-              ),
-          ],
+              ],
+            ],
+          ),
         ),
         actions: [
           TextButton(
