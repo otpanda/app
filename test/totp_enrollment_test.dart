@@ -520,33 +520,6 @@ void main() {
     },
   );
   testWidgets(
-    'missing passkey routes to account settings before secret entry',
-    (t) async {
-      final bridge = MissingPasskeyBridge();
-      var opened = false;
-      await t.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (c) => TextButton(
-              onPressed: () async {
-                await totpPrerequisite(c, bridge, () => opened = true);
-              },
-              child: const Text('Start'),
-            ),
-          ),
-        ),
-      );
-      await t.tap(find.text('Start'));
-      await t.pumpAndSettle();
-      expect(find.text('Add a passkey first'), findsOneWidget);
-      expect(find.byType(TextField), findsNothing);
-      await t.tap(find.text('Account & security'));
-      await t.pumpAndSettle();
-      expect(opened, isTrue);
-      expect(bridge.adds, 0);
-    },
-  );
-  testWidgets(
     'enrollment validates, hides secret and requires explicit verification',
     (t) async {
       final bridge = Bridge();
@@ -584,12 +557,12 @@ void main() {
       await t.pump();
       await t.tap(find.text('Next'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Verify and add'));
+      await t.tap(find.text('Add'));
       await t.pump();
       expect(bridge.adds, 0);
       expect(find.text('Enter a name.'), findsOneWidget);
       await t.enterText(find.byType(TextField).at(0), 'Example');
-      await t.tap(find.text('Verify and add'));
+      await t.tap(find.text('Add'));
       await t.pumpAndSettle();
       expect(bridge.adds, 1);
       expect(result, 'entry');

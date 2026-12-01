@@ -629,7 +629,11 @@ void main() {
       expect((await b.read('/v1/manage/account')).status, 503);
       expect(b.status, 'session-paused');
       expect(seenBearers, isEmpty);
-      expect(() => b.addTotp('a', 'b', 'c'), throwsStateError);
+      await expectLater(
+        b.addTotp('a', 'b', 'c'),
+        throwsA(isA<ClientFailure>()),
+      );
+      expect(seenBearers, isEmpty);
     },
   );
 

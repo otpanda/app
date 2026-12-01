@@ -194,7 +194,7 @@ class NativeSessionBridge
   static const _describeBackoffMs = 60000;
 
   @override
-  bool get canAddTotp => passkeys?.available ?? false;
+  bool get canAddTotp => true;
 
   final NativeSessionController controller;
   final BearerRequest _request;
@@ -1270,9 +1270,8 @@ class NativeSessionBridge
     );
   }
 
-  /// Same ceremony as the web bridge: begin (server validates the details and
-  /// binds device, generation and action), a user-verified passkey assertion
-  /// from the OS provider, then finish. The renewal key is never used here.
+  /// Adding only adds data, so a signed-in session adds an account directly:
+  /// no passkey step. Reading, export, sharing and deletion keep theirs.
   @override
   Future<String> addTotp(
     String label,
@@ -1280,39 +1279,20 @@ class NativeSessionBridge
     String secret, {
     String? catalogId,
   }) async {
-    final source = passkeys;
     if (label.trim().isEmpty ||
         label.length > 120 ||
         account.length > 120 ||
         secret.length > 2048) {
       throw StateError('Invalid authenticator details');
     }
-    if (source == null || !source.available) {
-      throw StateError('Passkeys are not available on this device.');
-    }
-    final value = {
-      'label': label,
-      'account': account,
-      'secret': secret,
-      'catalogId': ?catalogId,
-    };
-    final begin = await _call(
-      'POST',
-      '/v1/manage/totp/begin',
-      body: jsonEncode(value),
-    );
-    if (begin.status != 200) throw ClientFailure(begin.status);
-    final b = jsonDecode(begin.body);
-    if (b is! Map<String, dynamic>) throw StateError('Invalid response');
-    final assertion = await source.get(passkeyRequestJson(b, nowMs: _now()));
-    if (assertion == null) throw StateError('Passkey verification cancelled');
     final done = await _call(
       'POST',
       '/v1/manage/totp',
       body: jsonEncode({
-        ...value,
-        'token': b['token'],
-        'response': passkeyAssertionBody(assertion),
+        'label': label,
+        'account': account,
+        'secret': secret,
+        'catalogId': ?catalogId,
       }),
     );
     if (done.status != 201 && done.status != 200) {

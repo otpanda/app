@@ -2,7 +2,6 @@ import 'otp_notice.dart';
 import 'sharing_invite_link.dart';
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'transfer/import_review.dart';
 import 'transfer/migration_collection.dart';
@@ -167,63 +166,6 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
       ],
     );
   }
-}
-
-Future<bool> totpPrerequisite(
-  BuildContext context,
-  BrowserSessionBridge bridge,
-  VoidCallback? openAccount,
-) async {
-  try {
-    final response = await bridge.read('/v1/manage/account');
-    final data = jsonDecode(response.body);
-    if (response.status != 200 || data is! Map || data['passkeys'] is! int) {
-      throw const ClientFailure();
-    }
-    if (data['passkeys'] > 0) return true;
-    if (!context.mounted) return false;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        constraints: const BoxConstraints(maxWidth: 520),
-        title: const Text('Add a passkey first'),
-        content: const Text(
-          'A passkey is needed to verify authenticator setup. Add one in Account & security, then return here. Your existing sign-in keeps working.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Not now'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Account & security'),
-          ),
-        ],
-      ),
-    );
-    if (go == true) openAccount?.call();
-  } catch (_) {
-    if (context.mounted) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          constraints: const BoxConstraints(maxWidth: 520),
-          title: const Text('Could not check passkeys'),
-          content: const Text(
-            'Check your connection and try adding the authenticator again.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Done'),
-            ),
-          ],
-        ),
-      );
-    }
-  }
-  return false;
 }
 
 typedef QrCameraBuilder = Widget Function(
@@ -521,7 +463,7 @@ class _AddTotpState extends State<_AddTotp> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => error = 'Could not add authenticator. Check the key and verify with an existing passkey.',
+          () => error = 'Could not add authenticator. Check the key and try again.',
         );
       }
     } finally {
@@ -674,7 +616,7 @@ class _AddTotpState extends State<_AddTotp> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       const Text(
-        'The key is encrypted in your cloud account so OTPanda can generate codes. Verify with a passkey to save.',
+        'The key is encrypted in your cloud account so OTPanda can generate codes.',
       ),
       const SizedBox(height: 8),
       servicePicker(),
@@ -718,7 +660,7 @@ class _AddTotpState extends State<_AddTotp> {
         if (found != null)
           FilledButton(
             onPressed: busy ? null : save,
-            child: const Text('Verify and add'),
+            child: const Text('Add'),
           ),
       ],
     ),

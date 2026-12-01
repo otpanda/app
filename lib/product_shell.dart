@@ -1824,14 +1824,6 @@ class _ProductShellState extends State<ProductShell>
   }
 
   Future<void> addAuthenticator() async {
-    if (!await totpPrerequisite(
-          context,
-          widget.controller.bridge,
-          widget.onOpenAccount,
-        ) ||
-        !mounted) {
-      return;
-    }
     final id = await addTotpDialog(
       context,
       widget.controller.bridge as TotpManagementBridge,
