@@ -199,13 +199,26 @@ class _State extends State<ClientSecondFactorPending>
     final pick = await showDialog<String?>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Which number is on the other screen?'),
+        title: const Text(
+          'Which number is on the other screen?',
+          textAlign: TextAlign.center,
+        ),
         content: Wrap(
+          alignment: WrapAlignment.center,
+          runAlignment: WrapAlignment.center,
           spacing: 12,
+          runSpacing: 12,
           children: [
             for (final n in r.choices)
               FilledButton(
                 key: ValueKey('choice-$n'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(88, 72),
+                  textStyle: const TextStyle(
+                    fontSize: 36,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
                 onPressed: () => Navigator.of(c).pop(n),
                 child: Text(n),
               ),

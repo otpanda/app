@@ -479,11 +479,33 @@ class _AuthEntryState extends State<AuthEntry> {
                 ),
             ],
             if (protected && widget.bridge is AuthEntryBridge) ...[
-              Text(
-                (widget.bridge as AuthEntryBridge).pendingLabel.isEmpty
-                    ? 'Getting your code...'
-                    : 'Pick this number on a device you are already signed in on: ${(widget.bridge as AuthEntryBridge).pendingLabel}',
-              ),
+              if ((widget.bridge as AuthEntryBridge).pendingLabel.isEmpty)
+                const Text('Getting your code...')
+              else ...[
+                const Text(
+                  'Pick this number on a device you are already signed in on:',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                // Big and centered: it is read from across a second screen.
+                Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      (widget.bridge as AuthEntryBridge).pendingLabel,
+                      key: const ValueKey('pending-number'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontFamily: 'BricolageGrotesque',
+                        fontSize: 72,
+                        height: 1.1,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 4,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               if (widget.bridge is ProtectionWatchBridge)
                 _ProtectionWatcher(
                   key: const ValueKey('pending-protection-watch'),
