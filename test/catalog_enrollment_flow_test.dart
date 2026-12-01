@@ -84,10 +84,9 @@ Future<_Bridge> _open(WidgetTester t) async {
 }
 
 Future<void> pick(WidgetTester t) async {
-  await t.tap(find.byKey(const Key('find-service')));
+  await t.enterText(find.widgetWithText(TextField, 'Display name'), 'github');
   await t.pumpAndSettle();
-  await t.enterText(find.byType(TextField).last, 'github');
-  await t.pumpAndSettle();
+  expect(find.byKey(const Key('service-suggestions')), findsOneWidget);
   await t.tap(find.text('github.com'));
   await t.pumpAndSettle();
 }
@@ -113,9 +112,12 @@ void main() {
     await t.enterText(find.widgetWithText(TextField, 'GitHub'), 'Work GitHub');
     await t.pumpAndSettle();
     expect(find.byKey(const Key('chosen-service')), findsOneWidget);
+    // While a service is chosen, editing the name shows no suggestions.
+    expect(find.byKey(const Key('service-suggestions')), findsNothing);
     await t.tap(find.byKey(const Key('remove-service')));
     await t.pumpAndSettle();
-    expect(find.byKey(const Key('find-service')), findsOneWidget);
+    expect(find.byKey(const Key('chosen-service')), findsNothing);
+    expect(find.widgetWithText(TextField, 'Work GitHub'), findsOneWidget);
     await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(b.adds.single, ['Work GitHub', '', null]);
