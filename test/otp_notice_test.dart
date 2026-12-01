@@ -140,4 +140,45 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('two'), findsNothing);
   });
+
+  testWidgets('single-line notice text and icon are vertically centered', (
+    t,
+  ) async {
+    for (final s in OtpNoticeSeverity.values) {
+      for (final close in [false, true]) {
+        await t.pumpWidget(
+          host(
+            (_) => OtpNotice(
+              message: 'Passkey verification did not complete.',
+              severity: s,
+              dismiss: OtpNoticeDismiss.manual,
+              onDismiss: close ? () {} : null,
+            ),
+          ),
+        );
+        final box = t.getRect(find.byType(OtpNotice));
+        final text = t.getRect(find.byType(SelectableText));
+        final icon = t.getRect(find.byIcon(OtpNotice.iconFor(s)));
+        final tag = '${s.name} close=$close';
+        expect((text.center.dy - box.center.dy).abs(), lessThan(1), reason: 'text $tag');
+        expect((icon.center.dy - box.center.dy).abs(), lessThan(1), reason: 'icon $tag');
+      }
+    }
+  });
+
+  testWidgets('multi-line notice keeps the icon on the first line', (t) async {
+    await t.pumpWidget(
+      host(
+        (_) => SingleChildScrollView(
+          child: SizedBox(
+            width: 160,
+            child: OtpNotice(message: 'word ' * 30, title: 'Title'),
+          ),
+        ),
+      ),
+    );
+    final icon = t.getRect(find.byIcon(OtpNotice.iconFor(OtpNoticeSeverity.error)));
+    final title = t.getRect(find.text('Title'));
+    expect((icon.center.dy - title.center.dy).abs(), lessThan(1));
+  });
 }

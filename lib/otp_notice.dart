@@ -129,6 +129,7 @@ class OtpNotice extends StatelessWidget {
       ),
     };
     final style = TextStyle(color: fg);
+    final firstLine = _showClose ? 40.0 : 24.0;
     return Semantics(
       liveRegion: true,
       container: true,
@@ -137,13 +138,21 @@ class OtpNotice extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          padding: EdgeInsets.fromLTRB(12, _showClose ? 4 : 8, _showClose ? 4 : 12, _showClose ? 4 : 8),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // The icon and the first text line share one row height so a
+              // single-line notice is centered in the box, with or without a
+              // close button; longer text keeps the icon on the first line.
               Padding(
-                padding: const EdgeInsets.only(top: 2, right: 10),
-                child: Icon(iconFor(severity), color: fg, size: 22),
+                padding: const EdgeInsets.only(right: 10),
+                child: SizedBox(
+                  height: firstLine,
+                  child: Center(
+                    child: Icon(iconFor(severity), color: fg, size: 22),
+                  ),
+                ),
               ),
               Expanded(
                 child: Column(
@@ -151,11 +160,25 @@ class OtpNotice extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (title != null)
-                      Text(
-                        title!,
-                        style: style.copyWith(fontWeight: FontWeight.w700),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: firstLine),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            title!,
+                            style: style.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
                       ),
-                    SelectableText(message, style: style),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: title == null ? firstLine : 0,
+                      ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: SelectableText(message, style: style),
+                      ),
+                    ),
                     if (detail != null)
                       Theme(
                         data: Theme.of(context)
@@ -189,6 +212,7 @@ class OtpNotice extends StatelessWidget {
               if (_showClose)
                 IconButton(
                   tooltip: 'Dismiss',
+                  visualDensity: VisualDensity.compact,
                   icon: Icon(Icons.close, color: fg),
                   onPressed: onDismiss,
                 ),
