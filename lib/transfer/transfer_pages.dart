@@ -1,3 +1,4 @@
+import '../otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
@@ -270,7 +271,14 @@ class _ImportReviewState extends State<ImportReviewPage> {
             if (message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(message),
+                child: OtpNotice(
+                  message: message,
+                  severity: result == ImportSaveOutcome.saved
+                      ? OtpNoticeSeverity.success
+                      : result == ImportSaveOutcome.cancelled
+                      ? OtpNoticeSeverity.info : OtpNoticeSeverity.error,
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
               ),
             const SizedBox(height: 8),
             if (result == ImportSaveOutcome.blocked)

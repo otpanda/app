@@ -1,3 +1,4 @@
+import '../otp_notice.dart';
 import 'dart:async';
 
 import 'owner_bound_import_coordinator.dart';
@@ -52,10 +53,12 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   BatchImportSaver? saver;
   String message = 'Checking import recovery...';
   bool checking = false, terminal = false;
+  OtpNoticeSeverity messageSeverity = OtpNoticeSeverity.info;
   ImportAttempt? shown;
   ImportRecoveryBarrier? barrier;
   Timer? retry;
   String notice = '';
+  OtpNoticeSeverity noticeSeverity = OtpNoticeSeverity.info;
   String? noticeOwner, noticeRecord;
   Future<void> dismissNotice() async {
     final j = widget.journal, o = noticeOwner, r = noticeRecord;
@@ -85,6 +88,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   Future<void> _check() async {
     if (checking) return;
     checking = true;
+    messageSeverity = OtpNoticeSeverity.error;
     try {
       if (!await widget.current()) {
         if (mounted) {
@@ -115,6 +119,8 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
               ['saved', 'fenced'].contains(n['outcome'])) {
             noticeOwner = owner;
             noticeRecord = raw;
+            noticeSeverity = n['outcome'] == 'saved'
+                ? OtpNoticeSeverity.success : OtpNoticeSeverity.warning;
             notice = n['outcome'] == 'saved'
                 ? 'Your previous import was saved.'
                 : 'That import attempt was not saved.';
@@ -151,6 +157,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         case ImportRecovery.saved:
           shown = await widget.journal.read();
           setState(() {
+            messageSeverity = OtpNoticeSeverity.success;
             message = 'Your previous import was saved.';
             terminal = true;
             saver = null;
@@ -167,12 +174,14 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         case ImportRecovery.fenced:
           shown = await widget.journal.read();
           setState(() {
+            messageSeverity = OtpNoticeSeverity.warning;
             message = 'That import attempt was not saved.';
             terminal = true;
             saver = null;
           });
         case ImportRecovery.pending:
           setState(() {
+            messageSeverity = OtpNoticeSeverity.info;
             message = 'Finishing import recovery automatically...';
             saver = null;
             terminal = false;
@@ -198,12 +207,14 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
           throw StateError('retire_failed');
         }
         notice = message;
+        noticeSeverity = messageSeverity;
         retry?.cancel();
         retry = Timer(Duration.zero, _check);
       }
     } catch (_) {
       if (mounted) {
         setState(() {
+          messageSeverity = OtpNoticeSeverity.error;
           message = 'Import recovery data is unavailable or unreadable. New imports are blocked. Nothing has been removed.';
           saver = null;
           terminal = false;
@@ -225,7 +236,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
-                  Expanded(child: Text(notice)),
+                  Expanded(child: OtpNotice(message: notice, severity: noticeSeverity, dismiss: OtpNoticeDismiss.persistent)),
                   IconButton(
                     tooltip: 'Dismiss import result',
                     onPressed: dismissNotice,
@@ -258,7 +269,11 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(message),
+            OtpNotice(
+              message: message,
+              severity: messageSeverity,
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
             const SizedBox(height: 16),
             FilledButton(
               onPressed: checking ? null : _check,

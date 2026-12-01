@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/app_theme.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/transfer/export_seal.dart';
 import 'package:otpanda_client/transfer/sealed_export_source.dart';
 import 'package:otpanda_client/transfer/export_pages.dart';
@@ -66,7 +70,34 @@ final class _Transport implements ExportTransport {
   }
 }
 
+Future<void> resume(WidgetTester t) async {
+  // Real foreground return, including hidden. A result opened in the
+  // background must still pass the existing secret-wipe guards.
+  if (t.binding.lifecycleState == AppLifecycleState.paused) {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+  }
+  if (t.binding.lifecycleState == AppLifecycleState.hidden) {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  }
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+}
+
 void main() {
+  setUpAll(() async {
+    final icons = FontLoader('MaterialIcons');
+    icons.addFont(Future.value(ByteData.sublistView(File(
+      '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+    ).readAsBytesSync())));
+    await icons.load();
+    for (final entry in {'Figtree': ['Figtree-400.ttf', 'Figtree-500.ttf', 'Figtree-600.ttf', 'Figtree-700.ttf'], 'BricolageGrotesque': ['BricolageGrotesque-700.ttf', 'BricolageGrotesque-800.ttf']}.entries) {
+      final font = FontLoader(entry.key);
+      for (final file in entry.value) {
+        font.addFont(Future.value(ByteData.sublistView(File('assets/fonts/$file').readAsBytesSync())));
+      }
+      await font.load();
+    }
+  });
+
   late Map<String, dynamic> s;
   setUp(() => s = _fixture('export-scenario.json'));
   ExportEphemeralKey key() => ExportEphemeralKey.fromScalarForTest(
@@ -141,6 +172,7 @@ void main() {
         expect(order, ['save:$file']);
         expect(saved[file], isNotEmpty);
         expect(find.textContaining('File saved.'), findsOneWidget);
+        expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.success);
         expect(find.textContaining('QR code 1'), findsNothing);
         expect(
           find.text(label),
@@ -154,6 +186,30 @@ void main() {
       },
     );
   }
+
+  testWidgets('export failure notice fits narrow large-text view', (t) async {
+    t.view.physicalSize = const Size(320, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final tr = _Throwing(ExportAuthException(ExportAuthOutcome.unavailable));
+    await t.pumpWidget(MaterialApp(
+      theme: buildOtpandaTheme(Brightness.light),
+      builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(2)), child: child!),
+      home: ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: key)),
+    ));
+    await t.tap(find.text('Google Authenticator'));
+    await t.pumpAndSettle();
+    expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
+    expect(t.takeException(), isNull);
+    await t.runAsync(() async {
+      final image = await t.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first).toImage();
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      Directory('build/test-evidence').createSync(recursive: true);
+      await File('build/test-evidence/export-notice-320-large.png').writeAsBytes(bytes!.buffer.asUint8List());
+      image.dispose();
+    });
+  });
 
   testWidgets(
     'a save that is cancelled says so, saves once, and the tiles stay',
@@ -241,7 +297,7 @@ void main() {
   );
 
   testWidgets(
-    'background mid-save-passkey (no secret yet) keeps the attempt; nothing written until resumed',
+    'passkey result in background is wiped on the real hidden return transition',
     (t) async {
       final tr = _Transport(s)..finishGate = Completer<void>();
       final saved = <String>[];
@@ -269,11 +325,12 @@ void main() {
         isEmpty,
         reason: 'nothing is written while the app is still backgrounded',
       );
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pumpAndSettle();
-      // No secret existed when the app left, so the attempt was kept behind
-      // the busy state and completes once, only after resume.
-      expect(saved, ['otpanda-aegis.json']);
+      // The result opened secrets while paused. The hidden transition on
+      // return must wipe those secrets rather than save them.
+      expect(saved, isEmpty);
+      expect(find.textContaining('Hidden.'), findsOneWidget);
     },
   );
 
@@ -355,7 +412,7 @@ void main() {
     expect(saverEntered, isTrue);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await t.pump();
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await resume(t);
     await t.pump();
     result.complete(true);
     await t.pumpAndSettle();
@@ -401,7 +458,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
       }
       expect(saved, isEmpty, reason: 'not adopted while only inactive');
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pumpAndSettle();
       expect(saved, ['otpanda-aegis.json']);
       expect(find.textContaining('Hidden.'), findsNothing);
@@ -417,7 +474,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 50));
       }
       expect(find.byType(QrView), findsNothing);
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pumpAndSettle();
       expect(find.byType(QrView), findsWidgets);
       expect(find.textContaining('Hidden.'), findsNothing);
@@ -425,7 +482,7 @@ void main() {
   );
 
   testWidgets(
-    'inactive then paused before the result (no secret yet): kept, nothing written until resumed, then saved once',
+    'inactive then paused result: secrets are wiped by hidden before resume',
     (t) async {
       final (tr, saved) = await pending(t, 'Aegis');
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -433,9 +490,10 @@ void main() {
       tr.finishGate!.complete();
       await t.pump(const Duration(milliseconds: 200));
       expect(saved, isEmpty, reason: 'nothing written while backgrounded');
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pumpAndSettle();
-      expect(saved, ['otpanda-aegis.json']);
+      expect(saved, isEmpty);
+      expect(find.textContaining('Hidden.'), findsOneWidget);
     },
   );
 
@@ -480,7 +538,7 @@ void main() {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pump();
       result.complete(true);
       await t.pumpAndSettle();
@@ -501,7 +559,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 200));
       expect(writes, ['otpanda-aegis.json']);
       expect(find.textContaining('File saved.'), findsNothing);
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pumpAndSettle();
       expect(find.textContaining('File saved.'), findsOneWidget);
     },
@@ -538,7 +596,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       await t.pump();
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pumpAndSettle();
       expect(saved, isEmpty);
       expect(find.text('Aegis'), findsOneWidget);
@@ -549,7 +607,7 @@ void main() {
     'inactive then resumed before the result (sheet closes first): saved once',
     (t) async {
       final (tr, saved) = await pending(t, 'Aegis');
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await resume(t);
       await t.pump();
       tr.finishGate!.complete();
       await t.pumpAndSettle();

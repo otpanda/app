@@ -17,6 +17,11 @@ import 'batch_import_saver_test.dart' show Journal, Passkey;
 
 void main() {
   setUpAll(() async {
+    final icons = FontLoader('MaterialIcons');
+    icons.addFont(Future.value(ByteData.sublistView(File(
+      '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+    ).readAsBytesSync())));
+    await icons.load();
     for (final entry in {
       'Figtree': [
         'Figtree-400.ttf',
