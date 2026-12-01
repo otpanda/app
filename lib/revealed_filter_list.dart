@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'pull_to_refresh.dart';
 
 /// Observes real list scrolls without consuming a gesture or overscroll.
-/// Place below the fixed app bar and around the existing refresh wrapper.
+/// Place below the fixed app bar. A drag with the filters hidden only reveals
+/// them: it tells the app-wide [PullReloadHost] not to reload.
 /// Desktop is always visible; mobile starts with no row space reserved.
 class RevealedFilterList extends StatefulWidget {
   const RevealedFilterList({
