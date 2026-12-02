@@ -1,0 +1,59 @@
+name: Board status on close
+
+# Closing an issue moves its card on the OTPanda board by its current status:
+#   In Progress -> In Review, In Review -> Done, anything else (Done, Planned,
+#   Blocked, not on the board) -> unchanged.
+# The built-in "Item closed" project workflow is switched off; it set one fixed
+# status and would overwrite the status before this runs.
+
+on:
+  issues:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: board-close-status-${{ github.event.issue.number }}
+
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOARD_APP_ID }}
+          private-key: ${{ secrets.BOARD_APP_PRIVATE_KEY }}
+          owner: otpanda
+      - uses: actions/github-script@v7
+        env:
+          ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const next = { 'In Progress': 'In Review', 'In Review': 'Done' };
+            const org = await github.graphql(
+              `query { organization(login: "otpanda") { projectV2(number: 1) {
+                 id
+                 field: field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } }
+               } } }`);
+            const project = org.organization.projectV2;
+            const issue = await github.graphql(
+              `query($id: ID!) { node(id: $id) { ... on Issue { projectItems(first: 20) { nodes {
+                 id project { id }
+                 status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+               } } } } }`, { id: process.env.ISSUE_NODE_ID });
+            const item = issue.node.projectItems.nodes.find((n) => n.project.id === project.id);
+            if (!item) { core.info('Not on the board; nothing to do.'); return; }
+            const current = item.status && item.status.name;
+            const target = next[current];
+            if (!target) { core.info(`Status "${current}" stays as it is.`); return; }
+            const option = project.field.options.find((o) => o.name === target);
+            if (!option) { core.setFailed(`No "${target}" option on the board.`); return; }
+            await github.graphql(
+              `mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) {
+                 updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f,
+                   value: { singleSelectOptionId: $o } }) { projectV2Item { id } } }`,
+              { p: project.id, i: item.id, f: project.field.id, o: option.id });
+            core.info(`${current} -> ${target}`);
