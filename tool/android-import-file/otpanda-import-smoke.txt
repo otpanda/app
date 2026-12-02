@@ -1,0 +1,3 @@
+otpauth://totp/Smoke%20Red?secret=JBSWY3DPEHPK3PXP
+otpauth://totp/Smoke%20Green?secret=JBSWY3DPEHPK3PXQ
+otpauth://totp/Smoke%20Blue?secret=JBSWY3DPEHPK3PXR
