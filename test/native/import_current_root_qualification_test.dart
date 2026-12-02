@@ -212,7 +212,10 @@ void main() {
     await capture(t, key, 'review');
     await t.tap(find.text('Import 1 account'));
     await t.pumpAndSettle();
-    expect(find.text('Import saved.'), findsOneWidget);
+    // A clean save goes back by itself with a short snackbar, no saved page.
+    expect(find.text('Imported 1 account.'), findsOneWidget);
+    expect(find.text('Import saved.'), findsNothing);
+    expect(find.text('Import from file'), findsOneWidget);
     expect(find.text('Cancel'), findsNothing);
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(find.textContaining('Nothing is saved until'), findsNothing);

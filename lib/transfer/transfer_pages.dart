@@ -1,6 +1,7 @@
 import '../otp_notice.dart';
 
 import 'package:material_ui/material_ui.dart';
+import '../content_width.dart';
 
 import '../app_theme.dart';
 import '../offline_totp/import_outcome.dart';
@@ -50,7 +51,7 @@ class TransferCodesPage extends StatelessWidget {
   final VoidCallback? onImportFile;
 
   @override
-  Widget build(BuildContext context) => ListView(
+  Widget build(BuildContext context) => ContentWidth(child: ListView(
     padding: const EdgeInsets.all(16),
     children: [
       _card(context, 'Import codes', [
@@ -91,7 +92,7 @@ class TransferCodesPage extends StatelessWidget {
         ]),
       ],
     ],
-  );
+  ));
 }
 
 String skippedLabel(SkippedEntry k) => k.accountName == null
@@ -153,11 +154,13 @@ class _ImportReviewState extends State<ImportReviewPage> {
       busy = false;
       result = o;
     });
+    var cleanupFailed = false;
     if (o == ImportSaveOutcome.saved || o == ImportSaveOutcome.notSaved) {
       try {
         final ack = acknowledgeResult;
         if (ack != null && !await ack()) throw StateError('retire_failed');
       } catch (_) {
+        cleanupFailed = true;
         if (mounted) {
           setState(
             () => message = 'Import result is verified. Recovery cleanup will retry when you return to Transfer codes.',
@@ -175,7 +178,23 @@ class _ImportReviewState extends State<ImportReviewPage> {
           () => message = 'Import is busy right now. This selection was not submitted. Try again later.',
         );
       case ImportSaveOutcome.saved:
-        setState(() => message = 'Import saved.');
+        // A clean success needs no page of its own: go back to where the
+        // import started with a short note. Skipped entries or a cleanup
+        // warning keep the page, since those need to be read.
+        if (mounted && widget.model.skipped.isEmpty && !cleanupFailed) {
+          final count = widget.model.selectedCount;
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          Navigator.of(context).pop(true);
+          messenger?.showSnackBar(
+            SnackBar(
+              content: Text(
+                count == 1 ? 'Imported 1 account.' : 'Imported $count accounts.',
+              ),
+            ),
+          );
+        } else {
+          setState(() => message = 'Import saved.');
+        }
       case ImportSaveOutcome.notSaved:
         setState(() => message = 'Nothing was saved. You can try again.');
       case ImportSaveOutcome.cancelled:
@@ -208,7 +227,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
                 : 'Review import',
           ),
         ),
-        body: ListView(
+        body: ContentWidth(child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             Text(
@@ -319,7 +338,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
                 child: const Text('Cancel'),
               ),
           ],
-        ),
+        )),
       ),
     );
   }

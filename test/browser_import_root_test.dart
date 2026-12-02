@@ -1,8 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
-import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
@@ -229,27 +226,13 @@ void main() {
       expect(find.text('Import 1 account'), findsOneWidget);
       await t.tap(find.text('Import 1 account'));
       await t.pumpAndSettle();
-      expect(find.text('Import saved.'), findsOneWidget);
+      // A clean save returns by itself, no "Import saved" page.
+      expect(find.text('Import saved.'), findsNothing);
+      expect(find.text('Review import'), findsNothing);
       expect(h.begin, 1);
       expect(h.finish, 1);
       expect(journal.value, isNull);
       expect(find.text('Got it'), findsNothing);
-      final view = t.binding.renderViews.first;
-      await t.runAsync(() async {
-        final image = await (view.debugLayer! as OffsetLayer).toImage(
-          Offset.zero & view.size,
-        );
-        final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        final folder = Directory.systemTemp.createTempSync(
-          'import-root-pixels-',
-        );
-        addTearDown(() => folder.deleteSync(recursive: true));
-        await File('${folder.path}/saved.png')
-            .writeAsBytes(data!.buffer.asUint8List());
-        image.dispose();
-      });
-      await t.tap(find.text('Done'));
-      await t.pumpAndSettle();
       await t.pumpWidget(const SizedBox());
       await t.pumpAndSettle();
       host.entries = h.entries;
