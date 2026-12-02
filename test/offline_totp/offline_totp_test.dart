@@ -76,12 +76,15 @@ void main() {
       );
     }
   });
-  test('migration supports explicit version one only', () {
+  test('migration supports versions one and two only', () {
     final param = [10, 10, ...List.filled(10, 65), 18, 1, 120, 48, 2];
-    for (final version in [0, 2, 127]) {
+    for (final version in [0, 3, 127]) {
       final u =
           'otpauth-migration://offline?data=${Uri.encodeQueryComponent(base64.encode([10, param.length, ...param, 16, version]))}';
-      expect(() => parseMigrationUri(u), fails(OtpFormatError.malformed));
+      expect(
+        () => parseMigrationUri(u),
+        fails(OtpFormatError.unsupportedVersion),
+      );
     }
   });
   group('base32', () {
@@ -506,19 +509,18 @@ void main() {
     test('ambiguous or contradictory names are refused, not guessed', () {
       expect(
         () => parseMigrationUri(one('A:B:C')),
-        fails(OtpFormatError.malformed),
+        fails(OtpFormatError.notRepresentable),
       );
       expect(
         () => parseMigrationUri(one('Other:bob', issuer: 'Acme')),
-        fails(OtpFormatError.malformed),
+        fails(OtpFormatError.notRepresentable),
       );
-      expect(
-        () => parseMigrationUri(one(':bob')),
-        fails(OtpFormatError.malformed),
-      );
+      // An empty issuer before the colon is just no issuer.
+      final bare = parseMigrationUri(one(':bob')).accounts.single;
+      expect([bare.issuer, bare.accountName], [null, 'bob']);
       expect(
         () => parseMigrationUri(one('Acme:')),
-        fails(OtpFormatError.malformed),
+        fails(OtpFormatError.notRepresentable),
       );
     });
     test('invisible and bidirectional characters in labels are refused', () {
