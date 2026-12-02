@@ -993,11 +993,11 @@ void main() {
       expect(find.text('Authenticator accounts'), findsOneWidget);
       expect(find.text('Combined'), findsNWidgets(2));
       expect(find.text('654 321'), findsOneWidget);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await t.tap(find.text('654 321'));
       await t.pump();
       expect(receivedCopies, 1);
-      await t.tap(find.text('0000001'));
+      await t.tap(find.text('000 0001'));
       await t.pump();
       expect(clip, '0000001');
       expect(receivedCopies, 1);
@@ -1097,7 +1097,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       expect(find.text('No active code'), findsNothing);
       expect(find.byType(RefreshBar), findsOneWidget);
@@ -1163,7 +1163,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       // Codes are retained across backgrounding within their validity window.
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.text('No active code'), findsNothing);
       if (Platform.isLinux) {
         await expectLater(
@@ -1175,7 +1175,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1276,14 +1276,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Paused inside the validity window: the code stays on the tile.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Time passes past expiry while paused, then resume: the expired code
       // must not render, and the replacement loads without any manual action.
@@ -1294,10 +1294,10 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       await tester.pump(const Duration(seconds: 2));
       expect(bridge.batches, 2);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1398,7 +1398,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Hide, then the workspace moves to another owner while no frames run.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -1419,12 +1419,12 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       // Past the 3 s request spacing and success holdoff so the renewal can go.
       t = 20000;
       await tester.pump(const Duration(seconds: 2));
       expect(bridge.batches, 2);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1526,7 +1526,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Hide, then the entry disappears from the workspace while no frames
       // run, as when access was revoked elsewhere.
@@ -1548,11 +1548,11 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       expect(find.text('Test'), findsNothing);
       await tester.pump(const Duration(seconds: 2));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1613,7 +1613,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(bridge.batches, 1);
-    expect(find.text('0000001'), findsNothing);
+    expect(find.text('000 0001'), findsNothing);
     await tester.tap(find.text('Test'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -1996,13 +1996,13 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       Element? first;
       final remainings = <int>[];
       for (var i = 0; i < 10; i++) {
         t += 1000;
         await tester.pump(const Duration(seconds: 1));
-        expect(find.text('0000001'), findsOneWidget, reason: 'code unchanged');
+        expect(find.text('000 0001'), findsOneWidget, reason: 'code unchanged');
         final bar = tester.widget<RefreshBar>(find.byType(RefreshBar));
         remainings.add(bar.remainingMs);
         first ??= tester.element(find.byType(RefreshBar));
@@ -2131,13 +2131,13 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       final before = tester.getSize(find.byType(Card).last).height;
       t = 15001;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Renewing code...'), findsNothing);
       expect(find.text('No active code'), findsNothing);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
@@ -2195,7 +2195,7 @@ void main() {
       t = 15401;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Renewing code...'), findsNothing);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
@@ -2297,13 +2297,13 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('1111111'), findsOneWidget);
+      expect(find.text('111 1111'), findsOneWidget);
       // Advance to the first early switch then a second period. The timer
       // callback must notify/re-arm even though no new batch is fetched.
       await tester.pump(const Duration(milliseconds: 12875));
-      expect(find.text('2222222'), findsOneWidget);
+      expect(find.text('222 2222'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 30000));
-      expect(find.text('3333333'), findsOneWidget);
+      expect(find.text('333 3333'), findsOneWidget);
       expect(bridge.batches, 1);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
@@ -2405,11 +2405,11 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       t = 15500;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Updating'), findsOneWidget);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       await tester.tap(find.text('Test'));
       await tester.pump();
@@ -2424,7 +2424,7 @@ void main() {
       }
       t = 18000;
       await tester.pump(const Duration(seconds: 3));
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       expect(find.text('Updating'), findsNothing);
       await tester.binding.setSurfaceSize(null);
       await tester.pumpWidget(const SizedBox());
@@ -2516,7 +2516,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('0000001'), findsOneWidget);
+    expect(find.text('000 0001'), findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(390, 844));
     await tester.pump();
     expect(find.text('Tap a card to copy'), findsOneWidget);
@@ -2617,12 +2617,12 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('0000001'), findsOneWidget);
-    final width = tester.getSize(find.text('0000001')).width;
+    expect(find.text('000 0001'), findsOneWidget);
+    final width = tester.getSize(find.text('000 0001')).width;
     t = 18000;
     await tester.pump(const Duration(seconds: 18));
-    expect(find.text('-------'), findsOneWidget);
-    expect(tester.getSize(find.text('-------')).width, width);
+    expect(find.text('--- ----'), findsOneWidget);
+    expect(tester.getSize(find.text('--- ----')).width, width);
     expect(find.byTooltip('Copy code'), findsNothing);
     await tester.binding.setSurfaceSize(const Size(390, 844));
     await tester.pump();
@@ -2713,7 +2713,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       final before = bridge.batches;
       wall =
           60000; // open workspace read gate; batch monotonic clock is unchanged
@@ -2721,12 +2721,12 @@ void main() {
       await tester.pump();
       await tester.pump();
       // Post-frame reconciliation must not clear the code or request duplicates.
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(bridge.batches, before);
       c.applyEntryEdit('a', service: 'Renamed');
       await tester.pump();
       await tester.pump();
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(bridge.batches, before);
       bridge.routes['/v1/manage/entries'] = const SessionResponse(
         200,
@@ -2737,7 +2737,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(
-        find.text('0000001'),
+        find.text('000 0001'),
         findsOneWidget,
       ); // null metadata becomes known, same held shape
       bridge.routes['/v1/manage/session'] = const SessionResponse(
@@ -2749,7 +2749,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(
-        find.text('0000001'),
+        find.text('000 0001'),
         findsNothing,
       ); // same entry id, different owner
       // A freshly authenticated list no longer authorizes the removed entry.
@@ -2761,7 +2761,7 @@ void main() {
       await c.refresh();
       await tester.pump();
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       c.dispose();
     },
