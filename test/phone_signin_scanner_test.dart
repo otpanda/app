@@ -107,6 +107,11 @@ void main() {
         find.text('Sign-in approved. Continue on the other device.'),
         findsOneWidget,
       );
+      expect(find.byKey(const Key('signin-result-approved')), findsOneWidget);
+      expect(
+        t.getSize(find.byKey(const Key('signin-result-approved'))).width,
+        greaterThanOrEqualTo(96),
+      );
     },
   );
   for (final deny in [false, true]) {
