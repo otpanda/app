@@ -470,8 +470,8 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Import 1 account'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Done'));
-      await t.pumpAndSettle();
+      // A clean save goes back by itself; there is no saved page or Done.
+      expect(find.text('Done'), findsNothing);
       expect(saver.calls, 1);
       expect(bridge.adds, 0);
       expect(result, '');
@@ -514,7 +514,8 @@ void main() {
         ], batchId: 79).single,
       );
       await t.pumpAndSettle();
-      expect(find.textContaining('possible duplicate'), findsWidgets);
+      expect(find.text('Possible duplicate'), findsOneWidget);
+      expect(find.textContaining('possible duplicates'), findsWidgets);
       expect(find.text('Import 0 accounts'), findsOneWidget);
       expect(saver.calls, 0);
     },
