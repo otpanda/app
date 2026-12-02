@@ -290,6 +290,7 @@ const _skippable = {
   OtpFormatError.unsupportedAlgorithm,
   OtpFormatError.unsupportedDigits,
   OtpFormatError.badSecret,
+  OtpFormatError.notRepresentable,
 };
 
 MigrationBatch _decodePayload(Uint8List data, bool skipUnsupported) {
@@ -347,7 +348,12 @@ MigrationBatch _decodePayload(Uint8List data, bool skipUnsupported) {
       r.skip(wire);
     }
   }
-  if (version != 1) throw const OtpFormatException(OtpFormatError.malformed);
+  // Google's current Authenticator writes version 2 (and extra per-entry
+  // fields this reader skips); version 1 is the original. Both carry the same
+  // account fields. Anything else is a container this reader does not know.
+  if (version != 1 && version != 2) {
+    throw const OtpFormatException(OtpFormatError.unsupportedVersion);
+  }
   if (accounts.isEmpty && skipped.isEmpty) {
     throw const OtpFormatException(OtpFormatError.malformed);
   }
@@ -423,22 +429,27 @@ OtpAccount _decodeParams(
     throw const OtpFormatException(OtpFormatError.malformed);
   }
   final d = extDigits ?? base;
-  if (secret == null || name == null) {
-    throw const OtpFormatException(OtpFormatError.malformed);
+  if (secret == null) {
+    throw const OtpFormatException(OtpFormatError.badSecret);
   }
-  // Google stores "Issuer:account" in name when issuer is also set.
-  var account = name;
-  if ((issuer == null || issuer.isEmpty) && name.contains(':')) {
+  // Google stores "Issuer:account" in name when issuer is also set. A name
+  // Google left empty is simply absent on the wire.
+  var account = name ?? '';
+  if ((issuer == null || issuer.isEmpty) && account.contains(':')) {
     // Older Google exports put "Issuer:account" in the name with no issuer.
-    final parts = name.split(':');
-    if (parts.length != 2 || parts[0].isEmpty || parts[1].trimLeft().isEmpty) {
-      throw const OtpFormatException(OtpFormatError.malformed);
-    }
-    issuer = parts[0];
-    account = parts[1].trimLeft();
+    final cut = account.indexOf(':');
+    issuer = account.substring(0, cut);
+    account = account.substring(cut + 1).trimLeft();
+  } else if (issuer != null &&
+      issuer.isNotEmpty &&
+      account.startsWith('$issuer:')) {
+    account = account.substring(issuer.length + 1).trimLeft();
   }
-  if (issuer != null && issuer.isNotEmpty && name.startsWith('$issuer:')) {
-    account = name.substring(issuer.length + 1).trimLeft();
+  // OTPanda labels cannot be empty, padded, or contain a colon. One entry
+  // like that is skipped (and listed for adding by hand), not the whole export.
+  if (!_labelOk(account) ||
+      (issuer != null && issuer.isNotEmpty && !_labelOk(issuer))) {
+    throw const OtpFormatException(OtpFormatError.notRepresentable);
   }
   return OtpAccount(
     issuer: (issuer == null || issuer.isEmpty) ? null : issuer,
@@ -456,6 +467,14 @@ OtpAccount _decodeParams(
     },
   );
 }
+
+bool _labelOk(String v) =>
+    v.isNotEmpty &&
+    v.length <= OtpAccount.maxLabelLength &&
+    v == v.trim() &&
+    !RegExp(
+      r'[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb:]',
+    ).hasMatch(v);
 
 String _utf8(Uint8List b) {
   try {

@@ -43,7 +43,8 @@ String migrationErrorMessage(OtpFormatError e) => switch (e) {
   OtpFormatError.tooLarge => 'This export is too large to import.',
   OtpFormatError.unsupportedType =>
     'This export has a code type that is not supported.',
-  _ => 'The QR code was scanned, but its contents are not a valid Google Authenticator export. Show the export again, or export again from the source app.',
+  _ =>
+    'The QR code was scanned, but its contents are not a valid Google Authenticator export (${e.name}). Show the export again, or export again from the source app.',
 };
 
 /// The one scanner for adding keys. It reads the QR itself: a normal setup QR

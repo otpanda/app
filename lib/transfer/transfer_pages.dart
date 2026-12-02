@@ -1,4 +1,5 @@
 import '../otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
@@ -102,6 +103,8 @@ String skipReason(OtpFormatError e) => switch (e) {
   OtpFormatError.unsupportedAlgorithm => 'unsupported algorithm',
   OtpFormatError.unsupportedDigits => 'unsupported number of digits',
   OtpFormatError.badSecret => 'the key is missing or invalid',
+  OtpFormatError.notRepresentable =>
+    'the name is empty or has a character OTPanda cannot keep, such as a colon',
   _ => 'not readable',
 };
 
@@ -276,7 +279,8 @@ class _ImportReviewState extends State<ImportReviewPage> {
                   severity: result == ImportSaveOutcome.saved
                       ? OtpNoticeSeverity.success
                       : result == ImportSaveOutcome.cancelled
-                      ? OtpNoticeSeverity.info : OtpNoticeSeverity.error,
+                      ? OtpNoticeSeverity.info
+                      : OtpNoticeSeverity.error,
                   dismiss: OtpNoticeDismiss.persistent,
                 ),
               ),
