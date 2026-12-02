@@ -106,6 +106,7 @@ void main() {
         find.text('Approved. Continue on the other device.'),
         findsOneWidget,
       );
+      expect(find.byKey(const Key('signin-result-approved')), findsOneWidget);
       expect(find.textContaining('number'), findsNothing);
       feed(
         jsonEncode([

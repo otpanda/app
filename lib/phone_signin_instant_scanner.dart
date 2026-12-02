@@ -1,9 +1,11 @@
 import 'otp_notice.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
 import 'phone_signin_qr.dart';
+import 'phone_signin_result.dart';
 import 'qr_camera.dart';
 
 /// Opened from Settings > Accounts > Sign-in methods. Scanning a valid OTPanda
@@ -66,11 +68,9 @@ class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
       appBar: AppBar(title: const Text('Sign in another device')),
       body: SafeArea(
         child: done
-            ? const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text('Approved. Continue on the other device.'),
-                ),
+            ? const PhoneSigninResult(
+                message: 'Approved. Continue on the other device.',
+                approved: true,
               )
             : Stack(
                 fit: StackFit.expand,
@@ -104,7 +104,10 @@ class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: error != null
-                          ? OtpNotice(message: error!, dismiss: OtpNoticeDismiss.persistent)
+                          ? OtpNotice(
+                              message: error!,
+                              dismiss: OtpNoticeDismiss.persistent,
+                            )
                           : const Text(
                               'Scan the sign-in code on the device you want to sign in. Only scan a code you opened yourself.',
                               style: TextStyle(color: Colors.white),

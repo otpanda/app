@@ -1,9 +1,11 @@
 import 'otp_notice.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
 import 'phone_signin_qr.dart';
+import 'phone_signin_result.dart';
 import 'qr_camera.dart';
 
 /// Only opened by the Account & security phone sign-in entry. A captured QR
@@ -30,6 +32,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
   List<String>? choices;
   bool busy = false, done = false;
   String? error, result;
+  bool approved = false;
   QrCameraProblem? cameraProblem;
   @override
   void initState() {
@@ -94,6 +97,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
       if (mounted) {
         setState(() {
           done = true;
+          approved = status == 'approved';
           result = status == 'approved'
               ? 'Sign-in approved. Continue on the other device.'
               : number == null
@@ -119,12 +123,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
       appBar: AppBar(title: const Text('Sign in another device')),
       body: SafeArea(
         child: done
-            ? Center(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text(result!),
-                ),
-              )
+            ? PhoneSigninResult(message: result!, approved: approved)
             : values != null
             ? ListView(
                 padding: const EdgeInsets.all(24),
