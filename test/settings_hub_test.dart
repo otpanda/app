@@ -200,6 +200,7 @@ void main() {
     expect(find.text('Development build'), findsOneWidget);
     expect(find.text('Source code'), findsOneWidget);
     expect(find.text('Website'), findsOneWidget);
+    expect(find.byKey(const Key('about-service-credit')), findsOneWidget);
     await t.tap(find.text('Open-source licenses'));
     await t.pumpAndSettle();
     expect(find.byType(LicensePage), findsOneWidget);
