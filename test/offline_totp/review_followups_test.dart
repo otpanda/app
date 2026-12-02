@@ -91,7 +91,7 @@ void main() {
         issuer: null,
         accountName: 'x',
         secret: Uint8List(20),
-        digits: 9,
+        digits: 11,
       ),
       fails(OtpFormatError.unsupportedDigits),
     );

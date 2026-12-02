@@ -52,7 +52,7 @@ void main() {
       'name,login_username,login_totp\nSeven,seven@test,$uri\n',
     );
     expect((csv.accounts.single.digits, csv.accounts.single.period), (7, 60));
-    for (final digits in [5, 9]) {
+    for (final digits in [5, 11]) {
       expect(
         () => account.withParameters(digits: digits),
         fails(OtpFormatError.unsupportedDigits),
@@ -80,7 +80,7 @@ void main() {
           _svc('H', {'account': 'h@x', 'tokenType': 'HOTP', 'counter': 3}),
           _svc('S', {'account': 's@x', 'tokenType': 'STEAM'}),
           _svc('M', {'account': 'm@x', 'algorithm': 'MD5'}),
-          _svc('D7', {'account': 'd@x', 'digits': 9}),
+          _svc('D11', {'account': 'd@x', 'digits': 11}),
           _svc('Z', {'account': 'z@x'}, secret: '1!!!'),
         ]),
       );

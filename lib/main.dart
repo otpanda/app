@@ -1,3 +1,4 @@
+import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
 import 'pull_to_refresh.dart';
 import 'page_reload_stub.dart'
@@ -550,7 +551,7 @@ class _ClientHomeState extends State<ClientHome> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          code == null ? '' : '${code.substring(0, 3)} ${code.substring(3)}',
+          code == null ? '' : spacedCode(code),
           style: TextStyle(
             fontFamily: 'Figtree',
             fontFeatures: const [FontFeature.tabularFigures()],
