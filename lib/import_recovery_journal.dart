@@ -12,10 +12,14 @@ class ImportAttempt {
     required this.admissionId,
     required this.count,
     this.outcome = 'pending',
+    this.protocol = 3,
   });
   final String ownerId, deviceId, nonce, admissionId;
   final int count;
   final String outcome;
+
+  /// Wire protocol of the attempt: 2 (passkey ceremony) or 3 (single request).
+  final int protocol;
   ImportAttempt terminal(String result) => ImportAttempt(
     ownerId: ownerId,
     deviceId: deviceId,
@@ -23,21 +27,24 @@ class ImportAttempt {
     admissionId: admissionId,
     count: count,
     outcome: result,
+    protocol: protocol,
   );
   Map<String, Object> get json => {
-    'v': 2,
+    'v': 3,
     'ownerId': ownerId,
     'deviceId': deviceId,
     'nonce': nonce,
     'admissionId': admissionId,
     'count': count,
     'outcome': outcome,
+    'protocol': protocol,
   };
   String encode() => jsonEncode(json);
   static ImportAttempt? decode(String raw) {
     try {
       if (utf8.encode(raw).length > 1024) return null;
       final v = jsonDecode(raw);
+      // v2 records predate the protocol field; they are protocol 2 attempts.
       if (v is! Map ||
           v.keys.toSet().difference({
             'v',
@@ -47,9 +54,10 @@ class ImportAttempt {
             'admissionId',
             'count',
             'outcome',
+            'protocol',
           }).isNotEmpty ||
-          v.length != 7 ||
-          v['v'] != 2) {
+          (v['v'] == 2 ? v.length != 7 : v['v'] == 3 ? v.length != 8 : true) ||
+          (v['v'] == 3 && v['protocol'] != 3)) {
         return null;
       }
       bool id(Object? s) =>
@@ -63,7 +71,7 @@ class ImportAttempt {
           !RegExp(r'^[A-Za-z0-9_-]{22,64}$').hasMatch(v['admissionId']) ||
           v['count'] is! int ||
           v['count'] < 1 ||
-          v['count'] > 50) {
+          v['count'] > 200) {
         return null;
       }
       return ImportAttempt(
@@ -73,6 +81,7 @@ class ImportAttempt {
         admissionId: v['admissionId'],
         count: v['count'],
         outcome: v['outcome'],
+        protocol: v['v'] == 2 ? 2 : 3,
       );
     } catch (_) {
       return null;
@@ -223,7 +232,7 @@ class ImportRecoveryBarrier {
       // Only this verified owner/device boundary may reconcile the nonce.
       // It can never resend a finish or recover its seed-bearing payload.
       final r = await (recover ?? fence)({
-        'protocol': 2,
+        'protocol': rec.protocol,
         'batchNonce': rec.nonce,
         'admissionId': rec.admissionId,
         if (recover == null) 'fence': true else 'recover': true,

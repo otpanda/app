@@ -38,25 +38,6 @@ class Host extends Bridge implements BrowserImportBridge, ProfileCacheBridge {
   Future<SessionResponse> importPost(String path, String raw, int epoch) async {
     if (path.endsWith('batch-begin')) {
       begin++;
-      return SessionResponse(
-        200,
-        jsonEncode({
-          'protocol': 2,
-          'admissionId': 'B' * 32,
-          'token': 'otpda_${'A' * 55}',
-          'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
-          'options': {
-            'challenge': 'A' * 43,
-            'rpId': 'otpanda.github.io',
-            'timeout': 60000,
-            'userVerification': 'required',
-            'allowCredentials': [],
-          },
-        }),
-      );
-    }
-    if (path.endsWith('batch-finish')) {
-      finish++;
       entries = [
         {
           'entry_id': 'saved',
@@ -76,8 +57,12 @@ class Host extends Bridge implements BrowserImportBridge, ProfileCacheBridge {
       ];
       return const SessionResponse(
         201,
-        '{"status":"saved","entryIds":["saved"]}',
+        '{"protocol":3,"status":"saved","entryIds":["saved"]}',
       );
+    }
+    if (path.endsWith('batch-finish')) {
+      finish++;
+      return const SessionResponse(410, '{"error":"gone"}');
     }
     return const SessionResponse(
       200,
@@ -230,7 +215,7 @@ void main() {
       expect(find.text('Import saved.'), findsNothing);
       expect(find.text('Review import'), findsNothing);
       expect(h.begin, 1);
-      expect(h.finish, 1);
+      expect(h.finish, 0);
       expect(journal.value, isNull);
       expect(find.text('Got it'), findsNothing);
       await t.pumpWidget(const SizedBox());
@@ -240,7 +225,7 @@ void main() {
       await mount(host, 'codes');
       expect(find.text('Example'), findsWidgets);
       expect(find.textContaining('123'), findsWidgets);
-      expect(h.finish, 1);
+      expect(h.finish, 0);
       expect(host.finish, 0);
       expect(journal.value, isNull);
     },

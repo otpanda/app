@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import '../import_recovery_journal.dart';
 import '../native/native_device_routes.dart' show DevicePost;
-import '../native/native_passkey.dart';
 import '../offline_totp/otp_account.dart';
 import 'batch_import_saver.dart';
 import 'import_review.dart';
@@ -17,7 +16,6 @@ class OwnerBoundImportCoordinator
     required this.current,
     required this.readSession,
     required this.post,
-    required this.passkeys,
     required this.journal,
     this.recover,
   });
@@ -25,7 +23,6 @@ class OwnerBoundImportCoordinator
   final Future<bool> Function() current;
   final Future<({int status, String body})> Function() readSession;
   final DevicePost post;
-  final PasskeyAssertionSource passkeys;
   final ImportJournal journal;
   final ImportFencePost? recover;
   BatchImportSaver? _saver;
@@ -41,7 +38,6 @@ class OwnerBoundImportCoordinator
     _owner = barrier.ownerId;
     return _saver ??= BatchImportSaver(
       post: post,
-      passkeys: passkeys,
       current: current,
       recovery: barrier,
     );

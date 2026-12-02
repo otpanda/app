@@ -3,7 +3,7 @@ import 'package:otpanda_client/transfer/batch_import_saver.dart';
 import 'package:otpanda_client/transfer/import_review.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 
-import '../transfer/batch_import_saver_test.dart' show Journal, Passkey;
+import '../transfer/batch_import_saver_test.dart' show Journal;
 
 import 'dart:typed_data';
 
@@ -51,16 +51,6 @@ class _G implements GoogleIdTokenSource {
   bool get available => true;
   @override
   Future<String?> idToken({required String nonce}) async => 't';
-}
-
-class _RenewPasskey extends Passkey {
-  _RenewPasskey(this.renew);
-  final Future<void> Function() renew;
-  @override
-  Future<String?> get(String request) async {
-    await renew();
-    return super.get(request);
-  }
 }
 
 class _RenewJournal extends Journal {
@@ -255,12 +245,10 @@ void main() {
         c.identityEpoch == epoch &&
         c.phase == NativeSessionPhase.signedIn &&
         c.session?.deviceId == 'DEV';
-    final journal = _RenewJournal(c.forceRenew),
-        passkey = _RenewPasskey(c.forceRenew);
-    var begins = 0, finishes = 0;
+    final journal = _RenewJournal(c.forceRenew);
+    var begins = 0;
     final nonces = <Object?>[];
     final saver = BatchImportSaver(
-      passkeys: passkey,
       current: current,
       nowMs: () => 1000000,
       recovery: ImportRecoveryBarrier(
@@ -274,33 +262,19 @@ void main() {
         if (path.endsWith('batch-begin')) {
           begins++;
           nonces.add(body['batchNonce']);
+          // A silent token renewal can land mid-request; the same session
+          // epoch keeps the flow usable.
+          await c.forceRenew();
           return (
-            status: 200,
+            status: 201,
             body: <String, dynamic>{
-              'protocol': 2,
-              'admissionId': 'B' * 32,
-              'token': 'otpda_${'A' * 55}',
-              'expiresAt': 1060000,
-              'options': {
-                'challenge': 'A' * 43,
-                'rpId': 'otpanda.github.io',
-                'userVerification': 'required',
-                'timeout': 60000,
-                'allowCredentials': [
-                  {'id': 'Y2lk', 'type': 'public-key'},
-                ],
-              },
+              'protocol': 3,
+              'status': 'saved',
+              'entryIds': ['entry$begins'],
             },
           );
         }
-        finishes++;
-        await c.forceRenew();
-        return (
-          status: 201,
-          body: <String, dynamic>{
-            'entryIds': ['entry$finishes'],
-          },
-        );
+        return (status: 503, body: null);
       },
     );
     final accounts = [
@@ -318,9 +292,7 @@ void main() {
     expect(await saver.acknowledgeShown(), true);
     expect(await saver.save(accounts), ImportSaveOutcome.saved);
     expect(begins, 2);
-    expect(finishes, 2);
     expect(nonces.toSet().length, 2);
-    expect(passkey.calls, 2);
     expect(c.identityEpoch, epoch);
     expect(journal.value?.outcome, 'saved');
   });

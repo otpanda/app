@@ -7,7 +7,6 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../native/native_passkey.dart';
 import '../native/native_device_routes.dart' show DevicePost;
 import '../import_recovery_journal.dart';
 import 'batch_import_saver.dart';
@@ -22,7 +21,6 @@ class VerifiedImportFlow extends StatefulWidget {
     required this.current,
     required this.readSession,
     required this.post,
-    required this.passkeys,
     required this.journal,
     this.readFile,
     this.existing = const {},
@@ -40,7 +38,6 @@ class VerifiedImportFlow extends StatefulWidget {
   final Future<bool> Function() current;
   final Future<({int status, String body})> Function() readSession;
   final DevicePost post;
-  final PasskeyAssertionSource passkeys;
   final ImportJournal journal;
   final Future<String?> Function()? readFile;
   final Future<void> Function()? onSaved;
@@ -144,7 +141,6 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
               widget.coordinator?.bind(recovery) ??
               BatchImportSaver(
                 post: widget.post,
-                passkeys: widget.passkeys,
                 current: widget.current,
                 recovery: recovery,
               );

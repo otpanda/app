@@ -20,18 +20,19 @@ import 'transfer/batch_import_saver_test.dart' show Journal;
 class RootHost extends Host implements TotpManagementBridge {
   RootHost() : super(Journal());
   void Function()? revoked;
-  final proofGate = Completer<String>();
-  bool holdProof = false;
+  final beginGate = Completer<void>();
+  bool holdBegin = false;
   int adds = 0;
   @override
   void onProfileRevoked(void Function() f) => revoked = f;
   @override
-  Future<String> importProve(String s, int e) async {
-    if (holdProof) {
-      proof++;
-      return proofGate.future;
+  Future<SessionResponse> importPost(String path, String raw, int epoch) async {
+    final r = await super.importPost(path, raw, epoch);
+    // The commit already happened server-side; only the reply is in flight.
+    if (holdBegin && path.endsWith('batch-begin')) {
+      await beginGate.future;
     }
-    return super.importProve(s, e);
+    return r;
   }
 
   @override
@@ -99,13 +100,13 @@ void main() {
   });
   for (final inFlight in [false, true]) {
     testWidgets(
-      'actual root profile invalidation closes Add-key review; proof in flight $inFlight cannot finish',
+      'actual root profile invalidation closes Add-key review; begin in flight $inFlight never double-commits',
       (t) async {
         t.view.physicalSize = const Size(1000, 900);
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.resetPhysicalSize);
         addTearDown(t.view.resetDevicePixelRatio);
-        final h = RootHost()..holdProof = inFlight;
+        final h = RootHost()..holdBegin = inFlight;
         await t.pumpWidget(
           MaterialApp(
             theme: otpandaTheme(),
@@ -159,8 +160,9 @@ void main() {
           for (var i = 0; i < 10; i++) {
             await t.pump(const Duration(milliseconds: 100));
           }
+          // Protocol 3: the begin request itself commits; no passkey proof.
           expect(h.begin, 1);
-          expect(h.proof, 1);
+          expect(h.proof, 0);
           expect(h.finish, 0);
         }
         h.endIdentity();
@@ -171,13 +173,12 @@ void main() {
         expect(find.text('Review import'), findsNothing);
         expect(dialog, findsNothing);
         if (inFlight) {
-          h.proofGate.complete(
-            '{"id":"c","rawId":"c","type":"public-key","response":{"clientDataJSON":"a","authenticatorData":"a","signature":"a","userHandle":null}}',
-          );
+          h.beginGate.complete();
           for (var i = 0; i < 10; i++) {
             await t.pump(const Duration(milliseconds: 100));
           }
         }
+        expect(h.begin, inFlight ? 1 : 0);
         expect(h.finish, 0);
         expect(h.adds, 0);
         expect(t.takeException(), isNull);
