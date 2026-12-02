@@ -20,7 +20,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:otpanda_client/native/android_adapters.dart';
 import 'package:otpanda_client/native/native_auth.dart';
-import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
 import 'package:otpanda_client/native/native_session.dart';
 
