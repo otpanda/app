@@ -130,8 +130,12 @@ class BatchImportSaver
       final items = [
         for (final a in accounts)
           {
+            // Never duplicate the name into the account field: when the source
+            // gave no separate account name (or an identical one), it stays empty.
             'label': a.issuer ?? a.accountName,
-            'account': a.accountName,
+            'account': a.issuer == null || a.issuer == a.accountName
+                ? ''
+                : a.accountName,
             'secret': encodeOtpauthUri(a),
           },
       ];

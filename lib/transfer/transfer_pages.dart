@@ -252,9 +252,6 @@ class _ImportReviewState extends State<ImportReviewPage> {
                         accountName: m.items[i].accountName,
                       )),
                     ),
-                    subtitle: Text(
-                      '${m.items[i].digits} digits, every ${m.items[i].period} s',
-                    ),
                   )
                 else
                   const SizedBox.shrink()
@@ -262,17 +259,41 @@ class _ImportReviewState extends State<ImportReviewPage> {
                 CheckboxListTile(
                   value: m.include[i],
                   onChanged: busy ? null : (_) => setState(() => m.toggle(i)),
+                  // A possible duplicate stands out: highlighted row and a
+                  // labelled badge, never tiny trailing text. It starts
+                  // unchecked, so it is skipped unless ticked on purpose.
+                  tileColor: m.items[i].duplicateOfExisting
+                      ? context.pal.warning
+                      : null,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                   title: Text(
                     _label((
                       issuer: m.items[i].issuer,
                       accountName: m.items[i].accountName,
                     )),
                   ),
-                  subtitle: Text(
-                    '${m.items[i].digits} digits, every ${m.items[i].period} s'
-                    '${m.items[i].assumed.isEmpty ? '' : ' (${m.items[i].assumed.map((a) => a.name).join(', ')} assumed, you can change it later)'}'
-                    '${m.items[i].duplicateOfExisting ? ', possible duplicate' : ''}',
-                  ),
+                  subtitle: m.items[i].duplicateOfExisting
+                      ? const Padding(
+                          padding: EdgeInsets.only(top: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 16,
+                                color: Colors.amber,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Possible duplicate',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        )
+                      : null,
                 ),
             if (m.skipped.isNotEmpty) ...[
               const SizedBox(height: 8),

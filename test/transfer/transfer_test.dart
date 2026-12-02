@@ -222,6 +222,27 @@ void main() {
     expect(find.text('Imported 2 accounts.'), findsOneWidget);
   });
 
+  testWidgets('review: a possible duplicate is visibly flagged and starts unchecked, no parameter detail line', (
+    t,
+  ) async {
+    final saver = FakeSaver();
+    final m = ImportReviewModel(
+      [acct('one'), acct('two')],
+      existing: {('Example', 'one')},
+    );
+    await t.pumpWidget(
+      app(Scaffold(body: ImportReviewPage(model: m, saver: saver))),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Possible duplicate'), findsOneWidget);
+    expect(find.textContaining('every 30 s'), findsNothing);
+    expect(find.textContaining('assumed'), findsNothing);
+    final tiles = t
+        .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
+        .toList();
+    expect(tiles.map((v) => v.value), [false, true]);
+  });
+
   testWidgets('review: a clean save goes back by itself; before a save the arrow saves nothing', (
     t,
   ) async {
