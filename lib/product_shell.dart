@@ -576,18 +576,27 @@ class _ProductShellState extends State<ProductShell>
                       avatar(title, serviceId, issuer),
                       const SizedBox(width: 11),
                       Expanded(
+                        // A one-field account shows the field it has as the
+                        // title (an account-only entry promotes its account),
+                        // centered against the fixed-height row: an uncentered
+                        // single line sat at the top of the tile (#364).
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
+                          // Center only the one-line case; two-line tiles keep
+                          // their long-standing top alignment (and goldens).
+                          mainAxisAlignment: !(title.isNotEmpty && sub.isNotEmpty)
+                              ? MainAxisAlignment.center
+                              : MainAxisAlignment.start,
                           children: [
                             Text(
-                              title,
+                              title.isNotEmpty ? title : sub,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                                 fontSize: 14,
                               ),
                             ),
-                            if (sub.isNotEmpty)
+                            if (title.isNotEmpty && sub.isNotEmpty)
                               Text(
                                 sub,
                                 overflow: TextOverflow.ellipsis,
