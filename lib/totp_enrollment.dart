@@ -653,10 +653,6 @@ class _AddTotpState extends State<_AddTotp> {
           onTap: busy ? null : () => _choose(s),
           child: _serviceTile(s),
         ),
-      const Text(
-        'Data sourced from 2FA Directory by 2factorauth. MIT license. https://2fa.directory',
-        style: TextStyle(fontSize: 11),
-      ),
     ],
   );
 

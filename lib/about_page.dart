@@ -97,6 +97,16 @@ class AboutPage extends StatelessWidget {
           Divider(height: 1, color: context.pal.line),
           _row(
             context,
+            key: const Key('about-service-credit'),
+            icon: Icons.apps_outlined,
+            title: 'Service names and logos',
+            subtitle: 'Data sourced from 2FA Directory by 2factorauth, MIT',
+            trailing: Icons.open_in_new,
+            onTap: () => open(Uri.parse('https://2fa.directory')),
+          ),
+          Divider(height: 1, color: context.pal.line),
+          _row(
+            context,
             key: const Key('settings-licenses'),
             icon: Icons.description_outlined,
             title: 'Open-source licenses',
