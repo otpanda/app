@@ -1,8 +1,11 @@
 name: Board status on close
 
 # Closing an issue moves its card on the OTPanda board by its current status:
-#   In Progress -> In Review, In Review -> Done, anything else (Done, Planned,
+#   In Progress -> In Review; anything else (In Review, Done, Planned,
 #   Blocked, not on the board) -> unchanged.
+# Done is NEVER set here: a card reaches Done only on the owner's explicit
+# approval. A merge that auto-closes an issue (closing keywords) must not be
+# able to mark its card Done (that path bypassed review once already).
 # The built-in "Item closed" project workflow is switched off; it set one fixed
 # status and would overwrite the status before this runs.
 
@@ -32,7 +35,7 @@ jobs:
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
-            const next = { 'In Progress': 'In Review', 'In Review': 'Done' };
+            const next = { 'In Progress': 'In Review' };
             const org = await github.graphql(
               `query { organization(login: "otpanda") { projectV2(number: 1) {
                  id
