@@ -690,7 +690,10 @@ class _ProductShellState extends State<ProductShell>
                           child: Center(
                             child: codeSlot(
                               Text(
-                                '-' * (expectedDigits ?? 6),
+                                // Grouped like the real digits for this
+                                // entry, so the placeholder holds the space
+                                // the code will take (#366).
+                                spaced('-' * (expectedDigits ?? 6)),
                                 semanticsLabel: renewing
                                     ? 'Updating code'
                                     : 'No active code',

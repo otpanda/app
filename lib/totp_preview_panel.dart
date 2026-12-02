@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'offline_totp/code_format.dart';
 import 'totp_read_contract.dart';
 
 /// Synthetic-only display, deliberately absent from the application entrypoint.
@@ -136,8 +137,9 @@ class _TotpPreviewPanelState extends State<TotpPreviewPanel>
                   : 'Fictional generated code $text',
               excludeSemantics: true,
               child: Text(
+                // Grouped like the real digits below it (#366).
                 text == null
-                    ? '------'
+                    ? spacedCode('------')
                     : '${text.substring(0, text.length ~/ 2)} ${text.substring(text.length ~/ 2)}',
                 key: const ValueKey('generated-code'),
                 textAlign: TextAlign.center,

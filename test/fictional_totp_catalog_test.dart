@@ -17,7 +17,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Fictional entry preview'), findsOneWidget);
       expect(find.text('Orchard'), findsNWidgets(2));
-      expect(find.text('------'), findsOneWidget);
+      expect(find.text('--- ---'), findsOneWidget);
       expect(
         find.textContaining('No account, seed or live service'),
         findsOneWidget,
@@ -35,7 +35,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Preview fictional generated code'));
       await t.pumpAndSettle();
-      expect(find.text('------'), findsOneWidget);
+      expect(find.text('--- ---'), findsOneWidget);
       expect(find.text('001 234'), findsNothing);
       await t.tap(find.byTooltip('Close generated-code preview'));
       await t.pumpAndSettle();
