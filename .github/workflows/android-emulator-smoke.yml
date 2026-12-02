@@ -57,6 +57,7 @@ jobs:
             bash tool/android-emulator-smoke.sh build/app/outputs/flutter-apk/app-google-debug.apk smoke-out
             bash tool/android-os-qualify.sh os-qualify-out
             API_DIR="$PWD/api-qualification" bash tool/android-roundtrip.sh roundtrip-out
+            API_DIR="$PWD/api-qualification" bash tool/android-import-file-qualification.sh import-file-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,4 +66,5 @@ jobs:
             smoke-out
             os-qualify-out
             roundtrip-out
+            import-file-out
           retention-days: 7
