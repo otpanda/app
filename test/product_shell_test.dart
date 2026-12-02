@@ -17,6 +17,7 @@ import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/profile_header.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
+import 'package:otpanda_client/service_logo.dart';
 import 'package:otpanda_client/session_contract.dart';
 
 class FakeTransport implements BrowserSessionBridge {
@@ -963,6 +964,78 @@ void main() {
     expect(find.text('Acme'), findsOneWidget);
     expect(find.text('123 456'), findsOneWidget);
   });
+
+  testWidgets('name-only tile shows its name vertically centered (#364)', (
+    t,
+  ) async {
+    await pump(
+      t,
+      FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Solo Name',
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'e1',
+              'code': '123456',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      ),
+    );
+    final name = find.text('Solo Name');
+    expect(name, findsOneWidget);
+    final avatar = find.byType(ServiceAvatar);
+    expect(avatar, findsOneWidget);
+    // The name's vertical center sits on the avatar's, not at the tile's top.
+    expect(
+      (t.getCenter(name).dy - t.getCenter(avatar).dy).abs(),
+      lessThan(2.0),
+    );
+  });
+
+  testWidgets('name-only tile golden (#364)', (t) async {
+    await pump(
+      t,
+      FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Solo Name',
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'e1',
+              'code': '123456',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      ),
+    );
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(ProductShell),
+        matchesGoldenFile('goldens/one-field-tile-mobile.png'),
+      );
+    }
+  });
+
+  // The account-only case (empty name, account set) cannot arrive from the
+  // server: the contract rejects empty names and the UI refuses to save one.
+  // codeTile still promotes a lone account to the title defensively; the
+  // centering half is covered by the name-only test above.
 
   testWidgets('fresh received codes sit on top, highlighted; old ones do not', (
     t,
