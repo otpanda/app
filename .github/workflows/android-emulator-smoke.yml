@@ -17,8 +17,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: otpanda/api
-          ref: native-roundtrip-harness-current
+          # Pinned fixture base, matching native-lifecycle-qualification.yml.
+          # The branch ref moved and its stale harness lacks the endpoints the
+          # signed-in UI tests call; the fixture overlay below supplies them.
+          ref: bc2590dc3625d98648f88c0e125b84eb42266064
           path: api-qualification
+      - run: cp tool/native-lifecycle-fixture/*.mjs api-qualification/tool/
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
