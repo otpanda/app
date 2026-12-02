@@ -20,6 +20,7 @@ class NativeApp extends StatelessWidget {
     required this.googleAvailable,
     this.version = '',
     this.signedInBuilder,
+    this.localOfflineBuilder,
     this.authBridge,
     this.onPhoneSignIn,
     this.appWrapper,
@@ -41,6 +42,10 @@ class NativeApp extends StatelessWidget {
   /// Replaces the status page when signed in (the shared account UI).
   final WidgetBuilder? signedInBuilder;
 
+  /// Independent local-unlock surface. Returning null preserves the ordinary
+  /// account screen. Never changes phase, bearer or server authority.
+  final Widget? Function(BuildContext)? localOfflineBuilder;
+
   @override
   Widget build(BuildContext context) => ThemeScope(
     controller: themeController ?? appThemeController,
@@ -57,6 +62,7 @@ class NativeApp extends StatelessWidget {
         googleAvailable: googleAvailable,
         version: version,
         signedInBuilder: signedInBuilder,
+        localOfflineBuilder: localOfflineBuilder,
         authBridge: authBridge,
         onPhoneSignIn: onPhoneSignIn,
       ),
@@ -71,6 +77,7 @@ class NativeSessionPage extends StatefulWidget {
     required this.googleAvailable,
     this.version = '',
     this.signedInBuilder,
+    this.localOfflineBuilder,
     this.authBridge,
     this.onPhoneSignIn,
   });
@@ -78,6 +85,10 @@ class NativeSessionPage extends StatefulWidget {
   final bool googleAvailable;
   final String version;
   final WidgetBuilder? signedInBuilder;
+
+  /// Independent local-unlock surface. Returning null preserves the ordinary
+  /// account screen. Never changes phase, bearer or server authority.
+  final Widget? Function(BuildContext)? localOfflineBuilder;
   final BrowserSessionBridge? authBridge;
   final void Function(BuildContext)? onPhoneSignIn;
   @override
@@ -143,6 +154,12 @@ class _State extends State<NativeSessionPage> {
       if (c.phase == NativeSessionPhase.signedIn &&
           widget.signedInBuilder != null) {
         return widget.signedInBuilder!(context);
+      }
+      if (c.phase == NativeSessionPhase.offline ||
+          c.phase == NativeSessionPhase.unknown ||
+          c.phase == NativeSessionPhase.signInRequired) {
+        final local = widget.localOfflineBuilder?.call(context);
+        if (local != null) return local;
       }
       final err = _error(c.lastError);
       final shared = widget.authBridge;

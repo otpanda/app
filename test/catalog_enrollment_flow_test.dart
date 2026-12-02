@@ -194,11 +194,13 @@ void main() {
       if (RegExp(r'\.catalogId\b').hasMatch(f.readAsStringSync())) users.add(n);
     }
     users.sort();
+    // Encrypted snapshot serialization preserves the exact cosmetic identity.
     expect(users, [
       'export_encoders.dart',
       'export_entry.dart',
       'export_pages.dart',
       'export_seal.dart',
+      'native_workspace_snapshot.dart',
       'product_shell.dart',
       'sealed_export_source.dart',
       'session_contract.dart',
