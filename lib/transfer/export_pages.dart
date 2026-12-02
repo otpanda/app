@@ -2,6 +2,7 @@ import '../otp_notice.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import '../content_width.dart';
 
 import 'export_encoders.dart';
 import 'export_entry.dart';
@@ -543,7 +544,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
           ),
           title: Text(atQr ? 'Scan codes' : 'Export format'),
         ),
-        body: ListView(
+        body: ContentWidth(child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             // Results and errors sit above the tiles so they are never scrolled out of view.
@@ -622,7 +623,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
               TextButton(onPressed: _back, child: const Text('Hide codes')),
             ],
           ],
-        ),
+        )),
       ),
     );
   }

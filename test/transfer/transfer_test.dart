@@ -187,15 +187,42 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Import 1 account'));
     await t.pumpAndSettle();
-    expect(result, false); // Still on the page until the outcome is seen.
-    expect(find.text('Import saved.'), findsOneWidget);
-    await t.tap(find.text('Done'));
-    await t.pumpAndSettle();
+    // A clean success goes straight back with a short note, no extra page.
     expect(result, true);
+    expect(find.byType(ImportReviewPage), findsNothing);
     expect(saver.saved.single.map((a) => a.accountName), ['two']);
   });
 
-  testWidgets('review: after a save the single back arrow reports the save like Done', (
+  testWidgets('review: a clean save shows a short snackbar on the page behind', (
+    t,
+  ) async {
+    final saver = FakeSaver();
+    final m = ImportReviewModel([acct('one'), acct('two')], existing: const {});
+    await t.pumpWidget(
+      app(
+        Scaffold(
+          body: Builder(
+            builder: (c) => TextButton(
+              onPressed: () => Navigator.of(c).push<bool>(
+                MaterialPageRoute(
+                  builder: (_) => ImportReviewPage(model: m, saver: saver),
+                ),
+              ),
+              child: const Text('go'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('go'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Import 2 accounts'));
+    await t.pumpAndSettle();
+    expect(find.byType(ImportReviewPage), findsNothing);
+    expect(find.text('Imported 2 accounts.'), findsOneWidget);
+  });
+
+  testWidgets('review: a clean save goes back by itself; before a save the arrow saves nothing', (
     t,
   ) async {
     final saver = FakeSaver();
@@ -220,11 +247,9 @@ void main() {
     expect(find.byIcon(Icons.arrow_back), findsOneWidget);
     await t.tap(find.text('Import 1 account'));
     await t.pumpAndSettle();
-    expect(find.text('Import saved.'), findsOneWidget);
-    await t.pageBack();
-    await t.pumpAndSettle();
-    expect(result, true, reason: 'the list refreshes after a save however the page is left');
+    expect(result, true, reason: 'the list refreshes after a save');
     expect(find.byType(ImportReviewPage), findsNothing);
+    expect(find.text('Import saved.'), findsNothing);
     // Before a save, the arrow just goes back and saves nothing.
     await t.tap(find.text('go'));
     await t.pumpAndSettle();

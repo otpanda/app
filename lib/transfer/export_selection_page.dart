@@ -1,5 +1,6 @@
 import '../otp_notice.dart';
 import 'package:material_ui/material_ui.dart';
+import '../content_width.dart';
 
 import 'export_entry.dart';
 import 'export_pages.dart';
@@ -145,7 +146,7 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
     }
     return Scaffold(
       appBar: AppBar(title: const Text('Choose accounts')),
-      body: _selection(context),
+      body: ContentWidth(child: _selection(context)),
     );
   }
 

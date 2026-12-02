@@ -225,13 +225,10 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Import 1 account'));
     await t.pumpAndSettle();
-    expect(find.text('Import saved.'), findsOneWidget);
+    // A clean save returns by itself, with no "Import saved" page.
+    expect(find.text('Import saved.'), findsNothing);
+    expect(find.text('Review import'), findsNothing);
     expect(j.value, isNull);
-    expect(find.text('Cancel'), findsNothing);
-    expect(find.byType(CheckboxListTile), findsNothing);
-    expect(find.textContaining('Nothing is saved until'), findsNothing);
-    await t.pageBack();
-    await t.pumpAndSettle();
     expect(exposed, isNotNull);
     expect(find.text('Import from file'), findsOneWidget);
     expect(begins, 1);
@@ -263,8 +260,6 @@ void main() {
       await t.tap(find.text('Import from file'));
       await t.pumpAndSettle();
       await t.tap(find.text('Import 1 account'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(closed, 1);
       expect(t.takeException(), null);

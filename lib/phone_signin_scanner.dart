@@ -3,6 +3,7 @@ import 'otp_notice.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'content_width.dart';
 
 import 'phone_signin_qr.dart';
 import 'phone_signin_result.dart';
@@ -125,7 +126,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
         child: done
             ? PhoneSigninResult(message: result!, approved: approved)
             : values != null
-            ? ListView(
+            ? ContentWidth(child: ListView(
                 padding: const EdgeInsets.all(24),
                 children: [
                   const Icon(Icons.phonelink_lock, size: 48),
@@ -178,7 +179,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
                       ),
                     ),
                 ],
-              )
+              ))
             : Stack(
                 fit: StackFit.expand,
                 children: [
