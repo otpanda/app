@@ -17,5 +17,5 @@ mkdir -p "$OUT"
 BG=$!
 trap 'kill $BG 2>/dev/null || true' EXIT
 flutter test integration_test/native_os_qualification_test.dart --flavor google -d emulator-5554 \
-  --dart-define=NATIVE_SIGNIN=true --dart-define=OS_SHEET=true 2>&1 | tee "$OUT/test.log"
+  --dart-define=OS_SHEET=true 2>&1 | tee "$OUT/test.log"
 grep -E "PASSKEY_AVAILABLE=|SHEET_OUTCOME=" "$OUT/test.log" || true

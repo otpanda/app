@@ -58,13 +58,12 @@ in the API repo, mounted by `src/identity-runtime.js` and live. Shared executabl
 - Limits: access/idle 30 days, 8 outstanding challenges, 8 exchanges, 64 access, 50 devices.
 
 ## Unresolved, owned elsewhere (no values invented here)
-1. Pages: nothing parses `#native=1` yet and nothing sends the browser on to the approve URL.
-   Needs a hunk in `tool/session-bootstrap.js` or the app entry: keep the intent across
-   sign-in, then `location.assign(nativeApproveUrl(intent))`. Owner: primary.
-2. Mounting `createNativeHttp` and the 0039 migration in the API router. Owner: primary/API.
-3. `assetFingerprints` for `/.well-known/assetlinks.json` (final signer SHA-256, format
+Resolved since this note was written: pages parses `#native=` and forwards to the approve
+URL (`tool/session-bootstrap.js`), `createNativeHttp` is mounted in the API router, and the
+old client build gate is gone: native sign-in is the default build, and
+`tool/check_supported_native.py` forbids reintroducing a switch for it.
+1. `assetFingerprints` for `/.well-known/assetlinks.json` (final signer SHA-256, format
    `AA:BB:...` 32 bytes) and the step-up `androidOrigins`. Both fail closed while empty.
    Owner: primary (signer provenance exists, final package association not yet checked).
-4. Google audiences for `NativeGoogle` and the Android OAuth client registration. This one
-   needs the user's approval and is not needed until 1 and 2 exist.
-5. Client gate `NATIVE_SIGNIN` stays off until 1 to 3 are proven.
+2. Google audiences for `NativeGoogle` and the Android OAuth client registration. This one
+   needs the user's approval.
