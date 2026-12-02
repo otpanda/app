@@ -6,11 +6,11 @@ import 'package:otpanda_client/transfer/owner_bound_import_coordinator.dart';
 import 'package:otpanda_client/transfer/import_review.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 
-import 'batch_import_saver_test.dart' show Journal, Passkey;
+import 'batch_import_saver_test.dart' show Journal;
 
 void main() {
   test('scanner and settings share verified owner, one pending journal blocks both', () async {
-    final journal = Journal(), passkey = Passkey();
+    final journal = Journal();
     var begins = 0, finishes = 0;
     var current = true;
     final coordinator = OwnerBoundImportCoordinator(
@@ -18,15 +18,13 @@ void main() {
       current: () async => current,
       readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
       journal: journal,
-      passkeys: passkey,
       post: (path, body) async {
         if (path.endsWith('batch-begin')) {
           begins++;
           return (
-            status: 200,
+            status: 201,
             body: <String, dynamic>{
-              'protocol': 2,
-              'admissionId': 'B' * 32,
+              'protocol': 3,
               'status': 'saved',
               'entryIds': ['one'],
             },
@@ -64,7 +62,6 @@ void main() {
         current: () async => current,
         readSession: () => gate.future,
         journal: Journal(),
-        passkeys: Passkey(),
         post: (p, b) async {
           posts++;
           return (status: 200, body: null);

@@ -69,12 +69,18 @@ void main() {
   });
   test('strict minimal schema roundtrip and redacted diagnostics', () {
     expect(ImportAttempt.decode(rec.encode())?.encode(), rec.encode());
+    expect(rec.protocol, 3);
     expect(
       ImportAttempt.decode(
-        rec.encode().replaceFirst('"v":2', '"seed":"secret","v":2'),
+        rec.encode().replaceFirst('"v":3', '"seed":"secret","v":3'),
       ),
       null,
     );
+    // A pre-upgrade v2 record still decodes, as a protocol 2 attempt.
+    final legacy = rec.encode().replaceAll(RegExp(r',"protocol":3'), '');
+    final decoded = ImportAttempt.decode(legacy.replaceFirst('"v":3', '"v":2'));
+    expect(decoded?.protocol, 2);
+    expect(decoded?.nonce, rec.nonce);
     expect(rec.toString(), 'ImportAttempt(redacted)');
   });
   test(
@@ -183,22 +189,19 @@ void main() {
       expect(await barrier().reconcile(), ImportRecovery.fenced);
     },
   );
-  test(
-    'protocol2 nonce total64 accepted, total65 rejected; no v1 fallback',
-    () {
-      ImportAttempt nonce(int n) => ImportAttempt(
-        ownerId: 'owner',
-        deviceId: 'device',
-        nonce: 'v2:${'A' * n}',
-        admissionId: 'B' * 32,
-        count: 1,
-      );
-      expect(ImportAttempt.decode(nonce(61).encode()), isNotNull);
-      expect(ImportAttempt.decode(nonce(62).encode()), isNull);
-      expect(
-        ImportAttempt.decode(rec.encode().replaceFirst('"v":2', '"v":1')),
-        isNull,
-      );
-    },
-  );
+  test('nonce total64 accepted, total65 rejected; no v1 fallback', () {
+    ImportAttempt nonce(int n) => ImportAttempt(
+      ownerId: 'owner',
+      deviceId: 'device',
+      nonce: 'v2:${'A' * n}',
+      admissionId: 'B' * 32,
+      count: 1,
+    );
+    expect(ImportAttempt.decode(nonce(61).encode()), isNotNull);
+    expect(ImportAttempt.decode(nonce(62).encode()), isNull);
+    expect(
+      ImportAttempt.decode(rec.encode().replaceFirst('"v":3', '"v":1')),
+      isNull,
+    );
+  });
 }

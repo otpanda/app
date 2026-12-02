@@ -6,17 +6,15 @@ bool transferRequestAllowed(String path, Map<String, dynamic> body) {
   final keys = body.keys.toSet();
   bool exact(Set<String> expected) =>
       keys.length == expected.length && keys.containsAll(expected);
-  if (body['protocol'] != 2) return false;
+  final protocol = body['protocol'];
+  if (protocol != 2 && protocol != 3) return false;
   final valid = switch (path) {
-    '/v1/manage/totp/batch-begin' => exact({'protocol', 'batchNonce', 'items'}),
-    '/v1/manage/totp/batch-finish' => exact({
-      'protocol',
-      'admissionId',
-      'batchNonce',
-      'items',
-      'token',
-      'response',
-    }),
+    // Protocol 3: the begin request itself commits the whole batch, so it
+    // carries the client-chosen admission id. No finish ceremony exists.
+    '/v1/manage/totp/batch-begin' =>
+      protocol == 3 && exact({'protocol', 'admissionId', 'batchNonce', 'items'}),
+    // Outcome/recover also serve protocol 2 attempts journaled by older
+    // clients, so the fenced admission is replayable across an upgrade.
     '/v1/manage/totp/batch-recover' =>
       exact({'protocol', 'admissionId', 'batchNonce', 'recover'}) &&
           body['recover'] == true,
@@ -28,7 +26,7 @@ bool transferRequestAllowed(String path, Map<String, dynamic> body) {
   if (!valid) return false;
   try {
     return utf8.encode(jsonEncode(body)).length <=
-        (path.contains('batch-') ? 65536 : 32768);
+        (path.endsWith('batch-begin') ? 262144 : 65536);
   } catch (_) {
     return false;
   }

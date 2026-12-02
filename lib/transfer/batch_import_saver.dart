@@ -4,27 +4,25 @@ import 'dart:math';
 import '../import_recovery_journal.dart';
 
 import '../native/native_device_routes.dart' show DevicePost;
-import '../native/native_passkey.dart';
 import '../offline_totp/otp_account.dart';
 import '../offline_totp/otpauth_uri.dart';
 import 'import_review.dart';
 
-/// One whole selection, one passkey confirmation, one atomic server batch.
-/// A durable admission journal blocks resend after process death.
-/// Nothing auto-retries, chunks, replaces an entry or invents a new nonce after
-/// an unknown outcome. Restart recovery fences the exact admission, never
-/// replays the seed-bearing selection.
+/// One whole selection, one authenticated request, one atomic server batch
+/// (protocol 3: importing never needs a passkey). A durable admission journal
+/// blocks resend after process death. Nothing auto-retries, chunks, replaces
+/// an entry or invents a new nonce after an unknown outcome. Restart recovery
+/// reconciles the exact client-chosen admission, never replays the
+/// seed-bearing selection.
 class BatchImportSaver
     implements RecoverableImportSaver, ImportAcknowledgementSource {
   BatchImportSaver({
     required this.post,
-    required this.passkeys,
     required this.current,
     required this.recovery,
     int Function()? nowMs,
   }) : nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
   final DevicePost post;
-  final PasskeyAssertionSource passkeys;
   final Future<bool> Function() current;
   final int Function() nowMs;
   final ImportRecoveryBarrier recovery;
@@ -34,8 +32,8 @@ class BatchImportSaver
   @override
   bool get atomic => true;
 
-  static String _newNonce() =>
-      'v2:${base64UrlEncode(List.generate(24, (_) => Random.secure().nextInt(256)))}'
+  static String _randomId(String prefix) =>
+      '$prefix${base64UrlEncode(List.generate(24, (_) => Random.secure().nextInt(256)))}'
           .replaceAll('=', '');
   List<String>? _ids(Map<String, dynamic>? body, int count) {
     final raw = body?['entryIds'];
@@ -124,7 +122,7 @@ class BatchImportSaver
       if (prior != null) return ImportSaveOutcome.blocked;
       _attempt = null;
       _shown = null;
-      if (accounts.isEmpty || accounts.length > 50) {
+      if (accounts.isEmpty || accounts.length > 200) {
         return ImportSaveOutcome.notSaved;
       }
       final items = [
@@ -148,28 +146,17 @@ class BatchImportSaver
       )) {
         return ImportSaveOutcome.notSaved;
       }
-      if (!await current() || !passkeys.available) {
-        return ImportSaveOutcome.notSaved;
-      }
-      final nonce = _newNonce();
-      final body = {'protocol': 2, 'batchNonce': nonce, 'items': items};
-      if (utf8.encode(jsonEncode(body)).length > 65000) {
-        return ImportSaveOutcome.notSaved;
-      }
-      final begin = await post('/v1/manage/totp/batch-begin', body);
       if (!await current()) {
-        return ImportSaveOutcome.cancelled;
-      }
-      if (begin.status == 429 && begin.body?['error'] == 'import_capacity') {
-        return ImportSaveOutcome.capacity;
-      }
-      if (begin.status != 200 || begin.body == null) {
         return ImportSaveOutcome.notSaved;
       }
-      final admissionId = begin.body!['admissionId'];
-      if (begin.body!['protocol'] != 2 ||
-          admissionId is! String ||
-          !RegExp(r'^[A-Za-z0-9_-]{22,64}$').hasMatch(admissionId)) {
+      final nonce = _randomId('v2:'), admissionId = _randomId('');
+      final body = {
+        'protocol': 3,
+        'admissionId': admissionId,
+        'batchNonce': nonce,
+        'items': items,
+      };
+      if (utf8.encode(jsonEncode(body)).length > 262000) {
         return ImportSaveOutcome.notSaved;
       }
       _attempt = ImportAttempt(
@@ -179,49 +166,44 @@ class BatchImportSaver
         admissionId: admissionId,
         count: accounts.length,
       );
-      if (begin.body!['status'] == 'saved') {
+      // The begin request itself commits, so the durable barrier is claimed
+      // before it may leave the process, exactly like a finish under protocol 2.
+      if (!await recovery.beforeFinish(_attempt!)) {
+        return ImportSaveOutcome.unknown;
+      }
+      finishStarted = true;
+      final begin = await post('/v1/manage/totp/batch-begin', body);
+      if (!await current()) {
+        // The begin itself commits; after it was sent, an unverifiable session
+        // means the outcome is unknown, never "cancelled, nothing was saved".
+        return await _reconcile();
+      }
+      final savedReply =
+          (begin.status == 200 || begin.status == 201) &&
+          begin.body != null &&
+          begin.body!['status'] == 'saved';
+      if (savedReply && begin.body!['protocol'] == 3) {
         final ids = _ids(begin.body, accounts.length);
         if (ids == null) return ImportSaveOutcome.unknown;
-        if (!await recovery.beforeFinish(_attempt!)) {
-          return ImportSaveOutcome.unknown;
-        }
         final terminal = await recovery.recordSaved(_attempt!, ids);
         return terminal == ImportRecovery.saved
             ? await _present(ImportSaveOutcome.saved)
             : await _reconcile();
       }
-      final request = passkeyRequestJson(begin.body!, nowMs: nowMs());
-      final assertion = await passkeys.get(request);
-      if (assertion == null || !await current()) {
-        return ImportSaveOutcome.cancelled;
-      }
-      final finish = {
-        ...body,
-        'admissionId': admissionId,
-        'token': begin.body!['token'],
-        'response': passkeyAssertionBody(assertion),
-      };
-      if (utf8.encode(jsonEncode(finish)).length > 65536) {
+      if (begin.status != 0) {
+        // The server ANSWERED without saving. The commit is one atomic batch at
+        // the end of the request, so a non-saved reply means nothing committed
+        // and nothing is still in flight: the journal record can be dropped.
+        // A lost reply (no answer at all) never reaches here; it reconciles.
+        await recovery.journal.clear(_attempt!);
+        if (begin.status == 429 && begin.body?['error'] == 'import_capacity') {
+          return ImportSaveOutcome.capacity;
+        }
         return ImportSaveOutcome.notSaved;
       }
-      if (!await recovery.beforeFinish(_attempt!)) {
-        return ImportSaveOutcome.unknown;
-      }
-      finishStarted = true;
-      final done = await post('/v1/manage/totp/batch-finish', finish);
-      if ((done.status == 200 || done.status == 201) &&
-          _ids(done.body, accounts.length) != null) {
-        final durable = await recovery.recordSaved(
-          _attempt!,
-          _ids(done.body, accounts.length)!,
-        );
-        return durable == ImportRecovery.saved
-            ? await _present(ImportSaveOutcome.saved)
-            : await _reconcile();
-      }
-      // A consumed ceremony or a lost reply can coexist with a committed
-      // batch, and a plain read of "none" cannot exclude a late commit. Only a
-      // server fence is terminal. No finish is ever sent twice.
+      // A lost reply can coexist with a committed batch, and a plain read of
+      // "none" cannot exclude a late commit. Only the server receipt is
+      // terminal. The begin is never sent twice with these seeds.
       return await _reconcile();
     } catch (_) {
       return finishStarted ? await _reconcile() : ImportSaveOutcome.blocked;

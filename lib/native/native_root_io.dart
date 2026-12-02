@@ -458,7 +458,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     return (status: r.status, body: r.body);
                   },
                   post: bridge.transferPost,
-                  passkeys: passkeys,
                   journal: ChannelImportJournal(),
                 );
               }
@@ -499,7 +498,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           return (status: r.status, body: r.body);
                         },
                         post: bridge.transferPost,
-                        passkeys: passkeys,
                         journal: ChannelImportJournal(),
                         exportPage: NativeExportFlow(
                           deviceId: session.deviceId,

@@ -173,14 +173,14 @@ void main() {
           request: (method, path, {body, query, required bearer}) async {
             if (path.endsWith('batch-begin')) {
               begins++;
-              return SessionResponse(
-                200,
-                '{"protocol":2,"admissionId":"${'B' * 32}","token":"otpda_${'A' * 55}","expiresAt":${DateTime.now().millisecondsSinceEpoch + 60000},"options":{"challenge":"${'A' * 43}","rpId":"otpanda.github.io","userVerification":"required","timeout":60000,"allowCredentials":[{"id":"Y2lk","type":"public-key"}]}}',
+              return const SessionResponse(
+                201,
+                '{"protocol":3,"status":"saved","entryIds":["one"]}',
               );
             }
             if (path.endsWith('batch-finish')) {
               finishes++;
-              return const SessionResponse(201, '{"entryIds":["one"]}');
+              return const SessionResponse(410, '{"error":"gone"}');
             }
             if (path.endsWith('/session')) {
               return SessionResponse(
@@ -220,7 +220,7 @@ void main() {
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(find.textContaining('Nothing is saved until'), findsNothing);
     expect(begins, 1);
-    expect(finishes, 1);
+    expect(finishes, 0);
     expect(journal, isNull);
     expect(cleared, hasLength(1));
     expect(cleared.single, contains('"outcome":"saved"'));

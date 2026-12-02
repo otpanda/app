@@ -13,7 +13,7 @@ import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/import_recovery_journal.dart';
 import 'package:otpanda_client/transfer/verified_import_flow.dart';
 
-import 'batch_import_saver_test.dart' show Journal, Passkey;
+import 'batch_import_saver_test.dart' show Journal;
 
 void main() {
   setUpAll(() async {
@@ -71,7 +71,6 @@ void main() {
             readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
             post: (p, b) async =>
                 (status: 200, body: <String, dynamic>{'status': 'fenced'}),
-            passkeys: Passkey(),
             journal: j,
           ),
         ),
@@ -110,7 +109,6 @@ void main() {
             readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
             post: (p, b) async =>
                 (status: 200, body: <String, dynamic>{'status': 'saved'}),
-            passkeys: Passkey(),
             journal: j,
             onSaved: () async {
               refreshed++;
@@ -143,7 +141,6 @@ void main() {
               posts++;
               return (status: 200, body: <String, dynamic>{'status': 'fenced'});
             },
-            passkeys: Passkey(),
             journal: j,
           ),
         ),
@@ -176,42 +173,17 @@ void main() {
               if (p.endsWith('batch-begin')) {
                 begins++;
                 return (
-                  status: 200,
-                  body: <String, dynamic>{
-                    'protocol': 2,
-                    'admissionId': 'B' * 32,
-                    'token': 'otpda_${'A' * 55}',
-                    'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
-                    'options': {
-                      'challenge': 'A' * 43,
-                      'rpId': 'otpanda.github.io',
-                      'userVerification': 'required',
-                      'timeout': 60000,
-                      'allowCredentials': [
-                        {'id': 'Y2lk', 'type': 'public-key'},
-                      ],
-                    },
-                  },
-                );
-              }
-              if (p.endsWith('batch-finish')) {
-                finishes++;
-                return (
                   status: 201,
                   body: <String, dynamic>{
+                    'protocol': 3,
+                    'status': 'saved',
                     'entryIds': ['one'],
                   },
                 );
               }
-              return (
-                status: 200,
-                body: <String, dynamic>{
-                  'status': 'saved',
-                  'entryIds': ['one'],
-                },
-              );
+              finishes++;
+              return (status: 503, body: null);
             },
-            passkeys: Passkey(),
             journal: j,
             onSaver: (s) => exposed = s,
             readFile: () async => 'otpauth://totp/Synthetic:a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Synthetic',
@@ -232,7 +204,7 @@ void main() {
     expect(exposed, isNotNull);
     expect(find.text('Import from file'), findsOneWidget);
     expect(begins, 1);
-    expect(finishes, 1);
+    expect(finishes, 0);
     expect(j.value, null);
     expect(exposed, isNotNull);
     expect(find.text('Import from file'), findsOneWidget);

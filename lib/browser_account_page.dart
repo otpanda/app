@@ -207,7 +207,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           return (status: r.status, body: r.body);
         },
         post: (path, body) => browserImportPost(host, epoch, path, body),
-        passkeys: BrowserImportPasskeys(host, epoch),
         journal: BrowserImportJournal(host),
         recover: (body) => browserImportPost(
           host,
@@ -227,7 +226,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final owner = sessionOwner, key = sessionKey;
     final transport = PasskeyExportTransport(
       post: (p, b) => browserExportPost(host, epoch, p, b),
-      passkeys: importer.passkeys,
+      passkeys: BrowserImportPasskeys(host, epoch),
       current: importer.current,
       identity: () async {
         if (!await importer.current()) return null;
@@ -297,7 +296,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       current: coordinator.current,
       readSession: coordinator.readSession,
       post: coordinator.post,
-      passkeys: coordinator.passkeys,
       journal: coordinator.journal,
       coordinator: coordinator,
       exportPage: webExport,

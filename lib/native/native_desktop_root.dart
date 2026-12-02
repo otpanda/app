@@ -305,7 +305,6 @@ class _DesktopBootState extends State<_DesktopBoot>
               return (status: r.status, body: r.body);
             },
             post: bridge.transferPost,
-            passkeys: widget.platform.passkeys,
             journal: widget.platform.importJournal,
           );
         }
@@ -343,7 +342,6 @@ class _DesktopBootState extends State<_DesktopBoot>
                     return (status: r.status, body: r.body);
                   },
                   post: bridge.transferPost,
-                  passkeys: widget.platform.passkeys,
                   journal: widget.platform.importJournal,
                   exportPage: NativeExportFlow(
                     deviceId: session.deviceId,
