@@ -2,10 +2,12 @@ name: Release clients
 # Runs when a GitHub release is published (including a prerelease, or a draft
 # that is later published). Creating or pushing a tag alone does nothing, and
 # editing a release does not re-run it. It rebuilds every client from the
-# release's tag commit, attaches them and checksums to that existing release,
-# then deploys the web app. The workflow never creates the release: a release
-# made with the workflow's own GITHUB_TOKEN would not trigger it, so a person
-# or the dedicated actor token creates it.
+# release's tag commit, and each platform job attaches its own assets and
+# per-asset .sha256 checksums to that existing release, so any platform can be
+# re-run on its own after a failure without blocking the others. The web
+# deploy follows only the web build. The workflow never creates the release:
+# a release made with the workflow's own GITHUB_TOKEN would not trigger it,
+# so a person or the dedicated actor token creates it.
 on:
   release:
     types: [published]
@@ -47,6 +49,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,6 +84,18 @@ jobs:
           name: release-web
           path: dist/*
           retention-days: 7
+      - name: Checksums and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          # --clobber: an independent re-run of this job replaces its own assets.
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
   android:
     needs: verify
     runs-on: ubuntu-latest
@@ -158,6 +174,8 @@ jobs:
             target: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -194,6 +212,18 @@ jobs:
           name: release-${{ matrix.target }}
           path: dist/*
           retention-days: 7
+      - name: Checksums and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          # --clobber: an independent re-run of this matrix leg replaces its own assets.
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
   android-installed:
     needs: android
     runs-on: ubuntu-latest
@@ -250,8 +280,10 @@ jobs:
         with:
           name: actual-release-android-installed-proof
           path: repair-out
-  publish:
-    needs: [web, android, desktop, android-installed]
+  android-publish:
+    # Attaches the APKs only after the installed-upgrade acceptance passed,
+    # keeping the old guarantee while staying independent of web and desktop.
+    needs: [android, android-installed]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -259,12 +291,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          name: release-android
           path: dist
-          merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Attach assets to the existing release
+      - name: Checksums and attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -272,11 +301,13 @@ jobs:
         run: |
           set -euo pipefail
           gh release view "$GITHUB_REF_NAME" >/dev/null
-          # No --clobber: assets are immutable, a repeated run fails instead of overwriting.
-          gh release upload "$GITHUB_REF_NAME" dist/*
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          # --clobber: an independent re-run of this job replaces its own assets.
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
   deploy-web:
-    # Reuses the web build already qualified in this run. Runs only after assets are attached.
-    needs: [publish]
+    # Reuses the web build already qualified (and attached) in this run.
+    needs: [web]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
