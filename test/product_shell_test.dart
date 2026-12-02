@@ -965,6 +965,54 @@ void main() {
     expect(find.text('123 456'), findsOneWidget);
   });
 
+  testWidgets('dash placeholder follows the entry digit grouping (#366)', (
+    t,
+  ) async {
+    await pump(
+      t,
+      FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Eight Live',
+              'digits': 8,
+              'capabilities': {'manage': true},
+            },
+            {
+              'entry_id': 'e2',
+              'service_name': 'Eight Waiting',
+              'digits': 8,
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'e1',
+              'code': '12345678',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      ),
+    );
+    // The code groups 4+4; the codeless entry's dashes group the same way.
+    final code = find.text('1234 5678');
+    final dashes = find.text('---- ----');
+    expect(code, findsOneWidget);
+    expect(dashes, findsOneWidget);
+    // Same monospace font, size and grouping: identical width, so the
+    // placeholder holds exactly the space the code will take.
+    expect(t.getSize(dashes).width, t.getSize(code).width);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(ProductShell),
+        matchesGoldenFile('goldens/placeholder-grouping-mobile.png'),
+      );
+    }
+  });
+
   testWidgets('name-only tile shows its name vertically centered (#364)', (
     t,
   ) async {
@@ -1277,7 +1325,7 @@ void main() {
         ],
       );
       await pump(t, ManagedFake(r));
-      final status = t.getTopLeft(find.text('------'));
+      final status = t.getTopLeft(find.text('--- ---'));
       final title = find.textContaining('A very long service');
       expect(t.getTopRight(title).dx + 8, lessThanOrEqualTo(status.dx));
       expect(t.takeException(), isNull);

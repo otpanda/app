@@ -108,7 +108,7 @@ void main() {
 
     test('display grouping', () {
       expect(spacedCode('123456'), '123 456');
-      expect(spacedCode('1234567'), '1234567');
+      expect(spacedCode('1234567'), '123 4567');
       expect(spacedCode('12345678'), '1234 5678');
       expect(spacedCode('123456789'), '123 456 789');
       expect(spacedCode('1234567890'), '12345 67890');

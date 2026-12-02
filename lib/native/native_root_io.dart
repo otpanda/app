@@ -54,13 +54,22 @@ const String apiOrigin = String.fromEnvironment(
 
 /// Root file boundary: a document selected across an identity/lock change is
 /// discarded before parsing. The picker itself carries no authority.
+///
+/// [settle] waits (bounded) for Flutter to report `resumed` before the final
+/// [current] check: the system picker returns its result before the activity's
+/// onResume reaches Dart, so an immediate check would still see the app as
+/// backgrounded and drop a good document every time. Export already waits this
+/// way (see exportCurrent); import now does too.
 @visibleForTesting
 Future<String?> guardedImportFile({
   required Future<bool> Function() current,
   required Future<String?> Function() pick,
+  Future<bool> Function()? settle,
 }) async {
   if (!await current()) return null;
   final text = await pick();
+  if (text == null) return null;
+  await settle?.call();
   return await current() ? text : null;
 }
 
@@ -491,6 +500,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         readFile: () => guardedImportFile(
                           current: importCurrent,
                           pick: _importPicker.pick,
+                          settle: _foreground.settled,
                         ),
                         current: importCurrent,
                         readSession: () async {
