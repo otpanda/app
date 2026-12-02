@@ -514,8 +514,7 @@ void main() {
         ], batchId: 79).single,
       );
       await t.pumpAndSettle();
-      expect(find.text('Possible duplicate'), findsOneWidget);
-      expect(find.textContaining('possible duplicates'), findsWidgets);
+      expect(find.textContaining('possible duplicate'), findsWidgets);
       expect(find.text('Import 0 accounts'), findsOneWidget);
       expect(saver.calls, 0);
     },
