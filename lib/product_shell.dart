@@ -1,3 +1,4 @@
+import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
 import 'otp_error.dart';
 import 'rule_action_dialog.dart';
@@ -503,11 +504,7 @@ class _ProductShellState extends State<ProductShell>
 
   Future<void> refresh() => widget.controller.refresh();
 
-  String spaced(String c) => c.length == 6
-      ? '${c.substring(0, 3)} ${c.substring(3)}'
-      : c.length == 8
-      ? '${c.substring(0, 4)} ${c.substring(4)}'
-      : c;
+  String spaced(String c) => spacedCode(c);
 
   Widget avatar(String name, [String? serviceId, String? issuer]) =>
       ServiceAvatar(

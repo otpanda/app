@@ -19,9 +19,9 @@ const maxMigrationUriLength = 16384, maxAccountsPerBatch = 50;
 const otpandaPeriodField = 15;
 
 /// OTPanda extension on OtpParameters: protobuf field 16, varint, the original
-/// digit count (6..8). Field 5 stays Google's enum (six or eight; a 7-digit key
-/// is written as six so Google still parses it). Written only for 7 digits and
-/// only when the caller opts in. Field 16 is the next free number after 15 and
+/// digit count (6..10). Field 5 stays Google's enum (six or eight; any other
+/// count is written as six so Google still parses it). Written only for counts
+/// other than six and eight, and only when the caller opts in. Field 16 is the next free number after 15 and
 /// is not one of Google's known fields. Whether Google accepts or ignores it, and
 /// what it shows for a 7-digit key, is NOT verified.
 const otpandaDigitsField = 16;
@@ -156,7 +156,7 @@ List<String> encodeMigrationUris(
   }
   for (final a in accounts) {
     final digitsOk = digitsExtension
-        ? a.digits >= 6 && a.digits <= 8
+        ? a.digits >= 6 && a.digits <= 10
         : a.digits == 6 || a.digits == 8;
     final ok = periodExtension
         ? digitsOk && a.period >= 1 && a.period <= 86400
@@ -402,7 +402,7 @@ OtpAccount _decodeParams(
     } else if (field == otpandaDigitsField) {
       if (wire != 0) throw const OtpFormatException(OtpFormatError.malformed);
       final v = r.u32();
-      if (v < 6 || v > 8) {
+      if (v < 6 || v > 10) {
         throw const OtpFormatException(OtpFormatError.malformed);
       }
       extDigits = v;
@@ -530,8 +530,8 @@ Uint8List _encodePayload(
     });
     _intField(p, 5, a.digits == 8 ? 2 : 1);
     _intField(p, 6, 2);
-    if (digitsExtension && a.digits == 7) {
-      _intField(p, otpandaDigitsField, 7);
+    if (digitsExtension && a.digits != 6 && a.digits != 8) {
+      _intField(p, otpandaDigitsField, a.digits);
     }
     if (periodExtension && a.period != 30) {
       _intField(p, otpandaPeriodField, a.period);
