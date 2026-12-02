@@ -123,6 +123,11 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('This is a sign-in code'), findsOneWidget);
     expect(find.textContaining('Sign in another device'), findsOneWidget);
+    // A sign-in code in this scanner is the user's own QR: a warning, never an error.
+    expect(
+      t.widget<OtpNotice>(find.byType(OtpNotice)).severity,
+      OtpNoticeSeverity.warning,
+    );
     expect(find.text('Add'), findsNothing);
     await t.pumpWidget(const SizedBox());
   });

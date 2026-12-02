@@ -242,6 +242,47 @@ void main() {
       expect(calls.length, 2);
     },
   );
+  test('a source with no separate account name leaves the account empty', () async {
+    final sent = <Map<String, dynamic>>[];
+    final saver = makeSaver(
+      passkeys: Passkey(),
+      current: () async => true,
+      nowMs: () => 1000000,
+      post: (path, body) async {
+        sent.add(body);
+        if (path.endsWith('batch-begin')) {
+          return (status: 200, body: challenge());
+        }
+        return (
+          status: 201,
+          body: <String, dynamic>{
+            'entryIds': ['one', 'two', 'three'],
+          },
+        );
+      },
+    );
+    final batch = [
+      OtpAccount(
+        issuer: null,
+        accountName: 'Dummy Beta',
+        secret: Uint8List(20),
+      ),
+      OtpAccount(
+        issuer: 'Acme',
+        accountName: 'bob@example.test',
+        secret: Uint8List(20),
+      ),
+      OtpAccount(issuer: 'Same', accountName: 'Same', secret: Uint8List(20)),
+    ];
+    expect(await saver.save(batch), ImportSaveOutcome.saved);
+    final items = (sent.last['items'] as List).cast<Map<String, dynamic>>();
+    expect(items[0]['label'], 'Dummy Beta');
+    expect(items[0]['account'], '');
+    expect(items[1]['label'], 'Acme');
+    expect(items[1]['account'], 'bob@example.test');
+    expect(items[2]['label'], 'Same');
+    expect(items[2]['account'], '');
+  });
   test('cancel never finishes, over50 never begins', () async {
     final calls = <String>[], p = Passkey()..cancel = true;
     final saver = makeSaver(

@@ -20,7 +20,9 @@ final class SingleAccountSaver implements ImportSaver {
     try {
       await bridge.addTotp(
         a.issuer ?? a.accountName,
-        a.accountName,
+        // Never duplicate the name into the account field: when the source
+        // gave no separate account name (or an identical one), it stays empty.
+        a.issuer == null || a.issuer == a.accountName ? '' : a.accountName,
         encodeOtpauthUri(a),
       );
       return ImportSaveOutcome.saved;

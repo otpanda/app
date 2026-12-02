@@ -543,6 +543,11 @@ class _AddTotpState extends State<_AddTotp> {
             padding: const EdgeInsets.only(top: 8),
             child: OtpNotice(
               message: scanError,
+              // A sign-in code in this scanner is the user's own QR, not a
+              // failure: show it as a warning, never as an error.
+              severity: scanError == PhoneSigninQr.wrongScannerNotice
+                  ? OtpNoticeSeverity.warning
+                  : OtpNoticeSeverity.error,
               dismiss: OtpNoticeDismiss.persistent,
             ),
           ),
