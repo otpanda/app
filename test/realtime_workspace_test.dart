@@ -86,6 +86,7 @@ Future<void> settle() async {
 
 void main() {
   settingsRoundTripTests();
+  importReturnTests();
   testWidgets(
     'share read interrupted by preserved suspend restarts on resume',
     (t) async {
@@ -528,6 +529,70 @@ void settingsRoundTripTests() {
     c.resume();
     await c.refreshAfterReturn();
     expect(b.paths.length, greaterThan(reads));
+    c.dispose();
+  });
+}
+
+SessionResponse _entriesOf(String path, int n) => SessionResponse(
+  200,
+  jsonEncode(
+    path.endsWith('/session')
+        ? {'ownerId': 'owner', 'expiresAt': 1000000}
+        : path.endsWith('/entries')
+        ? {
+            'entries': [
+              for (var i = 0; i < n; i++)
+                {
+                  'entry_id': 'entry$i',
+                  'service_name': 'Service $i',
+                  'capabilities': {'manage': true},
+                },
+            ],
+          }
+        : path.endsWith('/sources')
+        ? {'sources': []}
+        : {'records': []},
+  ),
+);
+
+void importReturnTests() {
+  test('an import saved in settings makes the return read, even with no hint yet', () async {
+    var now = 100;
+    var server = 1;
+    final b = Bridge()..handler = (p) async => _entriesOf(p, server);
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    c.resume();
+    await c.refresh();
+    expect(c.store.entries.length, 1);
+    c.suspend(preserve: true);
+    now += 40000;
+    server = 14; // the import was saved on the server; no hint has arrived
+    c.refreshAfterMutation();
+    c.resume();
+    await c.refreshAfterReturn();
+    await settle();
+    expect(c.store.entries.length, 14);
+    c.dispose();
+  });
+
+  test('a hint in settings and a return inside the 15 s gate still reads once the gate opens', () async {
+    var now = 100;
+    var server = 1;
+    final b = Bridge()..handler = (p) async => _entriesOf(p, server);
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    c.resume();
+    await c.refresh();
+    c.suspend(preserve: true);
+    server = 14;
+    b.hint('changed');
+    now += 3000; // back on the codes page 3 s after the last read
+    c.resume();
+    await c.refreshAfterReturn();
+    await settle();
+    now += 15000;
+    await Future<void>.delayed(const Duration(milliseconds: 15200));
+    await settle();
+    expect(c.store.entries.length, 14);
     c.dispose();
   });
 }

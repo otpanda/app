@@ -305,7 +305,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             }
           : null,
       existing: existing,
-      onSaved: refresh,
+      onSaved: () async {
+        workspace.refreshAfterMutation();
+        await refresh();
+      },
       readFile: host.importFile,
     );
   }
