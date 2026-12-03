@@ -154,7 +154,7 @@ internal class OwnerState(val owner: String) {
                         val alg = TotpCalculator.Algorithm.entries.first { it.name == p[4] }
                         val r = Rec(e, p[2].toLong(), p[3].toLong(), alg, p[5].toInt(), p[6].toInt(), p[7], p[8])
                         require(validCustodyId(e) && r.version in 1..CUSTODY_MAX_SAFE_INT && r.epoch in 0 until CUSTODY_MAX_SAFE_INT)
-                        require(r.digits in 6..8 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
+                        require(r.digits in 6..10 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
                         require(s.records.put(e, r) == null) }
                     "pend" -> { require(p.size == 3); val e = dec(p[1]); require(validCustodyId(e) && p[2].matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}"))); s.pending.add(Pend(e, p[2])) }
                     else -> throw IllegalArgumentException("line")
@@ -211,7 +211,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         synchronized(lock) {
             try {
                 checkIds(owner, entry); checkVersion(seedVersion); checkEpoch(epoch)
-                if (digits !in 6..8 || period !in 1..86400 || seed.size !in LocalSeedCustody.MIN_SEED..LocalSeedCustody.MAX_SEED) fail(CustodyError.INVALID_INPUT)
+                if (digits !in 6..10 || period !in 1..86400 || seed.size !in LocalSeedCustody.MIN_SEED..LocalSeedCustody.MAX_SEED) fail(CustodyError.INVALID_INPUT)
                 val state = load(owner)
                 if (state.disabled) fail(CustodyError.DISABLED)
                 if (epoch < state.epoch) fail(CustodyError.STALE_EPOCH)

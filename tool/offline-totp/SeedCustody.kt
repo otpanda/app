@@ -32,7 +32,7 @@ data class SeedRecord(
     init {
         require(accountId.matches(ID)) { "Opaque account id required" }
         require(alias == aliasFor(accountId)) { "Alias must derive from the account id" }
-        require(digits in 6..8 && periodSeconds in 1..3600)
+        require(digits in 6..10 && periodSeconds in 1..3600)
         require(protection.matches(Regex("[a-z0-9_-]{1,32}")))
         require(createdAtSeconds >= 0)
     }
@@ -98,7 +98,7 @@ class LocalSeedCustody(
             try {
                 require(accountId.matches(SeedRecord.ID)) { "Opaque account id required" }
                 require(seed.size in MIN_SEED..MAX_SEED) { "Seed length out of range" }
-                require(digits in 6..8 && periodSeconds in 1..3600 && nowSeconds >= 0)
+                require(digits in 6..10 && periodSeconds in 1..3600 && nowSeconds >= 0)
                 val alias = SeedRecord.aliasFor(accountId)
                 // A real record means already provisioned (create-only). A key with no record is a crash orphan: remove it, then proceed.
                 if (records.read(accountId) != null) throw CustodyException("already_provisioned")

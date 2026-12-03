@@ -250,7 +250,7 @@ object SeedSyncWire {
     /** AAD = UTF-8 compact JSON [label, ownerId, deviceId, epoch, entryId, seedVersion, algorithm, digits, period, challengeDigest, ephemeralDigest]. */
     fun sealAad(c: SealContext, ephemeralDigest: String): ByteArray {
         if (!ID.matches(c.ownerId) || !ID.matches(c.deviceId) || !ID.matches(c.entryId)) bad("aad")
-        if (c.epoch !in 0..MAX_SAFE || c.seedVersion !in 0..MAX_SAFE || c.digits !in 6..8 || c.period !in 1..86_400 || !HEX64.matches(ephemeralDigest)) bad("aad")
+        if (c.epoch !in 0..MAX_SAFE || c.seedVersion !in 0..MAX_SAFE || c.digits !in 6..10 || c.period !in 1..86_400 || !HEX64.matches(ephemeralDigest)) bad("aad")
         wireAlgorithm(c.algorithm)
         return ("[\"$SEAL_LABEL\",\"${c.ownerId}\",\"${c.deviceId}\",${c.epoch},\"${c.entryId}\",${c.seedVersion},\"${c.algorithm}\",${c.digits},${c.period}," +
             "\"${challengeDigest(c.challenge)}\",\"$ephemeralDigest\"]").toByteArray(Charsets.UTF_8)

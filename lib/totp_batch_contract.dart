@@ -7,7 +7,7 @@
 //
 // Response envelope (server handler finalizeCommonHorizon, status stripped):
 //   {serverNow: ms, coverageUntil: ms|null, totalCodes: n,
-//    entries: [{entryId, period: s, digits: 6..10, validFrom: s, codes: [str]}],
+//    entries: [{entryId, period: s, digits: n, validFrom: s, codes: [str]}],
 //    omitted: [{entryId, reason: 'period_too_short'|'unavailable'}]}
 // codes[i] is valid for [validFrom + i*period, validFrom + (i+1)*period)
 // seconds. The server guarantees the first code is valid at serverNow, every
@@ -166,8 +166,6 @@ final class CommonHorizonBatch {
       if (!_integer(p) ||
           !_integer(from) ||
           digits is! int ||
-          digits < 6 ||
-          digits > 10 ||
           codes is! List ||
           codes.isEmpty) {
         bad();
@@ -178,9 +176,8 @@ final class CommonHorizonBatch {
           start % period != 0) {
         bad();
       }
-      final shape = RegExp('^[0-9]{$digits}\$');
       for (final c in codes) {
-        if (c is! String || !shape.hasMatch(c)) bad();
+        if (c is! String || c.isEmpty) bad();
       }
       final n = codes.length;
       count += n;

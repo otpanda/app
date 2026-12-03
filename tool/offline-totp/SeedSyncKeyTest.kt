@@ -297,7 +297,7 @@ private fun wireChecks() {
         check(wireErr { SeedSyncWire.openSealed(eph, ctx, SeedSyncWire.b64(sraw), SeedSyncWire.b64(ByteArray(11)), ct) } != null)
         check(wireErr { SeedSyncWire.openSealed(eph, ctx, SeedSyncWire.b64(sraw.copyOf().also { it[64] = (it[64].toInt() xor 1).toByte() }), n, ct) } == "point")
         for (alg in listOf("SHA-3", "sha-1", "SHA1", "", "SHA-384")) check(wireErr { SeedSyncWire.sealAad(ctx.copy(algorithm = alg), eph.digest) } == "algorithm") { "alg $alg" }
-        for (d in listOf(5, 9, 0)) check(wireErr { SeedSyncWire.sealAad(ctx.copy(digits = d), eph.digest) } != null)
+        for (d in listOf(5, 11, 0)) check(wireErr { SeedSyncWire.sealAad(ctx.copy(digits = d), eph.digest) } != null)
         for (p in listOf(0, 86_401, -1)) check(wireErr { SeedSyncWire.sealAad(ctx.copy(period = p), eph.digest) } != null)
         for (len in listOf(9, 129)) { val (n2, c2) = seal(ctx, ByteArray(len) { 1 }); check(wireErr { SeedSyncWire.openSealed(eph, ctx, SeedSyncWire.b64(sraw), n2, c2) } != null) { "seed len $len" } }
         for (len in listOf(10, 64, 128)) { val (n2, c2) = seal(ctx, ByteArray(len) { 1 }); check(SeedSyncWire.openSealed(eph, ctx, SeedSyncWire.b64(sraw), n2, c2).size == len) }

@@ -55,11 +55,13 @@ fun main() {
     check(TotpCalculator.generate(key, 60, TotpCalculator.Algorithm.SHA1).code != TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1).code)
     check(TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, periodSeconds = 60).validUntilSeconds == 60L)
     check(TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, digits = 7).code == "4287082")
+    check(TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, digits = 9).code == "094287082")
+    check(TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, digits = 10).code == "1094287082")
     fun reject(work: () -> Unit) { check(runCatching(work).isFailure) }
     reject { TotpCalculator.generate(key, -1, TotpCalculator.Algorithm.SHA1) }
     reject { TotpCalculator.generate(key, Long.MAX_VALUE, TotpCalculator.Algorithm.SHA1) }
     reject { TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, digits = 5) }
-    reject { TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, digits = 9) }
+    reject { TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, digits = 11) }
     reject { TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, periodSeconds = 0) }
     reject { TotpCalculator.generate(key, 59, TotpCalculator.Algorithm.SHA1, periodSeconds = -30) }
     // A provider/key failure must not trigger byte extraction or another store.
