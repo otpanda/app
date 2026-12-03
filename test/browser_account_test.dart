@@ -1338,7 +1338,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byTooltip('Pin'), findsOneWidget);
       expect(find.byTooltip('Unpin'), findsNothing);
-      expect(find.textContaining('Organization was not saved'), findsOneWidget);
+      expect(find.textContaining("Couldn't save your pins and tags"), findsOneWidget);
     },
   );
   testWidgets('the save-failed banner has an X that clears it', (t) async {
@@ -1436,7 +1436,7 @@ void main() {
     expect(b.attemptedOrganizationWrites, 2);
     expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
     expect(find.textContaining('Server answered 409'), findsOneWidget);
-    expect(find.textContaining('Organization was not saved'), findsNothing);
+    expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
     expect(find.text('Work'), findsWidgets, reason: 'rolled back');
   });
   testWidgets('partial entry view does not shrink saved organization on PUT', (

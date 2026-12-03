@@ -1547,7 +1547,7 @@ void main() {
     expect(find.textContaining('Server answered 409'), findsOneWidget);
     expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
     expect(org.tags.map((x) => x.label), ['Work']);
-    expect(find.textContaining('Organization was not saved'), findsNothing);
+    expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
   });
 
   testWidgets('a stale copy is retried once and the delete then succeeds', (

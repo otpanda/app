@@ -1576,7 +1576,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       if (response.status != 200) {
         messageIsError = true;
-        message = 'Organization was not saved. Checking your saved choices automatically.';
+        message = "Couldn't save your pins and tags. Your last saved choices are shown. Server answered ${response.status}.";
       }
       await loadOrganization();
       return response.status == 200 && organizationReady;
@@ -1584,7 +1584,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
       messageIsError = true;
-      message = 'Could not confirm tags. Reopen Codes to check your saved tags before editing again.';
+      message = "Couldn't reach the server to save your pins and tags. Your last saved choices are shown. Try again.";
       rethrow;
     } finally {
       if (mounted && epoch == organizationEpoch) {
