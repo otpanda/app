@@ -17,7 +17,8 @@ void main() {
       ('Bricolage Grotesque', 'Bricolage Grotesque Project Authors'),
       ('Google Sans', 'Google Sans Project Authors'),
       ('2FA Directory (service names)', '2factorauth'),
-      ('@zxing/library', 'Apache License'),
+      ('flutter_zxing', 'MIT License'),
+      ('zxing-cpp', 'Apache License'),
       ('Font Awesome Free brand icons (CC BY 4.0)', 'creativecommons.org'),
     ]) {
       expect(seen[name], contains(needle), reason: name);

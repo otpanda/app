@@ -2,10 +2,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_zxing/core.dart';
 import 'package:otpanda_client/offline_totp/google_migration.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/qr_decode.dart';
-import 'package:zxing2/qrcode.dart';
 
 /// Synthetic accounts only: random secrets, no real data.
 List<String> exportUris(int n) {
@@ -23,7 +23,7 @@ List<String> exportUris(int n) {
 
 /// A camera-like luma frame: the QR sits on a grey background filling about
 /// [fill] of the frame height, optionally blurred and low in contrast.
-(Uint8List, int, int, int) frame(
+Future<(Uint8List, int, int, int)> frame(
   String text, {
   int w = 1280,
   int h = 720,
@@ -31,10 +31,12 @@ List<String> exportUris(int n) {
   int blur = 0,
   int low = 70,
   int high = 190,
-}) {
-  final qr = Encoder.encode(text, ErrorCorrectionLevel.l);
-  final m = qr.matrix!;
-  final modules = m.width;
+}) async {
+  final symbol = await const BarcodeWriter(
+    BarcodeFormat.qrCode,
+    errorCorrection: ErrorCorrection.low,
+  ).encode(text);
+  final modules = symbol.width;
   final scale = max(1, (h * fill / (modules + 8)).floor());
   final side = (modules + 8) * scale;
   final y = Uint8List(w * h)..fillRange(0, w * h, 128);
@@ -43,7 +45,7 @@ List<String> exportUris(int n) {
     for (var px = 0; px < side; px++) {
       final mx = px ~/ scale - 4, my = py ~/ scale - 4;
       final dark = mx >= 0 && my >= 0 && mx < modules && my < modules
-          ? m.get(mx, my) == 1
+          ? symbol.isDark(mx, my)
           : false;
       y[(oy + py) * w + ox + px] = dark ? low : high;
     }
@@ -69,17 +71,17 @@ List<String> exportUris(int n) {
 
 void main() {
   for (final n in [1, 3, 10]) {
-    test('a Google export QR of $n accounts decodes and parses', () {
+    test('a Google export QR of $n accounts decodes and parses', () async {
       final uri = exportUris(n).single;
-      final (y, stride, w, h) = frame(uri);
-      final text = decodeQrLuma(y, stride, w, h);
+      final (y, stride, w, h) = await frame(uri);
+      final text = await decodeQrLuma(y, stride, w, h);
       expect(text, uri);
       expect(parseMigrationUri(text!).accounts, hasLength(n));
     });
-    test('and still decodes slightly blurred, $n accounts', () {
+    test('and still decodes slightly blurred, $n accounts', () async {
       final uri = exportUris(n).single;
-      final (y, stride, w, h) = frame(uri, blur: 1);
-      expect(decodeQrLuma(y, stride, w, h), uri);
+      final (y, stride, w, h) = await frame(uri, blur: 1);
+      expect(await decodeQrLuma(y, stride, w, h), uri);
     });
   }
   test('a literal plus in the base64 data still parses', () {
