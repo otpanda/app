@@ -160,14 +160,14 @@ void main() {
 
       // Confirm. The begin request must reach the server (the pinned harness
       // answers it without saving), so the page reports notSaved. On the
-      // a0.16/a0.17 bug the v3 claim throws in the Kotlin store and this shows
-      // 'A previous import needs recovery' instead.
+      // a0.16/a0.17 bug the v3 claim throws in the Kotlin store and the page
+      // shows the import-check block instead.
       await t.ensureVisible(find.text('Import 3 accounts'));
       await t.pumpAndSettle();
       await t.tap(find.text('Import 3 accounts'));
       await _until(t, find.text('Nothing was saved. You can try again.'), secs: 60);
       expect(
-        find.textContaining('previous import needs recovery'),
+        find.textContaining('check your earlier import first'),
         findsNothing,
       );
     },

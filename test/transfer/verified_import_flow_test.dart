@@ -9,8 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'dart:convert';
+
 import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/import_recovery_journal.dart';
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/transfer/verified_import_flow.dart';
 
 import 'batch_import_saver_test.dart' show Journal;
@@ -237,6 +240,117 @@ void main() {
       expect(t.takeException(), null);
     },
   );
+  testWidgets('saved result notice names the count and dismisses in-banner', (
+    t,
+  ) async {
+    final j = _NoticeJournal()
+      ..notice = jsonEncode({
+        'v': 1,
+        'ownerId': 'owner',
+        'outcome': 'saved',
+        'count': 3,
+        'resultId': 'R' * 32,
+      });
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.light),
+        home: Scaffold(
+          body: VerifiedImportFlow(
+            deviceId: 'device',
+            current: () async => true,
+            readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
+            post: (p, b) async => (status: 503, body: null),
+            journal: j,
+            readFile: () async => null,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('3 accounts imported successfully.'), findsOneWidget);
+    expect(find.textContaining('previous import'), findsNothing);
+    // The dismiss X belongs inside the banner, like every other notice.
+    final close = find.descendant(
+      of: find.byType(OtpNotice),
+      matching: find.byIcon(Icons.close),
+    );
+    expect(close, findsOneWidget);
+    await t.tap(close);
+    await t.pumpAndSettle();
+    expect(find.text('3 accounts imported successfully.'), findsNothing);
+    expect(j.dismissed, isNotNull);
+    expect(j.notice, isNull);
+  });
+  testWidgets('saved result notice uses singular for one account', (t) async {
+    final j = _NoticeJournal()
+      ..notice = jsonEncode({
+        'v': 1,
+        'ownerId': 'owner',
+        'outcome': 'saved',
+        'count': 1,
+        'resultId': 'R' * 32,
+      });
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.light),
+        home: Scaffold(
+          body: VerifiedImportFlow(
+            deviceId: 'device',
+            current: () async => true,
+            readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
+            post: (p, b) async => (status: 503, body: null),
+            journal: j,
+            readFile: () async => null,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('1 account imported successfully.'), findsOneWidget);
+  });
+  testWidgets('result notice without a valid count is ignored', (t) async {
+    final j = _NoticeJournal()
+      ..notice = jsonEncode({
+        'v': 1,
+        'ownerId': 'owner',
+        'outcome': 'saved',
+        'resultId': 'R' * 32,
+      });
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.light),
+        home: Scaffold(
+          body: VerifiedImportFlow(
+            deviceId: 'device',
+            current: () async => true,
+            readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
+            post: (p, b) async => (status: 503, body: null),
+            journal: j,
+            readFile: () async => null,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.textContaining('imported successfully'), findsNothing);
+    expect(t.takeException(), null);
+  });
+}
+
+class _NoticeJournal extends Journal implements ImportResultNoticeJournal {
+  String? notice;
+  String? dismissed;
+  @override
+  Future<String?> readNotice(String ownerId) async => notice;
+  @override
+  Future<void> dismissNotice(String ownerId, String expected) async {
+    dismissed = expected;
+    notice = null;
+  }
 }
 
 class FakeFlowSaver implements ImportSaver {
