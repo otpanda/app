@@ -1499,6 +1499,42 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  for (final closeWith in ['Cancel', 'Apply']) {
+    testWidgets('a confirmed tag delete is saved at once, then $closeWith', (
+      t,
+    ) async {
+      final org = OrganizationStore()..reconcileEntries(['a']);
+      org.createTag('work', 'Work');
+      org.setTags('a', ['work']);
+      final tr = ManagedFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr, organization: org);
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Tags'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Delete Work'));
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await t.pumpAndSettle();
+      expect(find.text('Work'), findsNothing);
+      expect(org.tags, isEmpty, reason: 'deleted before the dialog closes');
+      await t.tap(find.text(closeWith));
+      await t.pumpAndSettle();
+      expect(org.tags, isEmpty);
+      expect(org.preferencesFor('a').tagIds, isEmpty);
+    });
+  }
+
   for (final scenario in ['single', 'same', 'mixed']) {
     testWidgets('mixed tag info only for actual mixed selection: $scenario', (
       t,

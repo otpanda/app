@@ -1204,7 +1204,7 @@ class _ProductShellState extends State<ProductShell>
         mounted &&
         (staged != null || identical(widget.organization, org)) &&
         widget.controller.store.ownerId == owner;
-    final originalDocument = org.document();
+    var originalDocument = org.document();
     final draft = OrganizationStore()
       ..restore(
         {'revision': org.revision, ...org.document(), 'ranking': <Object>[]},
@@ -1339,9 +1339,42 @@ class _ProductShellState extends State<ProductShell>
                               ),
                             );
                             if (yes == true && current()) {
+                              // A confirmed delete is saved now, not on Apply.
+                              final saved = org.document();
+                              final next = {
+                                ...saved,
+                                'tags': [
+                                  for (final t
+                                      in saved['tags'] as List<Object?>)
+                                    if ((t as Map)['id'] != tag.id) t,
+                                ],
+                                'entries': [
+                                  for (final e
+                                      in saved['entries'] as List<Object?>)
+                                    {
+                                      ...(e as Map<String, dynamic>),
+                                      'tagIds': [
+                                        for (final id in e['tagIds'] as List)
+                                          if (id != tag.id) id,
+                                      ],
+                                    },
+                                ],
+                              };
+                              final ok = org.applyDraft(saved, next);
+                              if (ok) {
+                                originalDocument = org.document();
+                                if (staged == null) {
+                                  widget.onOrganizationChanged?.call();
+                                }
+                              }
                               update(() {
-                                draft.deleteTag(tag.id);
-                                decisions.remove(tag.id);
+                                if (ok) {
+                                  draft.deleteTag(tag.id);
+                                  decisions.remove(tag.id);
+                                } else {
+                                  tagError =
+                                      'Tags changed while this dialog was open. Reopen and try again.';
+                                }
                               });
                             }
                           },
