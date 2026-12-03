@@ -2187,12 +2187,8 @@ class _ProductShellState extends State<ProductShell>
       final list = ListView(
         controller: _batchScroll,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(
-          desktop ? 0 : 12,
-          desktop ? 20 : 14,
-          desktop ? 0 : 12,
-          30,
-        ),
+        // Same side gutter at every width and column count.
+        padding: EdgeInsets.fromLTRB(12, desktop ? 20 : 14, 12, 30),
         children: [
           if (!desktop &&
               _copyHint &&
