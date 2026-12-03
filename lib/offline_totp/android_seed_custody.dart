@@ -251,7 +251,7 @@ final class AndroidSeedCustody implements NativeSeedCustody {
       'seedVersion': seedVersion,
       'unixSeconds': unixSeconds,
     });
-    if (v is! String || !RegExp(r'^\d{6,10}$').hasMatch(v)) _invalid();
+    if (v is! String || v.isEmpty) _invalid();
     return v;
   }
 

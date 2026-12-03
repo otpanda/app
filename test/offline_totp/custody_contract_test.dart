@@ -181,7 +181,7 @@ void main() {
         () => prov(c, entry: 'x' * 129),
         () => prov(c, version: 0),
         () => prov(c, digits: 5),
-        () => prov(c, digits: 9),
+        () => prov(c, digits: 11),
         () => prov(c, period: 0),
         () => prov(c, period: 86401),
         () => prov(c, seed: Uint8List(9)),

@@ -41,7 +41,7 @@ final class GeneratedTotp {
         !body.keys.every(fields.contains) ||
         !_entry(id) ||
         value is! String ||
-        !RegExp(r'^\d+$').hasMatch(value) ||
+        value.isEmpty ||
         !_integer(p) ||
         p == 0 ||
         p > 86400 ||

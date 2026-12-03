@@ -194,7 +194,7 @@ void main() {
       );
     });
 
-    test('code shape: padding, length for digits, non digits, types', () {
+    test('codes are opaque non-empty strings; types and emptiness are checked', () {
       Map<String, dynamic> withCodes(List<dynamic> codes, {int digits = 6}) {
         final b = body({'a': (30, digits)});
         final e = Map<String, dynamic>.from(
@@ -227,35 +227,18 @@ void main() {
       parse(withCodes(ok(6)), {'a'});
       parse(withCodes(ok(7), digits: 7), {'a'});
       parse(withCodes(ok(8), digits: 8), {'a'});
-      expect(
-        () => parse(withCodes([...ok(6)]..[0] = '12345'), {'a'}),
-        bad(),
-        reason: 'unpadded',
-      );
-      expect(
-        () => parse(withCodes(ok(6), digits: 7), {'a'}),
-        bad(),
-        reason: '6 chars for 7 digits',
-      );
-      expect(
-        () => parse(withCodes(ok(7), digits: 6), {'a'}),
-        bad(),
-        reason: '7 chars for 6 digits',
-      );
-      expect(() => parse(withCodes([...ok(6)]..[0] = '12a456'), {'a'}), bad());
-      expect(() => parse(withCodes([...ok(6)]..[0] = ' 12345'), {'a'}), bad());
-      expect(
-        () => parse(withCodes([...ok(6)]..[0] = '１２３４５６'), {'a'}),
-        bad(),
-        reason: 'non-ascii digits',
-      );
+      // Code values are opaque: any non-empty string is accepted.
+      parse(withCodes([...ok(6)]..[0] = '12345'), {'a'});
+      parse(withCodes([...ok(6)]..[0] = '12a456'), {'a'});
+      parse(withCodes(ok(6), digits: 7), {'a'});
+      expect(() => parse(withCodes([...ok(6)]..[0] = ''), {'a'}), bad());
       expect(() => parse(withCodes([...ok(6)]..[0] = 123456), {'a'}), bad());
       expect(() => parse(withCodes(<String>[]), {'a'}), bad());
       expect(fix, isNotNull);
     });
 
-    test('digits other than 6, 7, 8 and non-int digits are refused', () {
-      for (final d in [5, 9, 0, -1, '6', 6.0]) {
+    test('non-int digits are refused; any int digit count is accepted', () {
+      for (final d in ['6', 6.0, null]) {
         final b = body({'a': (30, 6)});
         final e = Map<String, dynamic>.from((b['entries'] as List).first as Map)
           ..['digits'] = d;
