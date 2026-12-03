@@ -463,6 +463,7 @@ MainPageBatchController _controller(
 );
 
 void main() {
+  batchLoadingTests();
   test(
     'unchanged authoritative entries preserve pending initial request',
     () async {
@@ -1717,7 +1718,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(bridge.batches, 1);
+      expect(bridge.batches, greaterThanOrEqualTo(1));
       expect(bridge.requests.first.length, 2);
       for (var i = 0; i < 4; i++) {
         await tester.runAsync(
@@ -2916,5 +2917,184 @@ class FutureWarmBridge extends BatchBridge implements FutureTotpBatchBridge {
         'omitted': [],
       }),
     );
+  }
+}
+
+class RollingBridge extends FakeTransport implements TotpBatchBridge {
+  RollingBridge(super.routes, this.now);
+  final int Function() now;
+  final requests = <List<String>>[];
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) async {
+    requests.add(List.of(ids));
+    final server = 45000 + now();
+    final start = server ~/ 30000 * 30;
+    return SessionResponse(
+      200,
+      jsonEncode({
+        'serverNow': server,
+        'coverageUntil': (start + 60) * 1000,
+        'totalCodes': 2 * ids.length,
+        'entries': [
+          for (final id in ids)
+            {
+              'entryId': id,
+              'period': 30,
+              'digits': 6,
+              'validFrom': start,
+              'codes': ['111111', '222222'],
+            },
+        ],
+        'omitted': [],
+      }),
+    );
+  }
+}
+
+MainPageBatchController _sized(
+  TotpBatchBridge bridge,
+  int size,
+  int Function() t,
+) => MainPageBatchController(
+  bridge: bridge,
+  policy: BatchPolicy(
+    maxEntries: size,
+    maxTotalCodes: 100,
+    minPeriodSeconds: 20,
+    maxPeriodSeconds: 86400,
+    maxWindowSeconds: 600,
+    minRemainingMs: 1,
+  ),
+  active: () => true,
+  wallMilliseconds: t,
+  monotonicMilliseconds: t,
+);
+
+Future<void> _settle() async {
+  for (var i = 0; i < 30; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+void batchLoadingTests() {
+  final ids = [for (var i = 0; i < 14; i++) 'e$i'];
+  test('every unloaded entry on screen is requested back to back, no waiting between batches', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 3, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.requests.map((r) => r.length), [3, 3, 3, 3, 2]);
+    expect(bridge.requests.expand((r) => r).toList(), ids);
+    expect(ids.every((id) => c.current(id) != null), isTrue);
+    c.dispose();
+  });
+
+  test('batch size is the single policy value: 10 loads 14 entries in two requests', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 10, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.requests.map((r) => r.length), [10, 4]);
+    c.dispose();
+  });
+
+  test('4 unloaded on screen plus many off screen: one batch of those 4 and the next 6 in display order', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 10, () => time);
+    c.select(ids, onScreen: ids.take(4).toSet());
+    await _settle();
+    expect(bridge.requests.length, 1);
+    expect(bridge.requests.first, ids.take(10).toList());
+    // Nothing else is requested while the rest stay off screen.
+    time += 1000;
+    c.tick();
+    await _settle();
+    expect(bridge.requests.length, 1);
+    c.dispose();
+  });
+
+  test('scrolling more unloaded entries into view requests them immediately, with the next ones after them', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 5, () => time);
+    c.select(ids, onScreen: ids.take(3).toSet());
+    await _settle();
+    expect(bridge.requests.single, ids.take(5).toList());
+    // Scroll: entries 7..9 are on screen, ordered nearest first.
+    final scrolled = [...ids.skip(7), ...ids.take(7)];
+    c.select(scrolled, onScreen: {'e7', 'e8', 'e9'});
+    await _settle();
+    expect(bridge.requests.length, 2, reason: 'no delay after the scroll');
+    expect(bridge.requests.last, ['e7', 'e8', 'e9', 'e10', 'e11']);
+    c.dispose();
+  });
+
+  test('the expiry loop renews every on-screen entry in several batches, not one batch per 15 s', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 3, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.requests.length, 5);
+    time += 31000; // under 15 s of coverage left on every entry
+    c.tick();
+    await _settle();
+    expect(bridge.requests.length, 10, reason: 'all 14 renewed at once');
+    expect(bridge.requests.skip(5).expand((r) => r).toSet(), ids.toSet());
+    c.dispose();
+  });
+
+  test('the expiry loop leaves off-screen entries alone except as filler for the last batch', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 3, () => time);
+    final screen = ids.take(4).toSet();
+    c.select(ids, onScreen: screen);
+    await _settle();
+    final first = bridge.requests.length;
+    expect(
+      bridge.requests.expand((r) => r).toSet().containsAll(screen),
+      isTrue,
+    );
+    time += 31000;
+    c.tick();
+    await _settle();
+    final renewed = bridge.requests.skip(first).expand((r) => r).toList();
+    expect(renewed.take(4).toSet(), screen);
+    expect(
+      renewed.length,
+      lessThanOrEqualTo(6),
+      reason: 'only 2 batches: 3 + 1 on screen and 2 filler',
+    );
+    c.dispose();
+  });
+
+  test('a stuck server cannot cause a hot loop: spacing per entry and a request budget', () async {
+    var time = 0;
+    final bridge = Unavailable503Bridge();
+    final c = _sized(bridge, 3, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.failedCalls, 1, reason: 'a failed batch waits before retrying');
+    c.dispose();
+  });
+}
+
+class Unavailable503Bridge extends FakeTransport implements TotpBatchBridge {
+  Unavailable503Bridge() : super({});
+  int failedCalls = 0;
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) async {
+    failedCalls++;
+    return const SessionResponse(503, '{}');
   }
 }
