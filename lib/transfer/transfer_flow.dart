@@ -1,4 +1,6 @@
+import '../content_width.dart';
 import '../otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../offline_totp/import_outcome.dart';
@@ -76,9 +78,7 @@ class _TransferFlowState extends State<TransferFlow> {
         if (widget.onInvite != null) {
           await widget.onInvite!(token);
         } else if (mounted) {
-          setState(
-            () => message = inviteHint,
-          );
+          setState(() => message = inviteHint);
         }
       case ScannedMigration(:final outcome):
         await review(outcome);
@@ -128,7 +128,18 @@ class _TransferFlowState extends State<TransferFlow> {
   Widget build(BuildContext context) => Column(
     children: [
       if (message.isNotEmpty)
-        Padding(padding: const EdgeInsets.all(16), child: OtpNotice(message: message, severity: message == inviteHint ? OtpNoticeSeverity.info : OtpNoticeSeverity.error, dismiss: OtpNoticeDismiss.persistent)),
+        ContentWidth(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: OtpNotice(
+              message: message,
+              severity: message == inviteHint
+                  ? OtpNoticeSeverity.info
+                  : OtpNoticeSeverity.error,
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
+          ),
+        ),
       Expanded(
         child: TransferCodesPage(
           onScanImport: scan,

@@ -1,4 +1,6 @@
+import '../content_width.dart';
 import '../otp_notice.dart';
+
 import 'dart:async';
 
 import 'owner_bound_import_coordinator.dart';
@@ -122,7 +124,8 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
             noticeRecord = raw;
             // A not-saved import is a failed action: error, not warning.
             noticeSeverity = n['outcome'] == 'saved'
-                ? OtpNoticeSeverity.success : OtpNoticeSeverity.error;
+                ? OtpNoticeSeverity.success
+                : OtpNoticeSeverity.error;
             // The stored notice also serves a fresh import's return to this
             // page, so name the count. The recovery path below keeps its own
             // "previous import" wording, where "previous" is accurate.
@@ -236,15 +239,17 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
       return Column(
         children: [
           if (notice.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              // Same dismiss as every other banner: the X lives inside the
-              // notice, not as a sibling sticking out past the content.
-              child: OtpNotice(
-                message: notice,
-                severity: noticeSeverity,
-                dismiss: OtpNoticeDismiss.manual,
-                onDismiss: dismissNotice,
+            ContentWidth(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                // Same dismiss as every other banner: the X lives inside the
+                // notice, not as a sibling sticking out past the content.
+                child: OtpNotice(
+                  message: notice,
+                  severity: noticeSeverity,
+                  dismiss: OtpNoticeDismiss.manual,
+                  onDismiss: dismissNotice,
+                ),
               ),
             ),
           Expanded(

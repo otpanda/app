@@ -137,7 +137,12 @@ class OtpNotice extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(12, _showClose ? 4 : 8, _showClose ? 4 : 12, _showClose ? 4 : 8),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            _showClose ? 4 : 8,
+            _showClose ? 3 : 12,
+            _showClose ? 4 : 8,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -209,8 +214,16 @@ class OtpNotice extends StatelessWidget {
                 ),
               ),
               if (_showClose)
+                // Mirrors the left icon: same size, centred the same distance
+                // from its edge (3 + 20 = 12 + 11) and on the same line.
                 IconButton(
                   tooltip: 'Dismiss',
+                  iconSize: 22,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 40,
+                    height: 40,
+                  ),
                   visualDensity: VisualDensity.compact,
                   icon: Icon(Icons.close, color: fg),
                   onPressed: onDismiss,

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'dart:convert';
 
 import 'package:otpanda_client/app_theme.dart';
@@ -21,9 +22,15 @@ import 'batch_import_saver_test.dart' show Journal;
 void main() {
   setUpAll(() async {
     final icons = FontLoader('MaterialIcons');
-    icons.addFont(Future.value(ByteData.sublistView(File(
-      '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-    ).readAsBytesSync())));
+    icons.addFont(
+      Future.value(
+        ByteData.sublistView(
+          File(
+            '${Platform.environment['FLUTTER_ROOT'] ?? '/downloads/otpanda/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+          ).readAsBytesSync(),
+        ),
+      ),
+    );
     await icons.load();
     for (final entry in {
       'Figtree': [
@@ -318,6 +325,98 @@ void main() {
       OtpNoticeSeverity.error,
     );
   });
+
+  for (final size in const [Size(1280, 800), Size(390, 844)]) {
+    testWidgets(
+      'notice card lines up with the page column and its X mirrors the left icon at ${size.width.toInt()}px',
+      (t) async {
+        final j = _NoticeJournal()
+          ..notice = jsonEncode({
+            'v': 1,
+            'ownerId': 'owner',
+            'outcome': 'saved',
+            'count': 11,
+            'resultId': 'R' * 32,
+          });
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final shotKey = GlobalKey();
+        if (Platform.environment['SCAN_SHOTS'] != null) {
+          for (final f in ['Figtree', 'BricolageGrotesque']) {
+            final l = FontLoader(f);
+            for (final w
+                in f == 'Figtree' ? [400, 500, 600, 700] : [700, 800]) {
+              l.addFont(
+                Future.value(
+                  ByteData.sublistView(
+                    File('assets/fonts/$f-$w.ttf').readAsBytesSync(),
+                  ),
+                ),
+              );
+            }
+            await l.load();
+          }
+          final icons = FontLoader('MaterialIcons')
+            ..addFont(
+              Future.value(
+                ByteData.sublistView(
+                  File(
+                    '/downloads/otpanda/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+                  ).readAsBytesSync(),
+                ),
+              ),
+            );
+          await icons.load();
+        }
+        await t.pumpWidget(
+          RepaintBoundary(
+            key: shotKey,
+            child: MaterialApp(
+              theme: buildOtpandaTheme(Brightness.dark),
+              home: Scaffold(
+                body: VerifiedImportFlow(
+                  deviceId: 'device',
+                  current: () async => true,
+                  readSession: () async =>
+                      (status: 200, body: '{"ownerId":"owner"}'),
+                  post: (p, b) async => (status: 503, body: null),
+                  journal: j,
+                  readFile: () async => null,
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final notice = t.getRect(find.byType(OtpNotice));
+        final column = t.getRect(find.byType(ListView).first);
+        expect(notice.left, column.left + 16);
+        expect(notice.right, column.right - 16);
+        final left = t.getCenter(find.byIcon(Icons.check_circle_outline));
+        final right = t.getCenter(find.byIcon(Icons.close));
+        expect(left.dx - notice.left, closeTo(notice.right - right.dx, 0.5));
+        expect(left.dy, closeTo(right.dy, 0.5));
+        expect(
+          t.getSize(find.byIcon(Icons.close)),
+          t.getSize(find.byIcon(Icons.check_circle_outline)),
+        );
+        final dir = Platform.environment['SCAN_SHOTS'];
+        if (dir != null) {
+          await t.runAsync(() async {
+            final b =
+                shotKey.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            final img = await b.toImage();
+            final data = await img.toByteData(format: ui.ImageByteFormat.png);
+            File('$dir/notice-${size.width.toInt()}.png')
+                .writeAsBytesSync(data!.buffer.asUint8List());
+          });
+        }
+      },
+    );
+  }
 
   testWidgets('saved result notice uses singular for one account', (t) async {
     final j = _NoticeJournal()
