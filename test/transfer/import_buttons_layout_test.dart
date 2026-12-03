@@ -45,13 +45,15 @@ Future<void> _fonts() async {
 }
 
 void main() {
-  for (final size in const [Size(1280, 800), Size(390, 844), Size(320, 640)]) {
+  for (final size in const [Size(1280, 800), Size(390, 844), Size(360, 800), Size(320, 640), Size(412, 900)]) {
     testWidgets(
       'import buttons sit side by side, right aligned, QR rightmost at ${size.width.toInt()} px',
       (tester) async {
         await tester.runAsync(_fonts);
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         addTearDown(tester.view.reset);
         final key = GlobalKey();
         await tester.pumpWidget(
@@ -72,7 +74,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         final file = tester.getRect(
-          find.widgetWithText(OutlinedButton, 'Import from file'),
+          find.widgetWithText(OutlinedButton, 'Import file'),
         );
         final qr = tester.getRect(
           find.widgetWithText(FilledButton, 'Scan QR code'),
@@ -91,21 +93,25 @@ void main() {
           lessThan(20),
           reason: 'QR is flush right inside the card padding',
         );
-        if (size.width > 400) {
+        expect(
+          (file.center.dy - qr.center.dy).abs(),
+          lessThan(1),
+          reason: 'one row at every width',
+        );
+        expect(file.right, lessThan(qr.left));
+        expect(find.text('Scan QR code'), findsOneWidget);
+        expect(
+          tester.renderObject<RenderParagraph>(find.text('Scan QR code'))
+              .didExceedMaxLines,
+          isFalse,
+        );
+        expect(qr.left - file.right, closeTo(8, 0.5));
+        if (size.width <= 400) {
           expect(
-            (file.center.dy - qr.center.dy).abs(),
-            lessThan(1),
-            reason: 'same row',
+            file.left,
+            greaterThan(card.left),
+            reason: 'both buttons stay inside the card',
           );
-          expect(file.right, lessThan(qr.left));
-          expect(qr.left - file.right, closeTo(8, 0.5));
-        } else {
-          expect(
-            file.top,
-            lessThan(qr.top),
-            reason: 'narrow: wraps, file first, both right aligned',
-          );
-          expect(file.right, closeTo(qr.right, 0.5));
         }
         final exportButton = tester.getRect(find.widgetWithText(OutlinedButton, 'Export'));
       expect(exportButton.right, closeTo(qr.right, 0.5), reason: 'Export is right aligned like the import buttons');

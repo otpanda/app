@@ -59,26 +59,39 @@ class TransferCodesPage extends StatelessWidget {
           'Move accounts in from another app. Scan a Google Authenticator export or a normal setup QR code, or open a file. You review everything before anything is saved.',
         ),
         const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (onImportFile != null)
-                OutlinedButton.icon(
+        // One row at every phone width: the buttons shrink their text before
+        // they ever wrap onto a second line.
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (onImportFile != null) ...[
+              Flexible(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
                   onPressed: onImportFile,
-                  icon: const Icon(Icons.file_open_outlined),
-                  label: const Text('Import from file'),
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('Import file', maxLines: 1),
+                  ),
                 ),
-              FilledButton.icon(
-                onPressed: onScanImport,
-                icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('Scan QR code'),
               ),
+              const SizedBox(width: 8),
             ],
-          ),
+            Flexible(
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: onScanImport,
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('Scan QR code', maxLines: 1),
+                ),
+              ),
+            ),
+          ],
         ),
         if (onImportFile != null) ...[
           const SizedBox(height: 8),
