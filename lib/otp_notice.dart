@@ -1,3 +1,4 @@
+import 'app_theme.dart';
 import 'otp_error_message.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -115,10 +116,8 @@ class OtpNotice extends StatelessWidget {
         scheme.errorContainer,
         scheme.onErrorContainer,
       ),
-      OtpNoticeSeverity.warning => (
-        scheme.tertiaryContainer,
-        scheme.onTertiaryContainer,
-      ),
+      // Amber, not the theme's tertiary: warnings are amber, errors red.
+      OtpNoticeSeverity.warning => (context.pal.notice, context.pal.noticeInk),
       OtpNoticeSeverity.info => (
         scheme.secondaryContainer,
         scheme.onSecondaryContainer,
