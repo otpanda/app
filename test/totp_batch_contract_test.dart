@@ -61,6 +61,18 @@ CommonHorizonBatch parse(Object? b, Set<String> ids) =>
 
 void main() {
   group('parser', () {
+    test('accepts 9 and 10 digit entries alongside 6 digit (app#381)', () {
+      final b = parse(body({'a': (30, 6), 'b': (30, 9), 'c': (30, 10)}), {
+        'a',
+        'b',
+        'c',
+      });
+      expect(b.entries.map((e) => e.digits), [6, 9, 10]);
+      for (final e in b.entries) {
+        expect(e.codes.every((c) => c.length == e.digits), isTrue);
+      }
+    });
+
     test('accepts 6, 7 and 8 digit entries with different periods', () {
       final b = parse(body({'a': (30, 6), 'b': (60, 7), 'c': (20, 8)}), {
         'a',
