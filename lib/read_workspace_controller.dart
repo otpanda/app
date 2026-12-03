@@ -319,7 +319,12 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   /// Explicit local mutation invalidation, coalesced behind the existing gate.
   void refreshAfterMutation({bool showUpdating = false}) {
-    if (_disposed || suspended || !signedIn) return;
+    if (_disposed || !signedIn) return;
+    if (suspended) {
+      // A change made while Settings is open (an import): the return must read.
+      if (_away) _awayDirty = true;
+      return;
+    }
     if (showUpdating) {
       _mutationRevision++;
       mutationUpdating = true;
@@ -340,7 +345,13 @@ class ReadWorkspaceController extends ChangeNotifier {
     final clean = _returnClean;
     _returnClean = false;
     if (clean && !suspended) return;
-    await refresh();
+    if (canRefresh) {
+      await refresh();
+    } else if (!_disposed && !suspended && signedIn) {
+      // Inside the refresh gate: read once when it opens instead of dropping it.
+      _hintPending = true;
+      _drainHint();
+    }
   }
 
   Future<void> refresh() async {
