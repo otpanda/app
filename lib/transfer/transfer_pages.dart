@@ -59,19 +59,29 @@ class TransferCodesPage extends StatelessWidget {
           'Move accounts in from another app. Scan a Google Authenticator export or a normal setup QR code, or open a file. You review everything before anything is saved.',
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: onScanImport,
-          icon: const Icon(Icons.qr_code_scanner),
-          label: const Text('Scan QR code'),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (onImportFile != null)
+                OutlinedButton.icon(
+                  onPressed: onImportFile,
+                  icon: const Icon(Icons.file_open_outlined),
+                  label: const Text('Import from file'),
+                ),
+              FilledButton.icon(
+                onPressed: onScanImport,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Scan QR code'),
+              ),
+            ],
+          ),
         ),
         if (onImportFile != null) ...[
           const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: onImportFile,
-            icon: const Icon(Icons.file_open_outlined),
-            label: const Text('Import from file'),
-          ),
-          const SizedBox(height: 4),
           const Text(
             'Aegis, 2FAS, Bitwarden and key-link lists. Password-protected files are not supported yet.',
           ),
