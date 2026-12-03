@@ -239,7 +239,7 @@ void main() {
       expect(c.sourcesLoaded, isTrue);
       expect(c.sourcesMessage, contains('Could not load sources'));
       expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
-      expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.persistent);
+      expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.manual);
       await t.pumpWidget(const SizedBox());
       c.dispose();
     },

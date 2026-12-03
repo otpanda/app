@@ -2013,7 +2013,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           key: const Key('security-load-failed'),
           title: 'Extra verification on new devices',
           message: 'Verification settings could not load.',
-          dismiss: OtpNoticeDismiss.persistent,
+          dismiss: OtpNoticeDismiss.manual,
           actionLabel: 'Retry',
           // Null while a read is in flight: Retry shows disabled.
           onAction: securityLoading ? null : retrySecurity,
@@ -2050,7 +2050,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               severity: OtpNoticeSeverity.warning,
               title: 'Verification settings could not refresh.',
               message: 'The last checked state is shown.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
               actionLabel: 'Retry',
               // Null while a read is in flight: Retry shows disabled.
               onAction: securityLoading ? null : retrySecurity,
@@ -2153,7 +2153,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               key: Key('overview-stale'),
               severity: OtpNoticeSeverity.warning,
               message: 'Could not refresh. What is shown may be out of date.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ),
         signInMethods(),
@@ -2201,7 +2201,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             OtpNotice(
               key: Key('passkeys-unavailable'),
               message: 'Passkeys could not load here.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ])
         : RecoveryPanel(

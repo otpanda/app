@@ -2204,7 +2204,7 @@ class _ProductShellState extends State<ProductShell>
             const OtpNotice(
               key: Key('connection-lost'),
               message: 'Connection to the server was lost. Reload the page.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
             if (widget.pageReload != null)
               TextButton.icon(

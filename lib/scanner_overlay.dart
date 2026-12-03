@@ -100,7 +100,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
                   key: const Key('scanner-status'),
                   message: s.message,
                   severity: s.severity,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
                 const SizedBox(height: 8),
               ],

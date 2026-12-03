@@ -746,7 +746,7 @@ class _SharingPageState extends State<SharingPage> {
                 child: OtpNotice(
                   message: loadError,
                   key: const Key('load-error'),
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
               TextButton(

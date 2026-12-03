@@ -507,7 +507,7 @@ class _AddTotpState extends State<_AddTotp> {
                           severity: problem == QrCameraProblem.permissionDenied
                               ? OtpNoticeSeverity.warning
                               : OtpNoticeSeverity.error,
-                          dismiss: OtpNoticeDismiss.persistent,
+                          dismiss: OtpNoticeDismiss.manual,
                         ),
                       ),
                     ),
@@ -521,7 +521,7 @@ class _AddTotpState extends State<_AddTotp> {
                 key: Key('no-camera-note'),
                 message: 'No camera found. Enter the key manually.',
                 severity: OtpNoticeSeverity.info,
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
             ),
           TextField(
