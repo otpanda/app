@@ -12,7 +12,7 @@ void main() {
   );
   testWidgets('no export hook: no Export card, import unchanged', (t) async {
     await t.pumpWidget(app(null));
-    expect(find.text('Export with passkey'), findsNothing);
+    expect(find.text('Export'), findsNothing);
     expect(find.text('Scan QR code'), findsOneWidget);
   });
   testWidgets('export hook: card with warning, tap opens it', (t) async {
@@ -20,7 +20,7 @@ void main() {
     await t.pumpWidget(app(() => opened++));
     expect(find.textContaining('fresh passkey confirmation'), findsOneWidget);
     expect(find.textContaining('only open them in private'), findsOneWidget);
-    await t.tap(find.text('Export with passkey'));
+    await t.tap(find.text('Export'));
     expect(opened, 1);
   });
 }
