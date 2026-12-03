@@ -640,6 +640,32 @@ void main() {
     },
   );
 
+  for (final width in [701.0, 800.0, 1000.0, 1100.0]) {
+    testWidgets('account tiles keep the same side padding at $width', (t) async {
+      final org = OrganizationStore()..reconcileEntries(['a', 'b', 'c']);
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            for (final id in ['a', 'b', 'c'])
+              {
+                'entry_id': id,
+                'service_name': 'Svc $id',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+          ],
+          codes: const [],
+        ),
+      );
+      await pump(t, tr, organization: org);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      final grid = t.getRect(find.byType(Wrap).first);
+      expect(grid.left, greaterThanOrEqualTo(12));
+      expect(grid.right, lessThanOrEqualTo(width - 12));
+    });
+  }
+
   for (final width in [320.0, 390.0, 701.0, 800.0, 1100.0, 1600.0, 391.0]) {
     testWidgets('selection header preserves code position at $width', (
       t,
