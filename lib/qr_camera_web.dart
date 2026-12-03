@@ -93,9 +93,6 @@ class _QrCameraViewState extends State<QrCameraView> {
   // search on every size.
   static const _factors = [1, 2, 3];
   int _tick = 0;
-  // Shown under the preview so a silent scanner can be told from a dead camera.
-  int _frames = 0, _attempts = 0, _found = 0;
-  String _frameInfo = 'no frames yet';
 
   Future<String?> _decodeAt(int factor, int w, int h) async {
     final cw = w ~/ factor, ch = h ~/ factor;
@@ -123,11 +120,8 @@ class _QrCameraViewState extends State<QrCameraView> {
     final w = _video.videoWidth, h = _video.videoHeight;
     if (w == 0 || h == 0 || _disposed || _busy) return;
     _busy = true;
-    _frames++;
-    _frameInfo = '${w}x$h';
     final factor = _factors[_tick % _factors.length];
     _tick++;
-    _attempts++;
     String? text;
     try {
       text = await _decodeAt(factor, w, h);
@@ -137,7 +131,6 @@ class _QrCameraViewState extends State<QrCameraView> {
     _busy = false;
     if (mounted) setState(() {});
     if (text == null) return;
-    _found++;
     // Outside the decode try: an error thrown by the page's own handler used
     // to be swallowed here as "no code in this frame", which looks exactly like
     // a scanner that never reacts. Now it reaches the console / error zone.
@@ -171,17 +164,6 @@ class _QrCameraViewState extends State<QrCameraView> {
     fit: StackFit.expand,
     children: [
       HtmlElementView(viewType: _viewType),
-      Align(
-        alignment: Alignment.bottomCenter,
-        child: Container(
-          color: const Color(0xAA000000),
-          padding: const EdgeInsets.all(4),
-          child: Text(
-            'Scanner: $_frames frames, $_attempts decode attempts, codes read: $_found. $_frameInfo',
-            style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 11),
-          ),
-        ),
-      ),
     ],
   );
 }
