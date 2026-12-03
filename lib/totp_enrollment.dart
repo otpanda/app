@@ -244,9 +244,12 @@ class _AddTotpState extends State<_AddTotp> {
   bool manual = false, busy = false, showKey = false, noCamera = false;
   QrCameraProblem? problem;
   String scanError = '', error = '';
+  String _progress = '';
+  Timer? _progressTimer;
 
   @override
   void dispose() {
+    _progressTimer?.cancel();
     _identityWatch?.cancel();
     migration.clear();
     key.clear();
@@ -378,10 +381,16 @@ class _AddTotpState extends State<_AddTotp> {
       try {
         migration.scan(text);
         if (!migration.complete) {
-          setState(
-            () => scanError =
-                'Scanned ${migration.collected} of ${migration.expected} Google export QR codes. Show the next one.',
-          );
+          final m =
+              'Scanned ${migration.collected} of ${migration.expected} Google export QR codes. Show the next one, in any order.';
+          setState(() {
+            scanError = m;
+            _progress = m;
+          });
+          _progressTimer?.cancel();
+          _progressTimer = Timer(const Duration(seconds: 4), () {
+            if (mounted && scanError == m) setState(() => scanError = '');
+          });
           return;
         }
         final outcome = migration.outcome();
@@ -545,7 +554,9 @@ class _AddTotpState extends State<_AddTotp> {
               message: scanError,
               // A sign-in code in this scanner is the user's own QR, not a
               // failure: show it as a warning, never as an error.
-              severity: scanError == PhoneSigninQr.wrongScannerNotice
+              severity: scanError == _progress && _progress.isNotEmpty
+                  ? OtpNoticeSeverity.success
+                  : scanError == PhoneSigninQr.wrongScannerNotice
                   ? OtpNoticeSeverity.warning
                   : OtpNoticeSeverity.error,
               dismiss: OtpNoticeDismiss.persistent,
