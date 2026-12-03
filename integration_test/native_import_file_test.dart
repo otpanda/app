@@ -9,9 +9,13 @@
 // ImportPickerHost and the REAL ACTION_OPEN_DOCUMENT DocumentsUI. On a0.16 the
 // picked file was silently dropped before the review page (foreground race);
 // this test fails unless the review page appears with the fixture accounts.
-// Saving is not exercised: the pinned harness predates the protocol-3 import
-// endpoints. Doubles: the Custom Tab (harness mints the code) and the
-// in-memory device-id store, as in native_roundtrip_test.dart.
+// The confirm IS exercised against the REAL Android import journal: the pinned
+// harness predates the protocol-3 import endpoints and answers batch-begin
+// without saving, so the review page must report 'Nothing was saved'. That
+// proves claim/clear round-trip protocol-3 records on the real Kotlin store -
+// a0.16/a0.17 rejected v3 records there and blocked every import as 'a
+// previous import needs recovery'. Doubles: the Custom Tab (harness mints the
+// code) and the in-memory device-id store, as in native_roundtrip_test.dart.
 import 'dart:convert';
 import 'dart:io';
 
@@ -153,6 +157,19 @@ void main() {
       await _until(t, find.text('Smoke Red'), secs: 120);
       await _until(t, find.text('Smoke Green'));
       await _until(t, find.text('Smoke Blue'));
+
+      // Confirm. The begin request must reach the server (the pinned harness
+      // answers it without saving), so the page reports notSaved. On the
+      // a0.16/a0.17 bug the v3 claim throws in the Kotlin store and this shows
+      // 'A previous import needs recovery' instead.
+      await t.ensureVisible(find.text('Import 3 accounts'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Import 3 accounts'));
+      await _until(t, find.text('Nothing was saved. You can try again.'), secs: 60);
+      expect(
+        find.textContaining('previous import needs recovery'),
+        findsNothing,
+      );
     },
   );
 }
