@@ -1,13 +1,21 @@
 name: Shared app checks and preview
 on:
+  # Branch pushes are covered by the pull request run, so a push only runs for
+  # main and the named qualification branches. This stops every PR commit from
+  # running the same checks twice.
   push:
-    branches: ['**']
+    branches: [main, 'qualification/**']
   pull_request:
   workflow_dispatch:
   schedule:
     - cron: '23 3 * * *'
 permissions:
   contents: read
+# A newer commit on the same branch or PR replaces the older run. Main is never
+# cancelled, so each main commit keeps a finished result that a release can reuse.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   web:
     runs-on: ubuntu-latest
@@ -85,22 +93,42 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Ordinary Dart-only pull requests cannot break release signing, so the two
+      # release APK builds below only run when something that can is touched, and
+      # always on main, nightly and manual runs.
+      - name: Decide whether release signing needs checking
+        id: need
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD" || echo FORCE)
+          if echo "$changed" | grep -Eq '^(android/|pubspec\.yaml|pubspec\.lock|tool/android|tool/bootstrap\.sh|\.github/scripts/|\.github/workflows/check\.yml|FORCE)'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "Skipped: no signing-related files changed."; fi
       - uses: actions/setup-java@v4
+        if: steps.need.outputs.run == 'true'
         with:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+        if: steps.need.outputs.run == 'true'
         with:
           packages: platform-tools
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
+        if: steps.need.outputs.run == 'true'
         with:
           flutter-version: '3.50.1'
           channel: stable
           cache: true
-      - run: flutter --disable-analytics
-      - run: bash tool/bootstrap.sh
-      - run: python3 tool/check_supported_native.py
+      - if: steps.need.outputs.run == 'true'
+        run: flutter --disable-analytics
+      - if: steps.need.outputs.run == 'true'
+        run: bash tool/bootstrap.sh
+      - if: steps.need.outputs.run == 'true'
+        run: python3 tool/check_supported_native.py
       - name: Sign a release APK with a throwaway key
+        if: steps.need.outputs.run == 'true'
         shell: bash
         run: |
           set -euo pipefail
