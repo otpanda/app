@@ -120,8 +120,9 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
               count <= 200) {
             noticeOwner = owner;
             noticeRecord = raw;
+            // A not-saved import is a failed action: error, not warning.
             noticeSeverity = n['outcome'] == 'saved'
-                ? OtpNoticeSeverity.success : OtpNoticeSeverity.warning;
+                ? OtpNoticeSeverity.success : OtpNoticeSeverity.error;
             // The stored notice also serves a fresh import's return to this
             // page, so name the count. The recovery path below keeps its own
             // "previous import" wording, where "previous" is accurate.
@@ -177,7 +178,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         case ImportRecovery.fenced:
           shown = await widget.journal.read();
           setState(() {
-            messageSeverity = OtpNoticeSeverity.warning;
+            messageSeverity = OtpNoticeSeverity.error;
             message = 'That import attempt was not saved.';
             terminal = true;
             saver = null;

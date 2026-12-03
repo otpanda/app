@@ -285,6 +285,40 @@ void main() {
     expect(j.dismissed, isNotNull);
     expect(j.notice, isNull);
   });
+  testWidgets('a not-saved result notice is an error, not a warning', (
+    t,
+  ) async {
+    final j = _NoticeJournal()
+      ..notice = jsonEncode({
+        'v': 1,
+        'ownerId': 'owner',
+        'outcome': 'fenced',
+        'count': 2,
+        'resultId': 'R' * 32,
+      });
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.light),
+        home: Scaffold(
+          body: VerifiedImportFlow(
+            deviceId: 'device',
+            current: () async => true,
+            readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
+            post: (p, b) async => (status: 503, body: null),
+            journal: j,
+            readFile: () async => null,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('That import attempt was not saved.'), findsOneWidget);
+    expect(
+      t.widget<OtpNotice>(find.byType(OtpNotice)).severity,
+      OtpNoticeSeverity.error,
+    );
+  });
+
   testWidgets('saved result notice uses singular for one account', (t) async {
     final j = _NoticeJournal()
       ..notice = jsonEncode({

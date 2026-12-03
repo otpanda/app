@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/otp_notice.dart';
 
 Widget host(Widget Function(BuildContext) body) => MaterialApp(
@@ -15,6 +16,37 @@ void main() {
       expect(find.text('msg ${s.name}'), findsOneWidget);
       expect(find.byIcon(OtpNotice.iconFor(s)), findsOneWidget);
     }
+  });
+
+  testWidgets('warning is amber, error is red, info is blue, success green', (
+    t,
+  ) async {
+    Color bannerBg() => t
+        .widget<Material>(
+          find.descendant(
+            of: find.byType(OtpNotice),
+            matching: find.byType(Material),
+          ),
+        )
+        .color!;
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'w', severity: OtpNoticeSeverity.warning)),
+    );
+    expect(bannerBg(), OtpPalette.light.notice);
+    expect(OtpPalette.light.notice, const Color(0xfffff3d6));
+    final scheme = Theme.of(t.element(find.byType(OtpNotice))).colorScheme;
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'e')),
+    );
+    expect(bannerBg(), scheme.errorContainer);
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'i', severity: OtpNoticeSeverity.info)),
+    );
+    expect(bannerBg(), scheme.secondaryContainer);
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 's', severity: OtpNoticeSeverity.success)),
+    );
+    expect(bannerBg(), scheme.primaryContainer);
   });
 
   testWidgets('error is a live region', (t) async {
