@@ -1542,7 +1542,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }),
       );
       if (!mounted || epoch != organizationEpoch) return 'Session changed';
-      if (response.status != 200) detail = 'Server answered ${response.status}';
+      if (response.status != 200) detail = "The server didn't accept the change";
       await loadOrganization();
       if (detail == null && !organizationReady) detail = 'Tags are still loading';
     } catch (_) {
@@ -1576,7 +1576,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       if (response.status != 200) {
         messageIsError = true;
-        message = "Couldn't save your pins and tags. Your last saved choices are shown. Server answered ${response.status}.";
+        message = "Couldn't save your pins and tags. Your last saved choices are shown.";
       }
       await loadOrganization();
       return response.status == 200 && organizationReady;

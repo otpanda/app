@@ -1539,12 +1539,12 @@ void main() {
     await openDelete(t, org, () async {
       saves++;
       org.restore({'revision': org.revision, ...restored, 'ranking': <Object>[]}, ['a']);
-      return 'Server answered 409';
+      return "The server didn't accept the change";
     });
     expect(saves, 2, reason: 'retried once on the reloaded tags');
     expect(find.byKey(const Key('tags-failure')), findsOneWidget);
     expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
-    expect(find.textContaining('Server answered 409'), findsOneWidget);
+    expect(find.textContaining("The server didn't accept the change"), findsOneWidget);
     expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
     expect(org.tags.map((x) => x.label), ['Work']);
     expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
@@ -1562,7 +1562,7 @@ void main() {
       saves++;
       if (saves == 1) {
         org.restore({'revision': org.revision + 1, ...restored, 'ranking': <Object>[]}, ['a']);
-        return 'Server answered 409';
+        return "The server didn't accept the change";
       }
       return null;
     });

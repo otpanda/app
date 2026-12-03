@@ -1435,7 +1435,7 @@ void main() {
     await t.pumpAndSettle();
     expect(b.attemptedOrganizationWrites, 2);
     expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
-    expect(find.textContaining('Server answered 409'), findsOneWidget);
+    expect(find.textContaining("The server didn't accept the change"), findsOneWidget);
     expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
     expect(find.text('Work'), findsWidgets, reason: 'rolled back');
   });
