@@ -138,6 +138,7 @@ Future<void> pump(
   String? navigation,
   ValueChanged<String>? onNavigate,
   ValueChanged<Set<String>>? onShareEntries,
+  Future<String?> Function()? saveQuietly,
 }) async {
   t.view.physicalSize = const Size(360, 800);
   t.view.devicePixelRatio = 1;
@@ -157,6 +158,7 @@ Future<void> pump(
         navigation: navigation,
         onNavigate: onNavigate,
         organization: organization,
+        saveOrganizationQuietly: saveQuietly,
         showTileTags: showTags,
         copyHintStore: copyHintStore,
         assignmentEnabled: assignmentEnabled,
@@ -1500,6 +1502,73 @@ void main() {
     expect(find.text('Beta'), findsOneWidget);
     expect(find.textContaining('1 confirmed.'), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+
+  Future<void> openDelete(WidgetTester t, OrganizationStore org,
+      Future<String?> Function() save) async {
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, organization: org, saveQuietly: save);
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Tags'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Delete Work'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('a refused tag delete rolls back and says so inside the dialog', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    var saves = 0;
+    final restored = org.document();
+    await openDelete(t, org, () async {
+      saves++;
+      org.restore({'revision': org.revision, ...restored, 'ranking': <Object>[]}, ['a']);
+      return 'Server answered 409';
+    });
+    expect(saves, 2, reason: 'retried once on the reloaded tags');
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    expect(find.textContaining('Server answered 409'), findsOneWidget);
+    expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
+    expect(org.tags.map((x) => x.label), ['Work']);
+    expect(find.textContaining('Organization was not saved'), findsNothing);
+  });
+
+  testWidgets('a stale copy is retried once and the delete then succeeds', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    var saves = 0;
+    final restored = org.document();
+    await openDelete(t, org, () async {
+      saves++;
+      if (saves == 1) {
+        org.restore({'revision': org.revision + 1, ...restored, 'ranking': <Object>[]}, ['a']);
+        return 'Server answered 409';
+      }
+      return null;
+    });
+    expect(saves, 2);
+    expect(find.byKey(const Key('tags-failure')), findsNothing);
+    expect(org.tags, isEmpty);
   });
 
   for (final closeWith in ['Done']) {
