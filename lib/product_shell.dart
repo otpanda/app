@@ -406,9 +406,10 @@ class _ProductShellState extends State<ProductShell>
     }
 
     ids.sort((a, b) => distance(a).compareTo(distance(b)));
-    final near = ids.where((id) => distance(id) < height).toList();
-    final candidates = near.isEmpty ? ids : near;
-    b.select(candidates);
+    // Nearest first: what is on screen, then what is next to the viewport.
+    final onScreen = ids.where((id) => distance(id) == 0).toSet();
+    final laidOut = ids.any((id) => distance(id).isFinite);
+    b.select(ids, onScreen: laidOut ? onScreen : null);
   }
 
   @override
@@ -584,7 +585,8 @@ class _ProductShellState extends State<ProductShell>
                           crossAxisAlignment: CrossAxisAlignment.start,
                           // Center only the one-line case; two-line tiles keep
                           // their long-standing top alignment (and goldens).
-                          mainAxisAlignment: !(title.isNotEmpty && sub.isNotEmpty)
+                          mainAxisAlignment:
+                              !(title.isNotEmpty && sub.isNotEmpty)
                               ? MainAxisAlignment.center
                               : MainAxisAlignment.start,
                           children: [

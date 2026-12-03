@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -47,6 +48,7 @@ class MainPageBatchController extends ChangeNotifier {
   late int Function() _wall, _mono;
   late int _wallStart;
   bool _foreground = true;
+
   /// Clock safety only: a wall/monotonic sleep or NTP divergence still drops
   /// held codes and re-anchors. Shared by fetch scheduling and display reads.
   bool get _clockOk {
@@ -84,7 +86,41 @@ class MainPageBatchController extends ChangeNotifier {
   late final BatchCodeStore store;
   List<String> _ids = [];
   bool busy = false, _disposed = false;
-  int _generation = 0, _retryAt = 0, _successAt = 0, _lastRequest = -3000;
+  int _generation = 0, _retryAt = 0;
+
+  /// Entries on screen right now, nearest first in [_ids]. Null means every
+  /// selected entry counts as on screen. Only on-screen entries start a
+  /// request; entries just past the viewport only fill spare room in one.
+  Set<String>? _onScreen;
+
+  /// Per-entry spacing so an entry whose coverage is short is never requested
+  /// in a hot loop, and a rolling request count that keeps well inside the
+  /// server's per-minute rate limit.
+  static const _entryGapMs = 3000, _rateWindowMs = 60000, _rateBudget = 20;
+  final _eligibleAt = <String, int>{};
+  final _requestStamps = <int>[];
+  bool _eligible(String id) =>
+      needsRenewal(id) && _mono() >= (_eligibleAt[id] ?? 0);
+
+  /// How long an entry waits before it may be requested again: until its
+  /// coverage is nearly spent (or its warm-up window opens), never under the
+  /// minimum gap, never over fifteen seconds.
+  int _gapAfter(String id) {
+    if (!store.hasCoverage(id)) return _entryGapMs;
+    if (_wantsWarm(id)) return _entryGapMs;
+    var gap = (store.entryCoverageRemainingMs(id) - 1000).clamp(
+      _entryGapMs,
+      15000,
+    );
+    final c = store.current(id);
+    if (c != null && !store.hasNextCode(id)) {
+      final w = c.remainingMs - _warmHorizonMs;
+      if (w > 0) gap = gap.clamp(_entryGapMs, w.clamp(_entryGapMs, 15000));
+    }
+    return gap;
+  }
+
+  bool _visible(String id) => _onScreen == null || _onScreen!.contains(id);
   String? error;
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -115,29 +151,17 @@ class MainPageBatchController extends ChangeNotifier {
     return (_warmAttempts['$id/${c.periodStartMs}'] ?? 0) < 2;
   }
 
-  /// Ms until a held, current-only entry comes inside the warm-up horizon.
-  int _msToWarmHorizon() {
-    var best = 1 << 30;
-    for (final id in _ids) {
-      if (!store.hasCoverage(id) || store.hasNextCode(id)) continue;
-      final c = store.current(id);
-      if (c == null) continue;
-      final w = c.remainingMs - _warmHorizonMs;
-      if (w > 0 && w < best) best = w;
-    }
-    return best;
-  }
-
   bool needsRenewal(String id) =>
       needsEntry(id) ||
       (store.hasCoverage(id) &&
           (store.entryCoverageRemainingMs(id) <= 15000 || _wantsWarm(id)));
 
-  void select(List<String> ids) {
+  void select(List<String> ids, {Set<String>? onScreen}) {
     final next = ids.toSet().toList();
-    if (listEquals(next, _ids)) return;
+    final screen = onScreen == null ? null : Set.of(onScreen);
+    if (listEquals(next, _ids) && setEquals(screen, _onScreen)) return;
     _ids = next;
-    _successAt = 0;
+    _onScreen = screen;
     _warmAttempts.clear();
     if (next.isNotEmpty) {
       refresh();
@@ -164,7 +188,7 @@ class MainPageBatchController extends ChangeNotifier {
 
   void invalidate({bool notify = true}) {
     _generation++;
-    _successAt = 0;
+    _onScreen = null;
     _warmAttempts.clear();
     _futureFallback.clear();
     _ids = [];
@@ -176,37 +200,40 @@ class MainPageBatchController extends ChangeNotifier {
   }
 
   void tick() {
-    if (_safe &&
-        _ids.isNotEmpty &&
-        !busy &&
-        _mono() >= _retryAt &&
-        _mono() >= _successAt &&
-        _ids.any(needsRenewal)) {
-      refresh();
-    }
+    if (_safe && _ids.isNotEmpty && !busy) refresh();
     _notify();
   }
 
   Future<void> refresh() async {
-    if (!_safe ||
-        busy ||
-        _ids.isEmpty ||
-        _disposed ||
-        _mono() < _retryAt ||
-        _mono() < _successAt ||
-        _mono() - _lastRequest < 3000) {
+    if (!_safe || busy || _ids.isEmpty || _disposed || _mono() < _retryAt) {
       return;
     }
-    final targets = _ids.where(needsRenewal).toList();
+    final now = _mono();
+    _requestStamps.removeWhere((t) => now - t >= _rateWindowMs || t > now);
+    if (_requestStamps.length >= _rateBudget) return;
     final order = {for (var i = 0; i < _ids.length; i++) _ids[i]: i};
-    targets.sort((a, b) {
+    final primary = _ids.where((id) => _visible(id) && _eligible(id)).toList();
+    if (primary.isEmpty) return;
+    primary.sort((a, b) {
       final left = store.entryCoverageRemainingMs(a),
           right = store.entryCoverageRemainingMs(b);
       final expiry = left.compareTo(right);
       return expiry != 0 ? expiry : order[a]!.compareTo(order[b]!);
     });
-    final selected = targets.take(policy.maxEntries).toList();
-    if (selected.isEmpty) return;
+    final selected = primary.take(policy.maxEntries).toList();
+    // Spare room goes to the next entries in display order, so the ones that
+    // scroll into view next are already loaded.
+    if (selected.length < policy.maxEntries) {
+      final chosen = selected.toSet();
+      for (final id in _ids) {
+        if (selected.length >= policy.maxEntries) break;
+        if (!chosen.contains(id) && _eligible(id)) selected.add(id);
+      }
+    }
+    _requestStamps.add(now);
+    for (final id in selected) {
+      _eligibleAt[id] = now + _entryGapMs;
+    }
     for (final id in selected) {
       if (_wantsWarm(id)) {
         final k = _warmKey(id);
@@ -219,7 +246,6 @@ class MainPageBatchController extends ChangeNotifier {
     busy = true;
     _notify();
     try {
-      _lastRequest = _mono();
       final from =
           bridge is FutureTotpBatchBridge &&
               !selected.any(_futureFallback.contains)
@@ -246,14 +272,9 @@ class MainPageBatchController extends ChangeNotifier {
       _futureFallback.removeAll(selected);
       error = null;
       _retryAt = 0;
-      _successAt =
-          _mono() +
-          (_ids.any(_wantsWarm)
-              ? 3000
-              : ((store.coverageRemainingMs() - 1000).clamp(
-                  3000,
-                  15000,
-                )).clamp(3000, _msToWarmHorizon().clamp(3000, 15000)));
+      for (final id in selected) {
+        _eligibleAt[id] = _mono() + _gapAfter(id);
+      }
     } catch (e) {
       if (generation == _generation) {
         if (attemptedFuture) _futureFallback.addAll(selected);
@@ -269,6 +290,11 @@ class MainPageBatchController extends ChangeNotifier {
       if (generation == _generation) {
         busy = false;
         _notify();
+        // Anything still unloaded or expiring on screen goes out at once as
+        // the next batch, not on a timer.
+        if (!_disposed && _ids.any((id) => _visible(id) && _eligible(id))) {
+          scheduleMicrotask(refresh);
+        }
       }
     }
   }
