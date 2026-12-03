@@ -163,7 +163,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
         cleanupFailed = true;
         if (mounted) {
           setState(
-            () => message = 'Import result is verified. Recovery cleanup will retry when you return to Transfer codes.',
+            () => message = 'The import result is confirmed. Final cleanup will finish when you return to Transfer codes.',
           );
         }
       }
@@ -171,7 +171,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
     switch (o) {
       case ImportSaveOutcome.blocked:
         setState(
-          () => message = 'A previous import needs recovery, or import recovery is unavailable. This selection was not submitted. Return to Transfer codes to continue recovery.',
+          () => message = 'This import was not sent. Return to Transfer codes to check your earlier import first.',
         );
       case ImportSaveOutcome.capacity:
         setState(
@@ -201,7 +201,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
         setState(() => message = 'Cancelled. Nothing was saved.');
       case ImportSaveOutcome.unknown:
         setState(
-          () => message = 'We could not confirm the result. Do not import again. Check recovery to find out whether it was saved.',
+          () => message = 'We could not confirm whether your last import was saved. Check before importing again so you do not get duplicates.',
         );
     }
   }
