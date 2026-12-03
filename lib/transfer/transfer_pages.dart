@@ -94,10 +94,13 @@ class TransferCodesPage extends StatelessWidget {
             'Show your accounts as Google Authenticator export QR codes, or save a file. This needs a fresh passkey confirmation. Anyone who sees these codes or the file can generate your sign-in codes, so only open them in private.',
           ),
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: onExport,
-            icon: const Icon(Icons.upload_outlined),
-            label: const Text('Export with passkey'),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: onExport,
+              icon: const Icon(Icons.upload_outlined),
+              label: const Text('Export'),
+            ),
           ),
         ]),
       ],

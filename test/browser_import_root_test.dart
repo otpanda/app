@@ -266,7 +266,7 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
-        await t.tap(find.text('Export with passkey'));
+        await t.tap(find.text('Export'));
         await t.pumpAndSettle();
         await t.tap(find.text('Continue with 1'));
         await t.pumpAndSettle();

@@ -107,7 +107,9 @@ void main() {
           );
           expect(file.right, closeTo(qr.right, 0.5));
         }
-        final dir = Platform.environment['SHOTS'];
+        final exportButton = tester.getRect(find.widgetWithText(OutlinedButton, 'Export'));
+      expect(exportButton.right, closeTo(qr.right, 0.5), reason: 'Export is right aligned like the import buttons');
+      final dir = Platform.environment['SHOTS'];
         if (dir != null) {
           await tester.runAsync(() async {
             final boundary =

@@ -395,7 +395,7 @@ void main() {
         findsOneWidget,
       );
       await shot(t, pixels, 'desktop-transfer-picker-missing');
-      await t.tap(find.text('Export with passkey'));
+      await t.tap(find.text('Export'));
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
