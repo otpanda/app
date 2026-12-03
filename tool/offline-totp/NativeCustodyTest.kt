@@ -183,7 +183,7 @@ fun main() {
         want(CustodyError.INVALID_INPUT) { t.prov(v = 0) }
         want(CustodyError.INVALID_INPUT) { t.prov(v = CUSTODY_MAX_SAFE_INT + 1) }
         want(CustodyError.INVALID_INPUT) { t.prov(ep = -1) }
-        want(CustodyError.INVALID_INPUT) { t.prov(d = 9) }
+        want(CustodyError.INVALID_INPUT) { t.prov(d = 11) }
         want(CustodyError.INVALID_INPUT) { t.prov(p = 0) }
         check(t.vault.keys.isEmpty() && t.store.docs.isEmpty())
     }
