@@ -916,7 +916,10 @@ void main() {
       await t.tap(find.byTooltip('Create tag'));
       await t.pumpAndSettle();
       expect(find.text('Work'), findsOneWidget);
-      await t.tap(find.text('Apply'));
+      expect(org.preferencesFor('a').tagIds, isNotEmpty, reason: 'saved at once');
+      expect(find.text('Apply'), findsNothing);
+      expect(find.text('Cancel'), findsNothing);
+      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(org.preferencesFor('a').tagIds, isNotEmpty);
       expect(find.byIcon(Icons.sell_outlined), findsNWidgets(2));
@@ -1499,7 +1502,7 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  for (final closeWith in ['Cancel', 'Apply']) {
+  for (final closeWith in ['Done']) {
     testWidgets('a confirmed tag delete is saved at once, then $closeWith', (
       t,
     ) async {
@@ -1605,12 +1608,13 @@ void main() {
         await t.pumpAndSettle();
         expect(find.byKey(const Key('mixed-tags-info')), findsNothing);
       }
-      await t.tap(find.text('Cancel'));
+      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(org.preferencesFor('a').tagIds, contains('work'));
+      // Ticking the mixed tag saved at once for both accounts.
       expect(
         org.preferencesFor('b').tagIds.contains('work'),
-        scenario == 'same',
+        scenario == 'same' || scenario == 'mixed',
       );
       expect(t.takeException(), isNull);
     });
