@@ -50,7 +50,9 @@ class VerifiedImportFlow extends StatefulWidget {
 
 class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   BatchImportSaver? saver;
-  String message = 'Checking import recovery...';
+  // Empty until the first check reports: the page shows a spinner, never a
+  // card, so a loading state cannot look like an error.
+  String message = '';
   bool checking = false, terminal = false;
   OtpNoticeSeverity messageSeverity = OtpNoticeSeverity.info;
   ImportAttempt? shown;
@@ -87,13 +89,13 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   Future<void> _check() async {
     if (checking) return;
     checking = true;
-    messageSeverity = OtpNoticeSeverity.error;
     try {
       if (!await widget.current()) {
         if (mounted) {
-          setState(
-            () => message = 'Import is paused. Unlock and return to Transfer codes to continue. Nothing has been removed.',
-          );
+          setState(() {
+            messageSeverity = OtpNoticeSeverity.error;
+            message = 'Import is paused. Unlock and return to Transfer codes to continue. Nothing has been removed.';
+          });
         }
         return;
       }
@@ -197,12 +199,14 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
           retry = Timer(Duration(milliseconds: recovery.retryAfterMs!), _check);
         case ImportRecovery.foreign:
           setState(() {
+            messageSeverity = OtpNoticeSeverity.error;
             message = 'This import check belongs to a different signed-in account or device. Return to that account to continue. Nothing has been removed.';
             terminal = false;
             saver = null;
           });
         case ImportRecovery.unknown:
           setState(() {
+            messageSeverity = OtpNoticeSeverity.error;
             message = 'We could not check your last import. New imports are blocked for now. Your record has been kept.';
             terminal = false;
             saver = null;
@@ -269,6 +273,9 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
           ),
         ],
       );
+    }
+    if (message.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
     }
     return Center(
       child: Padding(

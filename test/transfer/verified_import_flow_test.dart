@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:otpanda_client/transfer/transfer_flow.dart';
 import 'package:otpanda_client/transfer/import_review.dart';
 import 'package:otpanda_client/transfer/batch_import_saver.dart';
@@ -63,6 +64,35 @@ void main() {
     admissionId: 'B' * 32,
     count: 2,
   );
+  testWidgets('while the import check is still running no error card shows', (
+    t,
+  ) async {
+    final session = Completer<({int status, String body})>();
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.light),
+        home: Scaffold(
+          body: VerifiedImportFlow(
+            deviceId: 'device',
+            current: () async => true,
+            readSession: () => session.future,
+            post: (p, b) async =>
+                (status: 200, body: <String, dynamic>{'status': 'fenced'}),
+            journal: Journal(),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.byType(OtpNotice), findsNothing);
+    expect(find.text('Check again'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    session.complete((status: 200, body: '{"ownerId":"owner"}'));
+    await t.pumpAndSettle();
+    expect(find.byType(OtpNotice), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
   testWidgets('startup terminal shown before explicit ack allows import', (
     t,
   ) async {
