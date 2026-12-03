@@ -1523,6 +1523,42 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  /// Saves tags for the tags dialog. Never sets the page banner: returns null
+  /// when saved, else a short plain detail the dialog shows itself. Always
+  /// reloads so the local store matches the server, which rolls back a refused
+  /// change.
+  Future<String?> saveOrganizationQuietly() async {
+    if (!organizationReady) return 'Tags are still loading';
+    if (organizationBusy || status != 'restored') return 'Another save is running';
+    final epoch = organizationEpoch;
+    setState(() => organizationBusy = true);
+    String? detail;
+    try {
+      final response = await bridge.organize(
+        'PUT',
+        jsonEncode({
+          'revision': organization.revision,
+          'document': organization.document(),
+        }),
+      );
+      if (!mounted || epoch != organizationEpoch) return 'Session changed';
+      if (response.status != 200) detail = 'Server answered ${response.status}';
+      await loadOrganization();
+      if (detail == null && !organizationReady) detail = 'Tags are still loading';
+    } catch (_) {
+      if (!mounted || epoch != organizationEpoch) return 'Session changed';
+      detail = 'No answer from the server';
+      try {
+        await loadOrganization();
+      } catch (_) {}
+    } finally {
+      if (mounted && epoch == organizationEpoch) {
+        setState(() => organizationBusy = false);
+      }
+    }
+    return detail;
+  }
+
   Future<bool> saveOrganization() async {
     if (!organizationReady || organizationBusy || status != 'restored') {
       return false;
@@ -1540,7 +1576,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       if (response.status != 200) {
         messageIsError = true;
-        message = 'Organization was not saved. Checking your saved choices automatically.';
+        message = "Couldn't save your pins and tags. Your last saved choices are shown. Server answered ${response.status}.";
       }
       await loadOrganization();
       return response.status == 200 && organizationReady;
@@ -1548,7 +1584,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
       messageIsError = true;
-      message = 'Could not confirm tags. Reopen Codes to check your saved tags before editing again.';
+      message = "Couldn't reach the server to save your pins and tags. Your last saved choices are shown. Try again.";
       rethrow;
     } finally {
       if (mounted && epoch == organizationEpoch) {
@@ -2499,6 +2535,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           unawaited(saveOrganization().catchError((Object _) => false));
         },
         saveOrganization: saveOrganization,
+        saveOrganizationQuietly: saveOrganizationQuietly,
         showTileTags: tileDisplay.showTags,
         profileEmail: overview?['email'] as String? ?? cachedProfile?.email,
         profilePicture: overview != null

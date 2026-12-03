@@ -52,6 +52,10 @@ class ProductShell extends StatefulWidget {
   final OrganizationStore? organization;
   final VoidCallback? onOrganizationChanged;
   final Future<bool> Function()? saveOrganization;
+
+  /// Saves the tags without any page banner. Null when saved, otherwise a short
+  /// plain description of what the server answered.
+  final Future<String?> Function()? saveOrganizationQuietly;
   final bool showTileTags;
   final bool organizationBusy;
   final String organizationMessage;
@@ -101,6 +105,7 @@ class ProductShell extends StatefulWidget {
     this.organization,
     this.onOrganizationChanged,
     this.saveOrganization,
+    this.saveOrganizationQuietly,
     this.showTileTags = false,
     this.organizationBusy = false,
     this.organizationMessage = '',
@@ -1215,20 +1220,41 @@ class _ProductShellState extends State<ProductShell>
 
     bool hasTag(String id, String tagId) =>
         org.preferencesFor(id).tagIds.contains(tagId);
-    // Every change is saved the moment it is made. Returns false when the
-    // tags changed somewhere else in the meantime, and saves nothing.
-    bool commit(void Function(OrganizationStore d) change) {
-      final saved = org.document();
-      final d = OrganizationStore()
-        ..restore({
-          'revision': org.revision,
-          ...saved,
-          'ranking': <Object>[],
-        }, (saved['entries'] as List).map((e) => e['entryId'] as String));
-      change(d);
-      if (!org.applyDraft(saved, d.document())) return false;
-      if (staged == null) widget.onOrganizationChanged?.call();
-      return true;
+    // Every change is saved the moment it is made. Null when saved. When the
+    // save fails the saved tags are reloaded and the change is tried once more
+    // on top of them, so a copy that was behind (changed on another device)
+    // does not fail. Otherwise a short note of what the server answered.
+    Future<String?> commitAndSave(
+      void Function(OrganizationStore d) change,
+    ) async {
+      String? detail;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final saved = org.document();
+        final d = OrganizationStore()
+          ..restore(
+            {'revision': org.revision, ...saved, 'ranking': <Object>[]},
+            (saved['entries'] as List).map((e) => e['entryId'] as String),
+          );
+        try {
+          change(d);
+        } on ArgumentError {
+          if (attempt == 0) rethrow;
+          return null; // the reloaded tags already match what was asked
+        }
+        if (!org.applyDraft(saved, d.document())) {
+          return 'The tags changed while saving.';
+        }
+        if (staged != null) return null;
+        final save = widget.saveOrganizationQuietly;
+        if (save == null) {
+          widget.onOrganizationChanged?.call();
+          return null;
+        }
+        detail = await save();
+        if (detail == null) return null;
+        if (!current()) return detail;
+      }
+      return detail;
     }
 
     final selectedEntry = ids.length == 1
@@ -1239,11 +1265,46 @@ class _ProductShellState extends State<ProductShell>
     final tagTitle = selectedEntry == null
         ? 'Manage tags for ${ids.length} ${ids.length == 1 ? 'account' : 'accounts'}'
         : 'Manage tags for ${selectedEntry.service}';
-    const staleMessage =
-        'Tags changed while this dialog was open. Close it and reopen Tags.';
     var newTag = '';
     var tagInputRevision = 0;
     String? tagError;
+    var saving = false;
+    String? failure, failureDetail;
+    // Runs one tag action: saves at once, shows a plain failure in the dialog.
+    Future<void> run(
+      StateSetter update,
+      String what,
+      void Function(OrganizationStore d) change, {
+      VoidCallback? onSaved,
+    }) async {
+      if (saving || !current()) return;
+      saving = true;
+      update(() {
+        failure = null;
+        failureDetail = null;
+        tagError = null;
+      });
+      String? detail;
+      var invalid = false;
+      try {
+        detail = await commitAndSave(change);
+      } on ArgumentError {
+        invalid = true;
+      }
+      saving = false;
+      if (!mounted) return;
+      update(() {
+        if (invalid) {
+          tagError = 'Use a unique tag name';
+        } else if (detail != null) {
+          failure = "Couldn't $what. Nothing was changed. Try again.";
+          failureDetail = detail;
+        } else {
+          onSaved?.call();
+        }
+      });
+    }
+
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -1277,35 +1338,48 @@ class _ProductShellState extends State<ProductShell>
                         tooltip: 'Create tag',
                         onPressed: newTag.trim().isEmpty
                             ? null
-                            : () => update(() {
-                                if (!current()) return;
+                            : () {
                                 final id =
                                     'personal-${DateTime.now().microsecondsSinceEpoch}';
-                                try {
-                                  final ok = commit((d) {
-                                    d.createTag(id, newTag.trim());
+                                final label = newTag.trim();
+                                run(
+                                  update,
+                                  'create the tag $label',
+                                  (d) {
+                                    d.createTag(id, label);
                                     for (final t in targets()) {
                                       d.setTags(t, {
                                         ...d.preferencesFor(t).tagIds,
                                         id,
                                       });
                                     }
-                                  });
-                                  if (ok) {
+                                  },
+                                  onSaved: () {
                                     newTag = '';
                                     tagInputRevision++;
-                                    tagError = null;
-                                  } else {
-                                    tagError = staleMessage;
-                                  }
-                                } catch (_) {
-                                  tagError = 'Use a unique tag name';
-                                }
-                              }),
+                                  },
+                                );
+                              },
                         icon: const Icon(Icons.add),
                       ),
                     ],
                   ),
+                  if (failure != null)
+                    Padding(
+                      key: const Key('tags-failure'),
+                      padding: const EdgeInsets.only(top: 8, bottom: 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          failureDetail == null
+                              ? failure!
+                              : '$failure\n$failureDetail',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    ),
                   for (final tag in org.tags)
                     CheckboxListTile(
                       tristate: true,
@@ -1340,17 +1414,12 @@ class _ProductShellState extends State<ProductShell>
                                   ],
                                 ),
                               );
-                              if (next != null && current()) {
-                                update(() {
-                                  try {
-                                    tagError =
-                                        commit((d) => d.renameTag(tag.id, next))
-                                        ? null
-                                        : staleMessage;
-                                  } catch (_) {
-                                    tagError = 'Use a unique tag name';
-                                  }
-                                });
+                              if (next != null) {
+                                run(
+                                  update,
+                                  'rename the tag ${tag.label}',
+                                  (d) => d.renameTag(tag.id, next),
+                                );
                               }
                             },
                           ),
@@ -1380,12 +1449,12 @@ class _ProductShellState extends State<ProductShell>
                                   ],
                                 ),
                               );
-                              if (yes == true && current()) {
-                                update(() {
-                                  tagError = commit((d) => d.deleteTag(tag.id))
-                                      ? null
-                                      : staleMessage;
-                                });
+                              if (yes == true) {
+                                run(
+                                  update,
+                                  'delete the tag ${tag.label}',
+                                  (d) => d.deleteTag(tag.id),
+                                );
                               }
                             },
                           ),
@@ -1393,19 +1462,13 @@ class _ProductShellState extends State<ProductShell>
                       ),
                       value: stateOf(tag.id),
                       onChanged: (_) {
-                        if (!current()) return;
                         final on = stateOf(tag.id) != true;
-                        update(() {
-                          tagError =
-                              commit((d) {
-                                for (final t in targets()) {
-                                  final tags = {...d.preferencesFor(t).tagIds};
-                                  on ? tags.add(tag.id) : tags.remove(tag.id);
-                                  d.setTags(t, tags);
-                                }
-                              })
-                              ? null
-                              : staleMessage;
+                        run(update, 'update the tags', (d) {
+                          for (final t in targets()) {
+                            final tags = {...d.preferencesFor(t).tagIds};
+                            on ? tags.add(tag.id) : tags.remove(tag.id);
+                            d.setTags(t, tags);
+                          }
                         });
                       },
                     ),

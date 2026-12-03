@@ -1338,7 +1338,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byTooltip('Pin'), findsOneWidget);
       expect(find.byTooltip('Unpin'), findsNothing);
-      expect(find.textContaining('Organization was not saved'), findsOneWidget);
+      expect(find.textContaining("Couldn't save your pins and tags"), findsOneWidget);
     },
   );
   testWidgets('the save-failed banner has an X that clears it', (t) async {
@@ -1386,6 +1386,58 @@ void main() {
     ));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('organization-message')), findsNothing);
+  });
+  testWidgets('a refused tag delete shows the failure in the dialog, not the page', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(800, 1600));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final b = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..conflict = true
+      ..entries = [
+        {
+          'entry_id': 'e',
+          'service_name': 'Example',
+          'capabilities': {'manage': true},
+        },
+      ]
+      ..cloud = {
+        'revision': 2,
+        'tags': [
+          {'id': 'w', 'label': 'Work'},
+        ],
+        'entries': [
+          {'entryId': 'e', 'pinned': false, 'tagIds': []},
+        ],
+        'ranking': [],
+      };
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: b,
+          clock: () => 100000,
+          accountOnly: true,
+          workspaceEnabled: true,
+          loginEnabled: true,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.longPress(find.text('Example'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Tags'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Delete Work'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await t.pumpAndSettle();
+    expect(b.attemptedOrganizationWrites, 2);
+    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    expect(find.textContaining('Server answered 409'), findsOneWidget);
+    expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
+    expect(find.text('Work'), findsWidgets, reason: 'rolled back');
   });
   testWidgets('partial entry view does not shrink saved organization on PUT', (
     t,
