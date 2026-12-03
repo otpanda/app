@@ -102,7 +102,7 @@ void main() {
     });
     expect(j.value, null);
     expect(find.text('Done'), findsNothing);
-    expect(find.text('Import from file'), findsNothing);
+    expect(find.text('Import file'), findsNothing);
   });
   testWidgets('saved recovery remains acknowledgeable if refresh fails', (
     t,
@@ -203,7 +203,7 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(exposed, isNotNull);
-    await t.tap(find.text('Import from file'));
+    await t.tap(find.text('Import file'));
     await t.pumpAndSettle();
     await t.tap(find.text('Import 1 account'));
     await t.pumpAndSettle();
@@ -212,12 +212,12 @@ void main() {
     expect(find.text('Review import'), findsNothing);
     expect(j.value, isNull);
     expect(exposed, isNotNull);
-    expect(find.text('Import from file'), findsOneWidget);
+    expect(find.text('Import file'), findsOneWidget);
     expect(begins, 1);
     expect(finishes, 0);
     expect(j.value, null);
     expect(exposed, isNotNull);
-    expect(find.text('Import from file'), findsOneWidget);
+    expect(find.text('Import file'), findsOneWidget);
   });
   testWidgets(
     'refresh failure still retires review and runs recovery callback',
@@ -239,7 +239,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      await t.tap(find.text('Import from file'));
+      await t.tap(find.text('Import file'));
       await t.pumpAndSettle();
       await t.tap(find.text('Import 1 account'));
       await t.pumpAndSettle();

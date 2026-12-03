@@ -386,7 +386,7 @@ void main() {
       );
       expect(find.byType(VerifiedImportFlow), findsOneWidget);
       await shot(t, pixels, 'desktop-transfer');
-      await t.tap(find.text('Import from file'));
+      await t.tap(find.text('Import file'));
       for (var i = 0; i < 10; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
