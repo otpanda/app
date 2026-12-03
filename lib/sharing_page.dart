@@ -746,7 +746,7 @@ class _SharingPageState extends State<SharingPage> {
                 child: OtpNotice(
                   message: loadError,
                   key: const Key('load-error'),
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
               TextButton(
@@ -806,7 +806,7 @@ class _SharingPageState extends State<SharingPage> {
                 child: OtpNotice(
                   message: machineError,
                   key: const Key('machine-error'),
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
               TextButton(
@@ -1317,7 +1317,7 @@ class _TermsDialogState extends State<_TermsDialog> {
               OtpNotice(
                 message: error,
                 key: const Key('terms-error'),
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
           ],
         ),
@@ -1410,7 +1410,7 @@ class _SecretDialogState extends State<_SecretDialog> {
                 key: const Key('share-notice'),
                 severity: shareSeverity,
                 message: shareNotice!,
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
             ],
           ],

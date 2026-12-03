@@ -87,7 +87,7 @@ class _DesktopConnectDialogState extends State<_DesktopConnectDialog> {
         ),
         if (message.isNotEmpty) ...[
           const SizedBox(height: 12),
-          OtpNotice(message: message, key: const Key('desktop-connect-message'), dismiss: OtpNoticeDismiss.persistent),
+          OtpNotice(message: message, key: const Key('desktop-connect-message'), dismiss: OtpNoticeDismiss.manual),
         ],
       ],
     ),

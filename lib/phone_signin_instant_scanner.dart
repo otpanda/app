@@ -106,7 +106,7 @@ class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
                       child: error != null
                           ? OtpNotice(
                               message: error!,
-                              dismiss: OtpNoticeDismiss.persistent,
+                              dismiss: OtpNoticeDismiss.manual,
                             )
                           : const Text(
                               'Scan the sign-in code on the device you want to sign in. Only scan a code you opened yourself.',

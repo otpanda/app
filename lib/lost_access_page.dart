@@ -324,7 +324,7 @@ class _LostAccessPageState extends State<LostAccessPage> {
                 child: OtpNotice(
                   message: error!,
                   key: const Key('lost-error'),
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             if (stage != LostAccessStage.choose &&

@@ -129,7 +129,7 @@ class _EntryDomainsDialogState extends State<EntryDomainsDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  OtpNotice(message: loadError, key: const Key('domains-load-error'), dismiss: OtpNoticeDismiss.persistent),
+                  OtpNotice(message: loadError, key: const Key('domains-load-error'), dismiss: OtpNoticeDismiss.manual),
                   const SizedBox(height: 8),
                   OutlinedButton(
                     key: const Key('domains-retry'),

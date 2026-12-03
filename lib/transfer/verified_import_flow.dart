@@ -279,7 +279,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
             OtpNotice(
               message: message,
               severity: messageSeverity,
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
             const SizedBox(height: 16),
             FilledButton(

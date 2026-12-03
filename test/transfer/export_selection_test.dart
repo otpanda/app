@@ -299,7 +299,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Could not load your accounts.'), findsOneWidget);
     expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
-    expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.persistent);
+    expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.manual);
     fail = false;
     await t.tap(find.text('Try again'));
     await t.pumpAndSettle();

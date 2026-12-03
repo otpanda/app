@@ -26,7 +26,7 @@ void main() {
           find.descendant(
             of: find.byType(OtpNotice),
             matching: find.byType(Material),
-          ),
+          ).first,
         )
         .color!;
     await t.pumpWidget(
@@ -83,7 +83,31 @@ void main() {
     );
   });
 
-  testWidgets('close button only when onDismiss given and not persistent', (
+  testWidgets('without an owner callback the X hides the notice until the message changes', (
+    t,
+  ) async {
+    var msg = 'first';
+    late StateSetter set;
+    await t.pumpWidget(
+      host(
+        (_) => StatefulBuilder(
+          builder: (c, s) {
+            set = s;
+            return OtpNotice(message: msg);
+          },
+        ),
+      ),
+    );
+    await t.tap(find.byTooltip('Dismiss'));
+    await t.pump();
+    expect(find.text('first'), findsNothing);
+    set(() => msg = 'second');
+    await t.pump();
+    expect(find.text('second'), findsOneWidget);
+    expect(find.byTooltip('Dismiss'), findsOneWidget);
+  });
+
+  testWidgets('close button unless persistent; owner callback wins', (
     t,
   ) async {
     var n = 0;

@@ -551,7 +551,7 @@ class _ExportState extends State<ExportCodesPage> with WidgetsBindingObserver {
             if (message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: OtpNotice(message: message, key: const Key('export-message'), severity: messageSeverity, dismiss: OtpNoticeDismiss.persistent),
+                child: OtpNotice(message: message, key: const Key('export-message'), severity: messageSeverity, dismiss: OtpNoticeDismiss.manual),
               ),
             if (!atQr) ...[
               const Text(

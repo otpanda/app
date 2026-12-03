@@ -177,7 +177,7 @@ class _AuthEntryState extends State<AuthEntry> {
                 child: OtpNotice(
                   key: const ValueKey('auth-message'),
                   message: widget.message,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             const SizedBox(height: 24),
@@ -563,7 +563,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   key: ValueKey('auth-status-notice'),
                   severity: OtpNoticeSeverity.info,
                   message: 'This Google identity belongs to an earlier OTPanda account. Its data is preserved. Use your existing sign-in method; this account will not be replaced.',
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             if (status == 'existing-account')
@@ -573,7 +573,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   key: ValueKey('auth-status-notice'),
                   severity: OtpNoticeSeverity.info,
                   message: 'Your account is ready. Use its passkey or linked Google account to sign in.',
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             if (status == 'logout-incomplete') ...[
@@ -583,7 +583,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   key: ValueKey('auth-status-notice'),
                   severity: OtpNoticeSeverity.warning,
                   message: 'Sign-out could not be confirmed. This browser may still have a server session. Try signing out again before leaving a shared device.',
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
               TextButton(
@@ -615,7 +615,7 @@ class _AuthEntryState extends State<AuthEntry> {
                 key: ValueKey('auth-status-notice'),
                 severity: OtpNoticeSeverity.info,
                 message: 'Open OTPanda in your browser to continue.',
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
             if ([
               'restart',
@@ -629,7 +629,7 @@ class _AuthEntryState extends State<AuthEntry> {
                 padding: const EdgeInsets.only(top: 18),
                 child: OtpNotice(
                   key: const ValueKey('auth-status-notice'),
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                   message: status == 'code-invalid'
                       ? 'That code could not be verified. Try again or request a new one.'
                       : status == 'check-clock-or-restart'
@@ -646,7 +646,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   key: const ValueKey('auth-error'),
                   severity: errorSeverity,
                   message: error!,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
           ],

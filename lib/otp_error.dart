@@ -4,16 +4,23 @@ import 'otp_notice.dart';
 
 /// Shared, accessible feedback. Errors are alerts; notices use a calm info style.
 class OtpError extends StatelessWidget {
-  const OtpError(this.message, {super.key, this.notice = false});
+  const OtpError(
+    this.message, {
+    super.key,
+    this.notice = false,
+    this.onDismiss,
+  });
 
   final String message;
+  final VoidCallback? onDismiss;
   final bool notice;
 
   @override
   Widget build(BuildContext context) => OtpNotice(
     message: message,
     severity: notice ? OtpNoticeSeverity.info : OtpNoticeSeverity.error,
-    dismiss: OtpNoticeDismiss.persistent,
+    dismiss: OtpNoticeDismiss.manual,
+    onDismiss: onDismiss,
   );
 }
 

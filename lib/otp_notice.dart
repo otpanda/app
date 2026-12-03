@@ -49,7 +49,7 @@ OtpNoticeDismiss defaultDismissFor(OtpNoticeSeverity severity) =>
 
 /// One notice. Inline: build it in a page area. Floating: pass it to
 /// [OtpNotices.show].
-class OtpNotice extends StatelessWidget {
+class OtpNotice extends StatefulWidget {
   const OtpNotice({
     super.key,
     required this.message,
@@ -91,8 +91,10 @@ class OtpNotice extends StatelessWidget {
   OtpNoticeDismiss get effectiveDismiss =>
       dismiss ?? defaultDismissFor(severity);
 
-  /// Persistent notices have no close button: the owner clears them.
-  bool get _showClose => effectiveDismiss is! _Persistent && onDismiss != null;
+  /// Every notice has a close button unless it is marked persistent (a live
+  /// status that clears itself or blocks the page). Without an owner
+  /// [onDismiss], the button hides the notice until its message changes.
+  bool get _showClose => effectiveDismiss is! _Persistent;
 
   static IconData iconFor(OtpNoticeSeverity s) => switch (s) {
     OtpNoticeSeverity.error => Icons.error_outline,
@@ -109,9 +111,35 @@ class OtpNotice extends StatelessWidget {
   };
 
   @override
+  State<OtpNotice> createState() => _OtpNoticeState();
+}
+
+class _OtpNoticeState extends State<OtpNotice> {
+  bool _hidden = false;
+
+  @override
+  void didUpdateWidget(OtpNotice old) {
+    super.didUpdateWidget(old);
+    if (old.message != widget.message || old.severity != widget.severity) {
+      _hidden = false;
+    }
+  }
+
+  void _close() {
+    final owner = widget.onDismiss;
+    if (owner != null) {
+      owner();
+    } else {
+      setState(() => _hidden = true);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (_hidden) return const SizedBox.shrink();
+    final w = widget;
     final scheme = Theme.of(context).colorScheme;
-    final (bg, fg) = switch (severity) {
+    final (bg, fg) = switch (w.severity) {
       OtpNoticeSeverity.error => (
         scheme.errorContainer,
         scheme.onErrorContainer,
@@ -128,20 +156,20 @@ class OtpNotice extends StatelessWidget {
       ),
     };
     final style = TextStyle(color: fg);
-    final firstLine = _showClose ? 40.0 : 24.0;
+    final firstLine = w._showClose ? 40.0 : 24.0;
     return Semantics(
       liveRegion: true,
       container: true,
-      label: labelFor(severity),
+      label: OtpNotice.labelFor(w.severity),
       child: Material(
         color: bg,
         borderRadius: BorderRadius.circular(12),
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             12,
-            _showClose ? 4 : 8,
-            _showClose ? 3 : 12,
-            _showClose ? 4 : 8,
+            w._showClose ? 4 : 8,
+            w._showClose ? 3 : 12,
+            w._showClose ? 4 : 8,
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -154,7 +182,7 @@ class OtpNotice extends StatelessWidget {
                 child: SizedBox(
                   height: firstLine,
                   child: Center(
-                    child: Icon(iconFor(severity), color: fg, size: 22),
+                    child: Icon(OtpNotice.iconFor(w.severity), color: fg, size: 22),
                   ),
                 ),
               ),
@@ -163,27 +191,27 @@ class OtpNotice extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (title != null)
+                    if (w.title != null)
                       ConstrainedBox(
                         constraints: BoxConstraints(minHeight: firstLine),
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            title!,
+                            w.title!,
                             style: style.copyWith(fontWeight: FontWeight.w700),
                           ),
                         ),
                       ),
                     ConstrainedBox(
                       constraints: BoxConstraints(
-                        minHeight: title == null ? firstLine : 0,
+                        minHeight: w.title == null ? firstLine : 0,
                       ),
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: SelectableText(message, style: style),
+                        child: SelectableText(w.message, style: style),
                       ),
                     ),
-                    if (detail != null)
+                    if (w.detail != null)
                       Theme(
                         data: Theme.of(context)
                             .copyWith(dividerColor: Colors.transparent),
@@ -196,24 +224,24 @@ class OtpNotice extends StatelessWidget {
                           children: [
                             Align(
                               alignment: Alignment.centerLeft,
-                              child: SelectableText(detail!, style: style),
+                              child: SelectableText(w.detail!, style: style),
                             ),
                           ],
                         ),
                       ),
-                    if (actionLabel != null)
+                    if (w.actionLabel != null)
                       // A null onAction renders disabled, not hidden: the
                       // action stays visible while it cannot be used (for
                       // example while the read it triggers is in flight).
                       TextButton(
-                        onPressed: onAction,
+                        onPressed: w.onAction,
                         style: TextButton.styleFrom(foregroundColor: fg),
-                        child: Text(actionLabel!),
+                        child: Text(w.actionLabel!),
                       ),
                   ],
                 ),
               ),
-              if (_showClose)
+              if (w._showClose)
                 // Mirrors the left icon: same size, centred the same distance
                 // from its edge (3 + 20 = 12 + 11) and on the same line.
                 IconButton(
@@ -226,7 +254,7 @@ class OtpNotice extends StatelessWidget {
                   ),
                   visualDensity: VisualDensity.compact,
                   icon: Icon(Icons.close, color: fg),
-                  onPressed: onDismiss,
+                  onPressed: _close,
                 ),
             ],
           ),

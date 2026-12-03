@@ -334,7 +334,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
                       : result == ImportSaveOutcome.cancelled
                       ? OtpNoticeSeverity.info
                       : OtpNoticeSeverity.error,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             const SizedBox(height: 8),

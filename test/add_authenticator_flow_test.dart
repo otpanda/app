@@ -393,7 +393,7 @@ void main() {
         n.message,
         'Camera permission is off. Allow camera access in settings, or enter the key manually.',
       );
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(
         find.byIcon(OtpNotice.iconFor(OtpNoticeSeverity.warning)),
         findsOneWidget,
@@ -434,7 +434,7 @@ void main() {
     final n = t.widget<OtpNotice>(find.byKey(const Key('no-camera-note')));
     expect(n.severity, OtpNoticeSeverity.info);
     expect(n.message, 'No camera found. Enter the key manually.');
-    expect(n.dismiss, OtpNoticeDismiss.persistent);
+    expect(n.dismiss, OtpNoticeDismiss.manual);
   });
 }
 

@@ -58,6 +58,7 @@ class ProductShell extends StatefulWidget {
 
   /// False for an outcome that is not a failure (shown as info).
   final bool organizationMessageIsError;
+  final VoidCallback? onOrganizationMessageDismissed;
   final BatchPolicy? batchPolicy;
 
   /// Holds the batch controller across this view being removed and rebuilt.
@@ -104,6 +105,7 @@ class ProductShell extends StatefulWidget {
     this.organizationBusy = false,
     this.organizationMessage = '',
     this.organizationMessageIsError = true,
+    this.onOrganizationMessageDismissed,
     this.copyHintStore,
     this.batchPolicy,
     this.batchSlot,
@@ -2193,6 +2195,7 @@ class _ProductShellState extends State<ProductShell>
                 widget.organizationMessage,
                 key: const Key('organization-message'),
                 notice: !widget.organizationMessageIsError,
+                onDismiss: widget.onOrganizationMessageDismissed,
               ),
             ),
           body(),
@@ -2201,7 +2204,7 @@ class _ProductShellState extends State<ProductShell>
             const OtpNotice(
               key: Key('connection-lost'),
               message: 'Connection to the server was lost. Reload the page.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
             if (widget.pageReload != null)
               TextButton.icon(

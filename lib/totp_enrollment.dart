@@ -141,7 +141,7 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
                   : 'Expires in $left seconds',
             ),
             if (error.isNotEmpty)
-              OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+              OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
             IconButton(
               tooltip: 'Copy code',
               onPressed: code == null
@@ -507,7 +507,7 @@ class _AddTotpState extends State<_AddTotp> {
                           severity: problem == QrCameraProblem.permissionDenied
                               ? OtpNoticeSeverity.warning
                               : OtpNoticeSeverity.error,
-                          dismiss: OtpNoticeDismiss.persistent,
+                          dismiss: OtpNoticeDismiss.manual,
                         ),
                       ),
                     ),
@@ -521,7 +521,7 @@ class _AddTotpState extends State<_AddTotp> {
                 key: Key('no-camera-note'),
                 message: 'No camera found. Enter the key manually.',
                 severity: OtpNoticeSeverity.info,
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
             ),
           TextField(
@@ -559,7 +559,7 @@ class _AddTotpState extends State<_AddTotp> {
                   : scanError == PhoneSigninQr.wrongScannerNotice
                   ? OtpNoticeSeverity.warning
                   : OtpNoticeSeverity.error,
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ),
         const SizedBox(height: 8),
@@ -697,7 +697,7 @@ class _AddTotpState extends State<_AddTotp> {
         decoration: const InputDecoration(labelText: 'Account (optional)'),
       ),
       if (error.isNotEmpty)
-        OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+        OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
       if (busy) const LinearProgressIndicator(),
     ],
   );

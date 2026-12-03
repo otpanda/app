@@ -136,7 +136,7 @@ class _TransferFlowState extends State<TransferFlow> {
               severity: message == inviteHint
                   ? OtpNoticeSeverity.info
                   : OtpNoticeSeverity.error,
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ),
         ),

@@ -159,7 +159,7 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
           children: [
             const Padding(
               padding: EdgeInsets.all(16),
-              child: OtpNotice(message: 'Could not load your accounts.', dismiss: OtpNoticeDismiss.persistent),
+              child: OtpNotice(message: 'Could not load your accounts.', dismiss: OtpNoticeDismiss.manual),
             ),
             TextButton(onPressed: load, child: const Text('Try again')),
           ],
