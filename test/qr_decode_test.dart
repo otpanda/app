@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_zxing/core.dart';
-import 'package:otpanda_client/qr_camera_native.dart' show scannerStripText;
 import 'package:image/image.dart' as img;
 import 'package:otpanda_client/otpauth.dart';
 import 'package:otpanda_client/qr_decode.dart';
@@ -135,30 +134,5 @@ void main() {
         scales: const [0]);
     expect(o2.status, QrDecodeStatus.error);
     expect(o2.error, isNotEmpty);
-  });
-
-  test('the strip shows rejected buffers and errors separately', () {
-    final t = scannerStripText(
-      frames: 54,
-      tries: 54,
-      lastMs: 4,
-      found: 0,
-      badBuffer: 54,
-      errors: 0,
-      lastError: '',
-      frameInfo: '1920x1080 stride 1920 3 planes',
-      bytes: 1000,
-      rows: 0,
-    );
-    expect(t, contains('54 bad buffer'));
-    expect(t, contains('0 errors'));
-    expect(t, contains('1000 bytes'));
-    expect(
-      scannerStripText(
-        frames: 1, tries: 1, lastMs: 1, found: 0, badBuffer: 0, errors: 2,
-        lastError: 'RangeError', frameInfo: 'x', bytes: 1, rows: 1,
-      ),
-      contains('2 errors (RangeError)'),
-    );
   });
 }
