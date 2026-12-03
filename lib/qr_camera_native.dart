@@ -8,8 +8,9 @@ import 'qr_camera_problem.dart';
 import 'qr_decode.dart';
 import 'qr_preview_fit.dart';
 
-/// Android/desktop camera preview that decodes QR codes with the pure-Dart
-/// decoder. No Google services, no bundled models.
+/// Android/desktop camera preview that decodes QR codes with zxing-cpp
+/// (flutter_zxing). No Google services, no bundled models. The decoder runs
+/// in its own isolate, so frames are decoded off the UI thread.
 class QrCameraView extends StatefulWidget {
   const QrCameraView({super.key, required this.onText, required this.onError});
   final void Function(String text) onText;
@@ -94,7 +95,7 @@ class _QrCameraViewState extends State<QrCameraView> {
     final started = DateTime.now();
     _tries++;
     _lastBytes = bytes.length;
-    decodeQrLumaInIsolate(bytes, stride, w, h)
+    decodeQrLumaDetailed(bytes, stride, w, h)
         .then<QrDecodeOutcome>(
           (o) => o,
           onError: (Object e) => QrDecodeOutcome(

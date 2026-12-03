@@ -1,24 +1,44 @@
-import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:zxing2/qrcode.dart';
+import 'package:flutter_zxing/core.dart';
+
+/// The one QR decoder for the whole app, on every platform: zxing-cpp via
+/// flutter_zxing, native code on Android/iOS/desktop and WebAssembly on the
+/// web. Decoding runs off the UI thread (an isolate natively, a Web Worker
+/// on the web), so callers never wrap these calls in their own isolate.
+///
+/// The previous web decoder (the pure-JS ZXing port) failed to even locate
+/// the grid on roughly half of spec-valid dense QR codes, which is what made
+/// Google Takeout export codes unreadable from a webcam; zxing-cpp reads
+/// them all. See issue #295.
+const _reader = BarcodeReader(
+  formats: {BarcodeFormat.qrCode},
+  options: ReaderOptions(
+    tryHarder: true,
+    tryRotate: true,
+    tryInvert: true,
+    tryDownscale: true,
+  ),
+);
 
 /// Decodes a QR code from a luminance (Y) plane. [rowStride] may be larger
 /// than [width] (camera planes are padded). Returns null when no code is
-/// found. Pure Dart, no platform services.
+/// found.
 ///
 /// A sharp phone-camera frame of a desktop monitor shows the screen's pixel
 /// grid (moire), which can defeat the binarizers at full resolution. So the
 /// frame is tried at full size and then box-averaged down by 2 and 3, which
-/// removes the grid; each size is tried with both binarizers, normal and
-/// inverted.
-String? decodeQrLuma(
+/// removes the grid; the engine's own rotation, inversion and downscale
+/// search runs on every size.
+Future<String?> decodeQrLuma(
   Uint8List y,
   int rowStride,
   int width,
   int height, {
   List<int> scales = const [1, 2, 3],
-}) => decodeQrLumaDetailed(y, rowStride, width, height, scales: scales).text;
+}) async =>
+    (await decodeQrLumaDetailed(y, rowStride, width, height, scales: scales))
+        .text;
 
 /// Why a frame produced no text. Shown on the scanner strip so a silent
 /// scanner can be told apart from a camera or decoder problem.
@@ -43,13 +63,13 @@ class QrDecodeOutcome {
 /// Like [decodeQrLuma] but says why nothing was read. A buffer shorter than
 /// stride x height is searched as far as it goes instead of being dropped;
 /// anything thrown is reported, never swallowed.
-QrDecodeOutcome decodeQrLumaDetailed(
+Future<QrDecodeOutcome> decodeQrLumaDetailed(
   Uint8List y,
   int rowStride,
   int width,
   int height, {
   List<int> scales = const [1, 2, 3],
-}) {
+}) async {
   if (width <= 0 || height <= 0 || rowStride < width) {
     return const QrDecodeOutcome(QrDecodeStatus.badBuffer);
   }
@@ -63,12 +83,18 @@ QrDecodeOutcome decodeQrLumaDetailed(
     for (final factor in scales) {
       final w = width ~/ factor, h = rows ~/ factor;
       if (w < 21 || h < 21) break;
-      final argb = _toArgb(y, rowStride, width, w, h, factor);
-      final text = _decodeArgb(argb, w, h);
-      if (text != null) {
+      final buffer = factor == 1
+          ? PixelBuffer(y, width: w, height: h, rowStride: rowStride)
+          : PixelBuffer(
+              _boxAverage(y, rowStride, width, w, h, factor),
+              width: w,
+              height: h,
+            );
+      final barcode = await _reader.readPixels(buffer);
+      if (barcode != null) {
         return QrDecodeOutcome(
           QrDecodeStatus.found,
-          text: text,
+          text: barcode.text,
           rowsUsed: rows,
         );
       }
@@ -83,7 +109,10 @@ QrDecodeOutcome decodeQrLumaDetailed(
   }
 }
 
-Int32List _toArgb(
+/// Box-averages a padded luminance plane down by [factor] into a compact
+/// (stride == width) w x h plane. Averaging before downscaling is what
+/// removes the monitor pixel grid from photos of a screen.
+Uint8List _boxAverage(
   Uint8List y,
   int rowStride,
   int width,
@@ -91,7 +120,7 @@ Int32List _toArgb(
   int h,
   int factor,
 ) {
-  final argb = Int32List(w * h);
+  final out = Uint8List(w * h);
   final area = factor * factor;
   for (var row = 0; row < h; row++) {
     for (var x = 0; x < w; x++) {
@@ -102,42 +131,8 @@ Int32List _toArgb(
           sum += y[base + dx];
         }
       }
-      final v = factor == 1 ? sum : sum ~/ area;
-      argb[row * w + x] = 0xff000000 | (v << 16) | (v << 8) | v;
+      out[row * w + x] = sum ~/ area;
     }
   }
-  return argb;
+  return out;
 }
-
-String? _decodeArgb(Int32List argb, int w, int h) {
-  final source = RGBLuminanceSource(w, h, argb);
-  final hints = DecodeHints()..put(DecodeHintType.tryHarder);
-  // A screen shown to a camera (moire, blur, uneven light) often defeats one
-  // thresholding method but not the other, so try both before giving up.
-  for (final bitmap in [
-    BinaryBitmap(HybridBinarizer(source)),
-    BinaryBitmap(GlobalHistogramBinarizer(source)),
-    BinaryBitmap(HybridBinarizer(InvertedLuminanceSource(source))),
-  ]) {
-    try {
-      return QRCodeReader().decode(bitmap, hints: hints).text;
-    } on ReaderException {
-      continue;
-    }
-  }
-  return null;
-}
-
-/// Runs [decodeQrLumaDetailed] on another isolate.
-///
-/// Kept at top level on purpose: a closure made inside a widget's method
-/// shares one scope with everything else in that method (the camera image,
-/// the widget itself), so spawning it tried to send those unsendable objects
-/// and threw ArgumentError on every frame. Here the closure can only see the
-/// four plain values it is given.
-Future<QrDecodeOutcome> decodeQrLumaInIsolate(
-  Uint8List y,
-  int rowStride,
-  int width,
-  int height,
-) => Isolate.run(() => decodeQrLumaDetailed(y, rowStride, width, height));

@@ -2,15 +2,22 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_zxing/core.dart';
 import 'package:otpanda_client/phone_signin_qr.dart';
 import 'package:otpanda_client/qr_decode.dart';
-import 'package:zxing2/qrcode.dart';
 
 void main() {
   final secret = 'otpda_${List.filled(55, 'A').join()}';
   final text = '["otpanda-phone-signin",1,"abcDEF123456","$secret"]';
   final rnd = Random(7);
-  final m = Encoder.encode(text, ErrorCorrectionLevel.l).matrix!;
+  BarcodeSymbol? symbol;
+
+  setUpAll(() async {
+    symbol = await const BarcodeWriter(
+      BarcodeFormat.qrCode,
+      errorCorrection: ErrorCorrection.low,
+    ).encode(text);
+  });
 
   Uint8List frame(
     int w,
@@ -20,6 +27,7 @@ void main() {
     bool grid = false,
     bool checker = false,
   }) {
+    final m = symbol!;
     final y = Uint8List(w * h)..fillRange(0, w * h, invert ? 20 : 200);
     final cell = qrPx / (m.width + 8);
     for (var py = 0; py < h; py++) {
@@ -39,7 +47,7 @@ void main() {
             qy >= 0 &&
             qx < m.width &&
             qy < m.height &&
-            m.get(qx, qy) == 1;
+            m.isDark(qx, qy);
         var v = dark ? 10 : 255;
         if (grid) {
           // Screen subpixel grid: every third column and every other row dims.
@@ -56,30 +64,33 @@ void main() {
   test('sign-in payload parses', () {
     expect(PhoneSigninQr.parse(text), isNotNull);
   });
-  test('decodes a sharp full-resolution frame', () {
+  test('decodes a sharp full-resolution frame', () async {
     final y = frame(1280, 720, 400);
-    expect(decodeQrLuma(y, 1280, 1280, 720), text);
+    expect(await decodeQrLuma(y, 1280, 1280, 720), text);
   });
-  test('decodes a light-on-dark inverted code', () {
+  test('decodes a light-on-dark inverted code', () async {
     final y = frame(1280, 720, 400, invert: true);
-    expect(decodeQrLuma(y, 1280, 1280, 720), text);
+    expect(await decodeQrLuma(y, 1280, 1280, 720), text);
   });
-  test('decodes a code with a screen pixel grid over it', () {
+  test('decodes a code with a screen pixel grid over it', () async {
     final y = frame(1280, 720, 400, grid: true);
-    expect(decodeQrLuma(y, 1280, 1280, 720), text);
+    expect(await decodeQrLuma(y, 1280, 1280, 720), text);
   });
 
-  test('decodes padded rows (stride larger than width)', () {
+  test('decodes padded rows (stride larger than width)', () async {
     final y = frame(1280, 720, 400);
     final padded = Uint8List(1312 * 720);
     for (var r = 0; r < 720; r++) {
       padded.setRange(r * 1312, r * 1312 + 1280, y, r * 1280);
     }
-    expect(decodeQrLuma(padded, 1312, 1280, 720), text);
+    expect(await decodeQrLuma(padded, 1312, 1280, 720), text);
   });
-  test('heavy pixel noise defeats full size but 2x averaging reads it', () {
+  test('heavy pixel noise still reads at every scale', () async {
+    // zxing2 needed the 2x box-averaged pass for this frame; zxing-cpp reads
+    // it even at full size. Keep both assertions so a future engine change
+    // that loses the noisy frame is caught.
     final y = frame(1280, 720, 400, checker: true);
-    expect(decodeQrLuma(y, 1280, 1280, 720, scales: const [1]), isNull);
-    expect(decodeQrLuma(y, 1280, 1280, 720), text);
+    expect(await decodeQrLuma(y, 1280, 1280, 720, scales: const [1]), text);
+    expect(await decodeQrLuma(y, 1280, 1280, 720), text);
   });
 }

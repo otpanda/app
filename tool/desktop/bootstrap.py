@@ -16,6 +16,6 @@ with tempfile.TemporaryDirectory() as temp:
     for platform in platforms:
         destination = root / platform
         shutil.copytree(host / platform, destination)
-for decoder in ('decode_fonts.py', 'decode_zxing.py'):
+for decoder in ('decode_fonts.py',):
     subprocess.run([sys.executable, str(root / 'tool' / decoder)], cwd=root, check=True)
 subprocess.run([flutter, 'pub', 'get', '--enforce-lockfile'], cwd=root, check=True)

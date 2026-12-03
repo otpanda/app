@@ -33,7 +33,6 @@ dependencies:
   material_ui: ^1.11.1
   camera: ^0.12.2
   web: ^1.1.0
-  zxing2: ^0.2.4
   url_launcher: ^6.3.3
   http: ^1.6.0
   crypto: ^3.0.6
@@ -43,6 +42,7 @@ dependencies:
   ffi: ^2.1.4
   dbus: ^0.7.11
   share_plus: ^13.3.1
+  flutter_zxing: ^4.0.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -79,9 +79,9 @@ flutter:
     - assets/2fa-directory-LICENSE.txt
     - assets/fonts/GoogleSans-OFL.txt
     - assets/fonts/Figtree-OFL.txt
-    - assets/zxing/zxing-library-0.23.0.min.js
-    - assets/zxing/zxing-library-LICENSE.txt
     - assets/brand-icons/FontAwesome-Free-LICENSE.txt
+    - assets/licenses/flutter_zxing-LICENSE.txt
+    - assets/licenses/zxing-cpp-LICENSE.txt
     - assets/fonts/BricolageGrotesque-OFL.txt
   fonts:
     - family: Figtree
