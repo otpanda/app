@@ -2292,7 +2292,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               if (message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: OtpError(message, notice: !messageIsError),
+                  child: OtpError(
+                    message,
+                    notice: !messageIsError,
+                    onDismiss: () => setState(() => message = ''),
+                  ),
                 ),
               Expanded(
                 child: SettingsHub(
@@ -2490,6 +2494,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         organizationBusy: organizationBusy,
         organizationMessage: message,
         organizationMessageIsError: messageIsError,
+        onOrganizationMessageDismissed: () => setState(() => message = ''),
         onOrganizationChanged: () {
           unawaited(saveOrganization().catchError((Object _) => false));
         },

@@ -177,7 +177,7 @@ class _AuthEntryState extends State<AuthEntry> {
                 child: OtpNotice(
                   key: const ValueKey('auth-message'),
                   message: widget.message,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             const SizedBox(height: 24),
@@ -646,7 +646,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   key: const ValueKey('auth-error'),
                   severity: errorSeverity,
                   message: error!,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
           ],

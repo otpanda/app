@@ -161,7 +161,7 @@ class _TotpPreviewPanelState extends State<TotpPreviewPanel>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 20),
-            if (_error != null) OtpNotice(message: _error!, dismiss: OtpNoticeDismiss.persistent),
+            if (_error != null) OtpNotice(message: _error!, dismiss: OtpNoticeDismiss.manual),
             FilledButton(
               onPressed: _active && !_loading ? _load : null,
               child: Text(_loading ? 'Loading...' : 'Load fictional code'),

@@ -88,7 +88,7 @@ class _ExtensionConnectDialogState extends State<_ExtensionConnectDialog> {
         ),
         if (message.isNotEmpty) ...[
           const SizedBox(height: 12),
-          OtpNotice(message: message, key: const Key('extension-connect-message'), dismiss: OtpNoticeDismiss.persistent),
+          OtpNotice(message: message, key: const Key('extension-connect-message'), dismiss: OtpNoticeDismiss.manual),
         ],
       ],
     ),

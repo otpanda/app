@@ -557,7 +557,14 @@ void main() {
         findsOneWidget,
       );
       expect(t.takeException(), isNull);
-      expect(find.byTooltip('Dismiss'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('recovery-load-failed')),
+          matching: find.byTooltip('Dismiss'),
+        ),
+        findsNothing,
+        reason: 'a load failure that stands in for content stays until retried',
+      );
       await t.ensureVisible(find.text('Try again'));
       await t.pumpAndSettle();
       await t.tap(find.text('Try again'));
