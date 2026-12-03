@@ -143,13 +143,13 @@ void main() {
       // Codes page with the seeded entry.
       await _until(t, find.text('Fictional service'), secs: 40);
 
-      // Profile -> Settings -> Transfer codes -> Import from file.
+      // Profile -> Settings -> Transfer codes -> Import file.
       await _until(t, find.byTooltip('Account & security'));
       await t.tap(find.byTooltip('Account & security'));
       await _until(t, find.text('Transfer codes'));
       await t.tap(find.text('Transfer codes'));
-      await _until(t, find.text('Import from file'));
-      await t.tap(find.text('Import from file'));
+      await _until(t, find.text('Import file'));
+      await t.tap(find.text('Import file'));
 
       // The real DocumentsUI is up now; the host script picks the fixture
       // file. On the buggy a0.16 wiring the selection was dropped silently
