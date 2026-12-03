@@ -20,8 +20,7 @@ void main() {
     test('Key URI accepts 6 through 10 and refuses 5 and 11', () {
       for (final d in [6, 7, 8, 9, 10]) {
         expect(
-          parseOtpauthUri('otpauth://totp/X:a?secret=$rfcB32&digits=$d')
-              .digits,
+          parseOtpauthUri('otpauth://totp/X:a?secret=$rfcB32&digits=$d').digits,
           d,
         );
       }
@@ -105,6 +104,36 @@ void main() {
         );
       }
     });
+
+    test(
+      'Key URI, Aegis, Bitwarden JSON and CSV round-trips keep 9 and 10 digits',
+      () {
+        final accounts = [acct(9), acct(10)];
+        for (final a in accounts) {
+          expect(parseOtpauthUri(encodeOtpauthUri(a)).digits, a.digits);
+        }
+        var n = 0;
+        String uuid() =>
+            '00000000-0000-4000-8000-${(n++).toString().padLeft(12, '0')}';
+        expect(
+          parseAegisPlainVault(encodeAegisPlainVault(accounts, newUuid: uuid))
+              .accounts
+              .map((a) => a.digits),
+          [9, 10],
+        );
+        expect(
+          parseBitwardenJson(encodeBitwardenJson(accounts, newUuid: uuid))
+              .accounts
+              .map((a) => a.digits),
+          [9, 10],
+        );
+        expect(
+          parseBitwardenCsv(encodeBitwardenCsv(accounts)).accounts
+              .map((a) => a.digits),
+          [9, 10],
+        );
+      },
+    );
 
     test('display grouping', () {
       expect(spacedCode('123456'), '123 456');
