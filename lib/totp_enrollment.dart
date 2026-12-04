@@ -12,6 +12,7 @@ import 'offline_totp/otp_account.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'adaptive_panel.dart';
 import 'app_theme.dart';
 
 import 'browser_session_contract.dart';
@@ -198,7 +199,7 @@ Future<String?> addTotpDialog(
   /// everything it holds, including a visible review or entry form.
   bool Function()? identityAlive,
   Set<(String?, String)> existingImports = const {},
-}) async => showDialog<String>(
+}) async => showAdaptivePanel<String>(
   context: context,
   builder: (_) => _AddTotp(
     bridge: bridge,
@@ -707,15 +708,9 @@ class _AddTotpState extends State<_AddTotp> {
     // No dismissal (outside tap, back, route pop) while saving or verifying:
     // a finished add must always return its entry id so the shell can refresh.
     canPop: !busy,
-    child: AlertDialog(
-      constraints: const BoxConstraints(maxWidth: 520),
-      title: const Text('Add authenticator'),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
-          child: found == null ? stageOne() : stageTwo(),
-        ),
-      ),
+    child: AdaptivePanel(
+      title: 'Add authenticator',
+      onClose: busy ? null : () => Navigator.pop(context),
       actions: [
         TextButton(
           onPressed: busy ? null : () => Navigator.pop(context),
@@ -724,6 +719,7 @@ class _AddTotpState extends State<_AddTotp> {
         if (found != null)
           FilledButton(onPressed: busy ? null : save, child: const Text('Add')),
       ],
+      child: found == null ? stageOne() : stageTwo(),
     ),
   );
 }
