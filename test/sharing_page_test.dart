@@ -369,6 +369,37 @@ void main() {
     );
   });
 
+  testWidgets('invite dialog makes selected accounts obvious', (t) async {
+    await open(t, {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'}, []);
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    // The count is visible before anything is picked.
+    expect(find.byKey(const Key('picked-count')), findsOneWidget);
+    expect(find.text('0 of 2 accounts selected'), findsOneWidget);
+    // An unchecked tile is not highlighted.
+    expect(
+      t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).tileColor,
+      isNull,
+    );
+    // Picking one updates the count and highlights its tile.
+    await t.tap(find.byKey(const Key('pick-e1')));
+    await t.pumpAndSettle();
+    expect(find.text('1 of 2 accounts selected'), findsOneWidget);
+    expect(
+      t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).tileColor,
+      isNotNull,
+    );
+    // Show only selected hides the unpicked accounts.
+    await t.tap(find.byKey(const Key('only-selected')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('pick-e1')), findsOneWidget);
+    expect(find.byKey(const Key('pick-e2')), findsNothing);
+    // Turning it off brings them back.
+    await t.tap(find.byKey(const Key('only-selected')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('pick-e2')), findsOneWidget);
+  });
+
   testWidgets(
     'toolbar share defaults to exact owned selection, not all accounts',
     (t) async {
@@ -613,7 +644,8 @@ void main() {
   testWidgets('pending invitations show a link or email icon', (t) async {
     await open(t, {
       '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
-      '/v1/manage/sharing/invite/list': '{"invites":['
+      '/v1/manage/sharing/invite/list':
+          '{"invites":['
           '{"inviteId":"l1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000,"byEmail":false},'
           '{"inviteId":"e1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000,"byEmail":true}]}',
     }, []);

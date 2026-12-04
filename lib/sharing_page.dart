@@ -1193,6 +1193,7 @@ class _TermsDialogState extends State<_TermsDialog> {
   late AccessMode mode = widget.initial?.mode ?? AccessMode.all;
   late bool delegate = widget.initial?.canDelegate ?? false;
   late final picked = <String>{...?widget.initial?.entryIds};
+  bool onlySelected = false;
   final name = TextEditingController();
   String error = '';
 
@@ -1284,11 +1285,39 @@ class _TermsDialogState extends State<_TermsDialog> {
                 'Checked accounts are shared. Future accounts are not included.',
               ),
             if (mode == AccessMode.allow)
-              for (final e in widget.entries)
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '${picked.length} of ${widget.entries.length} accounts selected',
+                    key: const Key('picked-count'),
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  FilterChip(
+                    key: const Key('only-selected'),
+                    label: const Text('Show only selected'),
+                    selected: onlySelected,
+                    onSelected: (v) => setState(() => onlySelected = v),
+                  ),
+                ],
+              ),
+            if (mode == AccessMode.allow)
+              for (final e in widget.entries.where(
+                (e) => !onlySelected || picked.contains(e.id),
+              ))
                 CheckboxListTile(
                   key: Key('pick-${e.id}'),
                   dense: true,
-                  contentPadding: EdgeInsets.zero,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  selected: picked.contains(e.id),
+                  tileColor: picked.contains(e.id)
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : null,
+                  selectedTileColor: Theme.of(context)
+                      .colorScheme
+                      .primaryContainer,
                   title: Text(e.service),
                   subtitle: e.account.isEmpty ? null : Text(e.account),
                   value: picked.contains(e.id),
