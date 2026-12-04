@@ -400,6 +400,31 @@ void main() {
     expect(find.byKey(const Key('pick-e2')), findsOneWidget);
   });
 
+  testWidgets('terms dialog is full-screen on mobile, side panel on desktop', (
+    t,
+  ) async {
+    await open(t, {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'}, []);
+    t.view.physicalSize = const Size(390, 844);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsOneWidget);
+    expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+    await t.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsNothing);
+
+    t.view.physicalSize = const Size(1100, 844);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsOneWidget);
+    expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+    await t.tap(find.byKey(const Key('adaptive-panel-close')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsNothing);
+  });
+
   testWidgets(
     'toolbar share defaults to exact owned selection, not all accounts',
     (t) async {
