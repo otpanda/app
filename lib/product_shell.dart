@@ -46,6 +46,12 @@ class ProductShell extends StatefulWidget {
   final ImportSaver? importSaver;
   final Widget? pendingSignIns;
   final ValueChanged<Set<String>>? onShareEntries;
+
+  /// Builds the sharing screen for the desktop side panel. When set, the
+  /// floating (desktop) toolbar's Share opens it there instead of calling
+  /// [onShareEntries]; the mobile toolbar always calls [onShareEntries].
+  final Widget Function(Set<String> entryIds, VoidCallback close)?
+  sharePanelBuilder;
   final String? navigation;
   final ValueChanged<String>? onNavigate;
   final ReadWorkspaceController controller;
@@ -100,6 +106,7 @@ class ProductShell extends StatefulWidget {
     this.importSaver,
     this.pendingSignIns,
     this.onShareEntries,
+    this.sharePanelBuilder,
     this.navigation,
     this.onNavigate,
     this.organization,
@@ -1789,6 +1796,18 @@ class _ProductShellState extends State<ProductShell>
         },
       );
     }
+    if (detail.sharing) {
+      final builder = widget.sharePanelBuilder;
+      final ids = widget.controller.store.entries
+          .where((e) => selectedAccounts.contains(e.id) && e.manage)
+          .map((e) => e.id)
+          .toSet();
+      if (builder == null || ids.isEmpty) {
+        unavailable();
+        return const SizedBox.shrink();
+      }
+      return builder(Set.unmodifiable(ids), closeDetails);
+    }
     final now = widget.clock();
     final reviews = widget.controller.contexts.where(
       (r) =>
@@ -2067,7 +2086,14 @@ class _ProductShellState extends State<ProductShell>
         widget.onShareEntries != null &&
         shareIds.isNotEmpty &&
         shareIds.length == selectedAccounts.length;
-    void share() => widget.onShareEntries?.call(Set.unmodifiable(shareIds));
+    void share() {
+      if (floating && widget.sharePanelBuilder != null) {
+        openDetails(sharingDetailRoute);
+      } else {
+        widget.onShareEntries?.call(Set.unmodifiable(shareIds));
+      }
+    }
+
     final canDetails =
         selectedAccounts.length == 1 &&
         input.any((e) => selectedAccounts.contains(e.id));

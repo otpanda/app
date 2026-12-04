@@ -3,13 +3,27 @@ import 'dart:convert';
 String _encode(String id) =>
     base64Url.encode(utf8.encode(id)).replaceAll('=', '');
 String accountDetailRoute(String id) => 'accounts/${_encode(id)}';
+
+/// Local-only route for the sharing screen in the desktop side panel.
+const sharingDetailRoute = 'sharing';
 String unassignedDetailRoute(String sourceId, String eventId) =>
     'unassigned-details/${_encode(sourceId)}/${_encode(eventId)}';
 
 final class DetailRoute {
   final String? accountId, sourceId, eventId;
-  const DetailRoute.account(this.accountId) : sourceId = null, eventId = null;
-  const DetailRoute.unassigned(this.sourceId, this.eventId) : accountId = null;
+  final bool sharing;
+  const DetailRoute.account(this.accountId)
+    : sourceId = null,
+      eventId = null,
+      sharing = false;
+  const DetailRoute.unassigned(this.sourceId, this.eventId)
+    : accountId = null,
+      sharing = false;
+  const DetailRoute.sharing()
+    : accountId = null,
+      sourceId = null,
+      eventId = null,
+      sharing = true;
 }
 
 DetailRoute? parseDetailRoute(String? route) {
@@ -29,6 +43,9 @@ DetailRoute? parseDetailRoute(String? route) {
     return id;
   }
 
+  if (parts.length == 1 && parts[0] == sharingDetailRoute) {
+    return const DetailRoute.sharing();
+  }
   try {
     if (parts.length == 2 && parts[0] == 'accounts') {
       return DetailRoute.account(decode(parts[1]));
