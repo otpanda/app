@@ -2523,6 +2523,31 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 setState(() => _shareSelection = Set.of(ids));
                 navigated(SettingsCategory.sharing.route);
               },
+        sharePanelBuilder: sharingClient == null
+            ? null
+            : (ids, close) => Scaffold(
+                key: const Key('sharing-panel'),
+                appBar: AppBar(
+                  leading: IconButton(
+                    tooltip: 'Back to codes',
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: close,
+                  ),
+                  title: const Text('Sharing'),
+                ),
+                body: SharingPage(
+                  key: ValueKey((sharingIdentity, ids.toList()..sort())),
+                  client: sharingClient!,
+                  initialEntryIds: ids,
+                  contacts:
+                      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+                      ? ChannelContactEmails()
+                      : const UnavailableContactEmails(),
+                  entries: workspace.store.entries
+                      .where((e) => e.manage)
+                      .toList(),
+                ),
+              ),
         importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,

@@ -138,6 +138,7 @@ Future<void> pump(
   String? navigation,
   ValueChanged<String>? onNavigate,
   ValueChanged<Set<String>>? onShareEntries,
+  Widget Function(Set<String>, VoidCallback)? sharePanelBuilder,
   Future<String?> Function()? saveQuietly,
 }) async {
   t.view.physicalSize = const Size(360, 800);
@@ -155,6 +156,7 @@ Future<void> pump(
             true, // Existing shell layout/goldens exercise web chrome.
         controller: controller,
         onShareEntries: onShareEntries,
+        sharePanelBuilder: sharePanelBuilder,
         navigation: navigation,
         onNavigate: onNavigate,
         organization: organization,
@@ -197,7 +199,14 @@ void main() {
             ],
           ),
         );
-        await pump(t, tr, dark: width == 391, onShareEntries: selected.add);
+        await pump(
+          t,
+          tr,
+          dark: width == 391,
+          onShareEntries: selected.add,
+          sharePanelBuilder: (ids, close) =>
+              SizedBox(key: const Key('sharing-panel'), child: Text('$ids')),
+        );
         t.view.physicalSize = Size(width, 800);
         await t.pumpAndSettle();
         await t.longPress(find.text('Alpha'));
@@ -243,9 +252,18 @@ void main() {
         }
         await t.tap(find.byKey(const Key('selection-share')));
         await t.pumpAndSettle();
-        expect(selected, [
-          {'a'},
-        ]);
+        if (width > 700) {
+          // Desktop opens the sharing screen in the side panel instead.
+          expect(selected, isEmpty);
+          expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
+          expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
+          expect(find.text('{a}'), findsOneWidget);
+        } else {
+          expect(find.byKey(const Key('sharing-panel')), findsNothing);
+          expect(selected, [
+            {'a'},
+          ]);
+        }
         expect(tr.calls2, isEmpty);
         expect(t.takeException(), isNull);
       },
