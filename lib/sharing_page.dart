@@ -1,3 +1,4 @@
+import 'adaptive_panel.dart';
 import 'otp_notice.dart';
 
 import 'dart:async';
@@ -228,7 +229,7 @@ class _SharingPageState extends State<SharingPage> {
     String confirm, {
     bool delegation = true,
     _Terms? initial,
-  }) => showDialog<_Terms>(
+  }) => showAdaptivePanel<_Terms>(
     context: context,
     builder: (_) => _TermsDialog(
       title: title,
@@ -263,7 +264,7 @@ class _SharingPageState extends State<SharingPage> {
     Widget Function(void Function(Future<Widget> Function())) input, {
     String failureTitle = 'Could not finish',
   }) async {
-    await showDialog<void>(
+    await showAdaptivePanel<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _CreationFlow(
@@ -1128,42 +1129,37 @@ class _CreationFlowState extends State<_CreationFlow> {
   Widget build(BuildContext context) => PopScope(
     canPop: !loading,
     child: loading
-        ? const AlertDialog(
+        ? const AdaptivePanel(
             key: Key('creation-loading'),
-            title: Text('Creating...'),
-            content: SizedBox(
-              width: 420,
-              height: 240,
-              child: Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(),
-                    ),
-                    SizedBox(width: 16),
-                    Flexible(
-                      child: Text('Please wait. Keep this dialog open.'),
-                    ),
-                  ],
-                ),
+            title: 'Creating...',
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(),
+                  ),
+                  SizedBox(width: 16),
+                  Flexible(child: Text('Please wait. Keep this open.')),
+                ],
               ),
             ),
           )
         : result ??
               (error != null
-                  ? AlertDialog(
+                  ? AdaptivePanel(
                       key: const Key('sharing-change-failure'),
-                      title: Text(widget.failureTitle),
-                      content: Text(error!),
+                      title: widget.failureTitle,
+                      onClose: () => Navigator.pop(context),
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.pop(context),
                           child: const Text('Close'),
                         ),
                       ],
+                      child: Text(error!),
                     )
                   : widget.input(submit)),
   );
@@ -1232,126 +1228,10 @@ class _TermsDialogState extends State<_TermsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => AdaptivePanel(
     key: const Key('terms-dialog'),
-    title: Text(widget.title),
-    content: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 420),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.askName)
-              TextField(
-                key: const Key('profile-name'),
-                controller: name,
-                maxLength: 120,
-                decoration: const InputDecoration(labelText: 'Name'),
-              ),
-            if (mode == AccessMode.deny)
-              const Text(
-                'This share uses legacy exclusions. Choose a new access option explicitly. Nothing changes until you save.',
-              ),
-            RadioGroup<AccessMode>(
-              groupValue: mode,
-              onChanged: (value) {
-                if (value != null) {
-                  setState(() {
-                    mode = value;
-                    error = '';
-                  });
-                }
-              },
-              child: Column(
-                children: [
-                  for (final m in [AccessMode.all, AccessMode.allow])
-                    RadioListTile<AccessMode>(
-                      key: Key('mode-${m.name}'),
-                      value: m,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(modeLabel(m)),
-                      subtitle: m == AccessMode.all
-                          ? const Text(
-                              'New accounts you add later are shared too.',
-                            )
-                          : null,
-                    ),
-                ],
-              ),
-            ),
-            if (mode == AccessMode.allow)
-              const Text(
-                'Checked accounts are shared. Future accounts are not included.',
-              ),
-            if (mode == AccessMode.allow)
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    '${picked.length} of ${widget.entries.length} accounts selected',
-                    key: const Key('picked-count'),
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  FilterChip(
-                    key: const Key('only-selected'),
-                    label: const Text('Show only selected'),
-                    selected: onlySelected,
-                    onSelected: (v) => setState(() => onlySelected = v),
-                  ),
-                ],
-              ),
-            if (mode == AccessMode.allow)
-              for (final e in widget.entries.where(
-                (e) => !onlySelected || picked.contains(e.id),
-              ))
-                CheckboxListTile(
-                  key: Key('pick-${e.id}'),
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                  selected: picked.contains(e.id),
-                  tileColor: picked.contains(e.id)
-                      ? Theme.of(context).colorScheme.primaryContainer
-                      : null,
-                  selectedTileColor: Theme.of(context)
-                      .colorScheme
-                      .primaryContainer,
-                  title: Text(e.service),
-                  subtitle: e.account.isEmpty ? null : Text(e.account),
-                  value: picked.contains(e.id),
-                  onChanged: (v) => setState(() {
-                    if (v == true) {
-                      picked.add(e.id);
-                    } else {
-                      picked.remove(e.id);
-                    }
-                    error = '';
-                  }),
-                ),
-            if (widget.delegation)
-              SwitchListTile(
-                key: const Key('delegate-switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('They can share it with their machines'),
-                subtitle: const Text(
-                  'Their machine profiles can never reach more than you give '
-                  'them, and stop when you stop sharing.',
-                ),
-                value: delegate,
-                onChanged: (v) => setState(() => delegate = v),
-              ),
-            if (error.isNotEmpty)
-              OtpNotice(
-                message: error,
-                key: const Key('terms-error'),
-                dismiss: OtpNoticeDismiss.manual,
-              ),
-          ],
-        ),
-      ),
-    ),
+    title: widget.title,
+    onClose: () => Navigator.pop(context),
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
@@ -1363,6 +1243,114 @@ class _TermsDialogState extends State<_TermsDialog> {
         child: Text(widget.confirm),
       ),
     ],
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.askName)
+          TextField(
+            key: const Key('profile-name'),
+            controller: name,
+            maxLength: 120,
+            decoration: const InputDecoration(labelText: 'Name'),
+          ),
+        if (mode == AccessMode.deny)
+          const Text(
+            'This share uses legacy exclusions. Choose a new access option explicitly. Nothing changes until you save.',
+          ),
+        RadioGroup<AccessMode>(
+          groupValue: mode,
+          onChanged: (value) {
+            if (value != null) {
+              setState(() {
+                mode = value;
+                error = '';
+              });
+            }
+          },
+          child: Column(
+            children: [
+              for (final m in [AccessMode.all, AccessMode.allow])
+                RadioListTile<AccessMode>(
+                  key: Key('mode-${m.name}'),
+                  value: m,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(modeLabel(m)),
+                  subtitle: m == AccessMode.all
+                      ? const Text('New accounts you add later are shared too.')
+                      : null,
+                ),
+            ],
+          ),
+        ),
+        if (mode == AccessMode.allow)
+          const Text(
+            'Checked accounts are shared. Future accounts are not included.',
+          ),
+        if (mode == AccessMode.allow)
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${picked.length} of ${widget.entries.length} accounts selected',
+                key: const Key('picked-count'),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              FilterChip(
+                key: const Key('only-selected'),
+                label: const Text('Show only selected'),
+                selected: onlySelected,
+                onSelected: (v) => setState(() => onlySelected = v),
+              ),
+            ],
+          ),
+        if (mode == AccessMode.allow)
+          for (final e in widget.entries.where(
+            (e) => !onlySelected || picked.contains(e.id),
+          ))
+            CheckboxListTile(
+              key: Key('pick-${e.id}'),
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+              selected: picked.contains(e.id),
+              tileColor: picked.contains(e.id)
+                  ? Theme.of(context).colorScheme.primaryContainer
+                  : null,
+              selectedTileColor: Theme.of(context).colorScheme.primaryContainer,
+              title: Text(e.service),
+              subtitle: e.account.isEmpty ? null : Text(e.account),
+              value: picked.contains(e.id),
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  picked.add(e.id);
+                } else {
+                  picked.remove(e.id);
+                }
+                error = '';
+              }),
+            ),
+        if (widget.delegation)
+          SwitchListTile(
+            key: const Key('delegate-switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('They can share it with their machines'),
+            subtitle: const Text(
+              'Their machine profiles can never reach more than you give '
+              'them, and stop when you stop sharing.',
+            ),
+            value: delegate,
+            onChanged: (v) => setState(() => delegate = v),
+          ),
+        if (error.isNotEmpty)
+          OtpNotice(
+            message: error,
+            key: const Key('terms-error'),
+            dismiss: OtpNoticeDismiss.manual,
+          ),
+      ],
+    ),
   );
 }
 

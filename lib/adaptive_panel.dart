@@ -14,13 +14,16 @@ const adaptivePanelBreakpoint = 700.0;
 Future<T?> showAdaptivePanel<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+
+  /// Tapping outside closes the flow like the dialog it replaces; a flow
+  /// that must finish (a save in flight) guards this with PopScope or passes
+  /// false here.
+  bool barrierDismissible = true,
 }) {
   final wide = MediaQuery.sizeOf(context).width > adaptivePanelBreakpoint;
   return showGeneralDialog<T>(
     context: context,
-    // Tapping outside closes the flow like the dialog it replaces; a flow
-    // that must finish (a save in flight) guards this with PopScope.
-    barrierDismissible: true,
+    barrierDismissible: barrierDismissible,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.black54,
     transitionDuration: const Duration(milliseconds: 200),
@@ -122,14 +125,11 @@ class AdaptivePanel extends StatelessWidget {
         if (actions.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                for (var i = 0; i < actions.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  actions[i],
-                ],
-              ],
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: actions,
             ),
           ),
       ],
