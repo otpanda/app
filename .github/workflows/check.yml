@@ -41,6 +41,7 @@ jobs:
       - run: flutter --disable-analytics
       - run: bash tool/bootstrap.sh
       - run: python3 tool/check_supported_native.py
+      - run: python3 tool/check-android-backup.py android/app/src/main/AndroidManifest.xml
       - run: python3 tool/test_service_catalog.py
       - run: node --test test/assignment*.mjs test/rule-controller.test.mjs test/session_bootstrap_test.cjs test/realtime*.cjs
       - name: Qualify enabled native import root with synthetic channels
