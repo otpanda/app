@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show pow;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -399,6 +400,72 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(const Key('pick-e2')), findsOneWidget);
   });
+
+  testWidgets(
+    'selected account name stays readable on the highlighted row (#332)',
+    (t) async {
+      double luminance(Color c) {
+        double chan(double v) =>
+            v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4).toDouble();
+        return 0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b);
+      }
+
+      double contrast(Color a, Color b) {
+        final la = luminance(a), lb = luminance(b);
+        final hi = la > lb ? la : lb, lo = la > lb ? lb : la;
+        return (hi + 0.05) / (lo + 0.05);
+      }
+
+      for (final dark in [false, true]) {
+        await open(
+          t,
+          {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'},
+          [],
+          dark: dark,
+        );
+        await t.tap(find.byKey(const Key('invite-button')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('pick-e1')));
+        await t.pumpAndSettle();
+        final scheme = Theme.of(t.element(find.byKey(const Key('pick-e1'))))
+            .colorScheme;
+        final fill = t
+            .widget<CheckboxListTile>(find.byKey(const Key('pick-e1')))
+            .tileColor!;
+        expect(fill, scheme.primaryContainer);
+        for (final label in ['Mozilla', 'me']) {
+          final rich = t
+              .widgetList<RichText>(
+                find.descendant(
+                  of: find.byKey(const Key('pick-e1')),
+                  matching: find.byType(RichText),
+                ),
+              )
+              .firstWhere((r) => r.text.toPlainText() == label);
+          expect(
+            contrast(rich.text.style!.color!, fill),
+            greaterThanOrEqualTo(4.5),
+            reason:
+                '$label must stay readable on the selected-row fill in the ${dark ? 'dark' : 'light'} theme',
+          );
+        }
+        if (dark && Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).last,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/sharing-selected-row-dark.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await t.pumpWidget(const SizedBox());
+      }
+    },
+  );
 
   testWidgets('terms dialog is full-screen on mobile, side panel on desktop', (
     t,

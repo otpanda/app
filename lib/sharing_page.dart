@@ -1310,17 +1310,37 @@ class _TermsDialogState extends State<_TermsDialog> {
           for (final e in widget.entries.where(
             (e) => !onlySelected || picked.contains(e.id),
           ))
+            // The selected fill is primaryContainer, and ListTile's selected
+            // tint paints the label in primary - nearly the same green as the
+            // fill in the dark theme, which hid the account name (#332). Pin
+            // the on-container color instead of taking the selected tint.
             CheckboxListTile(
               key: Key('pick-${e.id}'),
               dense: true,
               contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              selected: picked.contains(e.id),
               tileColor: picked.contains(e.id)
                   ? Theme.of(context).colorScheme.primaryContainer
                   : null,
-              selectedTileColor: Theme.of(context).colorScheme.primaryContainer,
-              title: Text(e.service),
-              subtitle: e.account.isEmpty ? null : Text(e.account),
+              title: DefaultTextStyle.merge(
+                style: picked.contains(e.id)
+                    ? TextStyle(
+                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                      )
+                    : null,
+                child: Text(e.service),
+              ),
+              subtitle: e.account.isEmpty
+                  ? null
+                  : DefaultTextStyle.merge(
+                      style: picked.contains(e.id)
+                          ? TextStyle(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimaryContainer,
+                            )
+                          : null,
+                      child: Text(e.account),
+                    ),
               value: picked.contains(e.id),
               onChanged: (v) => setState(() {
                 if (v == true) {
