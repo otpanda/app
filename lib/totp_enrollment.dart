@@ -491,8 +491,10 @@ class _AddTotpState extends State<_AddTotp> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!manual)
-          SizedBox(
-            height: 260,
+          // The preview fills the panel width and stays at least square so a
+          // QR code is easy to frame (#418).
+          AspectRatio(
+            aspectRatio: 1,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
               child: problem == null
