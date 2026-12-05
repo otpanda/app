@@ -71,6 +71,31 @@ class BatchSaver implements ImportSaver {
 
 void main() {
   qrTests();
+  testWidgets('camera preview fills the panel width and stays square', (
+    t,
+  ) async {
+    final bridge = Bridge();
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () => addTotpDialog(
+              c,
+              bridge,
+              camera: (_, _) => const SizedBox.expand(key: Key('cam')),
+            ),
+            child: const Text('Add'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Add'));
+    await t.pumpAndSettle();
+    final size = t.getSize(find.byKey(const Key('cam')));
+    expect(size.width, size.height);
+    expect(size.height, greaterThan(260));
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets(
     'existing add scanner auto-dispatches Google export to whole batch review',
     (t) async {
