@@ -120,7 +120,8 @@
     if(!/^[A-Za-z0-9_-]{2,1366}$/.test(value))return false;
     try{const bytes=Uint8Array.from(atob(value.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));const id=new TextDecoder('utf-8',{fatal:true}).decode(bytes);return id.length>0&&id.length<=1024&&!/[\x00-\x1f\x7f]/.test(id)&&encode(bytes)===value;}catch{return false;}
   };
-  const validDetailRoute=r=>{if(typeof r!=='string')return false;const p=r.split('/');return p.length===2&&p[0]==='accounts'&&validDetailId(p[1])||p.length===3&&p[0]==='unassigned-details'&&validDetailId(p[1])&&validDetailId(p[2]);};
+  // 'sharing' is the selection-toolbar sharing panel; keep in sync with parseDetailRoute in lib/detail_routes.dart.
+  const validDetailRoute=r=>{if(typeof r!=='string')return false;if(r==='sharing')return true;const p=r.split('/');return p.length===2&&p[0]==='accounts'&&validDetailId(p[1])||p.length===3&&p[0]==='unassigned-details'&&validDetailId(p[1])&&validDetailId(p[2]);};
   const ROUTE_KEY='otpanda.route.tab.v1',validRoute=r=>ROUTES.includes(r)||validDetailRoute(r);
   let route;const routeListeners=new Set();
   const persistentRoute=r=>validRoute(r)&&!r.startsWith('recovery')&&r!=='demo'&&r!=='invite';
