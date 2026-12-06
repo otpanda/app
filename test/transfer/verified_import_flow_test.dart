@@ -313,7 +313,12 @@ void main() {
     // The dismiss X belongs inside the banner, like every other notice.
     final close = find.descendant(
       of: find.byType(OtpNotice),
-      matching: find.byIcon(Icons.close),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is CustomPaint &&
+            w.painter != null &&
+            w.painter.runtimeType.toString() == '_NoticeClosePainter',
+      ),
     );
     expect(close, findsOneWidget);
     await t.tap(close);
@@ -425,13 +430,19 @@ void main() {
         expect(notice.left, column.left + 16);
         expect(notice.right, column.right - 16);
         final left = t.getCenter(find.byIcon(Icons.check_circle_outline));
-        final right = t.getCenter(find.byIcon(Icons.close));
+        final right = t.getCenter(
+          find.byWidgetPredicate(
+            (w) =>
+                w is CustomPaint &&
+                w.painter != null &&
+                w.painter.runtimeType.toString() == '_NoticeClosePainter',
+          ),
+        );
         expect(left.dx - notice.left, closeTo(notice.right - right.dx, 0.5));
         expect(left.dy, closeTo(right.dy, 0.5));
-        // Ink parity: the bundled Material Icons font draws close's ink at
-        // ~58% of the em against the circle icons' ~83%, so the X icon runs
-        // at 32 for the same ink the left icon has at 22.
-        expect(t.widget<Icon>(find.byIcon(Icons.close)).size, 32);
+        // Ink parity: the X is drawn (not the font's close glyph, which
+        // matches either ink or stroke width, never both) at the left
+        // icon's ~18px ink for its 22px size.
         expect(
           t.widget<Icon>(find.byIcon(Icons.check_circle_outline)).size,
           22,

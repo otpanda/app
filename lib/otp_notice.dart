@@ -243,10 +243,13 @@ class _OtpNoticeState extends State<OtpNotice> {
               ),
               if (w._showClose)
                 // Mirrors the left icon exactly: same 40px first-line box,
-                // same centred ink. The bundled Material Icons font draws
-                // close's ink at ~58% of the em while the severity icons fill
-                // ~83%, so at equal icon sizes the X looks smaller and rides
-                // high; 32 brings its ink to the left icon's ~18px at 22.
+                // same centred 18px ink, same stroke width. The X is drawn,
+                // not a font glyph: the Material Icons close glyph shares
+                // neither ink extent (~58% em) nor stroke width with the
+                // circle severity icons (~83% em) at any single size - equal
+                // ink makes the strokes visibly heavier (the a0.24 "way too
+                // big" fail), equal size makes the ink smaller (the original
+                // #387 complaint).
                 Tooltip(
                   message: 'Dismiss',
                   child: Semantics(
@@ -259,7 +262,10 @@ class _OtpNoticeState extends State<OtpNotice> {
                         width: firstLine,
                         height: firstLine,
                         child: Center(
-                          child: Icon(Icons.close, color: fg, size: 32),
+                          child: CustomPaint(
+                            size: const Size.square(18.3),
+                            painter: _NoticeClosePainter(color: fg),
+                          ),
                         ),
                       ),
                     ),
@@ -330,4 +336,28 @@ class OtpNotices {
       ),
     );
   }
+}
+
+/// Draws the notice's close X so it can truly mirror the left severity icon:
+/// same ink extent (the circle icons draw ~83% of their 22px em, ~18px) and
+/// the same stroke width (Material icons draw 2px strokes on a 24px grid,
+/// so 22/12 here). The font's close glyph at 32 matches the ink but not the
+/// stroke weight; at 22 it matches the stroke but not the ink.
+class _NoticeClosePainter extends CustomPainter {
+  const _NoticeClosePainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width / 10;
+    canvas.drawLine(Offset.zero, Offset(size.width, size.height), paint);
+    canvas.drawLine(Offset(0, size.height), Offset(size.width, 0), paint);
+  }
+
+  @override
+  bool shouldRepaint(_NoticeClosePainter old) => old.color != color;
 }

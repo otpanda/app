@@ -119,15 +119,20 @@ void main() {
       ),
     );
     final left = find.byIcon(Icons.check_circle_outline);
-    final close = find.byIcon(Icons.close);
+    final close = find.byWidgetPredicate(
+      (w) =>
+          w is CustomPaint &&
+          w.painter != null &&
+          w.painter.runtimeType.toString() == '_NoticeClosePainter',
+    );
     expect(left, findsOneWidget);
     expect(close, findsOneWidget);
-    // Same first-line box: both glyph boxes are 40px tall with the same
-    // center. (Font ink parity is font-level: close's glyph ink is ~58% of
-    // the em against the severity icons' ~83%, so the close icon is sized up
-    // to 32 for the same ~18px ink the left icon has at 22.)
+    // Same first-line box: both are vertically centred on the same line, and
+    // the drawn X ink is the left icon's ~18px ink at 22 (the circle icons
+    // draw ~83% of their em). A drawn X is used because the font's close
+    // glyph matches either the ink or the stroke width, never both.
     expect(t.getCenter(close).dy, t.getCenter(left).dy);
-    expect(t.widget<Icon>(close).size, 32);
+    expect(t.getSize(close), const Size.square(18.3));
     expect(t.widget<Icon>(left).size, 22);
   });
 
