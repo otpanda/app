@@ -12,6 +12,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/adaptive_panel.dart';
+import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/main.dart';
 import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/profile_header.dart';
@@ -140,6 +142,7 @@ Future<void> pump(
   ValueChanged<Set<String>>? onShareEntries,
   Widget Function(Set<String>, VoidCallback)? sharePanelBuilder,
   Future<String?> Function()? saveQuietly,
+  bool panelScope = false,
 }) async {
   t.view.physicalSize = const Size(360, 800);
   t.view.devicePixelRatio = 1;
@@ -151,9 +154,11 @@ Future<void> pump(
   await t.pumpWidget(
     MaterialApp(
       theme: dark ? otpandaDarkTheme() : otpandaTheme(),
-      home: ProductShell(
-        showHeaderBrand:
-            true, // Existing shell layout/goldens exercise web chrome.
+      home: maybeScope(
+        panelScope,
+        ProductShell(
+          showHeaderBrand:
+              true, // Existing shell layout/goldens exercise web chrome.
         controller: controller,
         onShareEntries: onShareEntries,
         sharePanelBuilder: sharePanelBuilder,
@@ -168,15 +173,19 @@ Future<void> pump(
         onCopyAssigned: (_) async {},
         onCopyPrivate: (_) async {},
         clock: () => now,
-        onSignedOut: () {},
+          onSignedOut: () {},
+        ),
       ),
     ),
   );
   await t.pumpAndSettle();
 }
 
+Widget maybeScope(bool panelScope, Widget child) =>
+    panelScope ? AdaptivePanelScope(child: child) : child;
+
 void main() {
-  for (final width in [320.0, 360.0, 390.0, 391.0, 412.0, 430.0, 1100.0]) {
+  for (final width in [320.0, 360.0, 390.0, 391.0, 412.0, 430.0, 1100.0, 1920.0]) {
     testWidgets(
       'Share remains beside Delete at $width and preserves exact selection',
       (t) async {
@@ -253,11 +262,25 @@ void main() {
         await t.tap(find.byKey(const Key('selection-share')));
         await t.pumpAndSettle();
         if (width > 700) {
-          // Desktop opens the sharing screen in the side panel instead.
+          // Desktop opens the sharing screen in the side panel instead:
+          // floating with an overlay on medium screens, docked on very wide
+          // ones.
           expect(selected, isEmpty);
-          expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
           expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
           expect(find.text('{a}'), findsOneWidget);
+          if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
+            expect(
+              find.byKey(const Key('details-right-panel')),
+              findsOneWidget,
+            );
+            expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+          } else {
+            expect(find.byKey(const Key('details-right-panel')), findsNothing);
+            expect(
+              find.byKey(const Key('adaptive-side-panel')),
+              findsOneWidget,
+            );
+          }
         } else {
           expect(find.byKey(const Key('sharing-panel')), findsNothing);
           expect(selected, [
@@ -269,6 +292,143 @@ void main() {
       },
     );
   }
+  for (final width in [1100.0, 1920.0]) {
+    testWidgets('details panel follows the adaptive rules at $width', (
+      t,
+    ) async {
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Details'));
+      await t.pumpAndSettle();
+      expect(find.byType(AccountDetailsPage), findsOneWidget);
+      if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
+        // Very wide: docked, no overlay, main content stays interactive.
+        expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsOneWidget);
+      } else {
+        // Medium: floating over a blocking overlay; a tap outside closes.
+        expect(find.byKey(const Key('details-right-panel')), findsNothing);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsNothing);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('one side panel at a time: a docking flow replaces the details and the details replace it back', (
+    t,
+  ) async {
+    final tr = RemovalFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'account_name': 'me',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, panelScope: true);
+    t.view.physicalSize = const Size(1920, 800);
+    await t.pumpAndSettle();
+    final host = AdaptivePanelScope.maybeOf(
+      t.element(find.byType(ProductShell)),
+      listen: false,
+    )!;
+
+    // Open the details view, then dock a flow: the flow replaces them.
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Details'));
+    await t.pumpAndSettle();
+    expect(find.byType(AccountDetailsPage), findsOneWidget);
+    host.open<void>(
+      (_) => const AdaptivePanel(
+        title: 'Docked flow',
+        child: Text('Docked body'),
+      ),
+    ).ignore();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Docked body'), findsOneWidget);
+    expect(find.byType(AccountDetailsPage), findsNothing);
+
+    // Opening details again replaces the docked flow. The selection from
+    // before is still active, so no second long-press (that would toggle it
+    // off).
+    await t.tap(find.byTooltip('Details'));
+    await t.pumpAndSettle();
+    expect(find.byType(AccountDetailsPage), findsOneWidget);
+    expect(find.text('Docked body'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final width in [1100.0, 1920.0]) {
+    testWidgets('details panel follows the adaptive rules at $width', (
+      t,
+    ) async {
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Details'));
+      await t.pumpAndSettle();
+      expect(find.byType(AccountDetailsPage), findsOneWidget);
+      if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
+        // Very wide: docked, no overlay, main content stays interactive.
+        expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsOneWidget);
+      } else {
+        // Medium: floating over a blocking overlay; a tap outside closes.
+        expect(find.byKey(const Key('details-right-panel')), findsNothing);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsNothing);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+
   setUpAll(() async {
     if (Platform.isLinux && Platform.environment['TEST_NO_FONTS'] != '1') {
       for (final family in ['Figtree', 'BricolageGrotesque']) {
