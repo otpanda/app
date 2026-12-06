@@ -1,3 +1,4 @@
+import 'adaptive_panel.dart';
 import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
 import 'pull_to_refresh.dart';
@@ -97,12 +98,14 @@ class OTPandaApp extends StatelessWidget {
       darkTheme: dark,
       themeMode: mode,
       // The host owns browser history. Flutter must not overwrite #/ URLs.
-      builder: (context, child) => PullReloadHost(
-        onReload: platform.pageReload,
-        child: Navigator(
+      builder: (context, child) => AdaptivePanelScope(
+        child: PullReloadHost(
+          onReload: platform.pageReload,
+          child: Navigator(
           reportsRouteUpdateToEngine: false,
-          onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => const AccountEntryRouter(),
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => const AccountEntryRouter(),
+            ),
           ),
         ),
       ),

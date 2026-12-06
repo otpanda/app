@@ -1,3 +1,4 @@
+import 'adaptive_panel.dart';
 import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
 import 'otp_error.dart';
@@ -175,11 +176,21 @@ class _ProductShellState extends State<ProductShell>
   String? detailOwner;
   String? scheduledUnavailableRoute;
   void openDetails(String route) {
+    // One side panel at a time: opening details replaces an open panel.
+    AdaptivePanelScope.maybeOf(context, listen: false)?.close();
     detailOwner = widget.controller.store.ownerId;
     if (widget.onNavigate != null) {
       widget.onNavigate!(route);
     } else {
       setState(() => localDetailRoute = route);
+    }
+  }
+
+  /// One side panel at a time: a docking flow replaces the open details.
+  void closeDetailsForPanel() {
+    if (!mounted) return;
+    if ((widget.navigation ?? localDetailRoute) != null) {
+      closeDetails(refresh: false);
     }
   }
 
@@ -2261,8 +2272,15 @@ class _ProductShellState extends State<ProductShell>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, size) {
+      final panelHost = AdaptivePanelScope.maybeOf(context);
+      panelHost?.onPanelOpened = closeDetailsForPanel;
       final detailPage = routedDetails();
-      if (detailPage != null && size.maxWidth <= 700) return detailPage;
+      final panel = panelHost?.panelWidget;
+      final slot = panel ?? detailPage;
+      if (slot != null &&
+          adaptivePanelModeFor(size.maxWidth) == AdaptivePanelMode.fullScreen) {
+        return slot;
+      }
       final desktop = size.maxWidth > 700;
       _showCopyButton = desktop;
       queueBatchSelection();
@@ -2531,17 +2549,16 @@ class _ProductShellState extends State<ProductShell>
           ),
         ),
       );
-      if (detailPage == null) return workspacePage;
-      return Row(
-        key: const Key('details-right-panel'),
-        children: [
-          Expanded(child: workspacePage),
-          VerticalDivider(width: 1, color: context.pal.line),
-          SizedBox(
-            width: (size.maxWidth * 0.42).clamp(360.0, 520.0),
-            child: detailPage,
-          ),
-        ],
+      if (slot == null) return workspacePage;
+      return AdaptiveSidePanelLayout(
+        width: size.maxWidth,
+        main: workspacePage,
+        panel: slot,
+        rowKey: const Key('details-right-panel'),
+        dividerColor: context.pal.line,
+        onBarrierDismiss: panel == null || panelHost == null
+            ? closeDetails
+            : (panelHost.panelDismissible ? panelHost.close : null),
       );
     },
   );
