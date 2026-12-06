@@ -385,10 +385,12 @@ class SharingClient {
       throw const MutationUnconfirmed();
     }
     final s = response.status;
-    if (s == 400 || s == 401 || s == 403 || s == 404 || s == 429) {
+    if (s != 200) {
+      // Every non-200 keeps its status so the load error can name the failing
+      // layer (503 = the device guard refused, 5xx = server, 4xx = rejected).
       throw ClientFailure(s);
     }
-    if (s != 200 || response.body.length > 65536) {
+    if (response.body.length > 65536) {
       throw const MutationUnconfirmed();
     }
     try {

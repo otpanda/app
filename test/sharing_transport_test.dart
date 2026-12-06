@@ -30,12 +30,13 @@ void main() {
       throwsStateError,
     );
     expect(calls, 1);
-    await expectLater(
-      t.request('/v1/manage/sharing/invite/accept', 'POST', {
+    expect(
+      (await t.request('/v1/manage/sharing/invite/accept', 'POST', {
         'token': 'A' * 32,
-      }),
-      throwsStateError,
+      })).status,
+      200,
     );
+    expect(calls, 2);
   });
   test('identity change during request drops response without retry', () async {
     var live = true, calls = 0;

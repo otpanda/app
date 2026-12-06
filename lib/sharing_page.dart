@@ -170,6 +170,21 @@ class _SharingPageState extends State<SharingPage> {
     if (e is ClientFailure && e.status == 404) {
       return 'Could not load $section. The server does not support this request yet. Try again after the server update.';
     }
+    if (e is ClientFailure) {
+      // Plain sentences, one per failing layer, so a report of the card text
+      // pinpoints the cause without codes or internals on screen (#434).
+      final s = e.status ?? 0;
+      if (s == 503) {
+        return 'Could not load $section. The app paused this request to keep your account safe. Close and reopen the app, then try again.';
+      }
+      if (s == 429) {
+        return 'Could not load $section. Too many requests. Wait a minute and try again.';
+      }
+      if (s >= 500) {
+        return 'Could not load $section. The server had a problem. Try again in a moment.';
+      }
+      return 'Could not load $section. The server did not accept the request. Update the app and try again.';
+    }
     return 'Could not load $section. Check your connection and try again.';
   }
 
@@ -181,6 +196,8 @@ class _SharingPageState extends State<SharingPage> {
       ? 'The server does not support this request yet. No link was returned. Try again after the server update.'
       : e is ClientFailure && e.status == 429
       ? 'Too many changes. Try again in a minute.'
+      : e is ClientFailure && e.status == 503
+      ? 'Could not confirm the change. Refresh before trying again; it may already have happened.'
       : e is ArgumentError
       ? 'Check the choices and try again.'
       : 'That did not work. Check the choices and try again.';
