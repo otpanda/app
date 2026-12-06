@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:otpanda_client/copy_hint.dart';
 import 'package:otpanda_client/organization_contract.dart';
@@ -15,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/adaptive_panel.dart';
 import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/main.dart';
+import 'package:otpanda_client/branding.dart';
 import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/profile_header.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
@@ -742,6 +744,15 @@ void main() {
       await pump(t, tr, copyHintStore: pref);
       expect(find.byIcon(Icons.copy_outlined), findsNothing);
       expect(find.text('Tap a card to copy'), findsOneWidget);
+      // The header brand image decodes on the real IO thread; wait for it so
+      // the first golden never races the codec (#143 flake).
+      await t.runAsync(
+        () => precacheImage(
+          MemoryImage(ottyImage),
+          t.element(find.byType(ProductShell)),
+        ),
+      );
+      await t.pumpAndSettle();
       if (Platform.isLinux) {
         await expectLater(
           find.byType(ProductShell),
@@ -768,6 +779,11 @@ void main() {
       }
       t.platformDispatcher.clearTextScaleFactorTestValue();
       await t.pumpAndSettle();
+      // #432: the selection affordance follows the platform, and widget tests
+      // default to Android. The desktop golden expects desktop checkboxes,
+      // so switch the platform along with the size.
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       t.view.physicalSize = const Size(1200, 900);
       await t.pumpAndSettle();
       expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
@@ -786,6 +802,7 @@ void main() {
       await t.tap(find.text('Acme'));
       await t.pump();
       expect(find.text('Copied'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       t.view.physicalSize = const Size(390, 844);
       await t.pumpAndSettle();
       expect(find.byIcon(Icons.copy_outlined), findsNothing);
@@ -1098,7 +1115,7 @@ void main() {
       await t.longPress(find.text('Alpha'));
       await t.pumpAndSettle();
       expect(t.getTopLeft(find.text('Alpha')), beforeSelection);
-      expect(find.bySemanticsLabel('1 selected'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('1 selected')), findsOneWidget);
       expect(find.byType(Checkbox), findsNothing);
       expect(
         t.widget<IconButton>(find.byKey(const Key('edit-a'))).onPressed,
@@ -2386,6 +2403,66 @@ void main() {
     const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
     expect(await headerAvatarUrls(t, picture: g), [g]);
   });
+
+  // #432: the selection affordance follows the device's primary input,
+  // never the viewport width.
+  for (final width in [390.0, 1100.0]) {
+    testWidgets(
+      'desktop platform at $width shows checkboxes and has no hold-to-select',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final tr = RemovalFake(
+          routes(
+            entries: [
+              {
+                'entry_id': 'a',
+                'service_name': 'Alpha',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+            ],
+          ),
+        );
+        await pump(t, tr);
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+        expect(find.byType(Checkbox), findsWidgets);
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('1 selected')), findsNothing);
+        await t.tap(find.byType(Checkbox).first, warnIfMissed: true);
+        await t.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('1 selected')), findsOneWidget);
+      },
+    );
+    testWidgets(
+      'touch-primary device at $width keeps hold-to-select and no checkboxes',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final tr = RemovalFake(
+          routes(
+            entries: [
+              {
+                'entry_id': 'a',
+                'service_name': 'Alpha',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+            ],
+          ),
+        );
+        await pump(t, tr);
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+        expect(find.byType(Checkbox), findsNothing);
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('1 selected')), findsOneWidget);
+      },
+    );
+  }
 }
 
 class TestCopyHint implements CopyHintStore {

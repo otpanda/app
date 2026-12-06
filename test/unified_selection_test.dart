@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/main.dart';
@@ -12,6 +13,10 @@ void main() {
     testWidgets(
       'mixed batch tags $action changes only an explicit decision, saved at once',
       (t) async {
+        // #432: the selection affordance follows the platform, and widget
+        // tests default to Android; a desktop-width test overrides it.
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
         t.view.physicalSize = const Size(1280, 900);
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.reset);

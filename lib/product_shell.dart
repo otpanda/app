@@ -26,7 +26,8 @@ import 'transfer/import_review.dart';
 import 'read_workspace_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'branding.dart';
@@ -951,7 +952,6 @@ class _ProductShellState extends State<ProductShell>
             .toList()
           ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
     hadFresh = fresh.isNotEmpty || freshPrivate.isNotEmpty;
-    final desktop = _showCopyButton;
     Widget section(String title, List<Widget> cards) => cards.isEmpty
         ? const SizedBox.shrink()
         : Padding(
@@ -1051,7 +1051,14 @@ class _ProductShellState extends State<ProductShell>
               ),
             )
           : null;
-      final selection = desktop
+      // The selection affordance follows the device's primary input, never
+      // the viewport width: computers (web or native, touchscreen laptops
+      // included) always get checkboxes; touch-primary devices (Android or
+      // iOS phone/tablet, app or browser) hold-to-select instead (#432).
+      final touchPrimary =
+          defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS;
+      final selection = !touchPrimary
           ? Checkbox(
               value: selectedAccounts.contains(e.id),
               onChanged: (_) => setState(
@@ -1082,11 +1089,14 @@ class _ProductShellState extends State<ProductShell>
         tagRow,
         selection,
         pinned(e.id),
-        () => setState(
-          () => selectedAccounts.contains(e.id)
-              ? selectedAccounts.remove(e.id)
-              : selectedAccounts.add(e.id),
-        ),
+        // Hold-to-select exists only on touch-primary devices (#432).
+        touchPrimary
+            ? () => setState(
+                () => selectedAccounts.contains(e.id)
+                    ? selectedAccounts.remove(e.id)
+                    : selectedAccounts.add(e.id),
+              )
+            : null,
         selectedAccounts.isNotEmpty
             ? () => setState(
                 () => selectedAccounts.contains(e.id)
