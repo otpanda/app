@@ -79,7 +79,9 @@ if sign_in negative-alpha7;then echo 'ERROR negative control passed';exit 1;fi
 grep -q 'Sign-in on this device is not ready' repair-out/negative-alpha7-signin.xml
 printf '%s\n' 'PASS negative control rejected disabled alpha7' > repair-out/negative-control.txt
 for flavor in google fdroid;do
- apk="candidate/otpanda-android-$flavor-${GITHUB_REF_NAME}.apk"
+ # Candidate APKs use the published naming: google is the default (no
+ # suffix), fdroid publishes as "nogoogle".
+ if [ "$flavor" = google ];then apk="candidate/otpanda-android-${GITHUB_REF_NAME}.apk";else apk="candidate/otpanda-android-nogoogle-${GITHUB_REF_NAME}.apk";fi
  for source in "original-alpha6/otpanda-android-$flavor-native-candidate.apk" broken-alpha7.apk "previous-alpha12/$flavor.apk" "previous-alpha13/$flavor.apk" "previous-alpha14/$flavor.apk" "previous-alpha15/$flavor.apk";do
   name="$flavor-$(dirname "$source" | tr / _)-$(basename "$source" .apk)"
   adb uninstall app.otpanda || true
