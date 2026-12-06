@@ -171,12 +171,21 @@ class _SharingPageState extends State<SharingPage> {
       return 'Could not load $section. The server does not support this request yet. Try again after the server update.';
     }
     if (e is ClientFailure) {
-      // Diagnostic suffix while #434 is open: the status names the failing
-      // layer (503 = on-device guard, 5xx = server, 4xx = request rejected),
-      // so one field report pinpoints it instead of a generic card.
-      return 'Could not load $section. Check your connection and try again. (HTTP ${e.status})';
+      // Plain sentences, one per failing layer, so a report of the card text
+      // pinpoints the cause without codes or internals on screen (#434).
+      final s = e.status ?? 0;
+      if (s == 503) {
+        return 'Could not load $section. The app paused this request to keep your account safe. Close and reopen the app, then try again.';
+      }
+      if (s == 429) {
+        return 'Could not load $section. Too many requests. Wait a minute and try again.';
+      }
+      if (s >= 500) {
+        return 'Could not load $section. The server had a problem. Try again in a moment.';
+      }
+      return 'Could not load $section. The server did not accept the request. Update the app and try again.';
     }
-    return 'Could not load $section. Check your connection and try again. (no response)';
+    return 'Could not load $section. Check your connection and try again.';
   }
 
   String _failure(Object e) => e is MutationUnconfirmed
