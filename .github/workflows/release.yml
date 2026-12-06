@@ -386,8 +386,7 @@ jobs:
         # A re-run of this job must not upload a second github-pages artifact:
         # deploy-pages refuses when more than one exists (this broke the a0.24
         # deploy re-run). The artifact from attempt 1 is still there to deploy.
-        if: github.run_attempt == 1
-        if: steps.guard.outputs.skip != 'true'
+        if: github.run_attempt == 1 && steps.guard.outputs.skip != 'true'
         with:
           path: site
       - id: deployment
