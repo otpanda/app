@@ -448,6 +448,19 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   localLock.ready &&
                   !localLock.locked &&
                   localLock.lockGeneration == lockGeneration;
+              // Sharing guard: live lock state, no build-time lockGeneration.
+              // The generation rotates on every auto-lock and unlock, and this
+              // subtree is not rebuilt then, so comparing against the captured
+              // value made every sharing call answer 503 after one lock cycle
+              // (#434). bridge.sharingPost still checks identity per request.
+              Future<bool> sharingCurrent() async =>
+                  mounted &&
+                  _importForeground &&
+                  controller.identityEpoch == identityEpoch &&
+                  controller.session?.deviceId == session?.deviceId &&
+                  controller.phase == NativeSessionPhase.signedIn &&
+                  localLock.ready &&
+                  !localLock.locked;
               // Export-only: the passkey sheet and the file chooser hand their
               // result back before Flutter reports `resumed`. Wait (bounded) for
               // it, then run the same identity checks as importCurrent.
@@ -484,7 +497,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     ? null
                     : SharingClient(
                         BoundSharingTransport(
-                          current: importCurrent,
+                          current: sharingCurrent,
                           send: bridge.sharingPost,
                         ),
                       ),
