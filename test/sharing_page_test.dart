@@ -182,6 +182,41 @@ void main() {
     expect(invitationTime(utc.millisecondsSinceEpoch), isNot(contains('UTC')));
   });
 
+  for (final (initial, expected) in [
+    (<String>{'e1', 'e2'}, 'Sharing 2 selected accounts'),
+    (<String>{'e1'}, 'Sharing 1 selected account'),
+    (<String>{}, null),
+  ]) {
+    testWidgets('selection count shows for $initial', (t) async {
+      final rec = Recording({
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      });
+      t.view.physicalSize = const Size(900, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: Scaffold(
+            body: SharingPage(
+              client: SharingClient(rec),
+              entries: entries,
+              initialEntryIds: initial,
+              copy: (_) async {},
+              share: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (expected == null) {
+        expect(find.byKey(const Key('sharing-selection-count')), findsNothing);
+      } else {
+        expect(find.text(expected), findsOneWidget);
+      }
+    });
+  }
+
   for (final width in [320.0, 360.0, 390.0]) {
     testWidgets(
       'mobile scope uses radios at $width, preserves picks, never offers exclusions',

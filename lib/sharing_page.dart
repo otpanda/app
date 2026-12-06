@@ -625,6 +625,7 @@ class _SharingPageState extends State<SharingPage> {
   @override
   Widget build(BuildContext context) {
     final list = contacts;
+    final selection = _initialTerms.entryIds;
     return ListView(
       key: const Key('sharing-page'),
       padding: const EdgeInsets.all(16),
@@ -642,6 +643,21 @@ class _SharingPageState extends State<SharingPage> {
           'People you share with can read codes. Only you can change accounts.',
           style: TextStyle(color: context.pal.muted),
         ),
+        // The selection the page was opened with (from the selection
+        // toolbar), so the active accounts are unambiguous.
+        if (selection.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            selection.length == 1
+                ? 'Sharing 1 selected account'
+                : 'Sharing ${selection.length} selected accounts',
+            key: const Key('sharing-selection-count'),
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: context.pal.ink,
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         FilledButton.icon(
           key: const Key('invite-button'),

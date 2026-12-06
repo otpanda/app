@@ -48,9 +48,10 @@ class ProductShell extends StatefulWidget {
   final Widget? pendingSignIns;
   final ValueChanged<Set<String>>? onShareEntries;
 
-  /// Builds the sharing screen for the desktop side panel. When set, the
-  /// floating (desktop) toolbar's Share opens it there instead of calling
-  /// [onShareEntries]; the mobile toolbar always calls [onShareEntries].
+  /// Builds the sharing screen for the adaptive details panel. When set, the
+  /// selection toolbar's Share opens it there - full screen on mobile, side
+  /// panel on wider layouts - instead of calling [onShareEntries], which is
+  /// the fallback for hosts without a panel builder.
   final Widget Function(Set<String> entryIds, VoidCallback close)?
   sharePanelBuilder;
   final String? navigation;
@@ -2118,11 +2119,11 @@ class _ProductShellState extends State<ProductShell>
         .map((e) => e.id)
         .toSet();
     final canShare =
-        widget.onShareEntries != null &&
+        (widget.onShareEntries != null || widget.sharePanelBuilder != null) &&
         shareIds.isNotEmpty &&
         shareIds.length == selectedAccounts.length;
     void share() {
-      if (floating && widget.sharePanelBuilder != null) {
+      if (widget.sharePanelBuilder != null) {
         openDetails(sharingDetailRoute);
       } else {
         widget.onShareEntries?.call(Set.unmodifiable(shareIds));
