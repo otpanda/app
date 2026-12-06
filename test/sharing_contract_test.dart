@@ -78,17 +78,27 @@ void main() {
       final c = SharingClient(
         Fake((p, m, b) async {
           calls++;
-          return calls == 1
-              ? const SessionResponse(404, '{}')
-              : const SessionResponse(500, '');
+          if (calls == 1) return const SessionResponse(404, '{}');
+          if (calls == 2) return const SessionResponse(500, '');
+          throw StateError('transport failed');
         }),
       );
       await expectLater(c.revokeProfile('p1'), throwsA(isA<ClientFailure>()));
       await expectLater(
         c.revokeProfile('p1'),
+        throwsA(
+          isA<ClientFailure>().having(
+            (e) => e.status,
+            'status',
+            500,
+          ),
+        ),
+      );
+      await expectLater(
+        c.revokeProfile('p1'),
         throwsA(isA<MutationUnconfirmed>()),
       );
-      expect(calls, 2);
+      expect(calls, 3);
     },
   );
 
