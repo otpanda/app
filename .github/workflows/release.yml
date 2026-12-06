@@ -123,6 +123,11 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" --clobber ./*
   android:
     needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each flavor builds in its own job so google and fdroid run in parallel.
+        flavor: [google, fdroid]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -172,17 +177,23 @@ jobs:
           keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > "$RUNNER_TEMP/expected-cert.der"
           EXPECTED_CERT_SHA256=$(sha256sum "$RUNNER_TEMP/expected-cert.der" | cut -d ' ' -f1)
           export EXPECTED_CERT_SHA256
-          for flavor in fdroid google; do
-            # Preserve upgrade ordering above the dated alpha1-6 candidate codes.
-            android_code=$((2026112600 + GITHUB_RUN_NUMBER))
-            flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
-            apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
-            bash .github/scripts/verify-apk-signature.sh "$apk"
-            cp "$apk" "dist/otpanda-android-$flavor-${GITHUB_REF_NAME}.apk"
-          done
+          flavor="${{ matrix.flavor }}"
+          # Preserve upgrade ordering above the dated alpha1-6 candidate codes.
+          android_code=$((2026112600 + GITHUB_RUN_NUMBER))
+          flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
+          apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
+          bash .github/scripts/verify-apk-signature.sh "$apk"
+          # Published asset names: the google flavor is the default and carries
+          # no flavor suffix; the fdroid flavor publishes as "nogoogle" since it
+          # has no Google Play services dependency.
+          case "$flavor" in
+            google) asset="otpanda-android-${GITHUB_REF_NAME}.apk" ;;
+            fdroid) asset="otpanda-android-nogoogle-${GITHUB_REF_NAME}.apk" ;;
+          esac
+          cp "$apk" "dist/$asset"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-android
+          name: release-android-${{ matrix.flavor }}
           path: dist/*
           retention-days: 7
   desktop:
@@ -266,8 +277,9 @@ jobs:
           packages: platform-tools
       - uses: actions/download-artifact@v4
         with:
-          name: release-android
+          pattern: release-android-*
           path: candidate
+          merge-multiple: true
       - name: Download immutable pinned upgrade fixtures
         run: |
           mkdir -p repair-out original-alpha6 previous-alpha12 previous-alpha13 previous-alpha14 previous-alpha15
@@ -316,8 +328,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: release-android
+          pattern: release-android-*
           path: dist
+          merge-multiple: true
       - name: Checksums and attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
