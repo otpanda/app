@@ -428,9 +428,13 @@ void main() {
         final right = t.getCenter(find.byIcon(Icons.close));
         expect(left.dx - notice.left, closeTo(notice.right - right.dx, 0.5));
         expect(left.dy, closeTo(right.dy, 0.5));
+        // Ink parity: the bundled Material Icons font draws close's ink at
+        // ~58% of the em against the circle icons' ~83%, so the X icon runs
+        // at 32 for the same ink the left icon has at 22.
+        expect(t.widget<Icon>(find.byIcon(Icons.close)).size, 32);
         expect(
-          t.getSize(find.byIcon(Icons.close)),
-          t.getSize(find.byIcon(Icons.check_circle_outline)),
+          t.widget<Icon>(find.byIcon(Icons.check_circle_outline)).size,
+          22,
         );
         final dir = Platform.environment['SCAN_SHOTS'];
         if (dir != null) {

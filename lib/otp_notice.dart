@@ -242,19 +242,28 @@ class _OtpNoticeState extends State<OtpNotice> {
                 ),
               ),
               if (w._showClose)
-                // Mirrors the left icon: same size, centred the same distance
-                // from its edge (3 + 20 = 12 + 11) and on the same line.
-                IconButton(
-                  tooltip: 'Dismiss',
-                  iconSize: 22,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 40,
-                    height: 40,
+                // Mirrors the left icon exactly: same 40px first-line box,
+                // same centred ink. The bundled Material Icons font draws
+                // close's ink at ~58% of the em while the severity icons fill
+                // ~83%, so at equal icon sizes the X looks smaller and rides
+                // high; 32 brings its ink to the left icon's ~18px at 22.
+                Tooltip(
+                  message: 'Dismiss',
+                  child: Semantics(
+                    button: true,
+                    label: 'Dismiss',
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _close,
+                      child: SizedBox(
+                        width: firstLine,
+                        height: firstLine,
+                        child: Center(
+                          child: Icon(Icons.close, color: fg, size: 32),
+                        ),
+                      ),
+                    ),
                   ),
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.close, color: fg),
-                  onPressed: _close,
                 ),
             ],
           ),
