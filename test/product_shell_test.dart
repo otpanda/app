@@ -284,16 +284,46 @@ void main() {
             );
           }
         } else {
-          expect(find.byKey(const Key('sharing-panel')), findsNothing);
-          expect(selected, [
-            {'a'},
-          ]);
+          // Mobile opens the sharing screen full screen through the same
+          // details route, never the settings page.
+          expect(selected, isEmpty);
+          expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
+          expect(find.text('{a}'), findsOneWidget);
         }
         expect(tr.calls2, isEmpty);
         expect(t.takeException(), isNull);
       },
     );
   }
+
+  testWidgets('Share falls back to onShareEntries without a panel builder', (
+    t,
+  ) async {
+    final selected = <Set<String>>[];
+    final tr = RemovalFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'account_name': 'me',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, onShareEntries: selected.add);
+    t.view.physicalSize = const Size(390, 800);
+    await t.pumpAndSettle();
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('selection-share')));
+    await t.pumpAndSettle();
+    expect(selected, [
+      {'a'},
+    ]);
+    expect(t.takeException(), isNull);
+  });
   for (final width in [1100.0, 1920.0]) {
     testWidgets('details panel follows the adaptive rules at $width', (
       t,
