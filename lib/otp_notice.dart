@@ -242,11 +242,15 @@ class _OtpNoticeState extends State<OtpNotice> {
                 ),
               ),
               if (w._showClose)
-                // Mirrors the left icon exactly: same 40px first-line box,
-                // same centred ink. The bundled Material Icons font draws
-                // close's ink at ~58% of the em while the severity icons fill
-                // ~83%, so at equal icon sizes the X looks smaller and rides
-                // high; 32 brings its ink to the left icon's ~18px at 22.
+                // The close X mirrors the left icon's placement, not its
+                // size: same 40px first-line box, centred, with symmetric
+                // insets, but smaller ink - the owner rejected 18px ink as
+                // way too big, so the X draws at the font's own proportion
+                // for the close glyph at the left icon's 22px (~58% em =
+                // 12.8px), with the stroke width that size carries (22/12).
+                // It is drawn, not the font glyph, because the glyph's
+                // metrics made it ride high and misaligned in the first
+                // place (#387).
                 Tooltip(
                   message: 'Dismiss',
                   child: Semantics(
@@ -259,7 +263,10 @@ class _OtpNoticeState extends State<OtpNotice> {
                         width: firstLine,
                         height: firstLine,
                         child: Center(
-                          child: Icon(Icons.close, color: fg, size: 32),
+                          child: CustomPaint(
+                            size: const Size.square(11),
+                            painter: _NoticeClosePainter(color: fg),
+                          ),
                         ),
                       ),
                     ),
@@ -330,4 +337,29 @@ class OtpNotices {
       ),
     );
   }
+}
+
+/// Draws the notice's close X deliberately smaller than the left severity
+/// icon: the owner rejected 18px ink as way too big and 12.8px as still too
+/// big, so the X draws at 11px. The stroke stays at Material's 2px-on-24-grid
+/// width for the icon's 22px (~1.83px) - the thickness was never the problem,
+/// only the size. Drawing it keeps it centred in its box instead of riding
+/// high as the font glyph did (#387).
+class _NoticeClosePainter extends CustomPainter {
+  const _NoticeClosePainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.83;
+    canvas.drawLine(Offset.zero, Offset(size.width, size.height), paint);
+    canvas.drawLine(Offset(0, size.height), Offset(size.width, 0), paint);
+  }
+
+  @override
+  bool shouldRepaint(_NoticeClosePainter old) => old.color != color;
 }
