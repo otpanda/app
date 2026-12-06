@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:otpanda_client/main_page_batch.dart';
 import 'package:otpanda_client/refresh_bar.dart';
@@ -1007,6 +1008,13 @@ void main() {
   testWidgets(
     'main page automatically requests a batch and shows padded generated code with copy control',
     (tester) async {
+      // #432: the selection affordance follows the platform, and widget tests
+      // default to Android; desktop-size goldens expect desktop checkboxes.
+      // The theme is built first so its platform defaults (visual density)
+      // stay on the Android variant the goldens encode.
+      final theme = otpandaTheme();
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       if (Platform.isLinux && !_fontsLoaded) {
         for (final family in ['Figtree', 'BricolageGrotesque']) {
           final loader = FontLoader(family);
@@ -1076,7 +1084,7 @@ void main() {
       await controller.refresh();
       await tester.pumpWidget(
         MaterialApp(
-          theme: otpandaTheme(),
+          theme: theme,
           home: ProductShell(
             controller: controller,
             batchClock: () => 0,
@@ -1135,6 +1143,7 @@ void main() {
       expect(copied, '0000001');
       expect(find.text('Copied'), findsOneWidget);
       expect(tester.getRect(find.byType(Card).last), tileBefore);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
       if (Platform.isLinux) {
@@ -1143,6 +1152,7 @@ void main() {
           matchesGoldenFile('goldens/tile-copied-mobile.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(null);
       await tester.pump(const Duration(milliseconds: 1500));
       expect(find.text('Copied'), findsNothing);
@@ -2041,6 +2051,13 @@ void main() {
   testWidgets(
     'prepared next code replaces directly within approved two-second window',
     (tester) async {
+      // #432: the selection affordance follows the platform, and widget tests
+      // default to Android; desktop-size goldens expect desktop checkboxes.
+      // The theme is built first so its platform defaults (visual density)
+      // stay on the Android variant the goldens encode.
+      final theme = otpandaTheme();
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       if (Platform.isLinux && !_fontsLoaded) {
         for (final family in ['Figtree', 'BricolageGrotesque']) {
           final loader = FontLoader(family);
@@ -2111,7 +2128,7 @@ void main() {
       await controller.refresh();
       await tester.pumpWidget(
         MaterialApp(
-          theme: otpandaTheme(),
+          theme: theme,
           home: ProductShell(
             controller: controller,
             onCopyAssigned: (_) async {},
@@ -2140,6 +2157,7 @@ void main() {
       expect(find.text('No active code'), findsNothing);
       expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
       if (Platform.isLinux) {
@@ -2157,6 +2175,7 @@ void main() {
           matchesGoldenFile('goldens/batch-next-early-mobile.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(null);
       await tester.pump();
       String? invalidCopy;
@@ -2181,6 +2200,7 @@ void main() {
           matchesGoldenFile('goldens/batch-direct-replacement.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
       expect(tester.takeException(), isNull);
@@ -2191,6 +2211,7 @@ void main() {
           matchesGoldenFile('goldens/batch-direct-replacement-mobile.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(null);
       await tester.pump(const Duration(milliseconds: 1500));
       t = 15401;
