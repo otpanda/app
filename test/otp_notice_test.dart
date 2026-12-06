@@ -129,10 +129,10 @@ void main() {
     expect(close, findsOneWidget);
     // Same first-line box: both are vertically centred on the same line.
     // The X ink is deliberately SMALLER than the left icon's (the owner
-    // rejected equal ink as way too big): it draws at the font's own
-    // proportion for the close glyph at 22px, ~58% em = 12.8px.
+    // rejected equal ink as way too big, then 12.8px as still too big):
+    // it draws at 11px with Material's 22/12 stroke (~1.83px).
     expect(t.getCenter(close).dy, t.getCenter(left).dy);
-    expect(t.getSize(close), const Size.square(12.8));
+    expect(t.getSize(close), const Size.square(11));
     expect(t.widget<Icon>(left).size, 22);
   });
 

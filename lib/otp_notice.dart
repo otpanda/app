@@ -264,7 +264,7 @@ class _OtpNoticeState extends State<OtpNotice> {
                         height: firstLine,
                         child: Center(
                           child: CustomPaint(
-                            size: const Size.square(12.8),
+                            size: const Size.square(11),
                             painter: _NoticeClosePainter(color: fg),
                           ),
                         ),
@@ -339,11 +339,12 @@ class OtpNotices {
   }
 }
 
-/// Draws the notice's close X at the font's own proportion for the glyph at
-/// the left icon's 22px: the Material Icons close glyph draws ~58% of the em
-/// (12.8px at 22), smaller than the circle severity icons by design, with
-/// Material's 2px-on-24-grid stroke (22/12 here). Drawing it keeps it
-/// centred in its box instead of riding high as the font glyph did (#387).
+/// Draws the notice's close X deliberately smaller than the left severity
+/// icon: the owner rejected 18px ink as way too big and 12.8px as still too
+/// big, so the X draws at 11px. The stroke stays at Material's 2px-on-24-grid
+/// width for the icon's 22px (~1.83px) - the thickness was never the problem,
+/// only the size. Drawing it keeps it centred in its box instead of riding
+/// high as the font glyph did (#387).
 class _NoticeClosePainter extends CustomPainter {
   const _NoticeClosePainter({required this.color});
 
@@ -354,7 +355,7 @@ class _NoticeClosePainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width / 7;
+      ..strokeWidth = 1.83;
     canvas.drawLine(Offset.zero, Offset(size.width, size.height), paint);
     canvas.drawLine(Offset(0, size.height), Offset(size.width, 0), paint);
   }
