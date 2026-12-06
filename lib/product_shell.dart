@@ -1271,6 +1271,14 @@ class _ProductShellState extends State<ProductShell>
         detail = await save();
         if (detail == null) return null;
         if (!current()) return detail;
+        // Roll the eager change back locally. The save already tried to
+        // reload the server state; when the store still shows this failed
+        // change (the reload could not reach the server either), restore the
+        // pre-change snapshot so the UI never keeps what was not saved. A
+        // successful reload replaced the store, and the CAS then keeps the
+        // fresh server state instead.
+        final failed = org.document();
+        org.applyDraft(failed, saved);
       }
       return detail;
     }
@@ -1386,16 +1394,14 @@ class _ProductShellState extends State<ProductShell>
                     Padding(
                       key: const Key('tags-failure'),
                       padding: const EdgeInsets.only(top: 8, bottom: 4),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          failureDetail == null
-                              ? failure!
-                              : '$failure\n$failureDetail',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
+                      child: OtpNotice(
+                        message: failure!,
+                        detail: failureDetail,
+                        dismiss: OtpNoticeDismiss.manual,
+                        onDismiss: () => update(() {
+                          failure = null;
+                          failureDetail = null;
+                        }),
                       ),
                     ),
                   for (final tag in org.tags)
@@ -2076,11 +2082,29 @@ class _ProductShellState extends State<ProductShell>
     );
     final input = widget.controller.store.entries;
     void pin() {
+      final store = org;
+      if (store == null) return;
+      final before = store.document();
       for (final id in selectedAccounts.where(known)) {
-        org!.setPinned(id, !allPinned);
+        store.setPinned(id, !allPinned);
       }
-      widget.onOrganizationChanged?.call();
       setState(() {});
+      final save = widget.saveOrganization;
+      if (save == null) {
+        widget.onOrganizationChanged?.call();
+        return;
+      }
+      unawaited(() async {
+        final saved = await save().catchError((Object _) => false);
+        if (!saved && mounted) {
+          // Undo the eager toggle when the save failed and the post-failure
+          // reload could not replace the store; the CAS keeps fresh server
+          // state when it could.
+          if (store.applyDraft(store.document(), before)) {
+            setState(() {});
+          }
+        }
+      }());
     }
 
     void tags() => editAccountTags(selectedAccounts.where(known).toSet());

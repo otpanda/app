@@ -142,6 +142,7 @@ Future<void> pump(
   ValueChanged<Set<String>>? onShareEntries,
   Widget Function(Set<String>, VoidCallback)? sharePanelBuilder,
   Future<String?> Function()? saveQuietly,
+  Future<bool> Function()? save,
   bool panelScope = false,
 }) async {
   t.view.physicalSize = const Size(360, 800);
@@ -166,6 +167,7 @@ Future<void> pump(
         onNavigate: onNavigate,
         organization: organization,
         saveOrganizationQuietly: saveQuietly,
+          saveOrganization: save,
         showTileTags: showTags,
         copyHintStore: copyHintStore,
         assignmentEnabled: assignmentEnabled,
@@ -1722,10 +1724,118 @@ void main() {
     expect(saves, 2, reason: 'retried once on the reloaded tags');
     expect(find.byKey(const Key('tags-failure')), findsOneWidget);
     expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    // The server detail sits behind the error card's Details expansion.
+    await t.tap(find.text('Details'));
+    await t.pumpAndSettle();
     expect(find.textContaining("The server didn't accept the change"), findsOneWidget);
     expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
     expect(org.tags.map((x) => x.label), ['Work']);
     expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
+  });
+
+  testWidgets('an offline tag delete rolls back locally and the card closes', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    // The save fails and the post-failure reload cannot reach the server
+    // either, so the store still holds the failed change: the dialog itself
+    // must restore the pre-change snapshot.
+    await openDelete(t, org, () async => 'No answer from the server');
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    expect(org.tags.map((x) => x.label), ['Work'], reason: 'rolled back');
+    expect(org.preferencesFor('a').tagIds, {'work'});
+    expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
+    // The error card closes from its X (#405).
+    await t.tap(find.byTooltip('Dismiss'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('tags-failure')), findsNothing);
+  });
+
+  testWidgets('a failed pin save reverts the pin toggle', (t) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    var saves = 0;
+    await pump(t, tr, organization: org, save: () async {
+      saves++;
+      return false;
+    });
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Pin'));
+    await t.pumpAndSettle();
+    expect(saves, 1);
+    expect(org.preferencesFor('a').pinned, false, reason: 'rolled back');
+    expect(find.byTooltip('Pin'), findsOneWidget);
+  });
+
+  testWidgets('a confirmed pin save keeps the toggle', (t) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    var saves = 0;
+    await pump(t, tr, organization: org, save: () async {
+      saves++;
+      return true;
+    });
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Pin'));
+    await t.pumpAndSettle();
+    expect(saves, 1);
+    expect(org.preferencesFor('a').pinned, true);
+  });
+
+  testWidgets('an offline tag create rolls back locally and says so', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, organization: org, saveQuietly: () async => 'No answer from the server');
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Tags'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('new-tag-0')), 'Work');
+    await t.pump();
+    await t.tap(find.byTooltip('Create tag'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(find.textContaining("Couldn't create the tag Work"), findsOneWidget);
+    expect(org.tags, isEmpty, reason: 'rolled back');
+    // No tag row was added; the typed name stays in the input for a retry.
+    expect(find.widgetWithText(CheckboxListTile, 'Work'), findsNothing);
   });
 
   testWidgets('a stale copy is retried once and the delete then succeeds', (
