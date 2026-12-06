@@ -440,9 +440,9 @@ void main() {
         );
         expect(left.dx - notice.left, closeTo(notice.right - right.dx, 0.5));
         expect(left.dy, closeTo(right.dy, 0.5));
-        // Ink parity: the X is drawn (not the font's close glyph, which
-        // matches either ink or stroke width, never both) at the left
-        // icon's ~18px ink for its 22px size.
+        // The X is drawn at the font's own proportion for the close glyph
+        // (smaller ink than the left icon's, by the owner's call) and kept
+        // centred with symmetric insets.
         expect(
           t.widget<Icon>(find.byIcon(Icons.check_circle_outline)).size,
           22,

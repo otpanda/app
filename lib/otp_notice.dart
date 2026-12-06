@@ -242,14 +242,15 @@ class _OtpNoticeState extends State<OtpNotice> {
                 ),
               ),
               if (w._showClose)
-                // Mirrors the left icon exactly: same 40px first-line box,
-                // same centred 18px ink, same stroke width. The X is drawn,
-                // not a font glyph: the Material Icons close glyph shares
-                // neither ink extent (~58% em) nor stroke width with the
-                // circle severity icons (~83% em) at any single size - equal
-                // ink makes the strokes visibly heavier (the a0.24 "way too
-                // big" fail), equal size makes the ink smaller (the original
-                // #387 complaint).
+                // The close X mirrors the left icon's placement, not its
+                // size: same 40px first-line box, centred, with symmetric
+                // insets, but smaller ink - the owner rejected 18px ink as
+                // way too big, so the X draws at the font's own proportion
+                // for the close glyph at the left icon's 22px (~58% em =
+                // 12.8px), with the stroke width that size carries (22/12).
+                // It is drawn, not the font glyph, because the glyph's
+                // metrics made it ride high and misaligned in the first
+                // place (#387).
                 Tooltip(
                   message: 'Dismiss',
                   child: Semantics(
@@ -263,7 +264,7 @@ class _OtpNoticeState extends State<OtpNotice> {
                         height: firstLine,
                         child: Center(
                           child: CustomPaint(
-                            size: const Size.square(18.3),
+                            size: const Size.square(12.8),
                             painter: _NoticeClosePainter(color: fg),
                           ),
                         ),
@@ -338,11 +339,11 @@ class OtpNotices {
   }
 }
 
-/// Draws the notice's close X so it can truly mirror the left severity icon:
-/// same ink extent (the circle icons draw ~83% of their 22px em, ~18px) and
-/// the same stroke width (Material icons draw 2px strokes on a 24px grid,
-/// so 22/12 here). The font's close glyph at 32 matches the ink but not the
-/// stroke weight; at 22 it matches the stroke but not the ink.
+/// Draws the notice's close X at the font's own proportion for the glyph at
+/// the left icon's 22px: the Material Icons close glyph draws ~58% of the em
+/// (12.8px at 22), smaller than the circle severity icons by design, with
+/// Material's 2px-on-24-grid stroke (22/12 here). Drawing it keeps it
+/// centred in its box instead of riding high as the font glyph did (#387).
 class _NoticeClosePainter extends CustomPainter {
   const _NoticeClosePainter({required this.color});
 
@@ -353,7 +354,7 @@ class _NoticeClosePainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width / 10;
+      ..strokeWidth = size.width / 7;
     canvas.drawLine(Offset.zero, Offset(size.width, size.height), paint);
     canvas.drawLine(Offset(0, size.height), Offset(size.width, 0), paint);
   }

@@ -127,12 +127,12 @@ void main() {
     );
     expect(left, findsOneWidget);
     expect(close, findsOneWidget);
-    // Same first-line box: both are vertically centred on the same line, and
-    // the drawn X ink is the left icon's ~18px ink at 22 (the circle icons
-    // draw ~83% of their em). A drawn X is used because the font's close
-    // glyph matches either the ink or the stroke width, never both.
+    // Same first-line box: both are vertically centred on the same line.
+    // The X ink is deliberately SMALLER than the left icon's (the owner
+    // rejected equal ink as way too big): it draws at the font's own
+    // proportion for the close glyph at 22px, ~58% em = 12.8px.
     expect(t.getCenter(close).dy, t.getCenter(left).dy);
-    expect(t.getSize(close), const Size.square(18.3));
+    expect(t.getSize(close), const Size.square(12.8));
     expect(t.widget<Icon>(left).size, 22);
   });
 
