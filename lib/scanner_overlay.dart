@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import 'otp_notice.dart';
@@ -22,67 +20,20 @@ class ScannerStatus {
 }
 
 /// The bottom of a camera scanner: a narrow instruction bar, and above it a
-/// status card for anything else. Info and success cards disappear after
-/// [autoHide]; warnings and errors stay until the status changes.
-class ScannerOverlay extends StatefulWidget {
-  const ScannerOverlay({
-    super.key,
-    required this.instruction,
-    this.status,
-    this.autoHide = const Duration(seconds: 4),
-  });
+/// status card for anything else. A card stays until the status replaces it
+/// (for example the next scanned QR), so progress never vanishes on its own.
+class ScannerOverlay extends StatelessWidget {
+  const ScannerOverlay({super.key, required this.instruction, this.status});
 
   final String instruction;
   final ScannerStatus? status;
-  final Duration autoHide;
 
   /// Widest the bar and card get, so they stay compact on desktop and web.
   static const double maxWidth = 440;
 
   @override
-  State<ScannerOverlay> createState() => _ScannerOverlayState();
-}
-
-class _ScannerOverlayState extends State<ScannerOverlay> {
-  Timer? _timer;
-  bool _visible = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _arm();
-  }
-
-  @override
-  void didUpdateWidget(ScannerOverlay old) {
-    super.didUpdateWidget(old);
-    if (old.status != widget.status) {
-      _visible = true;
-      _arm();
-    }
-  }
-
-  void _arm() {
-    _timer?.cancel();
-    final s = widget.status;
-    if (s == null) return;
-    if (s.severity == OtpNoticeSeverity.info ||
-        s.severity == OtpNoticeSeverity.success) {
-      _timer = Timer(widget.autoHide, () {
-        if (mounted) setState(() => _visible = false);
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final s = widget.status;
+    final s = status;
     return Positioned(
       left: 16,
       right: 16,
@@ -95,7 +46,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (s != null && _visible) ...[
+              if (s != null) ...[
                 OtpNotice(
                   key: const Key('scanner-status'),
                   message: s.message,
@@ -112,7 +63,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  widget.instruction,
+                  instruction,
                   style: const TextStyle(color: Colors.white),
                 ),
               ),

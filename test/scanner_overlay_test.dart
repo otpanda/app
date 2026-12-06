@@ -116,7 +116,7 @@ void main() {
     await shot(t, 'desktop-success');
   });
 
-  testWidgets('mobile: success card above the bar, gone after a few seconds', (
+  testWidgets('mobile: success card above the bar stays until the next scan', (
     t,
   ) async {
     await open(t, const Size(390, 844));
@@ -127,10 +127,14 @@ void main() {
     expect(card.bottom, lessThanOrEqualTo(bar.top));
     expect(bar.width, greaterThan(300));
     await shot(t, 'mobile-success');
-    await t.pump(const Duration(seconds: 5));
-    expect(find.byKey(const Key('scanner-status')), findsNothing);
+    // The card does not disappear on its own, even after a while.
+    await t.pump(const Duration(seconds: 30));
+    expect(
+      find.textContaining('Scanned 1 of 3 Google export QR codes'),
+      findsOneWidget,
+    );
     expect(find.byKey(const Key('scanner-instruction')), findsOneWidget);
-    // The next part brings the card back with the new count.
+    // The next scan replaces it with the new count.
     feed(twoPartExport()[1]);
     await t.pump();
     expect(
