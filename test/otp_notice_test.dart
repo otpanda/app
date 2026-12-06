@@ -107,6 +107,30 @@ void main() {
     expect(find.byTooltip('Dismiss'), findsOneWidget);
   });
 
+  testWidgets('close control mirrors the left icon box and ink size', (t) async {
+    await t.pumpWidget(
+      host(
+        (_) => OtpNotice(
+          message: 'a',
+          severity: OtpNoticeSeverity.success,
+          dismiss: OtpNoticeDismiss.manual,
+          onDismiss: () {},
+        ),
+      ),
+    );
+    final left = find.byIcon(Icons.check_circle_outline);
+    final close = find.byIcon(Icons.close);
+    expect(left, findsOneWidget);
+    expect(close, findsOneWidget);
+    // Same first-line box: both glyph boxes are 40px tall with the same
+    // center. (Font ink parity is font-level: close's glyph ink is ~58% of
+    // the em against the severity icons' ~83%, so the close icon is sized up
+    // to 32 for the same ~18px ink the left icon has at 22.)
+    expect(t.getCenter(close).dy, t.getCenter(left).dy);
+    expect(t.widget<Icon>(close).size, 32);
+    expect(t.widget<Icon>(left).size, 22);
+  });
+
   testWidgets('close button unless persistent; owner callback wins', (
     t,
   ) async {
