@@ -2536,7 +2536,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   title: const Text('Sharing'),
                 ),
                 body: SharingPage(
-                  key: ValueKey((sharingIdentity, ids.toList()..sort())),
+                  key: sharingPanelKey(sharingIdentity, ids),
                   client: sharingClient!,
                   initialEntryIds: ids,
                   contacts:

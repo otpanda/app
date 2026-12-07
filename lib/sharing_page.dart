@@ -73,6 +73,14 @@ Future<void> _platformShare(String text) async {
   );
 }
 
+/// Key for a sharing panel. It must compare equal across rebuilds: the codes
+/// page rebuilds every second, and a key that changes each time recreates the
+/// panel and refetches people and machine access in a loop. A record holding a
+/// List never compares equal (lists compare by identity), so the selected ids
+/// are joined into one string.
+Key sharingPanelKey(Object? identity, Iterable<String> ids) =>
+    ValueKey((identity, (ids.toList()..sort()).join(',')));
+
 class _Terms {
   final AccessMode mode;
   final List<String> entryIds;

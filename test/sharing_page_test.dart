@@ -1672,4 +1672,53 @@ void shareByEmailTests() {
       expect(find.byKey(const Key('share-email-suggest')), findsNothing);
     });
   });
+  testWidgets(
+    'panel keeps one state across rebuilds, so it fetches once (#438)',
+    (t) async {
+      final rec = Recording({});
+      final tick = ValueNotifier<int>(0);
+      addTearDown(tick.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: ValueListenableBuilder<int>(
+            valueListenable: tick,
+            builder: (_, _, _) => Scaffold(
+              body: SharingPage(
+                // Same key the codes page builds each second; ids is a new
+                // list every build.
+                key: sharingPanelKey(('owner', 'key', 1), ['e2', 'e1']),
+                client: SharingClient(rec),
+                entries: entries,
+                initialEntryIds: {'e1', 'e2'},
+                copy: (_) async {},
+                share: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final first = rec.calls.length;
+      expect(first, greaterThan(0));
+      for (var i = 1; i <= 5; i++) {
+        tick.value = i;
+        await t.pump(const Duration(seconds: 1));
+        await t.pumpAndSettle();
+      }
+      expect(
+        rec.calls.length,
+        first,
+        reason: 'rebuilds must not recreate the panel and refetch',
+      );
+      expect(
+        sharingPanelKey('a', ['b', 'a']) == sharingPanelKey('a', ['a', 'b']),
+        isTrue,
+      );
+      expect(
+        sharingPanelKey('a', ['a']) == sharingPanelKey('a', ['a', 'b']),
+        isFalse,
+      );
+    },
+  );
 }
