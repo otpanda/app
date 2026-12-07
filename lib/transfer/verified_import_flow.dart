@@ -1,4 +1,6 @@
+import '../content_width.dart';
 import '../otp_notice.dart';
+
 import 'dart:async';
 
 import 'owner_bound_import_coordinator.dart';
@@ -48,7 +50,9 @@ class VerifiedImportFlow extends StatefulWidget {
 
 class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   BatchImportSaver? saver;
-  String message = 'Checking import recovery...';
+  // Empty until the first check reports: the page shows a spinner, never a
+  // card, so a loading state cannot look like an error.
+  String message = '';
   bool checking = false, terminal = false;
   OtpNoticeSeverity messageSeverity = OtpNoticeSeverity.info;
   ImportAttempt? shown;
@@ -85,13 +89,13 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
   Future<void> _check() async {
     if (checking) return;
     checking = true;
-    messageSeverity = OtpNoticeSeverity.error;
     try {
       if (!await widget.current()) {
         if (mounted) {
-          setState(
-            () => message = 'Import is paused. Unlock and return to Transfer codes to continue recovery. Nothing has been removed.',
-          );
+          setState(() {
+            messageSeverity = OtpNoticeSeverity.error;
+            message = 'Import is paused. Unlock and return to Transfer codes to continue. Nothing has been removed.';
+          });
         }
         return;
       }
@@ -110,16 +114,25 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         if (!mounted || !await widget.current()) return;
         if (raw != null) {
           final n = jsonDecode(raw);
+          final count = n is Map ? n['count'] : null;
           if (n is Map &&
               n['ownerId'] == owner &&
               n['v'] == 1 &&
-              ['saved', 'fenced'].contains(n['outcome'])) {
+              ['saved', 'fenced'].contains(n['outcome']) &&
+              count is int &&
+              count >= 1 &&
+              count <= 200) {
             noticeOwner = owner;
             noticeRecord = raw;
+            // A not-saved import is a failed action: error, not warning.
             noticeSeverity = n['outcome'] == 'saved'
-                ? OtpNoticeSeverity.success : OtpNoticeSeverity.warning;
+                ? OtpNoticeSeverity.success
+                : OtpNoticeSeverity.error;
+            // The stored notice also serves a fresh import's return to this
+            // page, so name the count. The recovery path below keeps its own
+            // "previous import" wording, where "previous" is accurate.
             notice = n['outcome'] == 'saved'
-                ? 'Your previous import was saved.'
+                ? '$count ${count == 1 ? 'account' : 'accounts'} imported successfully.'
                 : 'That import attempt was not saved.';
           }
         }
@@ -170,7 +183,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         case ImportRecovery.fenced:
           shown = await widget.journal.read();
           setState(() {
-            messageSeverity = OtpNoticeSeverity.warning;
+            messageSeverity = OtpNoticeSeverity.error;
             message = 'That import attempt was not saved.';
             terminal = true;
             saver = null;
@@ -178,7 +191,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         case ImportRecovery.pending:
           setState(() {
             messageSeverity = OtpNoticeSeverity.info;
-            message = 'Finishing import recovery automatically...';
+            message = 'Finishing your last import check automatically...';
             saver = null;
             terminal = false;
           });
@@ -186,13 +199,15 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
           retry = Timer(Duration(milliseconds: recovery.retryAfterMs!), _check);
         case ImportRecovery.foreign:
           setState(() {
-            message = 'Import recovery belongs to a different signed-in account or device. Return to that account to continue. Nothing has been removed.';
+            messageSeverity = OtpNoticeSeverity.error;
+            message = 'This import check belongs to a different signed-in account or device. Return to that account to continue. Nothing has been removed.';
             terminal = false;
             saver = null;
           });
         case ImportRecovery.unknown:
           setState(() {
-            message = 'Import recovery could not be verified. New imports are blocked. Your recovery record has been kept.';
+            messageSeverity = OtpNoticeSeverity.error;
+            message = 'We could not check your last import. New imports are blocked for now. Your record has been kept.';
             terminal = false;
             saver = null;
           });
@@ -211,7 +226,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
       if (mounted) {
         setState(() {
           messageSeverity = OtpNoticeSeverity.error;
-          message = 'Import recovery data is unavailable or unreadable. New imports are blocked. Nothing has been removed.';
+          message = 'The import check data could not be read. New imports are blocked. Nothing has been removed.';
           saver = null;
           terminal = false;
         });
@@ -228,17 +243,17 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
       return Column(
         children: [
           if (notice.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(child: OtpNotice(message: notice, severity: noticeSeverity, dismiss: OtpNoticeDismiss.persistent)),
-                  IconButton(
-                    tooltip: 'Dismiss import result',
-                    onPressed: dismissNotice,
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
+            ContentWidth(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                // Same dismiss as every other banner: the X lives inside the
+                // notice, not as a sibling sticking out past the content.
+                child: OtpNotice(
+                  message: notice,
+                  severity: noticeSeverity,
+                  dismiss: OtpNoticeDismiss.manual,
+                  onDismiss: dismissNotice,
+                ),
               ),
             ),
           Expanded(
@@ -259,6 +274,9 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
         ],
       );
     }
+    if (message.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -268,7 +286,7 @@ class _VerifiedImportFlowState extends State<VerifiedImportFlow> {
             OtpNotice(
               message: message,
               severity: messageSeverity,
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
             const SizedBox(height: 16),
             FilledButton(

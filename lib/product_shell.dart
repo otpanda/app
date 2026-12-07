@@ -1,3 +1,5 @@
+import 'adaptive_panel.dart';
+import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
 import 'otp_error.dart';
 import 'rule_action_dialog.dart';
@@ -24,7 +26,8 @@ import 'transfer/import_review.dart';
 import 'read_workspace_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'branding.dart';
@@ -45,18 +48,30 @@ class ProductShell extends StatefulWidget {
   final ImportSaver? importSaver;
   final Widget? pendingSignIns;
   final ValueChanged<Set<String>>? onShareEntries;
+
+  /// Builds the sharing screen for the adaptive details panel. When set, the
+  /// selection toolbar's Share opens it there - full screen on mobile, side
+  /// panel on wider layouts - instead of calling [onShareEntries], which is
+  /// the fallback for hosts without a panel builder.
+  final Widget Function(Set<String> entryIds, VoidCallback close)?
+  sharePanelBuilder;
   final String? navigation;
   final ValueChanged<String>? onNavigate;
   final ReadWorkspaceController controller;
   final OrganizationStore? organization;
   final VoidCallback? onOrganizationChanged;
   final Future<bool> Function()? saveOrganization;
+
+  /// Saves the tags without any page banner. Null when saved, otherwise a short
+  /// plain description of what the server answered.
+  final Future<String?> Function()? saveOrganizationQuietly;
   final bool showTileTags;
   final bool organizationBusy;
   final String organizationMessage;
 
   /// False for an outcome that is not a failure (shown as info).
   final bool organizationMessageIsError;
+  final VoidCallback? onOrganizationMessageDismissed;
   final BatchPolicy? batchPolicy;
 
   /// Holds the batch controller across this view being removed and rebuilt.
@@ -94,15 +109,18 @@ class ProductShell extends StatefulWidget {
     this.importSaver,
     this.pendingSignIns,
     this.onShareEntries,
+    this.sharePanelBuilder,
     this.navigation,
     this.onNavigate,
     this.organization,
     this.onOrganizationChanged,
     this.saveOrganization,
+    this.saveOrganizationQuietly,
     this.showTileTags = false,
     this.organizationBusy = false,
     this.organizationMessage = '',
     this.organizationMessageIsError = true,
+    this.onOrganizationMessageDismissed,
     this.copyHintStore,
     this.batchPolicy,
     this.batchSlot,
@@ -160,11 +178,21 @@ class _ProductShellState extends State<ProductShell>
   String? detailOwner;
   String? scheduledUnavailableRoute;
   void openDetails(String route) {
+    // One side panel at a time: opening details replaces an open panel.
+    AdaptivePanelScope.maybeOf(context, listen: false)?.close();
     detailOwner = widget.controller.store.ownerId;
     if (widget.onNavigate != null) {
       widget.onNavigate!(route);
     } else {
       setState(() => localDetailRoute = route);
+    }
+  }
+
+  /// One side panel at a time: a docking flow replaces the open details.
+  void closeDetailsForPanel() {
+    if (!mounted) return;
+    if ((widget.navigation ?? localDetailRoute) != null) {
+      closeDetails(refresh: false);
     }
   }
 
@@ -405,9 +433,10 @@ class _ProductShellState extends State<ProductShell>
     }
 
     ids.sort((a, b) => distance(a).compareTo(distance(b)));
-    final near = ids.where((id) => distance(id) < height).toList();
-    final candidates = near.isEmpty ? ids : near;
-    b.select(candidates);
+    // Nearest first: what is on screen, then what is next to the viewport.
+    final onScreen = ids.where((id) => distance(id) == 0).toSet();
+    final laidOut = ids.any((id) => distance(id).isFinite);
+    b.select(ids, onScreen: laidOut ? onScreen : null);
   }
 
   @override
@@ -503,11 +532,7 @@ class _ProductShellState extends State<ProductShell>
 
   Future<void> refresh() => widget.controller.refresh();
 
-  String spaced(String c) => c.length == 6
-      ? '${c.substring(0, 3)} ${c.substring(3)}'
-      : c.length == 8
-      ? '${c.substring(0, 4)} ${c.substring(4)}'
-      : c;
+  String spaced(String c) => spacedCode(c);
 
   Widget avatar(String name, [String? serviceId, String? issuer]) =>
       ServiceAvatar(
@@ -579,18 +604,28 @@ class _ProductShellState extends State<ProductShell>
                       avatar(title, serviceId, issuer),
                       const SizedBox(width: 11),
                       Expanded(
+                        // A one-field account shows the field it has as the
+                        // title (an account-only entry promotes its account),
+                        // centered against the fixed-height row: an uncentered
+                        // single line sat at the top of the tile (#364).
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
+                          // Center only the one-line case; two-line tiles keep
+                          // their long-standing top alignment (and goldens).
+                          mainAxisAlignment:
+                              !(title.isNotEmpty && sub.isNotEmpty)
+                              ? MainAxisAlignment.center
+                              : MainAxisAlignment.start,
                           children: [
                             Text(
-                              title,
+                              title.isNotEmpty ? title : sub,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                                 fontSize: 14,
                               ),
                             ),
-                            if (sub.isNotEmpty)
+                            if (title.isNotEmpty && sub.isNotEmpty)
                               Text(
                                 sub,
                                 overflow: TextOverflow.ellipsis,
@@ -693,7 +728,10 @@ class _ProductShellState extends State<ProductShell>
                           child: Center(
                             child: codeSlot(
                               Text(
-                                '-' * (expectedDigits ?? 6),
+                                // Grouped like the real digits for this
+                                // entry, so the placeholder holds the space
+                                // the code will take (#366).
+                                spaced('-' * (expectedDigits ?? 6)),
                                 semanticsLabel: renewing
                                     ? 'Updating code'
                                     : 'No active code',
@@ -914,7 +952,6 @@ class _ProductShellState extends State<ProductShell>
             .toList()
           ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
     hadFresh = fresh.isNotEmpty || freshPrivate.isNotEmpty;
-    final desktop = _showCopyButton;
     Widget section(String title, List<Widget> cards) => cards.isEmpty
         ? const SizedBox.shrink()
         : Padding(
@@ -1014,7 +1051,14 @@ class _ProductShellState extends State<ProductShell>
               ),
             )
           : null;
-      final selection = desktop
+      // The selection affordance follows the device's primary input, never
+      // the viewport width: computers (web or native, touchscreen laptops
+      // included) always get checkboxes; touch-primary devices (Android or
+      // iOS phone/tablet, app or browser) hold-to-select instead (#432).
+      final touchPrimary =
+          defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS;
+      final selection = !touchPrimary
           ? Checkbox(
               value: selectedAccounts.contains(e.id),
               onChanged: (_) => setState(
@@ -1045,11 +1089,14 @@ class _ProductShellState extends State<ProductShell>
         tagRow,
         selection,
         pinned(e.id),
-        () => setState(
-          () => selectedAccounts.contains(e.id)
-              ? selectedAccounts.remove(e.id)
-              : selectedAccounts.add(e.id),
-        ),
+        // Hold-to-select exists only on touch-primary devices (#432).
+        touchPrimary
+            ? () => setState(
+                () => selectedAccounts.contains(e.id)
+                    ? selectedAccounts.remove(e.id)
+                    : selectedAccounts.add(e.id),
+              )
+            : null,
         selectedAccounts.isNotEmpty
             ? () => setState(
                 () => selectedAccounts.contains(e.id)
@@ -1193,12 +1240,60 @@ class _ProductShellState extends State<ProductShell>
         mounted &&
         (staged != null || identical(widget.organization, org)) &&
         widget.controller.store.ownerId == owner;
-    final originalDocument = org.document();
-    final draft = OrganizationStore()
-      ..restore(
-        {'revision': org.revision, ...org.document(), 'ranking': <Object>[]},
-        (org.document()['entries'] as List).map((e) => e['entryId'] as String),
-      );
+    Set<String> targets() {
+      final accessible = widget.controller.store.entries
+          .map((e) => e.id)
+          .toSet();
+      return ids.where(accessible.contains).toSet();
+    }
+
+    bool hasTag(String id, String tagId) =>
+        org.preferencesFor(id).tagIds.contains(tagId);
+    // Every change is saved the moment it is made. Null when saved. When the
+    // save fails the saved tags are reloaded and the change is tried once more
+    // on top of them, so a copy that was behind (changed on another device)
+    // does not fail. Otherwise a short note of what the server answered.
+    Future<String?> commitAndSave(
+      void Function(OrganizationStore d) change,
+    ) async {
+      String? detail;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final saved = org.document();
+        final d = OrganizationStore()
+          ..restore(
+            {'revision': org.revision, ...saved, 'ranking': <Object>[]},
+            (saved['entries'] as List).map((e) => e['entryId'] as String),
+          );
+        try {
+          change(d);
+        } on ArgumentError {
+          if (attempt == 0) rethrow;
+          return null; // the reloaded tags already match what was asked
+        }
+        if (!org.applyDraft(saved, d.document())) {
+          return 'The tags changed while saving.';
+        }
+        if (staged != null) return null;
+        final save = widget.saveOrganizationQuietly;
+        if (save == null) {
+          widget.onOrganizationChanged?.call();
+          return null;
+        }
+        detail = await save();
+        if (detail == null) return null;
+        if (!current()) return detail;
+        // Roll the eager change back locally. The save already tried to
+        // reload the server state; when the store still shows this failed
+        // change (the reload could not reach the server either), restore the
+        // pre-change snapshot so the UI never keeps what was not saved. A
+        // successful reload replaced the store, and the CAS then keeps the
+        // fresh server state instead.
+        final failed = org.document();
+        org.applyDraft(failed, saved);
+      }
+      return detail;
+    }
+
     final selectedEntry = ids.length == 1
         ? widget.controller.store.entries
               .where((entry) => entry.id == ids.single)
@@ -1207,246 +1302,251 @@ class _ProductShellState extends State<ProductShell>
     final tagTitle = selectedEntry == null
         ? 'Manage tags for ${ids.length} ${ids.length == 1 ? 'account' : 'accounts'}'
         : 'Manage tags for ${selectedEntry.service}';
-    final decisions = <String, bool>{};
     var newTag = '';
     var tagInputRevision = 0;
     String? tagError;
-    final accepted = await showDialog<bool>(
+    var saving = false;
+    String? failure, failureDetail;
+    // Runs one tag action: saves at once, shows a plain failure in the dialog.
+    Future<void> run(
+      StateSetter update,
+      String what,
+      void Function(OrganizationStore d) change, {
+      VoidCallback? onSaved,
+    }) async {
+      if (saving || !current()) return;
+      saving = true;
+      update(() {
+        failure = null;
+        failureDetail = null;
+        tagError = null;
+      });
+      String? detail;
+      var invalid = false;
+      try {
+        detail = await commitAndSave(change);
+      } on ArgumentError {
+        invalid = true;
+      }
+      saving = false;
+      if (!mounted) return;
+      update(() {
+        if (invalid) {
+          tagError = 'Use a unique tag name';
+        } else if (detail != null) {
+          failure = "Couldn't $what. Nothing was changed. Try again.";
+          failureDetail = detail;
+        } else {
+          onSaved?.call();
+        }
+      });
+    }
+
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          constraints: const BoxConstraints(maxWidth: 430),
-          title: Text(tagTitle),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: ValueKey('new-tag-$tagInputRevision'),
-                        decoration: InputDecoration(
-                          labelText: 'New tag',
-                          errorText: tagError,
+        builder: (context, update) {
+          final shown = targets();
+          bool? stateOf(String tagId) => shown.every((id) => hasTag(id, tagId))
+              ? true
+              : shown.every((id) => !hasTag(id, tagId))
+              ? false
+              : null;
+          return AlertDialog(
+            constraints: const BoxConstraints(maxWidth: 430),
+            title: Text(tagTitle),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: ValueKey('new-tag-$tagInputRevision'),
+                          decoration: InputDecoration(
+                            labelText: 'New tag',
+                            errorText: tagError,
+                          ),
+                          onChanged: (value) => update(() => newTag = value),
                         ),
-                        onChanged: (value) => update(() => newTag = value),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Create tag',
-                      onPressed: newTag.trim().isEmpty
-                          ? null
-                          : () => update(() {
-                              if (!current()) return;
-                              try {
+                      IconButton(
+                        tooltip: 'Create tag',
+                        onPressed: newTag.trim().isEmpty
+                            ? null
+                            : () {
                                 final id =
                                     'personal-${DateTime.now().microsecondsSinceEpoch}';
-                                draft.createTag(id, newTag.trim());
-                                decisions[id] = true;
-                                newTag = '';
-                                tagInputRevision++;
-                                tagError = null;
-                              } catch (_) {
-                                tagError = 'Use a unique tag name';
-                              }
-                            }),
-                      icon: const Icon(Icons.add),
-                    ),
-                  ],
-                ),
-                for (final tag in draft.tags)
-                  CheckboxListTile(
-                    tristate: true,
-                    title: Row(
-                      children: [
-                        Expanded(child: Text(tag.label)),
-                        IconButton(
-                          tooltip: 'Rename ${tag.label}',
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          onPressed: () async {
-                            var name = tag.label;
-                            final next = await showDialog<String>(
-                              context: context,
-                              builder: (c) => AlertDialog(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 400,
-                                ),
-                                title: const Text('Rename tag'),
-                                content: TextFormField(
-                                  initialValue: name,
-                                  onChanged: (v) => name = v,
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(c),
-                                    child: const Text('Cancel'),
-                                  ),
-                                  FilledButton(
-                                    onPressed: () => Navigator.pop(c, name),
-                                    child: const Text('Save'),
-                                  ),
-                                ],
-                              ),
-                            );
-                            if (next != null && current()) {
-                              update(() {
-                                try {
-                                  draft.renameTag(tag.id, next);
-                                  tagError = null;
-                                } catch (_) {
-                                  tagError = 'Use a unique tag name';
-                                }
-                              });
-                            }
-                          },
-                        ),
-                        IconButton(
-                          tooltip: 'Delete ${tag.label}',
-                          icon: const Icon(Icons.delete_outline, size: 18),
-                          onPressed: () async {
-                            final yes = await showDialog<bool>(
-                              context: context,
-                              builder: (c) => AlertDialog(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 400,
-                                ),
-                                title: Text('Delete ${tag.label}?'),
-                                content: const Text(
-                                  'This removes the tag from all accounts.',
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(c, false),
-                                    child: const Text('Cancel'),
-                                  ),
-                                  FilledButton(
-                                    onPressed: () => Navigator.pop(c, true),
-                                    child: const Text('Delete'),
-                                  ),
-                                ],
-                              ),
-                            );
-                            if (yes == true && current()) {
-                              update(() {
-                                draft.deleteTag(tag.id);
-                                decisions.remove(tag.id);
-                              });
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                    value:
-                        decisions[tag.id] ??
-                        (ids.every(
-                              (id) => org
-                                  .preferencesFor(id)
-                                  .tagIds
-                                  .contains(tag.id),
-                            )
-                            ? true
-                            : ids.every(
-                                (id) => !org
-                                    .preferencesFor(id)
-                                    .tagIds
-                                    .contains(tag.id),
-                              )
-                            ? false
-                            : null),
-                    onChanged: (_) => update(
-                      () => decisions[tag.id] =
-                          !(decisions[tag.id] ??
-                              ids.every(
-                                (id) => org
-                                    .preferencesFor(id)
-                                    .tagIds
-                                    .contains(tag.id),
-                              )),
-                    ),
+                                final label = newTag.trim();
+                                run(
+                                  update,
+                                  'create the tag $label',
+                                  (d) {
+                                    d.createTag(id, label);
+                                    for (final t in targets()) {
+                                      d.setTags(t, {
+                                        ...d.preferencesFor(t).tagIds,
+                                        id,
+                                      });
+                                    }
+                                  },
+                                  onSaved: () {
+                                    newTag = '';
+                                    tagInputRevision++;
+                                  },
+                                );
+                              },
+                        icon: const Icon(Icons.add),
+                      ),
+                    ],
                   ),
-                if (ids.length > 1 &&
-                    draft.tags.any(
-                      (tag) =>
-                          !decisions.containsKey(tag.id) &&
-                          ids.any(
-                            (id) =>
-                                org.preferencesFor(id).tagIds.contains(tag.id),
-                          ) &&
-                          !ids.every(
-                            (id) =>
-                                org.preferencesFor(id).tagIds.contains(tag.id),
-                          ),
-                    ))
-                  Container(
-                    key: const Key('mixed-tags-info'),
-                    margin: const EdgeInsets.only(top: 12),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: context.pal.accent.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: context.pal.accent.withValues(alpha: 0.25),
+                  if (failure != null)
+                    Padding(
+                      key: const Key('tags-failure'),
+                      padding: const EdgeInsets.only(top: 8, bottom: 4),
+                      child: OtpNotice(
+                        message: failure!,
+                        detail: failureDetail,
+                        dismiss: OtpNoticeDismiss.manual,
+                        onDismiss: () => update(() {
+                          failure = null;
+                          failureDetail = null;
+                        }),
                       ),
                     ),
-                    child: const Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.info_outline, size: 20),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Mixed tags stay unchanged unless you apply or remove them for all selected accounts.',
+                  for (final tag in org.tags)
+                    CheckboxListTile(
+                      tristate: true,
+                      title: Row(
+                        children: [
+                          Expanded(child: Text(tag.label)),
+                          IconButton(
+                            tooltip: 'Rename ${tag.label}',
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                            onPressed: () async {
+                              var name = tag.label;
+                              final next = await showDialog<String>(
+                                context: context,
+                                builder: (c) => AlertDialog(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 400,
+                                  ),
+                                  title: const Text('Rename tag'),
+                                  content: TextFormField(
+                                    initialValue: name,
+                                    onChanged: (v) => name = v,
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(c),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(c, name),
+                                      child: const Text('Save'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (next != null) {
+                                run(
+                                  update,
+                                  'rename the tag ${tag.label}',
+                                  (d) => d.renameTag(tag.id, next),
+                                );
+                              }
+                            },
                           ),
-                        ),
-                      ],
+                          IconButton(
+                            tooltip: 'Delete ${tag.label}',
+                            icon: const Icon(Icons.delete_outline, size: 18),
+                            onPressed: () async {
+                              final yes = await showDialog<bool>(
+                                context: context,
+                                builder: (c) => AlertDialog(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 400,
+                                  ),
+                                  title: Text('Delete ${tag.label}?'),
+                                  content: const Text(
+                                    'This removes the tag from all accounts.',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(c, false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(c, true),
+                                      child: const Text('Delete'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (yes == true) {
+                                run(
+                                  update,
+                                  'delete the tag ${tag.label}',
+                                  (d) => d.deleteTag(tag.id),
+                                );
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      value: stateOf(tag.id),
+                      onChanged: (_) {
+                        final on = stateOf(tag.id) != true;
+                        run(update, 'update the tags', (d) {
+                          for (final t in targets()) {
+                            final tags = {...d.preferencesFor(t).tagIds};
+                            on ? tags.add(tag.id) : tags.remove(tag.id);
+                            d.setTags(t, tags);
+                          }
+                        });
+                      },
                     ),
-                  ),
-              ],
+                  if (ids.length > 1 &&
+                      org.tags.any((tag) => stateOf(tag.id) == null))
+                    Container(
+                      key: const Key('mixed-tags-info'),
+                      margin: const EdgeInsets.only(top: 12),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: context.pal.accent.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: context.pal.accent.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: const Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.info_outline, size: 20),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Mixed tags stay unchanged unless you tick or untick them for all selected accounts.',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Apply'),
-            ),
-          ],
-        ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Done'),
+              ),
+            ],
+          );
+        },
       ),
     );
-    if (accepted != true) return;
-    if (!current()) {
-      if (mounted) {
-        OtpNotices.of(context).show(
-          'Account or tags changed. Reopen Tags and try again.',
-          severity: OtpNoticeSeverity.error,
-        );
-      }
-      return;
-    }
-    final accessible = widget.controller.store.entries.map((e) => e.id).toSet();
-    for (final id in ids.where(accessible.contains)) {
-      final tags = {...draft.preferencesFor(id).tagIds};
-      for (final choice in decisions.entries) {
-        choice.value ? tags.add(choice.key) : tags.remove(choice.key);
-      }
-      draft.setTags(id, tags);
-    }
-    if (!org.applyDraft(originalDocument, draft.document())) {
-      if (mounted) {
-        OtpNotices.of(context).show(
-          'Tags changed while this dialog was open. Reopen and try again.',
-          severity: OtpNoticeSeverity.error,
-        );
-      }
-      return;
-    }
-    if (staged == null) widget.onOrganizationChanged?.call();
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   Widget empty(String title, String body, {Widget? action}) => Card(
@@ -1724,6 +1824,18 @@ class _ProductShellState extends State<ProductShell>
         },
       );
     }
+    if (detail.sharing) {
+      final builder = widget.sharePanelBuilder;
+      final ids = widget.controller.store.entries
+          .where((e) => selectedAccounts.contains(e.id) && e.manage)
+          .map((e) => e.id)
+          .toSet();
+      if (builder == null || ids.isEmpty) {
+        unavailable();
+        return const SizedBox.shrink();
+      }
+      return builder(Set.unmodifiable(ids), closeDetails);
+    }
     final now = widget.clock();
     final reviews = widget.controller.contexts.where(
       (r) =>
@@ -1981,11 +2093,29 @@ class _ProductShellState extends State<ProductShell>
     );
     final input = widget.controller.store.entries;
     void pin() {
+      final store = org;
+      if (store == null) return;
+      final before = store.document();
       for (final id in selectedAccounts.where(known)) {
-        org!.setPinned(id, !allPinned);
+        store.setPinned(id, !allPinned);
       }
-      widget.onOrganizationChanged?.call();
       setState(() {});
+      final save = widget.saveOrganization;
+      if (save == null) {
+        widget.onOrganizationChanged?.call();
+        return;
+      }
+      unawaited(() async {
+        final saved = await save().catchError((Object _) => false);
+        if (!saved && mounted) {
+          // Undo the eager toggle when the save failed and the post-failure
+          // reload could not replace the store; the CAS keeps fresh server
+          // state when it could.
+          if (store.applyDraft(store.document(), before)) {
+            setState(() {});
+          }
+        }
+      }());
     }
 
     void tags() => editAccountTags(selectedAccounts.where(known).toSet());
@@ -1999,10 +2129,17 @@ class _ProductShellState extends State<ProductShell>
         .map((e) => e.id)
         .toSet();
     final canShare =
-        widget.onShareEntries != null &&
+        (widget.onShareEntries != null || widget.sharePanelBuilder != null) &&
         shareIds.isNotEmpty &&
         shareIds.length == selectedAccounts.length;
-    void share() => widget.onShareEntries?.call(Set.unmodifiable(shareIds));
+    void share() {
+      if (widget.sharePanelBuilder != null) {
+        openDetails(sharingDetailRoute);
+      } else {
+        widget.onShareEntries?.call(Set.unmodifiable(shareIds));
+      }
+    }
+
     final canDetails =
         selectedAccounts.length == 1 &&
         input.any((e) => selectedAccounts.contains(e.id));
@@ -2170,20 +2307,23 @@ class _ProductShellState extends State<ProductShell>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, size) {
+      final panelHost = AdaptivePanelScope.maybeOf(context);
+      panelHost?.onPanelOpened = closeDetailsForPanel;
       final detailPage = routedDetails();
-      if (detailPage != null && size.maxWidth <= 700) return detailPage;
+      final panel = panelHost?.panelWidget;
+      final slot = panel ?? detailPage;
+      if (slot != null &&
+          adaptivePanelModeFor(size.maxWidth) == AdaptivePanelMode.fullScreen) {
+        return slot;
+      }
       final desktop = size.maxWidth > 700;
       _showCopyButton = desktop;
       queueBatchSelection();
       final list = ListView(
         controller: _batchScroll,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(
-          desktop ? 0 : 12,
-          desktop ? 20 : 14,
-          desktop ? 0 : 12,
-          30,
-        ),
+        // Same side gutter at every width and column count.
+        padding: EdgeInsets.fromLTRB(12, desktop ? 20 : 14, 12, 30),
         children: [
           if (!desktop &&
               _copyHint &&
@@ -2197,6 +2337,7 @@ class _ProductShellState extends State<ProductShell>
                 widget.organizationMessage,
                 key: const Key('organization-message'),
                 notice: !widget.organizationMessageIsError,
+                onDismiss: widget.onOrganizationMessageDismissed,
               ),
             ),
           body(),
@@ -2205,7 +2346,7 @@ class _ProductShellState extends State<ProductShell>
             const OtpNotice(
               key: Key('connection-lost'),
               message: 'Connection to the server was lost. Reload the page.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
             if (widget.pageReload != null)
               TextButton.icon(
@@ -2443,17 +2584,16 @@ class _ProductShellState extends State<ProductShell>
           ),
         ),
       );
-      if (detailPage == null) return workspacePage;
-      return Row(
-        key: const Key('details-right-panel'),
-        children: [
-          Expanded(child: workspacePage),
-          VerticalDivider(width: 1, color: context.pal.line),
-          SizedBox(
-            width: (size.maxWidth * 0.42).clamp(360.0, 520.0),
-            child: detailPage,
-          ),
-        ],
+      if (slot == null) return workspacePage;
+      return AdaptiveSidePanelLayout(
+        width: size.maxWidth,
+        main: workspacePage,
+        panel: slot,
+        rowKey: const Key('details-right-panel'),
+        dividerColor: context.pal.line,
+        onBarrierDismiss: panel == null || panelHost == null
+            ? closeDetails
+            : (panelHost.panelDismissible ? panelHost.close : null),
       );
     },
   );

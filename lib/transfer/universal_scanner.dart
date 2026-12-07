@@ -1,3 +1,5 @@
+import '../otp_notice.dart';
+import '../scanner_overlay.dart';
 import '../sharing_invite_link.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -44,7 +46,7 @@ String migrationErrorMessage(OtpFormatError e) => switch (e) {
   OtpFormatError.unsupportedType =>
     'This export has a code type that is not supported.',
   _ =>
-    'The QR code was scanned, but its contents are not a valid Google Authenticator export (${e.name}). Show the export again, or export again from the source app.',
+    'The QR code was scanned, but its contents are not a valid Google Authenticator export. Show the export again, or export again from the source app.',
 };
 
 /// The one scanner for adding keys. It reads the QR itself: a normal setup QR
@@ -62,7 +64,7 @@ class UniversalScannerPage extends StatefulWidget {
 
 class _UniversalScannerState extends State<UniversalScannerPage> {
   final collection = MigrationCollection();
-  String error = '';
+  ScannerStatus? status;
   QrCameraProblem? problem;
   bool done = false;
 
@@ -104,7 +106,12 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
             done = true;
             Navigator.of(context).pop<ScanOutcome>(ScannedMigration(outcome));
           } else if (mounted) {
-            setState(() => error = '');
+            setState(
+              () => status = ScannerStatus(
+                OtpNoticeSeverity.success,
+                'Scanned ${collection.collected} of ${collection.expected} Google export QR codes. Show the next one, in any order.',
+              ),
+            );
           }
         } on OtpFormatException catch (e) {
           _say(migrationErrorMessage(e.error));
@@ -115,7 +122,13 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
   }
 
   void _say(String m) {
-    if (mounted && error != m) setState(() => error = m);
+    final next = ScannerStatus(
+      m == PhoneSigninQr.wrongScannerNotice
+          ? OtpNoticeSeverity.warning
+          : OtpNoticeSeverity.error,
+      m,
+    );
+    if (mounted && status != next) setState(() => status = next);
   }
 
   @override
@@ -124,15 +137,9 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
     super.dispose();
   }
 
-  String get hint {
-    if (error.isNotEmpty) return error;
-    if (collection.collected > 0) {
-      return 'Google export: scanned ${collection.collected} of ${collection.expected} QR codes. '
-          'Show the next one. Order does not matter.';
-    }
-    return 'Point the camera at a setup QR code, or at a Google Authenticator export QR code. '
-        'The image is read on this device only.';
-  }
+  static const hint =
+      'Point the camera at a setup QR code, or at a Google Authenticator export QR code. '
+      'The image is read on this device only.';
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -159,19 +166,7 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
               ),
             ),
           ),
-        Positioned(
-          left: 16,
-          right: 16,
-          bottom: 24,
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.black87,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(hint, style: const TextStyle(color: Colors.white)),
-          ),
-        ),
+        ScannerOverlay(instruction: hint, status: status),
       ],
     ),
   );

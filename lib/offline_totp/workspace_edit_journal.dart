@@ -8,7 +8,12 @@ library;
 /// Device and operation identifiers break equal-time ties deterministically.
 final class EditStamp implements Comparable<EditStamp> {
   EditStamp(this.editedAtMs, this.deviceId, this.operationId) {
-    if (editedAtMs < 0 || !_id(deviceId) || !_id(operationId)) {
+    if (editedAtMs < 0 ||
+        editedAtMs > 9007199254740991 ||
+        !_id(deviceId) ||
+        !_id(operationId) ||
+        deviceId.length > 64 ||
+        operationId.length > 64) {
       throw const FormatException('Invalid edit stamp');
     }
   }
@@ -49,7 +54,12 @@ final class WorkspaceEdit {
         field == 'deleted' ||
         (field.startsWith('tag/') && _id(field.substring(4)));
     if ((!text && !flag) ||
-        (text && (value is! String || (value as String).length > 256)) ||
+        (text &&
+            (value is! String ||
+                (value as String).length > 120 ||
+                value != (value as String).trim() ||
+                RegExp(r'[\x00-\x1f\x7f]').hasMatch(value as String) ||
+                (field == 'label' && (value as String).isEmpty))) ||
         (flag && value is! bool) ||
         (field == 'deleted' && value != true)) {
       throw const FormatException('Invalid workspace edit');

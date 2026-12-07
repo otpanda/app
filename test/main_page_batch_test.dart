@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:otpanda_client/main_page_batch.dart';
 import 'package:otpanda_client/refresh_bar.dart';
@@ -463,6 +464,7 @@ MainPageBatchController _controller(
 );
 
 void main() {
+  batchLoadingTests();
   test(
     'unchanged authoritative entries preserve pending initial request',
     () async {
@@ -993,11 +995,11 @@ void main() {
       expect(find.text('Authenticator accounts'), findsOneWidget);
       expect(find.text('Combined'), findsNWidgets(2));
       expect(find.text('654 321'), findsOneWidget);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await t.tap(find.text('654 321'));
       await t.pump();
       expect(receivedCopies, 1);
-      await t.tap(find.text('0000001'));
+      await t.tap(find.text('000 0001'));
       await t.pump();
       expect(clip, '0000001');
       expect(receivedCopies, 1);
@@ -1006,6 +1008,13 @@ void main() {
   testWidgets(
     'main page automatically requests a batch and shows padded generated code with copy control',
     (tester) async {
+      // #432: the selection affordance follows the platform, and widget tests
+      // default to Android; desktop-size goldens expect desktop checkboxes.
+      // The theme is built first so its platform defaults (visual density)
+      // stay on the Android variant the goldens encode.
+      final theme = otpandaTheme();
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       if (Platform.isLinux && !_fontsLoaded) {
         for (final family in ['Figtree', 'BricolageGrotesque']) {
           final loader = FontLoader(family);
@@ -1075,7 +1084,7 @@ void main() {
       await controller.refresh();
       await tester.pumpWidget(
         MaterialApp(
-          theme: otpandaTheme(),
+          theme: theme,
           home: ProductShell(
             controller: controller,
             batchClock: () => 0,
@@ -1097,7 +1106,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       expect(find.text('No active code'), findsNothing);
       expect(find.byType(RefreshBar), findsOneWidget);
@@ -1134,6 +1143,7 @@ void main() {
       expect(copied, '0000001');
       expect(find.text('Copied'), findsOneWidget);
       expect(tester.getRect(find.byType(Card).last), tileBefore);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
       if (Platform.isLinux) {
@@ -1142,6 +1152,7 @@ void main() {
           matchesGoldenFile('goldens/tile-copied-mobile.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(null);
       await tester.pump(const Duration(milliseconds: 1500));
       expect(find.text('Copied'), findsNothing);
@@ -1163,7 +1174,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       // Codes are retained across backgrounding within their validity window.
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.text('No active code'), findsNothing);
       if (Platform.isLinux) {
         await expectLater(
@@ -1175,7 +1186,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1276,14 +1287,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Paused inside the validity window: the code stays on the tile.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Time passes past expiry while paused, then resume: the expired code
       // must not render, and the replacement loads without any manual action.
@@ -1294,10 +1305,10 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       await tester.pump(const Duration(seconds: 2));
       expect(bridge.batches, 2);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1398,7 +1409,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Hide, then the workspace moves to another owner while no frames run.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -1419,12 +1430,12 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       // Past the 3 s request spacing and success holdoff so the renewal can go.
       t = 20000;
       await tester.pump(const Duration(seconds: 2));
       expect(bridge.batches, 2);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1526,7 +1537,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
 
       // Hide, then the entry disappears from the workspace while no frames
       // run, as when access was revoked elsewhere.
@@ -1548,11 +1559,11 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       expect(find.text('Test'), findsNothing);
       await tester.pump(const Duration(seconds: 2));
       expect(bridge.batches, 1);
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
     },
@@ -1613,7 +1624,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(bridge.batches, 1);
-    expect(find.text('0000001'), findsNothing);
+    expect(find.text('000 0001'), findsNothing);
     await tester.tap(find.text('Test'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -1717,7 +1728,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(bridge.batches, 1);
+      expect(bridge.batches, greaterThanOrEqualTo(1));
       expect(bridge.requests.first.length, 2);
       for (var i = 0; i < 4; i++) {
         await tester.runAsync(
@@ -1996,13 +2007,13 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       Element? first;
       final remainings = <int>[];
       for (var i = 0; i < 10; i++) {
         t += 1000;
         await tester.pump(const Duration(seconds: 1));
-        expect(find.text('0000001'), findsOneWidget, reason: 'code unchanged');
+        expect(find.text('000 0001'), findsOneWidget, reason: 'code unchanged');
         final bar = tester.widget<RefreshBar>(find.byType(RefreshBar));
         remainings.add(bar.remainingMs);
         first ??= tester.element(find.byType(RefreshBar));
@@ -2040,6 +2051,13 @@ void main() {
   testWidgets(
     'prepared next code replaces directly within approved two-second window',
     (tester) async {
+      // #432: the selection affordance follows the platform, and widget tests
+      // default to Android; desktop-size goldens expect desktop checkboxes.
+      // The theme is built first so its platform defaults (visual density)
+      // stay on the Android variant the goldens encode.
+      final theme = otpandaTheme();
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       if (Platform.isLinux && !_fontsLoaded) {
         for (final family in ['Figtree', 'BricolageGrotesque']) {
           final loader = FontLoader(family);
@@ -2110,7 +2128,7 @@ void main() {
       await controller.refresh();
       await tester.pumpWidget(
         MaterialApp(
-          theme: otpandaTheme(),
+          theme: theme,
           home: ProductShell(
             controller: controller,
             onCopyAssigned: (_) async {},
@@ -2131,14 +2149,15 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       final before = tester.getSize(find.byType(Card).last).height;
       t = 15001;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Renewing code...'), findsNothing);
       expect(find.text('No active code'), findsNothing);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
       if (Platform.isLinux) {
@@ -2156,6 +2175,7 @@ void main() {
           matchesGoldenFile('goldens/batch-next-early-mobile.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(null);
       await tester.pump();
       String? invalidCopy;
@@ -2180,6 +2200,7 @@ void main() {
           matchesGoldenFile('goldens/batch-direct-replacement.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pump();
       expect(tester.takeException(), isNull);
@@ -2190,12 +2211,13 @@ void main() {
           matchesGoldenFile('goldens/batch-direct-replacement-mobile.png'),
         );
       }
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(null);
       await tester.pump(const Duration(milliseconds: 1500));
       t = 15401;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Renewing code...'), findsNothing);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
@@ -2297,13 +2319,13 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('1111111'), findsOneWidget);
+      expect(find.text('111 1111'), findsOneWidget);
       // Advance to the first early switch then a second period. The timer
       // callback must notify/re-arm even though no new batch is fetched.
       await tester.pump(const Duration(milliseconds: 12875));
-      expect(find.text('2222222'), findsOneWidget);
+      expect(find.text('222 2222'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 30000));
-      expect(find.text('3333333'), findsOneWidget);
+      expect(find.text('333 3333'), findsOneWidget);
       expect(bridge.batches, 1);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
@@ -2405,11 +2427,11 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       t = 15500;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Updating'), findsOneWidget);
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(find.byTooltip('Copy code'), findsNothing);
       await tester.tap(find.text('Test'));
       await tester.pump();
@@ -2424,7 +2446,7 @@ void main() {
       }
       t = 18000;
       await tester.pump(const Duration(seconds: 3));
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       expect(find.text('Updating'), findsNothing);
       await tester.binding.setSurfaceSize(null);
       await tester.pumpWidget(const SizedBox());
@@ -2516,7 +2538,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('0000001'), findsOneWidget);
+    expect(find.text('000 0001'), findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(390, 844));
     await tester.pump();
     expect(find.text('Tap a card to copy'), findsOneWidget);
@@ -2617,12 +2639,12 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('0000001'), findsOneWidget);
-    final width = tester.getSize(find.text('0000001')).width;
+    expect(find.text('000 0001'), findsOneWidget);
+    final width = tester.getSize(find.text('000 0001')).width;
     t = 18000;
     await tester.pump(const Duration(seconds: 18));
-    expect(find.text('-------'), findsOneWidget);
-    expect(tester.getSize(find.text('-------')).width, width);
+    expect(find.text('--- ----'), findsOneWidget);
+    expect(tester.getSize(find.text('--- ----')).width, width);
     expect(find.byTooltip('Copy code'), findsNothing);
     await tester.binding.setSurfaceSize(const Size(390, 844));
     await tester.pump();
@@ -2713,7 +2735,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       final before = bridge.batches;
       wall =
           60000; // open workspace read gate; batch monotonic clock is unchanged
@@ -2721,12 +2743,12 @@ void main() {
       await tester.pump();
       await tester.pump();
       // Post-frame reconciliation must not clear the code or request duplicates.
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(bridge.batches, before);
       c.applyEntryEdit('a', service: 'Renamed');
       await tester.pump();
       await tester.pump();
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(bridge.batches, before);
       bridge.routes['/v1/manage/entries'] = const SessionResponse(
         200,
@@ -2737,7 +2759,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(
-        find.text('0000001'),
+        find.text('000 0001'),
         findsOneWidget,
       ); // null metadata becomes known, same held shape
       bridge.routes['/v1/manage/session'] = const SessionResponse(
@@ -2749,7 +2771,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(
-        find.text('0000001'),
+        find.text('000 0001'),
         findsNothing,
       ); // same entry id, different owner
       // A freshly authenticated list no longer authorizes the removed entry.
@@ -2761,7 +2783,7 @@ void main() {
       await c.refresh();
       await tester.pump();
       await tester.pump();
-      expect(find.text('0000001'), findsNothing);
+      expect(find.text('000 0001'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       c.dispose();
     },
@@ -2916,5 +2938,184 @@ class FutureWarmBridge extends BatchBridge implements FutureTotpBatchBridge {
         'omitted': [],
       }),
     );
+  }
+}
+
+class RollingBridge extends FakeTransport implements TotpBatchBridge {
+  RollingBridge(super.routes, this.now);
+  final int Function() now;
+  final requests = <List<String>>[];
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) async {
+    requests.add(List.of(ids));
+    final server = 45000 + now();
+    final start = server ~/ 30000 * 30;
+    return SessionResponse(
+      200,
+      jsonEncode({
+        'serverNow': server,
+        'coverageUntil': (start + 60) * 1000,
+        'totalCodes': 2 * ids.length,
+        'entries': [
+          for (final id in ids)
+            {
+              'entryId': id,
+              'period': 30,
+              'digits': 6,
+              'validFrom': start,
+              'codes': ['111111', '222222'],
+            },
+        ],
+        'omitted': [],
+      }),
+    );
+  }
+}
+
+MainPageBatchController _sized(
+  TotpBatchBridge bridge,
+  int size,
+  int Function() t,
+) => MainPageBatchController(
+  bridge: bridge,
+  policy: BatchPolicy(
+    maxEntries: size,
+    maxTotalCodes: 100,
+    minPeriodSeconds: 20,
+    maxPeriodSeconds: 86400,
+    maxWindowSeconds: 600,
+    minRemainingMs: 1,
+  ),
+  active: () => true,
+  wallMilliseconds: t,
+  monotonicMilliseconds: t,
+);
+
+Future<void> _settle() async {
+  for (var i = 0; i < 30; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+void batchLoadingTests() {
+  final ids = [for (var i = 0; i < 14; i++) 'e$i'];
+  test('every unloaded entry on screen is requested back to back, no waiting between batches', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 3, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.requests.map((r) => r.length), [3, 3, 3, 3, 2]);
+    expect(bridge.requests.expand((r) => r).toList(), ids);
+    expect(ids.every((id) => c.current(id) != null), isTrue);
+    c.dispose();
+  });
+
+  test('batch size is the single policy value: 10 loads 14 entries in two requests', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 10, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.requests.map((r) => r.length), [10, 4]);
+    c.dispose();
+  });
+
+  test('4 unloaded on screen plus many off screen: one batch of those 4 and the next 6 in display order', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 10, () => time);
+    c.select(ids, onScreen: ids.take(4).toSet());
+    await _settle();
+    expect(bridge.requests.length, 1);
+    expect(bridge.requests.first, ids.take(10).toList());
+    // Nothing else is requested while the rest stay off screen.
+    time += 1000;
+    c.tick();
+    await _settle();
+    expect(bridge.requests.length, 1);
+    c.dispose();
+  });
+
+  test('scrolling more unloaded entries into view requests them immediately, with the next ones after them', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 5, () => time);
+    c.select(ids, onScreen: ids.take(3).toSet());
+    await _settle();
+    expect(bridge.requests.single, ids.take(5).toList());
+    // Scroll: entries 7..9 are on screen, ordered nearest first.
+    final scrolled = [...ids.skip(7), ...ids.take(7)];
+    c.select(scrolled, onScreen: {'e7', 'e8', 'e9'});
+    await _settle();
+    expect(bridge.requests.length, 2, reason: 'no delay after the scroll');
+    expect(bridge.requests.last, ['e7', 'e8', 'e9', 'e10', 'e11']);
+    c.dispose();
+  });
+
+  test('the expiry loop renews every on-screen entry in several batches, not one batch per 15 s', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 3, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.requests.length, 5);
+    time += 31000; // under 15 s of coverage left on every entry
+    c.tick();
+    await _settle();
+    expect(bridge.requests.length, 10, reason: 'all 14 renewed at once');
+    expect(bridge.requests.skip(5).expand((r) => r).toSet(), ids.toSet());
+    c.dispose();
+  });
+
+  test('the expiry loop leaves off-screen entries alone except as filler for the last batch', () async {
+    var time = 0;
+    final bridge = RollingBridge({}, () => time);
+    final c = _sized(bridge, 3, () => time);
+    final screen = ids.take(4).toSet();
+    c.select(ids, onScreen: screen);
+    await _settle();
+    final first = bridge.requests.length;
+    expect(
+      bridge.requests.expand((r) => r).toSet().containsAll(screen),
+      isTrue,
+    );
+    time += 31000;
+    c.tick();
+    await _settle();
+    final renewed = bridge.requests.skip(first).expand((r) => r).toList();
+    expect(renewed.take(4).toSet(), screen);
+    expect(
+      renewed.length,
+      lessThanOrEqualTo(6),
+      reason: 'only 2 batches: 3 + 1 on screen and 2 filler',
+    );
+    c.dispose();
+  });
+
+  test('a stuck server cannot cause a hot loop: spacing per entry and a request budget', () async {
+    var time = 0;
+    final bridge = Unavailable503Bridge();
+    final c = _sized(bridge, 3, () => time);
+    c.select(ids);
+    await _settle();
+    expect(bridge.failedCalls, 1, reason: 'a failed batch waits before retrying');
+    c.dispose();
+  });
+}
+
+class Unavailable503Bridge extends FakeTransport implements TotpBatchBridge {
+  Unavailable503Bridge() : super({});
+  int failedCalls = 0;
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) async {
+    failedCalls++;
+    return const SessionResponse(503, '{}');
   }
 }

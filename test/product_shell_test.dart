@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:otpanda_client/copy_hint.dart';
 import 'package:otpanda_client/organization_contract.dart';
@@ -12,11 +13,15 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/adaptive_panel.dart';
+import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/main.dart';
+import 'package:otpanda_client/branding.dart';
 import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/profile_header.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
+import 'package:otpanda_client/service_logo.dart';
 import 'package:otpanda_client/session_contract.dart';
 
 class FakeTransport implements BrowserSessionBridge {
@@ -137,6 +142,10 @@ Future<void> pump(
   String? navigation,
   ValueChanged<String>? onNavigate,
   ValueChanged<Set<String>>? onShareEntries,
+  Widget Function(Set<String>, VoidCallback)? sharePanelBuilder,
+  Future<String?> Function()? saveQuietly,
+  Future<bool> Function()? save,
+  bool panelScope = false,
 }) async {
   t.view.physicalSize = const Size(360, 800);
   t.view.devicePixelRatio = 1;
@@ -148,14 +157,19 @@ Future<void> pump(
   await t.pumpWidget(
     MaterialApp(
       theme: dark ? otpandaDarkTheme() : otpandaTheme(),
-      home: ProductShell(
-        showHeaderBrand:
-            true, // Existing shell layout/goldens exercise web chrome.
+      home: maybeScope(
+        panelScope,
+        ProductShell(
+          showHeaderBrand:
+              true, // Existing shell layout/goldens exercise web chrome.
         controller: controller,
         onShareEntries: onShareEntries,
+        sharePanelBuilder: sharePanelBuilder,
         navigation: navigation,
         onNavigate: onNavigate,
         organization: organization,
+        saveOrganizationQuietly: saveQuietly,
+          saveOrganization: save,
         showTileTags: showTags,
         copyHintStore: copyHintStore,
         assignmentEnabled: assignmentEnabled,
@@ -163,15 +177,19 @@ Future<void> pump(
         onCopyAssigned: (_) async {},
         onCopyPrivate: (_) async {},
         clock: () => now,
-        onSignedOut: () {},
+          onSignedOut: () {},
+        ),
       ),
     ),
   );
   await t.pumpAndSettle();
 }
 
+Widget maybeScope(bool panelScope, Widget child) =>
+    panelScope ? AdaptivePanelScope(child: child) : child;
+
 void main() {
-  for (final width in [320.0, 360.0, 390.0, 391.0, 412.0, 430.0, 1100.0]) {
+  for (final width in [320.0, 360.0, 390.0, 391.0, 412.0, 430.0, 1100.0, 1920.0]) {
     testWidgets(
       'Share remains beside Delete at $width and preserves exact selection',
       (t) async {
@@ -194,7 +212,14 @@ void main() {
             ],
           ),
         );
-        await pump(t, tr, dark: width == 391, onShareEntries: selected.add);
+        await pump(
+          t,
+          tr,
+          dark: width == 391,
+          onShareEntries: selected.add,
+          sharePanelBuilder: (ids, close) =>
+              SizedBox(key: const Key('sharing-panel'), child: Text('$ids')),
+        );
         t.view.physicalSize = Size(width, 800);
         await t.pumpAndSettle();
         await t.longPress(find.text('Alpha'));
@@ -240,14 +265,204 @@ void main() {
         }
         await t.tap(find.byKey(const Key('selection-share')));
         await t.pumpAndSettle();
-        expect(selected, [
-          {'a'},
-        ]);
+        if (width > 700) {
+          // Desktop opens the sharing screen in the side panel instead:
+          // floating with an overlay on medium screens, docked on very wide
+          // ones.
+          expect(selected, isEmpty);
+          expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
+          expect(find.text('{a}'), findsOneWidget);
+          if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
+            expect(
+              find.byKey(const Key('details-right-panel')),
+              findsOneWidget,
+            );
+            expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+          } else {
+            expect(find.byKey(const Key('details-right-panel')), findsNothing);
+            expect(
+              find.byKey(const Key('adaptive-side-panel')),
+              findsOneWidget,
+            );
+          }
+        } else {
+          // Mobile opens the sharing screen full screen through the same
+          // details route, never the settings page.
+          expect(selected, isEmpty);
+          expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
+          expect(find.text('{a}'), findsOneWidget);
+        }
         expect(tr.calls2, isEmpty);
         expect(t.takeException(), isNull);
       },
     );
   }
+
+  testWidgets('Share falls back to onShareEntries without a panel builder', (
+    t,
+  ) async {
+    final selected = <Set<String>>[];
+    final tr = RemovalFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'account_name': 'me',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, onShareEntries: selected.add);
+    t.view.physicalSize = const Size(390, 800);
+    await t.pumpAndSettle();
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('selection-share')));
+    await t.pumpAndSettle();
+    expect(selected, [
+      {'a'},
+    ]);
+    expect(t.takeException(), isNull);
+  });
+  for (final width in [1100.0, 1920.0]) {
+    testWidgets('details panel follows the adaptive rules at $width', (
+      t,
+    ) async {
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Details'));
+      await t.pumpAndSettle();
+      expect(find.byType(AccountDetailsPage), findsOneWidget);
+      if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
+        // Very wide: docked, no overlay, main content stays interactive.
+        expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsOneWidget);
+      } else {
+        // Medium: floating over a blocking overlay; a tap outside closes.
+        expect(find.byKey(const Key('details-right-panel')), findsNothing);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsNothing);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('one side panel at a time: a docking flow replaces the details and the details replace it back', (
+    t,
+  ) async {
+    final tr = RemovalFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'account_name': 'me',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, panelScope: true);
+    t.view.physicalSize = const Size(1920, 800);
+    await t.pumpAndSettle();
+    final host = AdaptivePanelScope.maybeOf(
+      t.element(find.byType(ProductShell)),
+      listen: false,
+    )!;
+
+    // Open the details view, then dock a flow: the flow replaces them.
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Details'));
+    await t.pumpAndSettle();
+    expect(find.byType(AccountDetailsPage), findsOneWidget);
+    host.open<void>(
+      (_) => const AdaptivePanel(
+        title: 'Docked flow',
+        child: Text('Docked body'),
+      ),
+    ).ignore();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Docked body'), findsOneWidget);
+    expect(find.byType(AccountDetailsPage), findsNothing);
+
+    // Opening details again replaces the docked flow. The selection from
+    // before is still active, so no second long-press (that would toggle it
+    // off).
+    await t.tap(find.byTooltip('Details'));
+    await t.pumpAndSettle();
+    expect(find.byType(AccountDetailsPage), findsOneWidget);
+    expect(find.text('Docked body'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final width in [1100.0, 1920.0]) {
+    testWidgets('details panel follows the adaptive rules at $width', (
+      t,
+    ) async {
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Details'));
+      await t.pumpAndSettle();
+      expect(find.byType(AccountDetailsPage), findsOneWidget);
+      if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
+        // Very wide: docked, no overlay, main content stays interactive.
+        expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsOneWidget);
+      } else {
+        // Medium: floating over a blocking overlay; a tap outside closes.
+        expect(find.byKey(const Key('details-right-panel')), findsNothing);
+        expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+        await t.tapAt(const Offset(20, 400));
+        await t.pumpAndSettle();
+        expect(find.byType(AccountDetailsPage), findsNothing);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+
   setUpAll(() async {
     if (Platform.isLinux && Platform.environment['TEST_NO_FONTS'] != '1') {
       for (final family in ['Figtree', 'BricolageGrotesque']) {
@@ -529,6 +744,15 @@ void main() {
       await pump(t, tr, copyHintStore: pref);
       expect(find.byIcon(Icons.copy_outlined), findsNothing);
       expect(find.text('Tap a card to copy'), findsOneWidget);
+      // The header brand image decodes on the real IO thread; wait for it so
+      // the first golden never races the codec (#143 flake).
+      await t.runAsync(
+        () => precacheImage(
+          MemoryImage(ottyImage),
+          t.element(find.byType(ProductShell)),
+        ),
+      );
+      await t.pumpAndSettle();
       if (Platform.isLinux) {
         await expectLater(
           find.byType(ProductShell),
@@ -555,6 +779,11 @@ void main() {
       }
       t.platformDispatcher.clearTextScaleFactorTestValue();
       await t.pumpAndSettle();
+      // #432: the selection affordance follows the platform, and widget tests
+      // default to Android. The desktop golden expects desktop checkboxes,
+      // so switch the platform along with the size.
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       t.view.physicalSize = const Size(1200, 900);
       await t.pumpAndSettle();
       expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
@@ -573,6 +802,7 @@ void main() {
       await t.tap(find.text('Acme'));
       await t.pump();
       expect(find.text('Copied'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       t.view.physicalSize = const Size(390, 844);
       await t.pumpAndSettle();
       expect(find.byIcon(Icons.copy_outlined), findsNothing);
@@ -638,6 +868,32 @@ void main() {
       c.dispose();
     },
   );
+
+  for (final width in [701.0, 800.0, 1000.0, 1100.0]) {
+    testWidgets('account tiles keep the same side padding at $width', (t) async {
+      final org = OrganizationStore()..reconcileEntries(['a', 'b', 'c']);
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            for (final id in ['a', 'b', 'c'])
+              {
+                'entry_id': id,
+                'service_name': 'Svc $id',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+          ],
+          codes: const [],
+        ),
+      );
+      await pump(t, tr, organization: org);
+      t.view.physicalSize = Size(width, 800);
+      await t.pumpAndSettle();
+      final grid = t.getRect(find.byType(Wrap).first);
+      expect(grid.left, greaterThanOrEqualTo(12));
+      expect(grid.right, lessThanOrEqualTo(width - 12));
+    });
+  }
 
   for (final width in [320.0, 390.0, 701.0, 800.0, 1100.0, 1600.0, 391.0]) {
     testWidgets('selection header preserves code position at $width', (
@@ -859,7 +1115,7 @@ void main() {
       await t.longPress(find.text('Alpha'));
       await t.pumpAndSettle();
       expect(t.getTopLeft(find.text('Alpha')), beforeSelection);
-      expect(find.bySemanticsLabel('1 selected'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('1 selected')), findsOneWidget);
       expect(find.byType(Checkbox), findsNothing);
       expect(
         t.widget<IconButton>(find.byKey(const Key('edit-a'))).onPressed,
@@ -889,7 +1145,10 @@ void main() {
       await t.tap(find.byTooltip('Create tag'));
       await t.pumpAndSettle();
       expect(find.text('Work'), findsOneWidget);
-      await t.tap(find.text('Apply'));
+      expect(org.preferencesFor('a').tagIds, isNotEmpty, reason: 'saved at once');
+      expect(find.text('Apply'), findsNothing);
+      expect(find.text('Cancel'), findsNothing);
+      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(org.preferencesFor('a').tagIds, isNotEmpty);
       expect(find.byIcon(Icons.sell_outlined), findsNWidgets(2));
@@ -963,6 +1222,126 @@ void main() {
     expect(find.text('Acme'), findsOneWidget);
     expect(find.text('123 456'), findsOneWidget);
   });
+
+  testWidgets('dash placeholder follows the entry digit grouping (#366)', (
+    t,
+  ) async {
+    await pump(
+      t,
+      FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Eight Live',
+              'digits': 8,
+              'capabilities': {'manage': true},
+            },
+            {
+              'entry_id': 'e2',
+              'service_name': 'Eight Waiting',
+              'digits': 8,
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'e1',
+              'code': '12345678',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      ),
+    );
+    // The code groups 4+4; the codeless entry's dashes group the same way.
+    final code = find.text('1234 5678');
+    final dashes = find.text('---- ----');
+    expect(code, findsOneWidget);
+    expect(dashes, findsOneWidget);
+    // Same monospace font, size and grouping: identical width, so the
+    // placeholder holds exactly the space the code will take.
+    expect(t.getSize(dashes).width, t.getSize(code).width);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(ProductShell),
+        matchesGoldenFile('goldens/placeholder-grouping-mobile.png'),
+      );
+    }
+  });
+
+  testWidgets('name-only tile shows its name vertically centered (#364)', (
+    t,
+  ) async {
+    await pump(
+      t,
+      FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Solo Name',
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'e1',
+              'code': '123456',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      ),
+    );
+    final name = find.text('Solo Name');
+    expect(name, findsOneWidget);
+    final avatar = find.byType(ServiceAvatar);
+    expect(avatar, findsOneWidget);
+    // The name's vertical center sits on the avatar's, not at the tile's top.
+    expect(
+      (t.getCenter(name).dy - t.getCenter(avatar).dy).abs(),
+      lessThan(2.0),
+    );
+  });
+
+  testWidgets('name-only tile golden (#364)', (t) async {
+    await pump(
+      t,
+      FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'e1',
+              'service_name': 'Solo Name',
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'e1',
+              'code': '123456',
+              'receivedAt': now - 1000,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      ),
+    );
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(ProductShell),
+        matchesGoldenFile('goldens/one-field-tile-mobile.png'),
+      );
+    }
+  });
+
+  // The account-only case (empty name, account set) cannot arrive from the
+  // server: the contract rejects empty names and the UI refuses to save one.
+  // codeTile still promotes a lone account to the title defensively; the
+  // centering half is covered by the name-only test above.
 
   testWidgets('fresh received codes sit on top, highlighted; old ones do not', (
     t,
@@ -1204,7 +1583,7 @@ void main() {
         ],
       );
       await pump(t, ManagedFake(r));
-      final status = t.getTopLeft(find.text('------'));
+      final status = t.getTopLeft(find.text('--- ---'));
       final title = find.textContaining('A very long service');
       expect(t.getTopRight(title).dx + 8, lessThanOrEqualTo(status.dx));
       expect(t.takeException(), isNull);
@@ -1352,6 +1731,217 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  Future<void> openDelete(WidgetTester t, OrganizationStore org,
+      Future<String?> Function() save) async {
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, organization: org, saveQuietly: save);
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Tags'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Delete Work'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('a refused tag delete rolls back and says so inside the dialog', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    var saves = 0;
+    final restored = org.document();
+    await openDelete(t, org, () async {
+      saves++;
+      org.restore({'revision': org.revision, ...restored, 'ranking': <Object>[]}, ['a']);
+      return "The server didn't accept the change";
+    });
+    expect(saves, 2, reason: 'retried once on the reloaded tags');
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    // The server detail sits behind the error card's Details expansion.
+    await t.tap(find.text('Details'));
+    await t.pumpAndSettle();
+    expect(find.textContaining("The server didn't accept the change"), findsOneWidget);
+    expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
+    expect(org.tags.map((x) => x.label), ['Work']);
+    expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
+  });
+
+  testWidgets('an offline tag delete rolls back locally and the card closes', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    // The save fails and the post-failure reload cannot reach the server
+    // either, so the store still holds the failed change: the dialog itself
+    // must restore the pre-change snapshot.
+    await openDelete(t, org, () async => 'No answer from the server');
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    expect(org.tags.map((x) => x.label), ['Work'], reason: 'rolled back');
+    expect(org.preferencesFor('a').tagIds, {'work'});
+    expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
+    // The error card closes from its X (#405).
+    await t.tap(find.byTooltip('Dismiss'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('tags-failure')), findsNothing);
+  });
+
+  testWidgets('a failed pin save reverts the pin toggle', (t) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    var saves = 0;
+    await pump(t, tr, organization: org, save: () async {
+      saves++;
+      return false;
+    });
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Pin'));
+    await t.pumpAndSettle();
+    expect(saves, 1);
+    expect(org.preferencesFor('a').pinned, false, reason: 'rolled back');
+    expect(find.byTooltip('Pin'), findsOneWidget);
+  });
+
+  testWidgets('a confirmed pin save keeps the toggle', (t) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    var saves = 0;
+    await pump(t, tr, organization: org, save: () async {
+      saves++;
+      return true;
+    });
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Pin'));
+    await t.pumpAndSettle();
+    expect(saves, 1);
+    expect(org.preferencesFor('a').pinned, true);
+  });
+
+  testWidgets('an offline tag create rolls back locally and says so', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(
+      routes(
+        entries: [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, organization: org, saveQuietly: () async => 'No answer from the server');
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Tags'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('new-tag-0')), 'Work');
+    await t.pump();
+    await t.tap(find.byTooltip('Create tag'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(find.textContaining("Couldn't create the tag Work"), findsOneWidget);
+    expect(org.tags, isEmpty, reason: 'rolled back');
+    // No tag row was added; the typed name stays in the input for a retry.
+    expect(find.widgetWithText(CheckboxListTile, 'Work'), findsNothing);
+  });
+
+  testWidgets('a stale copy is retried once and the delete then succeeds', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    var saves = 0;
+    final restored = org.document();
+    await openDelete(t, org, () async {
+      saves++;
+      if (saves == 1) {
+        org.restore({'revision': org.revision + 1, ...restored, 'ranking': <Object>[]}, ['a']);
+        return "The server didn't accept the change";
+      }
+      return null;
+    });
+    expect(saves, 2);
+    expect(find.byKey(const Key('tags-failure')), findsNothing);
+    expect(org.tags, isEmpty);
+  });
+
+  for (final closeWith in ['Done']) {
+    testWidgets('a confirmed tag delete is saved at once, then $closeWith', (
+      t,
+    ) async {
+      final org = OrganizationStore()..reconcileEntries(['a']);
+      org.createTag('work', 'Work');
+      org.setTags('a', ['work']);
+      final tr = ManagedFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      await pump(t, tr, organization: org);
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Tags'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Delete Work'));
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await t.pumpAndSettle();
+      expect(find.text('Work'), findsNothing);
+      expect(org.tags, isEmpty, reason: 'deleted before the dialog closes');
+      await t.tap(find.text(closeWith));
+      await t.pumpAndSettle();
+      expect(org.tags, isEmpty);
+      expect(org.preferencesFor('a').tagIds, isEmpty);
+    });
+  }
+
   for (final scenario in ['single', 'same', 'mixed']) {
     testWidgets('mixed tag info only for actual mixed selection: $scenario', (
       t,
@@ -1422,12 +2012,13 @@ void main() {
         await t.pumpAndSettle();
         expect(find.byKey(const Key('mixed-tags-info')), findsNothing);
       }
-      await t.tap(find.text('Cancel'));
+      await t.tap(find.text('Done'));
       await t.pumpAndSettle();
       expect(org.preferencesFor('a').tagIds, contains('work'));
+      // Ticking the mixed tag saved at once for both accounts.
       expect(
         org.preferencesFor('b').tagIds.contains('work'),
-        scenario == 'same',
+        scenario == 'same' || scenario == 'mixed',
       );
       expect(t.takeException(), isNull);
     });
@@ -1812,6 +2403,66 @@ void main() {
     const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
     expect(await headerAvatarUrls(t, picture: g), [g]);
   });
+
+  // #432: the selection affordance follows the device's primary input,
+  // never the viewport width.
+  for (final width in [390.0, 1100.0]) {
+    testWidgets(
+      'desktop platform at $width shows checkboxes and has no hold-to-select',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final tr = RemovalFake(
+          routes(
+            entries: [
+              {
+                'entry_id': 'a',
+                'service_name': 'Alpha',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+            ],
+          ),
+        );
+        await pump(t, tr);
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+        expect(find.byType(Checkbox), findsWidgets);
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('1 selected')), findsNothing);
+        await t.tap(find.byType(Checkbox).first, warnIfMissed: true);
+        await t.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('1 selected')), findsOneWidget);
+      },
+    );
+    testWidgets(
+      'touch-primary device at $width keeps hold-to-select and no checkboxes',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final tr = RemovalFake(
+          routes(
+            entries: [
+              {
+                'entry_id': 'a',
+                'service_name': 'Alpha',
+                'account_name': 'me',
+                'capabilities': {'manage': true},
+              },
+            ],
+          ),
+        );
+        await pump(t, tr);
+        t.view.physicalSize = Size(width, 800);
+        await t.pumpAndSettle();
+        expect(find.byType(Checkbox), findsNothing);
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('1 selected')), findsOneWidget);
+      },
+    );
+  }
 }
 
 class TestCopyHint implements CopyHintStore {

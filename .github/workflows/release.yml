@@ -2,10 +2,12 @@ name: Release clients
 # Runs when a GitHub release is published (including a prerelease, or a draft
 # that is later published). Creating or pushing a tag alone does nothing, and
 # editing a release does not re-run it. It rebuilds every client from the
-# release's tag commit, attaches them and checksums to that existing release,
-# then deploys the web app. The workflow never creates the release: a release
-# made with the workflow's own GITHUB_TOKEN would not trigger it, so a person
-# or the dedicated actor token creates it.
+# release's tag commit, and each platform job attaches its own assets and
+# per-asset .sha256 checksums to that existing release, so any platform can be
+# re-run on its own after a failure without blocking the others. The web
+# deploy follows only the web build. The workflow never creates the release:
+# a release made with the workflow's own GITHUB_TOKEN would not trigger it,
+# so a person or the dedicated actor token creates it.
 on:
   release:
     types: [published]
@@ -20,6 +22,9 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Require a version tag release
         env:
@@ -31,22 +36,46 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+      # The same checks already passed on this exact commit when it landed on main
+      # (the shared checks workflow on main runs the same analyze and tests,
+      # and only counts when the whole workflow passed). Repeating them adds minutes and no new information, so reuse that
+      # result. If there is no successful run for this exact commit, run them here.
+      - name: Reuse the passing main checks for this exact commit
+        id: green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          n=$(gh api "repos/$GH_REPO/actions/workflows/check.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq '.total_count' || echo 0)
+          if [ "$n" -ge 1 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "Main checks already passed on $GITHUB_SHA, skipping the repeat."; else echo "skip=false" >> "$GITHUB_OUTPUT"; echo "No passing main run for $GITHUB_SHA, running the checks here."; fi
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
+        if: steps.green.outputs.skip != 'true'
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - run: flutter --disable-analytics
-      - run: bash tool/bootstrap.sh
-      - run: python3 tool/check_supported_native.py
-      - run: python3 tool/test_service_catalog.py
-      - run: node --test test/assignment*.mjs test/session_bootstrap_test.cjs test/realtime*.cjs
-      - run: flutter analyze
-      - run: flutter test
+      - if: steps.green.outputs.skip != 'true'
+        run: flutter --disable-analytics
+      - if: steps.green.outputs.skip != 'true'
+        run: bash tool/bootstrap.sh
+      - if: steps.green.outputs.skip != 'true'
+        run: python3 tool/check_supported_native.py
+      - if: steps.green.outputs.skip != 'true'
+        run: python3 tool/test_service_catalog.py
+      - if: steps.green.outputs.skip != 'true'
+        run: node --test test/assignment*.mjs test/session_bootstrap_test.cjs test/realtime*.cjs
+      - if: steps.green.outputs.skip != 'true'
+        run: flutter analyze
+      - if: steps.green.outputs.skip != 'true'
+        run: flutter test
   web:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,8 +109,25 @@ jobs:
           name: release-web
           path: dist/*
           retention-days: 7
+      - name: Checksums and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          # --clobber: an independent re-run of this job replaces its own assets.
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
   android:
     needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each flavor builds in its own job so google and fdroid run in parallel.
+        flavor: [google, fdroid]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -131,17 +177,23 @@ jobs:
           keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > "$RUNNER_TEMP/expected-cert.der"
           EXPECTED_CERT_SHA256=$(sha256sum "$RUNNER_TEMP/expected-cert.der" | cut -d ' ' -f1)
           export EXPECTED_CERT_SHA256
-          for flavor in fdroid google; do
-            # Preserve upgrade ordering above the dated alpha1-6 candidate codes.
-            android_code=$((2026112600 + GITHUB_RUN_NUMBER))
-            flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
-            apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
-            bash .github/scripts/verify-apk-signature.sh "$apk"
-            cp "$apk" "dist/otpanda-android-$flavor-${GITHUB_REF_NAME}.apk"
-          done
+          flavor="${{ matrix.flavor }}"
+          # Preserve upgrade ordering above the dated alpha1-6 candidate codes.
+          android_code=$((2026112600 + GITHUB_RUN_NUMBER))
+          flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
+          apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
+          bash .github/scripts/verify-apk-signature.sh "$apk"
+          # Published asset names: the google flavor is the default and carries
+          # no flavor suffix; the fdroid flavor publishes as "nogoogle" since it
+          # has no Google Play services dependency.
+          case "$flavor" in
+            google) asset="otpanda-android-${GITHUB_REF_NAME}.apk" ;;
+            fdroid) asset="otpanda-android-nogoogle-${GITHUB_REF_NAME}.apk" ;;
+          esac
+          cp "$apk" "dist/$asset"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-android
+          name: release-android-${{ matrix.flavor }}
           path: dist/*
           retention-days: 7
   desktop:
@@ -158,6 +210,8 @@ jobs:
             target: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -194,6 +248,18 @@ jobs:
           name: release-${{ matrix.target }}
           path: dist/*
           retention-days: 7
+      - name: Checksums and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          # --clobber: an independent re-run of this matrix leg replaces its own assets.
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
   android-installed:
     needs: android
     runs-on: ubuntu-latest
@@ -211,8 +277,9 @@ jobs:
           packages: platform-tools
       - uses: actions/download-artifact@v4
         with:
-          name: release-android
+          pattern: release-android-*
           path: candidate
+          merge-multiple: true
       - name: Download immutable pinned upgrade fixtures
         run: |
           mkdir -p repair-out original-alpha6 previous-alpha12 previous-alpha13 previous-alpha14 previous-alpha15
@@ -250,8 +317,10 @@ jobs:
         with:
           name: actual-release-android-installed-proof
           path: repair-out
-  publish:
-    needs: [web, android, desktop, android-installed]
+  android-publish:
+    # Attaches the APKs only after the installed-upgrade acceptance passed,
+    # keeping the old guarantee while staying independent of web and desktop.
+    needs: [android, android-installed]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -259,12 +328,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          pattern: release-android-*
           path: dist
           merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Attach assets to the existing release
+      - name: Checksums and attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -272,11 +339,13 @@ jobs:
         run: |
           set -euo pipefail
           gh release view "$GITHUB_REF_NAME" >/dev/null
-          # No --clobber: assets are immutable, a repeated run fails instead of overwriting.
-          gh release upload "$GITHUB_REF_NAME" dist/*
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          # --clobber: an independent re-run of this job replaces its own assets.
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
   deploy-web:
-    # Reuses the web build already qualified in this run. Runs only after assets are attached.
-    needs: [publish]
+    # Reuses the web build already qualified (and attached) in this run.
+    needs: [web]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -314,7 +383,10 @@ jobs:
           mkdir site
           unzip -q "dist/otpanda-web-${GITHUB_REF_NAME}.zip" -d site
       - uses: actions/upload-pages-artifact@v3
-        if: steps.guard.outputs.skip != 'true'
+        # A re-run of this job must not upload a second github-pages artifact:
+        # deploy-pages refuses when more than one exists (this broke the a0.24
+        # deploy re-run). The artifact from attempt 1 is still there to deploy.
+        if: github.run_attempt == 1 && steps.guard.outputs.skip != 'true'
         with:
           path: site
       - id: deployment

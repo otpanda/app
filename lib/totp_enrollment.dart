@@ -12,6 +12,7 @@ import 'offline_totp/otp_account.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'adaptive_panel.dart';
 import 'app_theme.dart';
 
 import 'browser_session_contract.dart';
@@ -141,7 +142,7 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
                   : 'Expires in $left seconds',
             ),
             if (error.isNotEmpty)
-              OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+              OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
             IconButton(
               tooltip: 'Copy code',
               onPressed: code == null
@@ -198,7 +199,7 @@ Future<String?> addTotpDialog(
   /// everything it holds, including a visible review or entry form.
   bool Function()? identityAlive,
   Set<(String?, String)> existingImports = const {},
-}) async => showDialog<String>(
+}) async => showAdaptivePanel<String>(
   context: context,
   builder: (_) => _AddTotp(
     bridge: bridge,
@@ -244,9 +245,12 @@ class _AddTotpState extends State<_AddTotp> {
   bool manual = false, busy = false, showKey = false, noCamera = false;
   QrCameraProblem? problem;
   String scanError = '', error = '';
+  String _progress = '';
+  Timer? _progressTimer;
 
   @override
   void dispose() {
+    _progressTimer?.cancel();
     _identityWatch?.cancel();
     migration.clear();
     key.clear();
@@ -378,10 +382,16 @@ class _AddTotpState extends State<_AddTotp> {
       try {
         migration.scan(text);
         if (!migration.complete) {
-          setState(
-            () => scanError =
-                'Scanned ${migration.collected} of ${migration.expected} Google export QR codes. Show the next one.',
-          );
+          final m =
+              'Scanned ${migration.collected} of ${migration.expected} Google export QR codes. Show the next one, in any order.';
+          setState(() {
+            scanError = m;
+            _progress = m;
+          });
+          _progressTimer?.cancel();
+          _progressTimer = Timer(const Duration(seconds: 4), () {
+            if (mounted && scanError == m) setState(() => scanError = '');
+          });
           return;
         }
         final outcome = migration.outcome();
@@ -481,8 +491,10 @@ class _AddTotpState extends State<_AddTotp> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!manual)
-          SizedBox(
-            height: 260,
+          // The preview fills the panel width and stays at least square so a
+          // QR code is easy to frame (#418).
+          AspectRatio(
+            aspectRatio: 1,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
               child: problem == null
@@ -498,7 +510,7 @@ class _AddTotpState extends State<_AddTotp> {
                           severity: problem == QrCameraProblem.permissionDenied
                               ? OtpNoticeSeverity.warning
                               : OtpNoticeSeverity.error,
-                          dismiss: OtpNoticeDismiss.persistent,
+                          dismiss: OtpNoticeDismiss.manual,
                         ),
                       ),
                     ),
@@ -512,7 +524,7 @@ class _AddTotpState extends State<_AddTotp> {
                 key: Key('no-camera-note'),
                 message: 'No camera found. Enter the key manually.',
                 severity: OtpNoticeSeverity.info,
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
             ),
           TextField(
@@ -545,10 +557,12 @@ class _AddTotpState extends State<_AddTotp> {
               message: scanError,
               // A sign-in code in this scanner is the user's own QR, not a
               // failure: show it as a warning, never as an error.
-              severity: scanError == PhoneSigninQr.wrongScannerNotice
+              severity: scanError == _progress && _progress.isNotEmpty
+                  ? OtpNoticeSeverity.success
+                  : scanError == PhoneSigninQr.wrongScannerNotice
                   ? OtpNoticeSeverity.warning
                   : OtpNoticeSeverity.error,
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ),
         const SizedBox(height: 8),
@@ -686,7 +700,7 @@ class _AddTotpState extends State<_AddTotp> {
         decoration: const InputDecoration(labelText: 'Account (optional)'),
       ),
       if (error.isNotEmpty)
-        OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+        OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
       if (busy) const LinearProgressIndicator(),
     ],
   );
@@ -696,15 +710,9 @@ class _AddTotpState extends State<_AddTotp> {
     // No dismissal (outside tap, back, route pop) while saving or verifying:
     // a finished add must always return its entry id so the shell can refresh.
     canPop: !busy,
-    child: AlertDialog(
-      constraints: const BoxConstraints(maxWidth: 520),
-      title: const Text('Add authenticator'),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
-          child: found == null ? stageOne() : stageTwo(),
-        ),
-      ),
+    child: AdaptivePanel(
+      title: 'Add authenticator',
+      onClose: busy ? null : () => Navigator.pop(context),
       actions: [
         TextButton(
           onPressed: busy ? null : () => Navigator.pop(context),
@@ -713,6 +721,7 @@ class _AddTotpState extends State<_AddTotp> {
         if (found != null)
           FilledButton(onPressed: busy ? null : save, child: const Text('Add')),
       ],
+      child: found == null ? stageOne() : stageTwo(),
     ),
   );
 }

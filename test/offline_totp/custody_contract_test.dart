@@ -87,7 +87,7 @@ void main() {
         code(k1, OtpAlgorithm.sha1, 8, 0, 86400),
       );
       expect(() => code(k1, OtpAlgorithm.sha1, 5, 0), throwsRangeError);
-      expect(() => code(k1, OtpAlgorithm.sha1, 9, 0), throwsRangeError);
+      expect(() => code(k1, OtpAlgorithm.sha1, 11, 0), throwsRangeError);
       expect(() => code(k1, OtpAlgorithm.sha1, 8, 0, 0), throwsRangeError);
       expect(() => code(k1, OtpAlgorithm.sha1, 8, 0, 86401), throwsRangeError);
       expect(() => code(k1, OtpAlgorithm.sha1, 8, -1), throwsRangeError);
@@ -181,7 +181,7 @@ void main() {
         () => prov(c, entry: 'x' * 129),
         () => prov(c, version: 0),
         () => prov(c, digits: 5),
-        () => prov(c, digits: 9),
+        () => prov(c, digits: 11),
         () => prov(c, period: 0),
         () => prov(c, period: 86401),
         () => prov(c, seed: Uint8List(9)),

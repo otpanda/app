@@ -177,7 +177,7 @@ List<ExportedEntry> openSealedExport({
       final digits = raw['digits'], period = raw['period'];
       if (digits is! int ||
           digits < 6 ||
-          digits > 8 ||
+          digits > 10 ||
           period is! int ||
           period < 1 ||
           period > 86400 ||

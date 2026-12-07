@@ -86,7 +86,7 @@ class _SourceSettingsState extends State<SourceSettings>
               RedactedText('Mailboxes and phones that receive codes'),
             ]),
           if (controller.sourcesMessage.isNotEmpty)
-            settingsCard('Sources', [OtpNotice(message: controller.sourcesMessage, dismiss: OtpNoticeDismiss.persistent)]),
+            settingsCard('Sources', [OtpNotice(message: controller.sourcesMessage, dismiss: OtpNoticeDismiss.manual)]),
           if (controller.sourcesLoaded &&
               controller.sourcesMessage.isEmpty &&
               controller.settingsSources.isEmpty)

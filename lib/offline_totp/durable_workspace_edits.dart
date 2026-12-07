@@ -52,14 +52,20 @@ final class DurableWorkspaceEdits {
     return j;
   }
 
+  /// One transaction over the loaded journal, for sibling records (such as sync
+  /// pauses) that must stay consistent with it. [action] must not nest.
+  T inTransaction<T>(T Function(WorkspaceEditJournal journal) action) =>
+      database.transaction(() => action(_load()));
+
   WorkspaceEditJournal read() => database.transaction(_load);
 
   /// Caller supplies the already-validated optimistic snapshot. Writes fail
   /// together, never leave UI committed without durable pending intent.
   void applyLocal(
     NativeWorkspaceSnapshot snapshot,
-    Iterable<WorkspaceEdit> edits,
-  ) {
+    Iterable<WorkspaceEdit> edits, {
+    void Function()? beforeCommit,
+  }) {
     if (snapshot.ownerId != database.owner ||
         snapshot.installId != database.install ||
         snapshot.epoch != database.epoch) {
@@ -72,6 +78,7 @@ final class DurableWorkspaceEdits {
       journal.merge(edits, local: true);
       database.put('snapshot', 'ui', snapshot.toJson());
       _save(journal);
+      beforeCommit?.call();
     });
   }
 
@@ -79,6 +86,17 @@ final class DurableWorkspaceEdits {
     final journal = _load();
     journal.merge(edits);
     _save(journal);
+  });
+  void mergeAndAcknowledge(
+    Iterable<WorkspaceEdit> winners,
+    WorkspaceEdit edit, {
+    void Function()? beforeCommit,
+  }) => database.transaction(() {
+    final journal = _load();
+    journal.merge(winners);
+    journal.acknowledge(edit);
+    _save(journal);
+    beforeCommit?.call();
   });
   void acknowledge(WorkspaceEdit edit) => database.transaction(() {
     final journal = _load();

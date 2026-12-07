@@ -282,7 +282,7 @@ class _State extends State<ClientSecondFactorPending>
             key: ValueKey('client-approval-refresh-failed'),
             severity: OtpNoticeSeverity.warning,
             message: 'Could not refresh sign-in requests. Retrying.',
-            dismiss: OtpNoticeDismiss.persistent,
+            dismiss: OtpNoticeDismiss.manual,
           ),
         ),
       if (notice != null)

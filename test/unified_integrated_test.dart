@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,6 +69,11 @@ void main() {
   );
   for (final width in [390.0, 1280.0]) {
     testWidgets('integrated unified grid at $width', (t) async {
+      // #432: the selection affordance follows the device's primary input,
+      // not the viewport width.
+      debugDefaultTargetPlatformOverride =
+          width > 700 ? TargetPlatform.linux : TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       t.view.physicalSize = Size(width, 900);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);

@@ -512,7 +512,7 @@ final class SeedSyncChannel {
         _number(e.seedVersion);
         if (!{'SHA-1', 'SHA-256', 'SHA-512'}.contains(e.algorithm) ||
             e.digits < 6 ||
-            e.digits > 8 ||
+            e.digits > 10 ||
             e.periodSeconds < 1 ||
             e.periodSeconds > 86400) {
           _input();

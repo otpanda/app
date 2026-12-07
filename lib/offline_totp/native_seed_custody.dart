@@ -334,7 +334,7 @@ void validateCustodyInput({
       epoch < 0 ||
       epoch >= custodyMaxSafeInt ||
       digits < 6 ||
-      digits > 8 ||
+      digits > 10 ||
       period < 1 ||
       period > 86400 ||
       seed.length < OtpAccount.minSecretBytes ||

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/otp_notice.dart';
 
 Widget host(Widget Function(BuildContext) body) => MaterialApp(
@@ -15,6 +16,37 @@ void main() {
       expect(find.text('msg ${s.name}'), findsOneWidget);
       expect(find.byIcon(OtpNotice.iconFor(s)), findsOneWidget);
     }
+  });
+
+  testWidgets('warning is amber, error is red, info is blue, success green', (
+    t,
+  ) async {
+    Color bannerBg() => t
+        .widget<Material>(
+          find.descendant(
+            of: find.byType(OtpNotice),
+            matching: find.byType(Material),
+          ).first,
+        )
+        .color!;
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'w', severity: OtpNoticeSeverity.warning)),
+    );
+    expect(bannerBg(), OtpPalette.light.notice);
+    expect(OtpPalette.light.notice, const Color(0xfffff3d6));
+    final scheme = Theme.of(t.element(find.byType(OtpNotice))).colorScheme;
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'e')),
+    );
+    expect(bannerBg(), scheme.errorContainer);
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 'i', severity: OtpNoticeSeverity.info)),
+    );
+    expect(bannerBg(), scheme.secondaryContainer);
+    await t.pumpWidget(
+      host((_) => const OtpNotice(message: 's', severity: OtpNoticeSeverity.success)),
+    );
+    expect(bannerBg(), scheme.primaryContainer);
   });
 
   testWidgets('error is a live region', (t) async {
@@ -51,7 +83,60 @@ void main() {
     );
   });
 
-  testWidgets('close button only when onDismiss given and not persistent', (
+  testWidgets('without an owner callback the X hides the notice until the message changes', (
+    t,
+  ) async {
+    var msg = 'first';
+    late StateSetter set;
+    await t.pumpWidget(
+      host(
+        (_) => StatefulBuilder(
+          builder: (c, s) {
+            set = s;
+            return OtpNotice(message: msg);
+          },
+        ),
+      ),
+    );
+    await t.tap(find.byTooltip('Dismiss'));
+    await t.pump();
+    expect(find.text('first'), findsNothing);
+    set(() => msg = 'second');
+    await t.pump();
+    expect(find.text('second'), findsOneWidget);
+    expect(find.byTooltip('Dismiss'), findsOneWidget);
+  });
+
+  testWidgets('close control mirrors the left icon box and ink size', (t) async {
+    await t.pumpWidget(
+      host(
+        (_) => OtpNotice(
+          message: 'a',
+          severity: OtpNoticeSeverity.success,
+          dismiss: OtpNoticeDismiss.manual,
+          onDismiss: () {},
+        ),
+      ),
+    );
+    final left = find.byIcon(Icons.check_circle_outline);
+    final close = find.byWidgetPredicate(
+      (w) =>
+          w is CustomPaint &&
+          w.painter != null &&
+          w.painter.runtimeType.toString() == '_NoticeClosePainter',
+    );
+    expect(left, findsOneWidget);
+    expect(close, findsOneWidget);
+    // Same first-line box: both are vertically centred on the same line.
+    // The X ink is deliberately SMALLER than the left icon's (the owner
+    // rejected equal ink as way too big, then 12.8px as still too big):
+    // it draws at 11px with Material's 22/12 stroke (~1.83px).
+    expect(t.getCenter(close).dy, t.getCenter(left).dy);
+    expect(t.getSize(close), const Size.square(11));
+    expect(t.widget<Icon>(left).size, 22);
+  });
+
+  testWidgets('close button unless persistent; owner callback wins', (
     t,
   ) async {
     var n = 0;

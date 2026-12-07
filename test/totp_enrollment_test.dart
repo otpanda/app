@@ -1,5 +1,6 @@
 import 'package:otpanda_client/transfer/qr_import_detector.dart';
 import 'package:otpanda_client/transfer/universal_scanner.dart';
+import 'package:otpanda_client/adaptive_panel.dart';
 import 'package:otpanda_client/transfer/import_review.dart';
 import 'package:otpanda_client/offline_totp/google_migration.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
@@ -70,6 +71,31 @@ class BatchSaver implements ImportSaver {
 
 void main() {
   qrTests();
+  testWidgets('camera preview fills the panel width and stays square', (
+    t,
+  ) async {
+    final bridge = Bridge();
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () => addTotpDialog(
+              c,
+              bridge,
+              camera: (_, _) => const SizedBox.expand(key: Key('cam')),
+            ),
+            child: const Text('Add'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Add'));
+    await t.pumpAndSettle();
+    final size = t.getSize(find.byKey(const Key('cam')));
+    expect(size.width, size.height);
+    expect(size.height, greaterThan(260));
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets(
     'existing add scanner auto-dispatches Google export to whole batch review',
     (t) async {
@@ -222,10 +248,10 @@ void main() {
       await t.tap(find.text('Cancel'));
       await t.pumpAndSettle();
       live = null;
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(AdaptivePanel), findsOneWidget);
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AdaptivePanel), findsNothing);
       expect(a.calls, 0);
       expect(bridge.adds, 0);
     },
@@ -241,11 +267,11 @@ void main() {
         'otpauth-migration://offline?data=x',
       ); // malformed: collected nothing, pins A
       await t.pump();
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(AdaptivePanel), findsOneWidget);
       live = b;
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AdaptivePanel), findsNothing);
       expect(a.calls + b.calls, 0);
       expect(bridge.adds, 0);
     },
@@ -378,7 +404,7 @@ void main() {
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
       expect(find.text('Review import'), findsNothing);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AdaptivePanel), findsNothing);
       expect(a.calls, 0);
       expect(bridge.adds, 0);
       expect(t.takeException(), isNull);
@@ -398,7 +424,7 @@ void main() {
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
       expect(find.text('Review import'), findsNothing);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AdaptivePanel), findsNothing);
       expect(a.calls + b.calls, 0);
       expect(t.takeException(), isNull);
     },
@@ -420,11 +446,11 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.byType(TextField), findsWidgets);
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(AdaptivePanel), findsOneWidget);
       alive = false;
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AdaptivePanel), findsNothing);
       expect(bridge.adds, 0);
       expect(t.takeException(), isNull);
     },

@@ -22,6 +22,7 @@ class BoundSharingTransport implements ManagementTransport {
     '/v1/manage/sharing/grant/revoke',
     '/v1/manage/sharing/grant/update',
     '/v1/manage/sharing/invite/create',
+    '/v1/manage/sharing/invite/accept',
     '/v1/manage/sharing/share-by-email',
     '/v1/manage/sharing/invite/list',
     '/v1/manage/sharing/invite/revoke',

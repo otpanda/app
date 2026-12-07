@@ -76,7 +76,7 @@ void main() {
         find.byKey(const Key('security-load-failed')),
       );
       expect(n.severity, OtpNoticeSeverity.error);
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(n.title, 'Extra verification on new devices');
       expect(n.message, 'Verification settings could not load.');
       expect(n.actionLabel, 'Retry');
@@ -102,7 +102,7 @@ void main() {
         find.byKey(const Key('security-refresh-failed')),
       );
       expect(n.severity, OtpNoticeSeverity.warning);
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(n.title, 'Verification settings could not refresh.');
       expect(n.message, 'The last checked state is shown.');
       expect(n.actionLabel, 'Retry');
@@ -135,7 +135,7 @@ void main() {
         find.byKey(const Key('passkeys-unavailable')),
       );
       expect(n.severity, OtpNoticeSeverity.error);
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(n.message, 'Passkeys could not load here.');
       await checkAlone(t, n);
       await t.pumpWidget(const SizedBox());
@@ -158,7 +158,7 @@ void main() {
       expect(t.takeException(), isNull);
       final n = t.widget<OtpNotice>(find.byKey(const Key('overview-stale')));
       expect(n.severity, OtpNoticeSeverity.warning);
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(n.message, 'Could not refresh. What is shown may be out of date.');
       await checkAlone(t, n);
       await t.pumpWidget(const SizedBox());

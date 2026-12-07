@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/main.dart';
@@ -8,15 +9,14 @@ import 'package:otpanda_client/read_workspace_controller.dart';
 import 'product_shell_test.dart' show FakeTransport, routes, now;
 
 void main() {
-  for (final action in [
-    'Cancel',
-    'Apply',
-    'Toggle then cancel',
-    'Toggle then apply',
-  ]) {
+  for (final action in ['Done', 'Toggle then Done']) {
     testWidgets(
-      'mixed batch tags $action changes only an explicit applied decision',
+      'mixed batch tags $action changes only an explicit decision, saved at once',
       (t) async {
+        // #432: the selection affordance follows the platform, and widget
+        // tests default to Android; a desktop-width test overrides it.
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
         t.view.physicalSize = const Size(1280, 900);
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.reset);
@@ -72,15 +72,22 @@ void main() {
           await t.pump();
           expect(t.widget<CheckboxListTile>(mixed).value, true);
         }
-        final apply = action == 'Apply' || action == 'Toggle then apply';
-        await t.tap(find.text(apply ? 'Apply' : 'Cancel'));
+        if (action.startsWith('Toggle')) {
+          expect(
+            org.preferencesFor('b').tagIds,
+            {'work'},
+            reason: 'saved before the dialog closes',
+          );
+          expect(updates, 1);
+        }
+        await t.tap(find.text('Done'));
         await t.pumpAndSettle();
         expect(org.preferencesFor('a').tagIds, {'work'});
         expect(
           org.preferencesFor('b').tagIds,
-          action == 'Toggle then apply' ? {'work'} : isEmpty,
+          action == 'Toggle then Done' ? {'work'} : isEmpty,
         );
-        expect(updates, apply ? 1 : 0);
+        expect(updates, action == 'Toggle then Done' ? 1 : 0);
         expect(t.takeException(), isNull);
       },
     );

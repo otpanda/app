@@ -37,6 +37,11 @@ void main() {
     expect(c.value, '0000001');
     expect(c.period, 20);
   });
+  test('code value is opaque: any non-empty string is accepted', () {
+    for (final v in ['12345', '000000001', '1234567890', '00a0001', 'AB-12']) {
+      expect(GeneratedTotp.fromJson({...record(), 'code': v}).value, v);
+    }
+  });
   test('server timestamp contract and strict malformed response rejection', () {
     final c = GeneratedTotp.fromJson(record());
     expect(c.value, '001234');
@@ -45,10 +50,7 @@ void main() {
     for (final change in <Map<String, dynamic>>[
       {'entryId': ''},
       {'entryId': 'bad id'},
-      {'code': '12345'},
-      {'code': '000000001'},
-      {'code': '123456789'},
-      {'code': '00a0001'},
+      {'code': ''},
       {'code': null},
       {'period': '30'},
       {'period': 30.5},

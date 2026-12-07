@@ -81,13 +81,22 @@ const String apiOrigin = String.fromEnvironment(
 
 /// Root file boundary: a document selected across an identity/lock change is
 /// discarded before parsing. The picker itself carries no authority.
+///
+/// [settle] waits (bounded) for Flutter to report `resumed` before the final
+/// [current] check: the system picker returns its result before the activity's
+/// onResume reaches Dart, so an immediate check would still see the app as
+/// backgrounded and drop a good document every time. Export already waits this
+/// way (see exportCurrent); import now does too.
 @visibleForTesting
 Future<String?> guardedImportFile({
   required Future<bool> Function() current,
   required Future<String?> Function() pick,
+  Future<bool> Function()? settle,
 }) async {
   if (!await current()) return null;
   final text = await pick();
+  if (text == null) return null;
+  await settle?.call();
   return await current() ? text : null;
 }
 
@@ -644,6 +653,19 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   localLock.ready &&
                   !localLock.locked &&
                   localLock.lockGeneration == lockGeneration;
+              // Sharing guard: live lock state, no build-time lockGeneration.
+              // The generation rotates on every auto-lock and unlock, and this
+              // subtree is not rebuilt then, so comparing against the captured
+              // value made every sharing call answer 503 after one lock cycle
+              // (#434). bridge.sharingPost still checks identity per request.
+              Future<bool> sharingCurrent() async =>
+                  mounted &&
+                  _importForeground &&
+                  controller.identityEpoch == identityEpoch &&
+                  controller.session?.deviceId == session?.deviceId &&
+                  controller.phase == NativeSessionPhase.signedIn &&
+                  localLock.ready &&
+                  !localLock.locked;
               // Export-only: the passkey sheet and the file chooser hand their
               // result back before Flutter reports `resumed`. Wait (bounded) for
               // it, then run the same identity checks as importCurrent.
@@ -680,7 +702,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     ? null
                     : SharingClient(
                         BoundSharingTransport(
-                          current: importCurrent,
+                          current: sharingCurrent,
                           send: bridge.sharingPost,
                         ),
                       ),
@@ -696,6 +718,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         readFile: () => guardedImportFile(
                           current: importCurrent,
                           pick: _importPicker.pick,
+                          settle: _foreground.settled,
                         ),
                         current: importCurrent,
                         readSession: () async {

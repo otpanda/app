@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'otp_notice.dart';
 import 'otpauth.dart';
 import 'phone_signin_qr.dart';
 import 'qr_camera.dart';
+import 'scanner_overlay.dart';
 
 /// Opens a camera scanner and returns the first valid otpauth import, or null
 /// if cancelled. Replaceable in tests.
@@ -22,24 +24,32 @@ class OtpauthScannerPage extends StatefulWidget {
 }
 
 class _ScannerState extends State<OtpauthScannerPage> {
-  String error = '';
+  ScannerStatus? status;
   QrCameraProblem? problem;
   bool done = false;
+
+  void _say(String m) {
+    final next = ScannerStatus(
+      m == PhoneSigninQr.wrongScannerNotice
+          ? OtpNoticeSeverity.warning
+          : OtpNoticeSeverity.error,
+      m,
+    );
+    if (mounted && status != next) setState(() => status = next);
+  }
 
   void onText(String text) {
     try {
       _onText(text);
     } catch (_) {
-      const m = 'That QR code could not be processed. Try again.';
-      if (mounted && error != m) setState(() => error = m);
+      _say('That QR code could not be processed. Try again.');
     }
   }
 
   void _onText(String text) {
     if (done) return;
     if (PhoneSigninQr.belongsToFamily(text)) {
-      const message = PhoneSigninQr.wrongScannerNotice;
-      if (mounted && error != message) setState(() => error = message);
+      _say(PhoneSigninQr.wrongScannerNotice);
       return;
     }
     try {
@@ -47,7 +57,7 @@ class _ScannerState extends State<OtpauthScannerPage> {
       done = true;
       Navigator.of(context).pop(result);
     } on OtpauthException catch (e) {
-      if (mounted && error != e.message) setState(() => error = e.message);
+      _say(e.message);
     }
   }
 
@@ -75,23 +85,9 @@ class _ScannerState extends State<OtpauthScannerPage> {
               ),
             ),
           ),
-        Positioned(
-          left: 16,
-          right: 16,
-          bottom: 24,
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.black87,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              error.isEmpty
-                  ? 'Point the camera at the QR code shown by the service. The image is read on this device only.'
-                  : error,
-              style: const TextStyle(color: Colors.white),
-            ),
-          ),
+        ScannerOverlay(
+          instruction: 'Point the camera at the QR code shown by the service. The image is read on this device only.',
+          status: status,
         ),
       ],
     ),

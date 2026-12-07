@@ -59,19 +59,42 @@ class TransferCodesPage extends StatelessWidget {
           'Move accounts in from another app. Scan a Google Authenticator export or a normal setup QR code, or open a file. You review everything before anything is saved.',
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: onScanImport,
-          icon: const Icon(Icons.qr_code_scanner),
-          label: const Text('Scan QR code'),
+        // One row at every phone width: the buttons shrink their text before
+        // they ever wrap onto a second line.
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (onImportFile != null) ...[
+              Flexible(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  onPressed: onImportFile,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('Import file', maxLines: 1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Flexible(
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: onScanImport,
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('Scan QR code', maxLines: 1),
+                ),
+              ),
+            ),
+          ],
         ),
         if (onImportFile != null) ...[
           const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: onImportFile,
-            icon: const Icon(Icons.file_open_outlined),
-            label: const Text('Import from file'),
-          ),
-          const SizedBox(height: 4),
           const Text(
             'Aegis, 2FAS, Bitwarden and key-link lists. Password-protected files are not supported yet.',
           ),
@@ -84,10 +107,13 @@ class TransferCodesPage extends StatelessWidget {
             'Show your accounts as Google Authenticator export QR codes, or save a file. This needs a fresh passkey confirmation. Anyone who sees these codes or the file can generate your sign-in codes, so only open them in private.',
           ),
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: onExport,
-            icon: const Icon(Icons.upload_outlined),
-            label: const Text('Export with passkey'),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: onExport,
+              icon: const Icon(Icons.upload_outlined),
+              label: const Text('Export'),
+            ),
           ),
         ]),
       ],
@@ -163,7 +189,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
         cleanupFailed = true;
         if (mounted) {
           setState(
-            () => message = 'Import result is verified. Recovery cleanup will retry when you return to Transfer codes.',
+            () => message = 'The import result is confirmed. Final cleanup will finish when you return to Transfer codes.',
           );
         }
       }
@@ -171,7 +197,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
     switch (o) {
       case ImportSaveOutcome.blocked:
         setState(
-          () => message = 'A previous import needs recovery, or import recovery is unavailable. This selection was not submitted. Return to Transfer codes to continue recovery.',
+          () => message = 'This import was not sent. Return to Transfer codes to check your earlier import first.',
         );
       case ImportSaveOutcome.capacity:
         setState(
@@ -201,7 +227,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
         setState(() => message = 'Cancelled. Nothing was saved.');
       case ImportSaveOutcome.unknown:
         setState(
-          () => message = 'We could not confirm the result. Do not import again. Check recovery to find out whether it was saved.',
+          () => message = 'We could not confirm whether your last import was saved. Check before importing again so you do not get duplicates.',
         );
     }
   }
@@ -321,7 +347,7 @@ class _ImportReviewState extends State<ImportReviewPage> {
                       : result == ImportSaveOutcome.cancelled
                       ? OtpNoticeSeverity.info
                       : OtpNoticeSeverity.error,
-                  dismiss: OtpNoticeDismiss.persistent,
+                  dismiss: OtpNoticeDismiss.manual,
                 ),
               ),
             const SizedBox(height: 8),

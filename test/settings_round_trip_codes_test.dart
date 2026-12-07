@@ -103,15 +103,15 @@ void main() {
       await t.pumpWidget(shell());
       await t.pump();
       await t.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       final fetched = bridge.batches;
       await t.pumpWidget(const MaterialApp(home: SizedBox()));
       expect(slot.controller, isNotNull);
       await t.pumpWidget(shell());
       // First frame after return: the held code is already on screen.
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       await t.pump(const Duration(milliseconds: 50));
-      expect(find.text('0000001'), findsOneWidget);
+      expect(find.text('000 0001'), findsOneWidget);
       expect(bridge.batches, fetched);
     },
   );

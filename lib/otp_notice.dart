@@ -1,3 +1,4 @@
+import 'app_theme.dart';
 import 'otp_error_message.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -48,7 +49,7 @@ OtpNoticeDismiss defaultDismissFor(OtpNoticeSeverity severity) =>
 
 /// One notice. Inline: build it in a page area. Floating: pass it to
 /// [OtpNotices.show].
-class OtpNotice extends StatelessWidget {
+class OtpNotice extends StatefulWidget {
   const OtpNotice({
     super.key,
     required this.message,
@@ -90,8 +91,10 @@ class OtpNotice extends StatelessWidget {
   OtpNoticeDismiss get effectiveDismiss =>
       dismiss ?? defaultDismissFor(severity);
 
-  /// Persistent notices have no close button: the owner clears them.
-  bool get _showClose => effectiveDismiss is! _Persistent && onDismiss != null;
+  /// Every notice has a close button unless it is marked persistent (a live
+  /// status that clears itself or blocks the page). Without an owner
+  /// [onDismiss], the button hides the notice until its message changes.
+  bool get _showClose => effectiveDismiss is! _Persistent;
 
   static IconData iconFor(OtpNoticeSeverity s) => switch (s) {
     OtpNoticeSeverity.error => Icons.error_outline,
@@ -108,17 +111,41 @@ class OtpNotice extends StatelessWidget {
   };
 
   @override
+  State<OtpNotice> createState() => _OtpNoticeState();
+}
+
+class _OtpNoticeState extends State<OtpNotice> {
+  bool _hidden = false;
+
+  @override
+  void didUpdateWidget(OtpNotice old) {
+    super.didUpdateWidget(old);
+    if (old.message != widget.message || old.severity != widget.severity) {
+      _hidden = false;
+    }
+  }
+
+  void _close() {
+    final owner = widget.onDismiss;
+    if (owner != null) {
+      owner();
+    } else {
+      setState(() => _hidden = true);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (_hidden) return const SizedBox.shrink();
+    final w = widget;
     final scheme = Theme.of(context).colorScheme;
-    final (bg, fg) = switch (severity) {
+    final (bg, fg) = switch (w.severity) {
       OtpNoticeSeverity.error => (
         scheme.errorContainer,
         scheme.onErrorContainer,
       ),
-      OtpNoticeSeverity.warning => (
-        scheme.tertiaryContainer,
-        scheme.onTertiaryContainer,
-      ),
+      // Amber, not the theme's tertiary: warnings are amber, errors red.
+      OtpNoticeSeverity.warning => (context.pal.notice, context.pal.noticeInk),
       OtpNoticeSeverity.info => (
         scheme.secondaryContainer,
         scheme.onSecondaryContainer,
@@ -129,16 +156,21 @@ class OtpNotice extends StatelessWidget {
       ),
     };
     final style = TextStyle(color: fg);
-    final firstLine = _showClose ? 40.0 : 24.0;
+    final firstLine = w._showClose ? 40.0 : 24.0;
     return Semantics(
       liveRegion: true,
       container: true,
-      label: labelFor(severity),
+      label: OtpNotice.labelFor(w.severity),
       child: Material(
         color: bg,
         borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(12, _showClose ? 4 : 8, _showClose ? 4 : 12, _showClose ? 4 : 8),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            w._showClose ? 4 : 8,
+            w._showClose ? 3 : 12,
+            w._showClose ? 4 : 8,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -150,7 +182,7 @@ class OtpNotice extends StatelessWidget {
                 child: SizedBox(
                   height: firstLine,
                   child: Center(
-                    child: Icon(iconFor(severity), color: fg, size: 22),
+                    child: Icon(OtpNotice.iconFor(w.severity), color: fg, size: 22),
                   ),
                 ),
               ),
@@ -159,27 +191,27 @@ class OtpNotice extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (title != null)
+                    if (w.title != null)
                       ConstrainedBox(
                         constraints: BoxConstraints(minHeight: firstLine),
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            title!,
+                            w.title!,
                             style: style.copyWith(fontWeight: FontWeight.w700),
                           ),
                         ),
                       ),
                     ConstrainedBox(
                       constraints: BoxConstraints(
-                        minHeight: title == null ? firstLine : 0,
+                        minHeight: w.title == null ? firstLine : 0,
                       ),
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: SelectableText(message, style: style),
+                        child: SelectableText(w.message, style: style),
                       ),
                     ),
-                    if (detail != null)
+                    if (w.detail != null)
                       Theme(
                         data: Theme.of(context)
                             .copyWith(dividerColor: Colors.transparent),
@@ -192,29 +224,53 @@ class OtpNotice extends StatelessWidget {
                           children: [
                             Align(
                               alignment: Alignment.centerLeft,
-                              child: SelectableText(detail!, style: style),
+                              child: SelectableText(w.detail!, style: style),
                             ),
                           ],
                         ),
                       ),
-                    if (actionLabel != null)
+                    if (w.actionLabel != null)
                       // A null onAction renders disabled, not hidden: the
                       // action stays visible while it cannot be used (for
                       // example while the read it triggers is in flight).
                       TextButton(
-                        onPressed: onAction,
+                        onPressed: w.onAction,
                         style: TextButton.styleFrom(foregroundColor: fg),
-                        child: Text(actionLabel!),
+                        child: Text(w.actionLabel!),
                       ),
                   ],
                 ),
               ),
-              if (_showClose)
-                IconButton(
-                  tooltip: 'Dismiss',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.close, color: fg),
-                  onPressed: onDismiss,
+              if (w._showClose)
+                // The close X mirrors the left icon's placement, not its
+                // size: same 40px first-line box, centred, with symmetric
+                // insets, but smaller ink - the owner rejected 18px ink as
+                // way too big, so the X draws at the font's own proportion
+                // for the close glyph at the left icon's 22px (~58% em =
+                // 12.8px), with the stroke width that size carries (22/12).
+                // It is drawn, not the font glyph, because the glyph's
+                // metrics made it ride high and misaligned in the first
+                // place (#387).
+                Tooltip(
+                  message: 'Dismiss',
+                  child: Semantics(
+                    button: true,
+                    label: 'Dismiss',
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _close,
+                      child: SizedBox(
+                        width: firstLine,
+                        height: firstLine,
+                        child: Center(
+                          child: CustomPaint(
+                            size: const Size.square(11),
+                            painter: _NoticeClosePainter(color: fg),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -281,4 +337,29 @@ class OtpNotices {
       ),
     );
   }
+}
+
+/// Draws the notice's close X deliberately smaller than the left severity
+/// icon: the owner rejected 18px ink as way too big and 12.8px as still too
+/// big, so the X draws at 11px. The stroke stays at Material's 2px-on-24-grid
+/// width for the icon's 22px (~1.83px) - the thickness was never the problem,
+/// only the size. Drawing it keeps it centred in its box instead of riding
+/// high as the font glyph did (#387).
+class _NoticeClosePainter extends CustomPainter {
+  const _NoticeClosePainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.83;
+    canvas.drawLine(Offset.zero, Offset(size.width, size.height), paint);
+    canvas.drawLine(Offset(0, size.height), Offset(size.width, 0), paint);
+  }
+
+  @override
+  bool shouldRepaint(_NoticeClosePainter old) => old.color != color;
 }

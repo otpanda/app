@@ -1,3 +1,5 @@
+import 'adaptive_panel.dart';
+import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
 import 'pull_to_refresh.dart';
 import 'page_reload_stub.dart'
@@ -57,7 +59,8 @@ void registerBundledLicenses() {
       ('Bricolage Grotesque', 'assets/fonts/BricolageGrotesque-OFL.txt'),
       ('Google Sans', 'assets/fonts/GoogleSans-OFL.txt'),
       ('2FA Directory (service names)', 'assets/2fa-directory-LICENSE.txt'),
-      ('@zxing/library', 'assets/zxing/zxing-library-LICENSE.txt'),
+      ('flutter_zxing', 'assets/licenses/flutter_zxing-LICENSE.txt'),
+      ('zxing-cpp', 'assets/licenses/zxing-cpp-LICENSE.txt'),
       (
         'Font Awesome Free brand icons (CC BY 4.0)',
         'assets/brand-icons/FontAwesome-Free-LICENSE.txt',
@@ -95,12 +98,14 @@ class OTPandaApp extends StatelessWidget {
       darkTheme: dark,
       themeMode: mode,
       // The host owns browser history. Flutter must not overwrite #/ URLs.
-      builder: (context, child) => PullReloadHost(
-        onReload: platform.pageReload,
-        child: Navigator(
+      builder: (context, child) => AdaptivePanelScope(
+        child: PullReloadHost(
+          onReload: platform.pageReload,
+          child: Navigator(
           reportsRouteUpdateToEngine: false,
-          onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => const AccountEntryRouter(),
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => const AccountEntryRouter(),
+            ),
           ),
         ),
       ),
@@ -550,7 +555,7 @@ class _ClientHomeState extends State<ClientHome> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          code == null ? '' : '${code.substring(0, 3)} ${code.substring(3)}',
+          code == null ? '' : spacedCode(code),
           style: TextStyle(
             fontFamily: 'Figtree',
             fontFeatures: const [FontFeature.tabularFigures()],

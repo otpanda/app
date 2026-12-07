@@ -81,7 +81,7 @@ void main() {
         monotonicMilliseconds: () => tick,
       );
       await t.pumpWidget(host(actual));
-      expect(find.text('------'), findsOneWidget);
+      expect(find.text('--- ---'), findsOneWidget);
       expect(transport.calls, 0);
       await t.tap(find.text('Load fictional code'));
       await t.pump();

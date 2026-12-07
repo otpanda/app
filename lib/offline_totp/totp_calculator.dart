@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'otp_account.dart';
 
 /// Reference RFC 6238 calculator for custody adapters that hold the seed in
-/// process memory (desktop). Digits 6 to 8, period 1..86400. It does not
+/// process memory (desktop). Digits 6 to 10, period 1..86400. It does not
 /// replace a non-extractable platform HMAC where one exists. Dart cannot
 /// guarantee that [seed] or intermediate buffers are wiped.
 String computeTotp({
@@ -15,8 +15,8 @@ String computeTotp({
   required int period,
   required int unixSeconds,
 }) {
-  if (digits < 6 || digits > 8 || period < 1 || period > 86400) {
-    throw RangeError('digits 6..8 and period 1..86400 required');
+  if (digits < 6 || digits > 10 || period < 1 || period > 86400) {
+    throw RangeError('digits 6..10 and period 1..86400 required');
   }
   if (unixSeconds < 0 || unixSeconds > 9007199254740991) {
     throw RangeError('unixSeconds out of range');

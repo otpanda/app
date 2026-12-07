@@ -5,8 +5,8 @@ Requested by the user on Nov 24 2026 12:13 IST: platforms with secure storage ke
 This slice is only the format layer. It is not imported by the app, has no storage, no network, no UI and no key custody. `lib/offline_totp.dart` exports it.
 
 ## What exists
-- `OtpAccount`: immutable TOTP entry (issuer, account, algorithm SHA1/256/512, digits 6/8, period 1..86400, secret 10..128 bytes). `toString`, errors and previews never contain the secret. `secretBytes()` returns a copy.
-- `parseOtpauthUri` / `encodeOtpauthUri`: Google Authenticator Key URI. Strictness mirrors the API's `totp-uri.js`: no whitespace, only known parameters, no duplicates, issuer prefix must equal issuer parameter, HOTP/MD5/7-digit refused.
+- `OtpAccount`: immutable TOTP entry (issuer, account, algorithm SHA1/256/512, digits 6..10, period 1..86400, secret 10..128 bytes). `toString`, errors and previews never contain the secret. `secretBytes()` returns a copy.
+- `parseOtpauthUri` / `encodeOtpauthUri`: Google Authenticator Key URI. Strictness mirrors the API's `totp-uri.js`: no whitespace, only known parameters, no duplicates, issuer prefix must equal issuer parameter, HOTP/MD5 refused. Digit counts outside 6..10 refused.
 - `parseMigrationUri` / `assembleBatches` / `encodeMigrationUris`: `otpauth-migration://offline?data=` (MigrationPayload protobuf). Multi-QR batches must share batch id, size and version with each index exactly once.
 - `previewImport`: metadata-only list with duplicate flags (against existing entries and within the batch).
 
@@ -20,7 +20,7 @@ This slice is only the format layer. It is not imported by the app, has no stora
 - Literal plus in migration base64 must be percent-encoded; query decoding treats a raw plus as a space and fails closed. Duplicate preview detection compares issuer/account labels only and is advisory, never seed equality.
 
 ## Deliberate limits
-- The migration format carries no period and no 7-digit mode. Import assumes 30 s. Export refuses any account it cannot carry exactly (`notRepresentable`) instead of changing it; use the Key URI for those.
+- The migration format natively carries no period and only 6/8 digits. Our extension fields carry other periods and digit counts (6..10) end to end; import assumes 30 s and 6 digits without them. Export refuses any account it cannot carry exactly (`notRepresentable`) instead of changing it; use the Key URI for those.
 - HOTP, MD5 and unknown types are refused, not downgraded.
 - Protobuf reader uses exact 64-bit (BigInt) varints so the Dart VM and compiled JS agree. Tags, lengths and enum values above 32 bits are malformed (an earlier version shifted the tag, and on JS a tag above 2^32 aliased a real field while the VM ignored it; a test demonstrated this on JS before the fix). Unknown fields below that are skipped, groups are refused, batch size is bounded (50) and input length (16 KB). Negative int32 batch ids (10-byte varints) parse.
 - Export never emits a URI longer than the decoder accepts: oversized batches are split and re-encoded with the right batch count, and a single account too large is refused.

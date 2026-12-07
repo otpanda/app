@@ -5,8 +5,15 @@ on:
   push:
     branches: [main, feat/native-offline-workspace]
   workflow_dispatch:
+  # The full suite on every OS runs nightly. Pull requests run the full suite on
+  # Linux and only the OS-specific tests on Windows and macOS.
+  schedule:
+    - cron: '41 2 * * *'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   desktop:
     strategy:
@@ -27,7 +34,7 @@ jobs:
         with:
           flutter-version: '3.50.1'
           channel: stable
-          cache: false
+          cache: true
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update -y && sudo apt-get install -y gnome-keyring dbus-x11 clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev xvfb xdotool imagemagick
@@ -49,8 +56,15 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: bash tool/desktop/macos_keychain_probe.sh
-      - run: flutter analyze
-      - run: flutter test
+      - name: Analyze (Linux, and on every OS nightly)
+        if: runner.os == 'Linux' || github.event_name == 'schedule'
+        run: flutter analyze
+      - name: Full test suite (Linux, and on every OS nightly)
+        if: runner.os == 'Linux' || github.event_name == 'schedule'
+        run: flutter test
+      - name: OS-specific desktop tests (Windows and macOS on pull requests)
+        if: runner.os != 'Linux' && github.event_name != 'schedule'
+        run: flutter test test/native/desktop
       - name: Real OS key custody qualification (Linux Secret Service)
         if: runner.os == 'Linux'
         shell: bash

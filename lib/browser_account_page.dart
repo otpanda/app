@@ -309,7 +309,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             }
           : null,
       existing: existing,
-      onSaved: refresh,
+      onSaved: () async {
+        workspace.refreshAfterMutation();
+        await refresh();
+      },
       readFile: host.importFile,
     );
   }
@@ -1527,6 +1530,42 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  /// Saves tags for the tags dialog. Never sets the page banner: returns null
+  /// when saved, else a short plain detail the dialog shows itself. Always
+  /// reloads so the local store matches the server, which rolls back a refused
+  /// change.
+  Future<String?> saveOrganizationQuietly() async {
+    if (!organizationReady) return 'Tags are still loading';
+    if (organizationBusy || status != 'restored') return 'Another save is running';
+    final epoch = organizationEpoch;
+    setState(() => organizationBusy = true);
+    String? detail;
+    try {
+      final response = await bridge.organize(
+        'PUT',
+        jsonEncode({
+          'revision': organization.revision,
+          'document': organization.document(),
+        }),
+      );
+      if (!mounted || epoch != organizationEpoch) return 'Session changed';
+      if (response.status != 200) detail = "The server didn't accept the change";
+      await loadOrganization();
+      if (detail == null && !organizationReady) detail = 'Tags are still loading';
+    } catch (_) {
+      if (!mounted || epoch != organizationEpoch) return 'Session changed';
+      detail = 'No answer from the server';
+      try {
+        await loadOrganization();
+      } catch (_) {}
+    } finally {
+      if (mounted && epoch == organizationEpoch) {
+        setState(() => organizationBusy = false);
+      }
+    }
+    return detail;
+  }
+
   Future<bool> saveOrganization() async {
     if (!organizationReady || organizationBusy || status != 'restored') {
       return false;
@@ -1544,7 +1583,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       if (response.status != 200) {
         messageIsError = true;
-        message = 'Organization was not saved. Checking your saved choices automatically.';
+        message = "Couldn't save your pins and tags. Your last saved choices are shown.";
       }
       await loadOrganization();
       return response.status == 200 && organizationReady;
@@ -1552,7 +1591,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
       messageIsError = true;
-      message = 'Could not confirm tags. Reopen Codes to check your saved tags before editing again.';
+      message = "Couldn't reach the server to save your pins and tags. Your last saved choices are shown. Try again.";
       rethrow;
     } finally {
       if (mounted && epoch == organizationEpoch) {
@@ -2018,7 +2057,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           key: const Key('security-load-failed'),
           title: 'Extra verification on new devices',
           message: 'Verification settings could not load.',
-          dismiss: OtpNoticeDismiss.persistent,
+          dismiss: OtpNoticeDismiss.manual,
           actionLabel: 'Retry',
           // Null while a read is in flight: Retry shows disabled.
           onAction: securityLoading ? null : retrySecurity,
@@ -2055,7 +2094,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               severity: OtpNoticeSeverity.warning,
               title: 'Verification settings could not refresh.',
               message: 'The last checked state is shown.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
               actionLabel: 'Retry',
               // Null while a read is in flight: Retry shows disabled.
               onAction: securityLoading ? null : retrySecurity,
@@ -2158,7 +2197,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               key: Key('overview-stale'),
               severity: OtpNoticeSeverity.warning,
               message: 'Could not refresh. What is shown may be out of date.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ),
         signInMethods(),
@@ -2206,7 +2245,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             OtpNotice(
               key: Key('passkeys-unavailable'),
               message: 'Passkeys could not load here.',
-              dismiss: OtpNoticeDismiss.persistent,
+              dismiss: OtpNoticeDismiss.manual,
             ),
           ])
         : RecoveryPanel(
@@ -2297,7 +2336,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               if (message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: OtpError(message, notice: !messageIsError),
+                  child: OtpError(
+                    message,
+                    notice: !messageIsError,
+                    onDismiss: () => setState(() => message = ''),
+                  ),
                 ),
               Expanded(
                 child: SettingsHub(
@@ -2488,6 +2531,31 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 setState(() => _shareSelection = Set.of(ids));
                 navigated(SettingsCategory.sharing.route);
               },
+        sharePanelBuilder: sharingClient == null
+            ? null
+            : (ids, close) => Scaffold(
+                key: const Key('sharing-panel'),
+                appBar: AppBar(
+                  leading: IconButton(
+                    tooltip: 'Back to codes',
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: close,
+                  ),
+                  title: const Text('Sharing'),
+                ),
+                body: SharingPage(
+                  key: sharingPanelKey(sharingIdentity, ids),
+                  client: sharingClient!,
+                  initialEntryIds: ids,
+                  contacts:
+                      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+                      ? ChannelContactEmails()
+                      : const UnavailableContactEmails(),
+                  entries: workspace.store.entries
+                      .where((e) => e.manage)
+                      .toList(),
+                ),
+              ),
         importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
@@ -2495,10 +2563,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         organizationBusy: organizationBusy,
         organizationMessage: message,
         organizationMessageIsError: messageIsError,
+        onOrganizationMessageDismissed: () => setState(() => message = ''),
         onOrganizationChanged: () {
           unawaited(saveOrganization().catchError((Object _) => false));
         },
         saveOrganization: saveOrganization,
+        saveOrganizationQuietly: saveOrganizationQuietly,
         showTileTags: tileDisplay.showTags,
         profileEmail: overview?['email'] as String? ?? cachedProfile?.email,
         profilePicture: overview != null
@@ -2514,7 +2584,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(
             'OTPANDA_BATCH_ENTRY_CAP',
-            defaultValue: 3,
+            defaultValue: 10,
           ),
           maxTotalCodes: int.fromEnvironment(
             'OTPANDA_BATCH_CODE_BUDGET',

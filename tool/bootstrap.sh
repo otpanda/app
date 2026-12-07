@@ -82,5 +82,4 @@ node tool/build-assignment-host.mjs web/assignment-host.js
 python3 tool/brand_hosts.py
 python3 tool/test_branding.py/test_branding.py
 python3 tool/decode_fonts.py
-python3 tool/decode_zxing.py
 flutter pub get

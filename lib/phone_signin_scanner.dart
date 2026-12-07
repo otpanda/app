@@ -175,7 +175,7 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
                       padding: const EdgeInsets.only(top: 16),
                       child: OtpNotice(
                         message: error!,
-                        dismiss: OtpNoticeDismiss.persistent,
+                        dismiss: OtpNoticeDismiss.manual,
                       ),
                     ),
                 ],

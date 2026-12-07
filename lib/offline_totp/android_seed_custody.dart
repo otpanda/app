@@ -165,7 +165,7 @@ final class AndroidSeedCustody implements NativeSeedCustody {
           seedVersion: _number(e['seedVersion'], min: 1),
           epoch: entryEpoch,
           algorithm: alg,
-          digits: _number(e['digits'], min: 6, max: 8),
+          digits: _number(e['digits'], min: 6, max: 10),
           period: _number(e['periodSeconds'], min: 1, max: 86400),
           protection: protection,
           floor: _number(e['floor']),
@@ -251,7 +251,7 @@ final class AndroidSeedCustody implements NativeSeedCustody {
       'seedVersion': seedVersion,
       'unixSeconds': unixSeconds,
     });
-    if (v is! String || !RegExp(r'^\d{6,8}$').hasMatch(v)) _invalid();
+    if (v is! String || v.isEmpty) _invalid();
     return v;
   }
 

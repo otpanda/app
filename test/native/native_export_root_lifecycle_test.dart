@@ -275,8 +275,8 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
     }
 
-    expect(find.text('Export with passkey'), findsOneWidget);
-    await t.tap(find.text('Export with passkey'));
+    expect(find.text('Export'), findsOneWidget);
+    await t.tap(find.text('Export'));
     await t.pumpAndSettle();
     expect(find.text('Synthetic export account'), findsOneWidget);
     expect(begins, 1);

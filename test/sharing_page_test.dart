@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show pow;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -180,6 +181,41 @@ void main() {
     );
     expect(invitationTime(utc.millisecondsSinceEpoch), isNot(contains('UTC')));
   });
+
+  for (final (initial, expected) in [
+    (<String>{'e1', 'e2'}, 'Sharing 2 selected accounts'),
+    (<String>{'e1'}, 'Sharing 1 selected account'),
+    (<String>{}, null),
+  ]) {
+    testWidgets('selection count shows for $initial', (t) async {
+      final rec = Recording({
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      });
+      t.view.physicalSize = const Size(900, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: Scaffold(
+            body: SharingPage(
+              client: SharingClient(rec),
+              entries: entries,
+              initialEntryIds: initial,
+              copy: (_) async {},
+              share: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (expected == null) {
+        expect(find.byKey(const Key('sharing-selection-count')), findsNothing);
+      } else {
+        expect(find.text(expected), findsOneWidget);
+      }
+    });
+  }
 
   for (final width in [320.0, 360.0, 390.0]) {
     testWidgets(
@@ -367,6 +403,128 @@ void main() {
       t.widget<FilledButton>(find.byKey(const Key('terms-confirm'))).onPressed,
       isNotNull,
     );
+  });
+
+  testWidgets('invite dialog makes selected accounts obvious', (t) async {
+    await open(t, {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'}, []);
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    // The count is visible before anything is picked.
+    expect(find.byKey(const Key('picked-count')), findsOneWidget);
+    expect(find.text('0 of 2 accounts selected'), findsOneWidget);
+    // An unchecked tile is not highlighted.
+    expect(
+      t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).tileColor,
+      isNull,
+    );
+    // Picking one updates the count and highlights its tile.
+    await t.tap(find.byKey(const Key('pick-e1')));
+    await t.pumpAndSettle();
+    expect(find.text('1 of 2 accounts selected'), findsOneWidget);
+    expect(
+      t.widget<CheckboxListTile>(find.byKey(const Key('pick-e1'))).tileColor,
+      isNotNull,
+    );
+    // Show only selected hides the unpicked accounts.
+    await t.tap(find.byKey(const Key('only-selected')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('pick-e1')), findsOneWidget);
+    expect(find.byKey(const Key('pick-e2')), findsNothing);
+    // Turning it off brings them back.
+    await t.tap(find.byKey(const Key('only-selected')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('pick-e2')), findsOneWidget);
+  });
+
+  testWidgets(
+    'selected account name stays readable on the highlighted row (#332)',
+    (t) async {
+      double luminance(Color c) {
+        double chan(double v) =>
+            v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4).toDouble();
+        return 0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b);
+      }
+
+      double contrast(Color a, Color b) {
+        final la = luminance(a), lb = luminance(b);
+        final hi = la > lb ? la : lb, lo = la > lb ? lb : la;
+        return (hi + 0.05) / (lo + 0.05);
+      }
+
+      for (final dark in [false, true]) {
+        await open(
+          t,
+          {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'},
+          [],
+          dark: dark,
+        );
+        await t.tap(find.byKey(const Key('invite-button')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('pick-e1')));
+        await t.pumpAndSettle();
+        final scheme = Theme.of(t.element(find.byKey(const Key('pick-e1'))))
+            .colorScheme;
+        final fill = t
+            .widget<CheckboxListTile>(find.byKey(const Key('pick-e1')))
+            .tileColor!;
+        expect(fill, scheme.primaryContainer);
+        for (final label in ['Mozilla', 'me']) {
+          final rich = t
+              .widgetList<RichText>(
+                find.descendant(
+                  of: find.byKey(const Key('pick-e1')),
+                  matching: find.byType(RichText),
+                ),
+              )
+              .firstWhere((r) => r.text.toPlainText() == label);
+          expect(
+            contrast(rich.text.style!.color!, fill),
+            greaterThanOrEqualTo(4.5),
+            reason:
+                '$label must stay readable on the selected-row fill in the ${dark ? 'dark' : 'light'} theme',
+          );
+        }
+        if (dark && Platform.environment['SCREENSHOT_DIR'] != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byType(RepaintBoundary).last,
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '${Platform.environment['SCREENSHOT_DIR']}/sharing-selected-row-dark.png',
+            ).writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await t.pumpWidget(const SizedBox());
+      }
+    },
+  );
+
+  testWidgets('terms dialog is full-screen on mobile, side panel on desktop', (
+    t,
+  ) async {
+    await open(t, {'/v1/manage/sharing/contacts/list': '{"contacts":[]}'}, []);
+    t.view.physicalSize = const Size(390, 844);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsOneWidget);
+    expect(find.byKey(const Key('adaptive-side-panel')), findsNothing);
+    await t.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsNothing);
+
+    t.view.physicalSize = const Size(1100, 844);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsOneWidget);
+    expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+    await t.tap(find.byKey(const Key('adaptive-panel-close')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('terms-dialog')), findsNothing);
   });
 
   testWidgets(
@@ -613,7 +771,8 @@ void main() {
   testWidgets('pending invitations show a link or email icon', (t) async {
     await open(t, {
       '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
-      '/v1/manage/sharing/invite/list': '{"invites":['
+      '/v1/manage/sharing/invite/list':
+          '{"invites":['
           '{"inviteId":"l1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000,"byEmail":false},'
           '{"inviteId":"e1","mode":"all","canDelegate":false,"createdAt":1700000000000,"expiresAt":1700086400000,"byEmail":true}]}',
     }, []);
@@ -1513,4 +1672,53 @@ void shareByEmailTests() {
       expect(find.byKey(const Key('share-email-suggest')), findsNothing);
     });
   });
+  testWidgets(
+    'panel keeps one state across rebuilds, so it fetches once (#438)',
+    (t) async {
+      final rec = Recording({});
+      final tick = ValueNotifier<int>(0);
+      addTearDown(tick.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: ValueListenableBuilder<int>(
+            valueListenable: tick,
+            builder: (_, _, _) => Scaffold(
+              body: SharingPage(
+                // Same key the codes page builds each second; ids is a new
+                // list every build.
+                key: sharingPanelKey(('owner', 'key', 1), ['e2', 'e1']),
+                client: SharingClient(rec),
+                entries: entries,
+                initialEntryIds: {'e1', 'e2'},
+                copy: (_) async {},
+                share: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final first = rec.calls.length;
+      expect(first, greaterThan(0));
+      for (var i = 1; i <= 5; i++) {
+        tick.value = i;
+        await t.pump(const Duration(seconds: 1));
+        await t.pumpAndSettle();
+      }
+      expect(
+        rec.calls.length,
+        first,
+        reason: 'rebuilds must not recreate the panel and refetch',
+      );
+      expect(
+        sharingPanelKey('a', ['b', 'a']) == sharingPanelKey('a', ['a', 'b']),
+        isTrue,
+      );
+      expect(
+        sharingPanelKey('a', ['a']) == sharingPanelKey('a', ['a', 'b']),
+        isFalse,
+      );
+    },
+  );
 }

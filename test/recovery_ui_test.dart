@@ -551,13 +551,20 @@ void main() {
       );
       expect(n.severity, OtpNoticeSeverity.error);
       expect(n.message, 'Recovery settings could not load.');
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(
         find.byIcon(OtpNotice.iconFor(OtpNoticeSeverity.error)),
         findsOneWidget,
       );
       expect(t.takeException(), isNull);
-      expect(find.byTooltip('Dismiss'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('recovery-load-failed')),
+          matching: find.byTooltip('Dismiss'),
+        ),
+        findsOneWidget,
+        reason: 'a load failure can be hidden; it returns on reopen',
+      );
       await t.ensureVisible(find.text('Try again'));
       await t.pumpAndSettle();
       await t.tap(find.text('Try again'));

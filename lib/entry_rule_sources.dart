@@ -225,7 +225,7 @@ class _EntryRuleSourcesState extends State<EntryRuleSources> {
             ],
           ),
         ),
-      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
       if (error.isNotEmpty)
         TextButton(
           onPressed: busy ? null : load,

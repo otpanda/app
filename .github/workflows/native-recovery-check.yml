@@ -4,7 +4,7 @@ name: Native recovery source checks
 # wires nothing into the app host.
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:

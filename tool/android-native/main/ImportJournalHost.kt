@@ -16,13 +16,21 @@ class ImportJournalStore(context: Context) {
     private fun checked(raw: String): String {
         require(raw.toByteArray(Charsets.UTF_8).size <= MAX)
         val o = JSONObject(raw)
-        require(o.keys().asSequence().toSet() == setOf("v","ownerId","deviceId","nonce","admissionId","count","outcome"))
-        require(o.get("v") is Int && o.getInt("v") == 2)
+        val keys = o.keys().asSequence().toSet()
+        // Mirrors ImportAttempt.decode on the Dart side: v2 records predate the
+        // protocol field (7 keys); v3 adds it (8 keys, protocol == 3).
+        require(keys.subtract(setOf("v","ownerId","deviceId","nonce","admissionId","count","outcome","protocol")).isEmpty())
+        require(o.get("v") is Int)
+        when (o.getInt("v")) {
+            2 -> require(keys.size == 7)
+            3 -> { require(keys.size == 8); require(o.get("protocol") is Int && o.getInt("protocol") == 3) }
+            else -> throw IllegalArgumentException()
+        }
         require(o.getString("outcome") in setOf("pending","saved","fenced"))
         for (k in listOf("ownerId","deviceId")) require(o.get(k) is String && Regex("^[A-Za-z0-9_-]{1,128}$").matches(o.getString(k)))
         require(o.get("nonce") is String && Regex("^v2:[A-Za-z0-9_-]{22,61}$").matches(o.getString("nonce")))
         require(o.get("admissionId") is String && Regex("^[A-Za-z0-9_-]{22,64}$").matches(o.getString("admissionId")))
-        require(o.get("count") is Int && o.getInt("count") in 1..50)
+        require(o.get("count") is Int && o.getInt("count") in 1..200)
         return raw
     }
     fun read(): String? = synchronized(lock) {
@@ -57,7 +65,9 @@ class ImportJournalStore(context: Context) {
         true
     }
     fun clear(expected: String): Boolean = synchronized(lock) {
-        require(JSONObject(checked(expected)).getString("outcome") in setOf("saved","fenced"))
+        // Any well-formed record may be cleared: protocol 3 drops the pending
+        // record itself when the server answers without saving.
+        checked(expected)
         if (read() != expected) return@synchronized false
         file.delete()
         require(read() == null)

@@ -9,6 +9,7 @@ import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/otpauth.dart';
 import 'package:otpanda_client/qr_camera.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/adaptive_panel.dart';
 import 'package:otpanda_client/totp_enrollment.dart';
 
 class _Bridge implements TotpManagementBridge {
@@ -47,7 +48,7 @@ final _shots = Platform.environment['GOLDENS'] == '1';
 Future<void> _shot(String name) async {
   if (!_shots) return;
   await expectLater(
-    find.byType(AlertDialog),
+    find.byType(AdaptivePanel),
     matchesGoldenFile('goldens/$name.png'),
   );
 }
@@ -117,9 +118,7 @@ void main() {
     t,
   ) async {
     await open(t);
-    scan(
-      '["otpanda-phone-signin",1,"abcdefghijkl","otpda_${'A' * 55}"]',
-    );
+    scan('["otpanda-phone-signin",1,"abcdefghijkl","otpda_${'A' * 55}"]');
     await t.pumpAndSettle();
     expect(find.textContaining('This is a sign-in code'), findsOneWidget);
     expect(find.textContaining('Sign in another device'), findsOneWidget);
@@ -287,10 +286,10 @@ void main() {
       // Outside tap (barrier) and back/route pop are both refused while busy.
       await t.tapAt(const Offset(5, 5));
       await t.pump(const Duration(milliseconds: 400));
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(AdaptivePanel), findsOneWidget);
       await t.state<NavigatorState>(find.byType(Navigator)).maybePop();
       await t.pump(const Duration(milliseconds: 400));
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(AdaptivePanel), findsOneWidget);
       expect(
         t
             .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
@@ -300,7 +299,7 @@ void main() {
       expect(result, isNull);
       gate.complete();
       await t.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(AdaptivePanel), findsNothing);
       expect(result, 'entry');
     },
   );
@@ -315,10 +314,10 @@ void main() {
     await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(bridge.adds, hasLength(1));
-    expect(find.byType(AlertDialog), findsOneWidget);
-    await t.tapAt(const Offset(5, 5));
+    expect(find.byType(AdaptivePanel), findsOneWidget);
+    await t.tap(find.byKey(const Key('adaptive-panel-close')));
     await t.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(AdaptivePanel), findsNothing);
   });
 
   testWidgets(
@@ -393,7 +392,7 @@ void main() {
         n.message,
         'Camera permission is off. Allow camera access in settings, or enter the key manually.',
       );
-      expect(n.dismiss, OtpNoticeDismiss.persistent);
+      expect(n.dismiss, OtpNoticeDismiss.manual);
       expect(
         find.byIcon(OtpNotice.iconFor(OtpNoticeSeverity.warning)),
         findsOneWidget,
@@ -434,7 +433,7 @@ void main() {
     final n = t.widget<OtpNotice>(find.byKey(const Key('no-camera-note')));
     expect(n.severity, OtpNoticeSeverity.info);
     expect(n.message, 'No camera found. Enter the key manually.');
-    expect(n.dismiss, OtpNoticeDismiss.persistent);
+    expect(n.dismiss, OtpNoticeDismiss.manual);
   });
 }
 

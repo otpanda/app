@@ -205,8 +205,8 @@ void main() {
       }
 
       await mount(h, 'settings/transfer-codes');
-      expect(find.text('Import from file'), findsOneWidget);
-      await t.tap(find.text('Import from file'));
+      expect(find.text('Import file'), findsOneWidget);
+      await t.tap(find.text('Import file'));
       await t.pumpAndSettle();
       expect(find.text('Import 1 account'), findsOneWidget);
       await t.tap(find.text('Import 1 account'));
@@ -266,7 +266,7 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
-        await t.tap(find.text('Export with passkey'));
+        await t.tap(find.text('Export'));
         await t.pumpAndSettle();
         await t.tap(find.text('Continue with 1'));
         await t.pumpAndSettle();

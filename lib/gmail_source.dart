@@ -353,7 +353,7 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
               child: Text('Gmail connected.'),
             ),
           if (error.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 8), child: OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent)),
+            Padding(padding: const EdgeInsets.only(top: 8), child: OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual)),
           if (!checking && ready)
             Padding(
               padding: const EdgeInsets.only(top: 12),
@@ -503,7 +503,7 @@ class _GmailSourceDisconnectState extends State<GmailSourceDisconnect> {
         onPressed: busy ? null : disconnect,
         child: Text(busy ? 'Verifying...' : 'Disconnect Gmail'),
       ),
-      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.persistent),
+      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
     ],
   );
 }

@@ -18,11 +18,17 @@ void main() {
         'otpauth://totp/Seven:alice?secret=$s&issuer=Seven&digits=7&period=20';
     expect(parseOtpauth(uri).uri, uri);
     expect(parseSetupKey(uri)!.uri, uri);
-    for (final d in ['5', '9', '07', '+7', '7.0']) {
+    for (final d in ['5', '11', '07', '+7', '7.0']) {
       expect(
         () => parseOtpauth(uri.replaceFirst('digits=7', 'digits=$d')),
         throwsA(isA<OtpauthException>()),
       );
+    }
+  });
+  test('nine and ten digit URIs are accepted', () {
+    for (final d in ['9', '10']) {
+      final uri = 'otpauth://totp/Long:alice?secret=$s&issuer=Long&digits=$d';
+      expect(parseOtpauth(uri).uri, uri);
     }
   });
   test('issuer from label prefix; label only becomes name', () {
@@ -62,7 +68,7 @@ void main() {
       OtpauthProblem.unsupportedAlgorithm,
     );
     bad(
-      'otpauth://totp/a?secret=$s&digits=9',
+      'otpauth://totp/a?secret=$s&digits=11',
       OtpauthProblem.unsupportedDigits,
     );
     bad(

@@ -91,6 +91,9 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
           404 => 'This invite link is invalid, expired or revoked. Ask the owner for a new one.',
           401 || 403 => 'Sign in, then open the link again to accept.',
           429 => 'Too many attempts. Wait a moment, then try again.',
+          // The on-device guard also answers 503 after the server may have
+          // committed the accept, so it keeps the unconfirmed wording.
+          503 => 'Could not confirm the accept. Check your codes list before trying again; it may already have worked.',
           _ => 'Could not accept this invite. Try again later.',
         };
       });

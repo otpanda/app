@@ -28,6 +28,7 @@ final class EncryptedWorkspaceDatabase {
   final String owner, install;
   final int epoch;
   bool _closed = false;
+  bool get closed => _closed;
   bool _inTransaction = false;
 
   static EncryptedWorkspaceDatabase open({
@@ -244,8 +245,8 @@ final class EncryptedWorkspaceDatabase {
   void close() {
     if (_closed) return;
     if (_inTransaction) throw StateError('Cannot close active transaction');
-    _closed = true;
     _db.close();
+    _closed = true;
   }
 
   @override

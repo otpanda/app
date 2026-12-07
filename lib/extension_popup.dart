@@ -341,7 +341,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
               ),
               if (message.isNotEmpty) ...[
                 const SizedBox(height: 16),
-                OtpNotice(message: message, dismiss: OtpNoticeDismiss.persistent),
+                OtpNotice(message: message, dismiss: OtpNoticeDismiss.manual),
               ],
             ],
           ),
@@ -376,7 +376,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
           if (message.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: OtpNotice(message: message, dismiss: OtpNoticeDismiss.persistent),
+              child: OtpNotice(message: message, dismiss: OtpNoticeDismiss.manual),
             ),
           if (!loaded && message.isEmpty)
             const Padding(

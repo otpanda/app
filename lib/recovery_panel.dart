@@ -571,7 +571,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
               const OtpNotice(
                 key: Key('recovery-load-failed'),
                 message: 'Recovery settings could not load.',
-                dismiss: OtpNoticeDismiss.persistent,
+                dismiss: OtpNoticeDismiss.manual,
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(

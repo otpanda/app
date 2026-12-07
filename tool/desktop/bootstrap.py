@@ -22,6 +22,6 @@ subprocess.run([sys.executable, str(root / 'tool' / 'desktop' / 'windows_overlay
 # macOS wrapping-key overlay (Keychain Services). Code only; no entitlement change.
 subprocess.run([sys.executable, str(root / 'tool' / 'desktop' / 'macos_overlay.py'),
                 str(root)], check=True)
-for decoder in ('decode_fonts.py', 'decode_zxing.py'):
+for decoder in ('decode_fonts.py',):
     subprocess.run([sys.executable, str(root / 'tool' / decoder)], cwd=root, check=True)
 subprocess.run([flutter, 'pub', 'get', '--enforce-lockfile'], cwd=root, check=True)

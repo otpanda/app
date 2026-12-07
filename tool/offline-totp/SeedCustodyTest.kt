@@ -79,7 +79,7 @@ fun main() {
         reject { custody.provision("a", ByteArray(129) { 1 }, TotpCalculator.Algorithm.SHA1, 6, 30, 1) }
         reject { custody.provision("a b", seed(TotpCalculator.Algorithm.SHA1), TotpCalculator.Algorithm.SHA1, 6, 30, 1) }
         reject { custody.provision("../x", seed(TotpCalculator.Algorithm.SHA1), TotpCalculator.Algorithm.SHA1, 6, 30, 1) }
-        reject { custody.provision("a", seed(TotpCalculator.Algorithm.SHA1), TotpCalculator.Algorithm.SHA1, 9, 30, 1) }
+        reject { custody.provision("a", seed(TotpCalculator.Algorithm.SHA1), TotpCalculator.Algorithm.SHA1, 11, 30, 1) }
         reject { custody.provision("a", seed(TotpCalculator.Algorithm.SHA1), TotpCalculator.Algorithm.SHA1, 6, 0, 1) }
         check(store.map.isEmpty() && vault.keys.isEmpty())
     }

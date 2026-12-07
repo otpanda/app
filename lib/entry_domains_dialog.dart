@@ -1,4 +1,6 @@
+import 'adaptive_panel.dart';
 import 'otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -112,105 +114,10 @@ class _EntryDomainsDialogState extends State<EntryDomainsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    constraints: const BoxConstraints(maxWidth: 400),
+  Widget build(BuildContext context) => AdaptivePanel(
     key: const Key('entry-domains'),
-    title: Text('Websites for ${widget.entry.service}'),
-    content: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 400),
-      child: SingleChildScrollView(
-        child: loading
-            ? const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            : saved == null
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  OtpNotice(message: loadError, key: const Key('domains-load-error'), dismiss: OtpNoticeDismiss.persistent),
-                  const SizedBox(height: 8),
-                  OutlinedButton(
-                    key: const Key('domains-retry'),
-                    onPressed: load,
-                    child: const Text('Try again'),
-                  ),
-                ],
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Codes for this entry fill only on exactly these websites. '
-                    'A subdomain or parent domain is not included unless you '
-                    'add it. Only you see this list.',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  const SizedBox(height: 8),
-                  if (current.isEmpty)
-                    const Text('No websites yet.', key: Key('domains-empty')),
-                  for (final d in current)
-                    Row(
-                      children: [
-                        Expanded(child: Text(d)),
-                        IconButton(
-                          key: Key('domain-remove-$d'),
-                          tooltip: 'Remove $d',
-                          onPressed: busy
-                              ? null
-                              : () => setState(
-                                  () => current = [
-                                    for (final x in current)
-                                      if (x != d) x,
-                                  ],
-                                ),
-                          icon: const Icon(Icons.close, size: 18),
-                        ),
-                      ],
-                    ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const Key('domain-input'),
-                          controller: input,
-                          enabled: !busy,
-                          keyboardType: TextInputType.url,
-                          autocorrect: false,
-                          onSubmitted: (_) => add(),
-                          decoration: const InputDecoration(
-                            labelText: 'Website',
-                            hintText: 'example.com',
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        key: const Key('domain-add'),
-                        tooltip: 'Add website',
-                        onPressed: busy ? null : add,
-                        icon: const Icon(Icons.add),
-                      ),
-                    ],
-                  ),
-                  SizedBox(
-                    height: 40,
-                    child: error.isEmpty
-                        ? null
-                        : Padding(
-                            padding: const EdgeInsets.only(top: 10),
-                            child: Text(
-                              error,
-                              key: const Key('domains-error'),
-                              style: TextStyle(color: context.pal.danger),
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-      ),
-    ),
+    title: 'Websites for ${widget.entry.service}',
+    onClose: busy ? null : () => Navigator.pop(context, changed),
     actions: [
       TextButton(
         onPressed: busy ? null : () => Navigator.pop(context, changed),
@@ -223,5 +130,99 @@ class _EntryDomainsDialogState extends State<EntryDomainsDialog> {
         label: const Text('Save'),
       ),
     ],
+    child: loading
+        ? const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        : saved == null
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              OtpNotice(
+                message: loadError,
+                key: const Key('domains-load-error'),
+                dismiss: OtpNoticeDismiss.manual,
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                key: const Key('domains-retry'),
+                onPressed: load,
+                child: const Text('Try again'),
+              ),
+            ],
+          )
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Codes for this entry fill only on exactly these websites. '
+                'A subdomain or parent domain is not included unless you '
+                'add it. Only you see this list.',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              if (current.isEmpty)
+                const Text('No websites yet.', key: Key('domains-empty')),
+              for (final d in current)
+                Row(
+                  children: [
+                    Expanded(child: Text(d)),
+                    IconButton(
+                      key: Key('domain-remove-$d'),
+                      tooltip: 'Remove $d',
+                      onPressed: busy
+                          ? null
+                          : () => setState(
+                              () => current = [
+                                for (final x in current)
+                                  if (x != d) x,
+                              ],
+                            ),
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('domain-input'),
+                      controller: input,
+                      enabled: !busy,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      onSubmitted: (_) => add(),
+                      decoration: const InputDecoration(
+                        labelText: 'Website',
+                        hintText: 'example.com',
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('domain-add'),
+                    tooltip: 'Add website',
+                    onPressed: busy ? null : add,
+                    icon: const Icon(Icons.add),
+                  ),
+                ],
+              ),
+              SizedBox(
+                height: 40,
+                child: error.isEmpty
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          error,
+                          key: const Key('domains-error'),
+                          style: TextStyle(color: context.pal.danger),
+                        ),
+                      ),
+              ),
+            ],
+          ),
   );
 }
