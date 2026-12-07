@@ -11,6 +11,29 @@ import '../transfer/verified_import_flow.dart';
 import 'native_rule.dart';
 
 import 'dart:convert';
+
+import '../offline_totp/android_seed_custody.dart';
+import '../offline_totp/seed_install_id.dart';
+import '../offline_totp/seed_install_id_channel.dart';
+
+import 'package:flutter/services.dart';
+
+import '../offline_totp/android_wrapping_key_store.dart';
+import '../offline_totp/native_offline_workspace_runtime.dart';
+import 'native_workspace_admission.dart';
+import 'native_workspace_coordinator.dart';
+import 'native_offline_enrollment.dart';
+import '../offline_totp/seed_sync_coordinator.dart';
+import '../offline_totp/seed_sync_http.dart';
+import 'native_offline_setting.dart';
+import '../offline_totp/seed_sync_channel.dart';
+import '../offline_totp/seed_enrollment_coordinator.dart';
+import '../offline_totp/seed_enrollment_http.dart';
+import '../offline_totp/seed_status_channel.dart';
+import '../offline_totp/seed_status_coordinator.dart';
+import '../offline_totp/seed_status_http.dart';
+import 'native_offline_workspace_page.dart';
+
 import 'dart:io' show Platform;
 
 import 'desktop_platform.dart';
@@ -47,6 +70,10 @@ import 'native_session.dart';
 /// Native sign-in, entry editing and settings are supported product behavior.
 /// They do not depend on opt-in build flags. Device enrollment/step-up remains
 /// separately gated until its independent qualification is complete.
+// Staging switch until the matching server seed-sync routes are deployed and
+// authenticated enrollment is qualified. Local cold storage has its own host.
+const nativeSeedSyncEnabled = bool.fromEnvironment('NATIVE_SEED_SYNC_ENABLED');
+
 const String apiOrigin = String.fromEnvironment(
   'OTPANDA_API_ORIGIN',
   defaultValue: 'https://otpanda-api.abrahammurciano.workers.dev',
@@ -133,6 +160,103 @@ class _Boot extends StatefulWidget {
 class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeSessionController controller;
   late final NativeSessionBridge bridge;
+  late final NativeWorkspaceCoordinator workspace;
+  late final NativeOfflineWorkspaceRuntime offlineRuntime;
+  bool _admitting = false;
+  late final NativeOfflineEnrollment offlineEnrollment;
+  late final SeedStatusCoordinator offlineStatus;
+  late final SeedSyncCoordinator offlinePull;
+  bool _pulling = false;
+  Future<void> _pullOfflineCodes() async {
+    final scope = workspace.scope;
+    if (!nativeSeedSyncEnabled ||
+        _pulling ||
+        scope == null ||
+        !await _currentOfflineOwner(scope.owner)) {
+      return;
+    }
+    _pulling = true;
+    try {
+      await offlinePull.sync(
+        SeedSyncScope(
+          owner: scope.owner,
+          installId: scope.install,
+          epoch: scope.epoch,
+          deviceId: controller.session?.deviceId,
+        ),
+      );
+      await offlineRuntime.refreshLocalCodes();
+    } finally {
+      _pulling = false;
+    }
+  }
+
+  void _offlineEnrollmentChanged() {
+    if (offlineEnrollment.confirmed) unawaited(_pullOfflineCodes());
+  }
+
+  String? _onlineOwner;
+  Future<bool> _currentOfflineOwner(String owner) async =>
+      mounted &&
+      _onlineOwner == owner &&
+      controller.phase == NativeSessionPhase.signedIn &&
+      localLock.ready &&
+      !localLock.locked &&
+      localLock.foreground;
+  void _workspaceChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _admitWorkspace() async {
+    if (_admitting ||
+        controller.phase != NativeSessionPhase.signedIn ||
+        !localLock.ready ||
+        localLock.locked) {
+      return;
+    }
+    _admitting = true;
+    final session = controller.session;
+    try {
+      final r = await bridge.read('/v1/manage/session');
+      if (r.status != 200 ||
+          controller.session != session ||
+          controller.phase != NativeSessionPhase.signedIn) {
+        return;
+      }
+      final j = jsonDecode(r.body), owner = j is Map ? j['ownerId'] : null;
+      if (owner is String && owner.isNotEmpty) {
+        await SeedInstallId(
+          SeedInstallIdChannelStore(
+            const MethodChannel('app.otpanda/seed-custody'),
+          ),
+        ).get();
+        if (controller.session != session ||
+            controller.phase != NativeSessionPhase.signedIn) {
+          return;
+        }
+        _onlineOwner = owner;
+        offlineEnrollment.bindOwner(owner);
+        await offlineEnrollment.refresh();
+        await workspace.admitAuthenticated(owner);
+        if (nativeSeedSyncEnabled) unawaited(_pullOfflineCodes());
+      }
+    } catch (_) {
+    } finally {
+      _admitting = false;
+    }
+  }
+
+  Future<void> _signOut() async {
+    try {
+      _onlineOwner = null;
+      offlineEnrollment.bindOwner(null);
+      await workspace.invalidate();
+      await controller.signOut();
+    } catch (_) {
+      if (mounted) setState(() {});
+    }
+  }
+
   final passkeys = AndroidPasskeySource();
   bool ready = false;
   bool _importForeground = true;
@@ -145,6 +269,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final lockNavigation = LockNavigationObserver(localLock);
   void _lockChanged() {
     navigationHistory.blocked = !localLock.ready || localLock.locked;
+    if (_workspaceInitialized) {
+      workspace.localLockChanged();
+      if (localLock.ready && !localLock.locked) unawaited(_admitWorkspace());
+    }
     _applyPageRoute();
   }
 
@@ -175,6 +303,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     navigationHistory.navigate(route);
   }
 
+  bool _workspaceInitialized = false;
   final navigationHistory = NativeNavigationHistory();
   late final NativeStartupRecovery startup;
   late final NativeDevicesService devices;
@@ -254,7 +383,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge = NativeSessionBridge(
       controller,
       _bearer,
-      onLogout: () => controller.signOut(),
+      onLogout: () => unawaited(_signOut()),
       passkeys: passkeys,
       googleAvailability: () => widget.google.available,
       creation: passkeys,
@@ -268,6 +397,61 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             .replace(scheme: 'wss'),
       ),
     );
+    offlineRuntime = NativeOfflineWorkspaceRuntime(
+      clock: () => DateTime.now().millisecondsSinceEpoch,
+    );
+    workspace = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(),
+      custody: AndroidSeedCustody(),
+      keys: AndroidWrappingKeyStore(),
+      runtime: offlineRuntime,
+      locallyUnlocked: () =>
+          localLock.ready && !localLock.locked && localLock.foreground,
+    );
+    const seedChannel = MethodChannel('app.otpanda/seed-custody');
+    final seedNative = SeedSyncChannel(seedChannel);
+    final statusNative = SeedStatusChannel(seedChannel);
+    final statusTransport = SeedStatusHttp();
+    offlineStatus = SeedStatusCoordinator(statusTransport, statusNative);
+    final seedApi = SeedEnrollmentHttp(
+      post: bridge.seedEnrollmentPost,
+      statusTransport: statusTransport,
+      signStatus:
+          ({
+            required owner,
+            required keyId,
+            required challenge,
+            required expiresAt,
+          }) => statusNative.signStatus(
+            owner: owner,
+            askedKeyId: keyId,
+            challenge: challenge,
+            expiresAt: expiresAt,
+          ),
+    );
+    offlineEnrollment = NativeOfflineEnrollment(
+      enrollment: SeedEnrollmentCoordinator(
+        native: SeedEnrollmentNativeAdapter(seedNative),
+        api: seedApi,
+        passkey: SeedPasskeyStepUp(passkeys),
+        isCurrent: _currentOfflineOwner,
+      ),
+      custody: AndroidSeedCustody(),
+      sync: seedNative,
+      isCurrent: _currentOfflineOwner,
+      installId: () =>
+          SeedInstallId(SeedInstallIdChannelStore(seedChannel)).get(),
+    );
+    offlinePull = SeedSyncCoordinator(
+      api: SeedSyncHttp(post: bridge.seedPullPost),
+      native: SeedSyncNativeAdapter(seedNative),
+      custody: AndroidSeedCustody(),
+      current: _currentOfflineOwner,
+    );
+    offlineEnrollment.addListener(_offlineEnrollmentChanged);
+    workspace.addListener(_workspaceChanged);
+    offlineRuntime.addListener(_workspaceChanged);
+    _workspaceInitialized = true;
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),
       bearer: controller.accessToken,
@@ -329,8 +513,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
     // Only a real sign-out or sign-in-required clears state and the retry
     // floor. unknown (starting) and offline are transient: nothing changes.
+    if (controller.phase != NativeSessionPhase.signedIn) {
+      _onlineOwner = null;
+      offlineEnrollment.bindOwner(null);
+    }
     switch (controller.phase) {
       case NativeSessionPhase.signedIn:
+        unawaited(_admitWorkspace());
         devices.sessionChanged(controller.session);
         startup.sessionChanged(controller.session);
         _applyPageRoute();
@@ -352,8 +541,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _foreground.update(state);
     if (state == AppLifecycleState.resumed) {
       bridge.realtimeSetForeground(true);
+      if (nativeSeedSyncEnabled) unawaited(offlineStatus.checkAll());
+      workspace.localLockChanged();
+      unawaited(_admitWorkspace());
     } else if (state != AppLifecycleState.inactive) {
       bridge.realtimeSetForeground(false);
+      workspace.lock();
     }
   }
 
@@ -367,6 +560,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _foreground.dispose();
     _importPicker.cancel();
     _pageLinks.dispose();
+    workspace.removeListener(_workspaceChanged);
+    offlineRuntime.removeListener(_workspaceChanged);
+    offlineEnrollment.removeListener(_offlineEnrollmentChanged);
+    offlineEnrollment.dispose();
+    workspace.dispose();
+    offlineRuntime.dispose();
     navigationHistory.dispose();
     localLock.removeListener(_lockChanged);
     lockNavigation.dispose();
@@ -433,6 +632,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               ),
             );
           },
+          localOfflineBuilder: (context) => workspace.hasLocalView
+              ? NativeOfflineWorkspacePage(
+                  runtime: offlineRuntime,
+                  onReconnect: () => unawaited(controller.forceRenew()),
+                )
+              : null,
           signedInBuilder: (context) => NativeNavigation(
             history: navigationHistory,
             builder: (context, route, navigate) {
@@ -539,7 +744,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
-                localSecuritySetting: LocalLockSetting(controller: localLock),
+                onWorkspaceReady: workspace.bind,
+                onWorkspaceClosed: workspace.unbind,
+                localSecuritySetting: Column(
+                  children: [
+                    LocalLockSetting(controller: localLock),
+                    if (nativeSeedSyncEnabled)
+                      NativeOfflineSetting(enrollment: offlineEnrollment),
+                  ],
+                ),
                 // Planned phone sign-in lives in Settings > Sign-in methods; missing
                 // adapters fail honestly on its page.
                 phoneSignIn: Column(

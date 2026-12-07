@@ -139,7 +139,7 @@ flutter:
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
 
-# Native encrypted cache only. Open verifies SQLCipher and fails closed.
+# Fail-closed SQLCipher runtime checks also enforce this native build choice.
 hooks:
   user_defines:
     sqlite3:

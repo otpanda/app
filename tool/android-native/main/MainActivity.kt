@@ -98,6 +98,8 @@ open class MainActivity : FlutterActivity() {
         ImportJournalHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         ImportPickerHost.register(flutterEngine)
         ExportFileHost.register(flutterEngine)
+        SeedCustodyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        WrappingKeyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         captureLink(intent)
     }
 
