@@ -1,3 +1,4 @@
+import '../offline_totp/workspace_metadata_transport.dart';
 import '../transfer/export_routes.dart';
 import '../sharing_transport.dart';
 import '../transfer/transfer_routes.dart';
@@ -1079,6 +1080,19 @@ class NativeSessionBridge
       parsed = null;
     }
     return (status: r.status, body: parsed);
+  }
+
+  /// Offline metadata edit upload: exactly one POST path, bearer from the
+  /// session, raw reply returned for the strict transport to validate.
+  Future<WorkspaceMetadataReply> workspaceMetadataPost(
+    String path,
+    Map<String, Object?> body,
+  ) async {
+    if (path != WorkspaceMetadataTransport.path) {
+      throw StateError('Unsupported workspace request');
+    }
+    final r = await _call('POST', path, body: jsonEncode(body));
+    return WorkspaceMetadataReply(r.status, r.body);
   }
 
   Future<({int status, Map<String, dynamic>? body})> seedPullPost(
