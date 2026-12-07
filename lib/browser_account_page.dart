@@ -2576,7 +2576,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(
             'OTPANDA_BATCH_ENTRY_CAP',
-            defaultValue: 3,
+            defaultValue: 10,
           ),
           maxTotalCodes: int.fromEnvironment(
             'OTPANDA_BATCH_CODE_BUDGET',
