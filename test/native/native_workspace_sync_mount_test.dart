@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:otpanda/native/native_workspace_sync_mount.dart';
-import 'package:otpanda/offline_totp/native_offline_workspace_runtime.dart';
-import 'package:otpanda/offline_totp/workspace_metadata_transport.dart';
+import 'package:otpanda_client/native/native_workspace_sync_mount.dart';
+import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
+import 'package:otpanda_client/offline_totp/workspace_metadata_transport.dart';
 
 void main() {
   test('sync stays stopped while the local workspace is locked', () {
