@@ -11,7 +11,6 @@ import '../offline_totp/workspace_edit_journal.dart';
 import '../offline_totp/workspace_metadata_transport.dart';
 import '../offline_totp/workspace_sync_nudger.dart';
 import '../offline_totp/workspace_sync_pump.dart';
-import '../session_contract.dart';
 
 /// Runs the offline edit upload while the local workspace is open. It starts
 /// when the workspace becomes ready and unlocked, stops (without deleting any
@@ -65,17 +64,9 @@ final class NativeWorkspaceSyncMount {
         ),
       );
       final old = snap.entries[index];
-      final changed = ManagedEntry(
-        old.id,
-        field == 'label' ? value : old.service,
-        field == 'account' ? value : old.account,
-        old.manage,
-        old.totp,
-        old.catalogId,
-        old.issuer,
-        old.expectedDigits,
-        old.createdAt,
-      );
+      final changed = field == 'label'
+          ? old.withText(service: value)
+          : old.withText(account: value);
       final entries = [...snap.entries]..[index] = changed;
       final next = NativeWorkspaceSnapshot(
         ownerId: snap.ownerId,
