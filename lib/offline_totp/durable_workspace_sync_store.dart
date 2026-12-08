@@ -55,7 +55,7 @@ final class DurableWorkspaceSyncStore
   void applyBootstrap(WorkspaceBootstrap bootstrap) {
     final db = edits.database;
     db.transaction(
-      () => db.put('bootstrap', 'current', {
+      () => db.put('syncState', 'bootstrap', {
         'revision': bootstrap.revision,
         'incarnations': {
           for (final e in bootstrap.owned) e.entryId: e.incarnation,
@@ -68,7 +68,7 @@ final class DurableWorkspaceSyncStore
 
   /// Entry id to server incarnation from the last bootstrap, empty if none.
   Map<String, String> incarnations() {
-    final row = edits.database.read('bootstrap', 'current');
+    final row = edits.database.read('syncState', 'bootstrap');
     final raw = row?['incarnations'];
     if (raw is! Map) return const {};
     return {
