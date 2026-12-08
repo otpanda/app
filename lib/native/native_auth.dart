@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' show sha256;
 
 import 'native_handoff.dart';
 import 'native_passkey.dart';
@@ -77,6 +81,9 @@ class NativeSession {
     this.accessExpiresAt, {
     this.enrollGrant,
     this.grantAtMs,
+    this.seedGrant,
+    this.seedSecret,
+    this.seedGrantAtMs,
   });
   final String deviceId;
   final String access;
@@ -90,6 +97,24 @@ class NativeSession {
   /// Local time the grant arrived, to hide first-passkey set-up once it is
   /// stale (the server enforces the real expiry).
   final int? grantAtMs;
+
+  /// One-time offline-key grant this sign-in left (about 120 s) and the secret
+  /// whose hash the sign-in carried. Together they enroll this phone's offline
+  /// key with no passkey prompt. Memory only: never persist or log them.
+  final String? seedGrant, seedSecret;
+  final int? seedGrantAtMs;
+
+  NativeSession withSeedGrant(String grant, String secret, int atMs) =>
+      NativeSession(
+        deviceId,
+        access,
+        accessExpiresAt,
+        enrollGrant: enrollGrant,
+        grantAtMs: grantAtMs,
+        seedGrant: grant,
+        seedSecret: secret,
+        seedGrantAtMs: atMs,
+      );
 }
 
 /// JSON POST transport. Must send no cookies and no Origin header.
@@ -264,7 +289,11 @@ class NativeAuth {
       throw const NativeAuthException('unavailable');
     }
     return _withNewKey((key) async {
-      final b = await _post('/auth/native/passkey/begin', {'renewal_key': key});
+      final enroll = _newSeedEnroll();
+      final b = await _post('/auth/native/passkey/begin', {
+        'renewal_key': key,
+        'enroll': enroll,
+      });
       if (b.status != 200 || b.body == null) throw _fail(b.status, b.body);
       final String request;
       try {
@@ -296,6 +325,7 @@ class NativeAuth {
         'token': b.body!['token'],
         'response': response,
         'platform': await _platform(),
+        'enroll': enroll,
       });
     });
   }
@@ -319,9 +349,11 @@ class NativeAuth {
         known = null;
       }
       final platform = await _platform();
+      final enroll = _newSeedEnroll();
       Map<String, dynamic> body({required bool verify}) => {
         'id_token': token,
         'platform': platform,
+        'enroll': enroll,
         'renewal_key': key,
         'remember': true,
         if (verify) 'verify': true,
@@ -699,6 +731,26 @@ class NativeAuth {
   /// answers 200; any failure or cancel discards only the pending key.
   bool _signingIn = false;
 
+  // The secret a sign-in's offline-key grant is bound to. Random, in memory only;
+  // the server sees just its hash until the grant is spent after sign-in.
+  String? _seedSecret;
+  static final _seedGrantShape = RegExp(r'^otpda_[A-Za-z0-9_-]{55}$');
+
+  /// A fresh secret for this sign-in and the `enroll` request member that carries
+  /// its hash.
+  Map<String, String> _newSeedEnroll() {
+    final r = Random.secure();
+    final secret = base64UrlEncode(
+      List<int>.generate(32, (_) => r.nextInt(256)),
+    ).replaceAll('=', '');
+    _seedSecret = secret;
+    return {
+      'secretHash': base64UrlEncode(
+        sha256.convert(utf8.encode(secret)).bytes,
+      ).replaceAll('=', ''),
+    };
+  }
+
   /// Set by a step that keeps the pending key for a continuation.
   bool _keepPending = false;
 
@@ -716,7 +768,13 @@ class NativeAuth {
       try {
         final r = await step(key);
         if (r.status != 200) throw _fail(r.status, r.body);
-        final s = _session(r.body, null, true);
+        var s = _session(r.body, null, true);
+        // A grant is kept only when this sign-in asked for one and the answer
+        // is well formed. Anything else leaves enrollment to settings.
+        final g = r.body?['seed_enroll_grant'], secret = _seedSecret;
+        if (secret != null && g is String && _seedGrantShape.hasMatch(g)) {
+          s = s.withSeedGrant(g, secret, _now());
+        }
         accepted = true;
         // Device id first, then commit: a crash in between leaves a pending
         // key that matches the stored device (see renew fallback). The
@@ -729,6 +787,7 @@ class NativeAuth {
         rethrow;
       }
     } finally {
+      _seedSecret = null;
       if (!_keepPending) _signingIn = false;
     }
   }

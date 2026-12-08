@@ -87,11 +87,14 @@ void sessions() {
           'lastUsedAt': null,
           'current': false,
           'name': 'Pixel',
+          'worksOffline': true,
         },
       ],
     };
     final s = RecoveryStatus.fromJson(j).sessions;
     expect(s[0].title, 'Firefox on Linux');
+    expect(s[0].worksOffline, isFalse);
+    expect(s[2].worksOffline, isTrue);
     expect(s[1].browser, isNull);
     expect(s[1].os, isNull);
     expect(s[1].title, 'Web');

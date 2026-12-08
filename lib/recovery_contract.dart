@@ -108,6 +108,9 @@ class RecoverySession {
   final int? lastUsedAt;
   final bool current;
 
+  /// An offline-code key belongs to this session, so its codes work offline.
+  final bool worksOffline;
+
   /// Self-reported by the session, closed lists, null until it describes
   /// itself. A label only, never an identity. [name] is the native device name.
   final String? browser, os, name;
@@ -117,6 +120,7 @@ class RecoverySession {
     this.createdAt,
     this.lastUsedAt,
     this.current, {
+    this.worksOffline = false,
     this.browser,
     this.os,
     this.name,
@@ -217,6 +221,7 @@ class RecoveryStatus {
             i(p['createdAt']),
             p['lastUsedAt'] == null ? null : i(p['lastUsedAt']),
             p['current'] == true,
+            worksOffline: p['worksOffline'] == true,
             browser: _enum(
               p['browser'],
               RecoverySession._browsers.keys.toSet(),

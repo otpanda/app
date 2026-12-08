@@ -151,6 +151,28 @@ class FakeApi implements SeedEnrollmentApi {
   }
 
   @override
+  Future<SeedEnrollChallenge> enrollBeginWithGrant({
+    required String installId,
+    required String keyId,
+    required Map<String, String> publicJwk,
+    required String grant,
+    required String secret,
+  }) async {
+    _log('enrollBeginWithGrant');
+    if (enrollBeginFails || committed) throw StateError('409');
+    return SeedEnrollChallenge(
+      token: 'tok2',
+      ownerId: challengeOwner,
+      keyId: challengeKey,
+      installId: challengeInstall,
+      generation: challengeGeneration ?? generation,
+      challenge: 'C' * 43,
+      actionDigest: actionDigest,
+      expiresAt: 1800000100000,
+    );
+  }
+
+  @override
   Future<SeedEnrollChallenge> enrollBegin({
     required String installId,
     required String keyId,
@@ -250,6 +272,29 @@ void main() {
     expect(api.lastJwk!.keys.toList(), ['kty', 'crv', 'x', 'y']);
     expect(api.lastJwk!['kty'], 'EC');
     expect(api.lastJwk!['x']!.length, 43);
+  });
+
+  test('with a sign-in grant: no step-up and no passkey prompt, same key and confirmation', () async {
+    final r = await build().run(
+      owner: 'owner',
+      installId: _install,
+      grant: SeedEnrollGrant('otpda_${'A' * 55}', 'S' * 43),
+    );
+    expect(r.outcome, SeedEnrollOutcome.confirmed);
+    expect(api.calls, ['context', 'context', 'enrollBeginWithGrant', 'finish']);
+    expect(passkey.count, 0);
+  });
+
+  test('a refused grant never falls back to a passkey prompt', () async {
+    api.enrollBeginFails = true;
+    final r = await build().run(
+      owner: 'owner',
+      installId: _install,
+      grant: SeedEnrollGrant('otpda_${'A' * 55}', 'S' * 43),
+    );
+    expect(r.outcome, isNot(SeedEnrollOutcome.confirmed));
+    expect(passkey.count, 0);
+    expect(api.calls.contains('stepUpBegin'), false);
   });
 
   test('confirmed journal needs no network or native change', () async {

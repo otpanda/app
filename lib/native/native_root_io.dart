@@ -239,6 +239,18 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         _onlineOwner = owner;
         offlineEnrollment.bindOwner(owner);
         await offlineEnrollment.refresh();
+        // A sign-in that left an offline-key grant enrolls this phone now, with no
+        // passkey prompt. Spent or stale, it is dropped; settings still offer setup.
+        final held = controller.session;
+        final seed = held?.seedGrant, secret = held?.seedSecret;
+        final at = held?.seedGrantAtMs;
+        if (seed != null && secret != null && at != null) {
+          controller.consumeSeedGrant();
+          if (!offlineEnrollment.confirmed &&
+              DateTime.now().millisecondsSinceEpoch - at < 100000) {
+            await offlineEnrollment.setUp(grant: SeedEnrollGrant(seed, secret));
+          }
+        }
         await workspace.admitAuthenticated(owner);
         if (nativeSeedSyncEnabled) unawaited(_pullOfflineCodes());
       }
