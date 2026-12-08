@@ -111,7 +111,10 @@ void main() {
         // A newer local edit still wins over an older server winner.
         expect(mount.queuePinned('own', false), isTrue);
         runtime.syncStore!.mergeRemote([
-          WorkspaceEdit.fromJson(winner('pinned', true, 2000)),
+          WorkspaceEdit.fromJson({
+            ...winner('pinned', true, 2000),
+            'entry': 'own',
+          }),
         ]);
         mount.reproject();
         final after =
