@@ -18,7 +18,14 @@ class OwnerBoundImportCoordinator
     required this.post,
     required this.journal,
     this.recover,
+    this.offline,
+    this.localAdd,
   });
+
+  /// True when the server cannot be reached right now. With [localAdd], an
+  /// import then saves on this device and the server part waits in the queue.
+  final bool Function()? offline;
+  final Future<bool> Function(List<OtpAccount> accounts)? localAdd;
   final String deviceId;
   final Future<bool> Function() current;
   final Future<({int status, String body})> Function() readSession;
@@ -69,13 +76,32 @@ class OwnerBoundImportCoordinator
     if (_preparing) return ImportSaveOutcome.blocked;
     _preparing = true;
     try {
+      final first = await _local(accounts);
+      if (first != null) return first;
       final saver = await _verified();
-      if (saver == null) return ImportSaveOutcome.blocked;
+      if (saver == null) {
+        return await _local(accounts) ?? ImportSaveOutcome.blocked;
+      }
       return await saver.save(accounts);
     } catch (_) {
-      return ImportSaveOutcome.blocked;
+      return await _local(accounts) ?? ImportSaveOutcome.blocked;
     } finally {
       _preparing = false;
+    }
+  }
+
+  /// The same import, kept on this device while the server cannot be reached.
+  /// Null means this path does not apply and the ordinary import runs.
+  Future<ImportSaveOutcome?> _local(List<OtpAccount> accounts) async {
+    final add = localAdd;
+    if (add == null || offline?.call() != true) return null;
+    if (accounts.isEmpty || accounts.length > 200) return null;
+    try {
+      return await add(accounts)
+          ? ImportSaveOutcome.saved
+          : ImportSaveOutcome.notSaved;
+    } catch (_) {
+      return ImportSaveOutcome.notSaved;
     }
   }
 

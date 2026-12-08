@@ -1218,6 +1218,11 @@ class NativeSessionBridge
     return r;
   }
 
+  /// Keeps a key added in the regular form when the server cannot be reached.
+  /// Returns the new entry id, or null when it could not be kept.
+  Future<String?> Function(String label, String account, String secret)?
+  offlineAddTotp;
+
   /// The saved pins and tags document, served when the server cannot be
   /// reached. Null in builds without an offline workspace.
   String? Function()? offlineOrganizationBody;
@@ -1439,16 +1444,29 @@ class NativeSessionBridge
         secret.length > 2048) {
       throw StateError('Invalid authenticator details');
     }
-    final done = await _call(
-      'POST',
-      '/v1/manage/totp',
-      body: jsonEncode({
-        'label': label,
-        'account': account,
-        'secret': secret,
-        'catalogId': ?catalogId,
-      }),
-    );
+    SessionResponse done;
+    try {
+      done = await _call(
+        'POST',
+        '/v1/manage/totp',
+        body: jsonEncode({
+          'label': label,
+          'account': account,
+          'secret': secret,
+          'catalogId': ?catalogId,
+        }),
+      );
+    } on StateError {
+      rethrow;
+    } catch (_) {
+      done = _paused;
+    }
+    if (identical(done, _paused)) {
+      // The server cannot be reached: the key is saved on this device and the
+      // server part waits in the queue.
+      final id = await offlineAddTotp?.call(label, account, secret);
+      if (id != null) return id;
+    }
     if (done.status != 201 && done.status != 200) {
       throw ClientFailure(done.status);
     }
