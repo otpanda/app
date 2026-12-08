@@ -466,6 +466,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.organizationObserved = workspaceSync.observeOrganization;
     bridge.offlineOrganizationBody = workspaceSync.savedOrganizationBody;
+    bridge.offlineAddTotp = workspaceSync.addOneKeyOffline;
     bridge.offlineOrganizationSave = workspaceSync.saveOrganizationOffline;
     bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
@@ -731,6 +732,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   },
                   post: bridge.transferPost,
                   journal: ChannelImportJournal(),
+                  offline: () =>
+                      controller.phase == NativeSessionPhase.offline ||
+                      workspace.offlineView,
+                  localAdd: (accounts) async {
+                    final ok = await offlineRuntime.addKeysOffline(accounts);
+                    if (ok) workspaceSync.nudge();
+                    return ok;
+                  },
                 );
               }
               final page = BrowserAccountPage(

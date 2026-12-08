@@ -39,6 +39,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   bool get hasLocalView => scope != null && runtime.snapshot != null;
+
+  /// True while the regular screen shows the saved copy.
+  bool get offlineView => _controller?.offlineView ?? false;
   bool active(int generation) =>
       !_disposed && generation == _generation && locallyUnlocked();
 

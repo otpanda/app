@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../offline_totp/base32.dart';
 import '../offline_totp/durable_workspace_sync_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
@@ -14,6 +15,7 @@ import '../offline_totp/workspace_edit_journal.dart';
 import '../offline_totp/workspace_metadata_transport.dart';
 import '../offline_totp/workspace_sync_nudger.dart';
 import '../offline_totp/workspace_sync_pump.dart';
+import '../session_contract.dart';
 
 /// Runs the offline edit upload while the local workspace is open. It starts
 /// when the workspace becomes ready and unlocked, stops (without deleting any
@@ -313,6 +315,36 @@ final class NativeWorkspaceSyncMount {
     return ok
         ? null
         : "This couldn't be saved on this device. Nothing was added.";
+  }
+
+  /// One key from the regular add form, kept on this device while the server
+  /// cannot be reached. Returns its new entry id, or null when not kept.
+  Future<String?> addOneKeyOffline(
+    String label,
+    String account,
+    String secret,
+  ) async {
+    try {
+      final before = {
+        for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[])
+          e.id,
+      };
+      final name = account.trim();
+      final service = label.trim();
+      final a = OtpAccount(
+        issuer: service,
+        accountName: name.isEmpty ? service : name,
+        secret: decodeBase32(secret.replaceAll(RegExp(r'\s'), '')),
+      );
+      if (!await runtime.addKeysOffline([a])) return null;
+      nudge();
+      for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[]) {
+        if (!before.contains(e.id)) return e.id;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Changes saved on this device that the server has not confirmed yet.
