@@ -17,6 +17,7 @@ class NativeOfflineWorkspacePage extends StatefulWidget {
     this.onPin,
     this.onTag,
     this.onAddKeys,
+    this.importPage,
     this.clock,
   });
 
@@ -27,6 +28,9 @@ class NativeOfflineWorkspacePage extends StatefulWidget {
 
   /// Adds keys from pasted links. Returns null on success, else a reason.
   final Future<String?> Function(String text)? onAddKeys;
+
+  /// The import screen (file or scan), shown on its own page. Null hides it.
+  final Widget Function(BuildContext context)? importPage;
   final NativeOfflineWorkspaceRuntime runtime;
   final VoidCallback onReconnect;
   final int Function()? clock;
@@ -265,6 +269,21 @@ class _State extends State<NativeOfflineWorkspacePage> {
             onChanged: (value) => setState(() => query = value),
           ),
           actions: [
+            if (widget.importPage != null)
+              IconButton(
+                tooltip: 'Import keys',
+                onPressed: () => unawaited(
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (c) => Scaffold(
+                        appBar: AppBar(title: const Text('Import keys')),
+                        body: widget.importPage!(c),
+                      ),
+                    ),
+                  ),
+                ),
+                icon: const Icon(Icons.upload_file),
+              ),
             IconButton(
               tooltip: 'Reconnect',
               onPressed: widget.onReconnect,
