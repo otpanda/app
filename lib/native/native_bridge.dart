@@ -1169,18 +1169,24 @@ class NativeSessionBridge
   }
 
   @override
-  Future<SessionResponse> organize(String method, String body) {
+  Future<SessionResponse> organize(String method, String body) async {
     if (!{'GET', 'PUT'}.contains(method) ||
         utf8.encode(body).length > 131072 ||
         (method == 'GET' && body.isNotEmpty)) {
       throw StateError('Organization request required');
     }
-    return _call(
+    final r = await _call(
       method,
       '/v1/manage/organization',
       body: method == 'PUT' ? body : null,
     );
+    if (method == 'GET' && r.status == 200) organizationObserved?.call(r.body);
+    return r;
   }
+
+  /// Told each organization document the server returns, so an offline copy
+  /// can keep it. Must not throw.
+  void Function(String body)? organizationObserved;
 
   @override
   Future<SessionResponse> copied(String entryId, int createdAt) {

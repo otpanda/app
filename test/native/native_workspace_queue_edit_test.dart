@@ -91,6 +91,31 @@ void main() {
       expect(pending.single.entryId, 'own');
       expect(pending.single.field, 'label');
       expect(pending.single.incarnation, 'inc1');
+      mount.observeOrganization(
+        jsonEncode({
+          'revision': 3,
+          'tags': [
+            {'id': 't1', 'label': 'Work'},
+          ],
+          'entries': [
+            {
+              'entryId': 'own',
+              'pinned': true,
+              'tagIds': ['t1'],
+            },
+            {'entryId': 'gone', 'pinned': true, 'tagIds': []},
+          ],
+          'ranking': [
+            {'entryId': 'own', 'score': 1},
+          ],
+        }),
+      );
+      final org = runtime.syncStore!.organization()!;
+      expect(org['revision'], 3);
+      expect((org['entries'] as List).map((e) => (e as Map)['entryId']), [
+        'own',
+      ]);
+      expect(org.containsKey('ranking'), isFalse);
       unlocked = false;
       runtime.lock();
       expect(mount.queueTextEdit('own', 'label', 'Again'), isFalse);

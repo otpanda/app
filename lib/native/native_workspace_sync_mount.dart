@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -85,6 +86,21 @@ final class NativeWorkspaceSyncMount {
     } catch (_) {
       return false;
     }
+  }
+
+  /// Keeps the last pins and tags the server sent, for owned entries only.
+  /// Never throws: offline copy problems must not break the online screen.
+  void observeOrganization(String body) {
+    try {
+      final store = runtime.syncStore, snap = runtime.snapshot;
+      if (store == null || snap == null || body.length > 131072) return;
+      final doc = jsonDecode(body);
+      if (doc is! Map<String, Object?>) return;
+      store.saveOrganization(doc, {
+        for (final e in snap.entries)
+          if (e.manage) e.id,
+      });
+    } catch (_) {}
   }
 
   /// Call after a local edit is queued, and on reconnect.
