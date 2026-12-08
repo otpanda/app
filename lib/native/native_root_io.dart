@@ -7,8 +7,6 @@ import '../sharing_contract.dart';
 import '../sharing_transport.dart';
 import '../transfer/owner_bound_import_coordinator.dart';
 import '../transfer/android_import_picker.dart';
-import '../transfer/offline_import_saver.dart';
-import '../transfer/transfer_flow.dart';
 import '../session_contract.dart';
 import '../import_recovery_journal.dart';
 import '../transfer/verified_import_flow.dart';
@@ -37,7 +35,6 @@ import '../offline_totp/seed_enrollment_http.dart';
 import '../offline_totp/seed_status_channel.dart';
 import '../offline_totp/seed_status_coordinator.dart';
 import '../offline_totp/seed_status_http.dart';
-import 'native_offline_workspace_page.dart';
 
 import 'dart:io' show Platform;
 
@@ -651,39 +648,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               ),
             );
           },
-          localOfflineBuilder: (context) => workspace.hasLocalView
-              ? NativeOfflineWorkspacePage(
-                  runtime: offlineRuntime,
-                  onReconnect: () => unawaited(controller.forceRenew()),
-                  onRename: (id, label) =>
-                      workspaceSync.queueTextEdit(id, 'label', label),
-                  onPin: workspaceSync.queuePinned,
-                  onTag: workspaceSync.queueTag,
-                  onAddKeys: workspaceSync.addKeysFromText,
-                  importPage: (_) => TransferFlow(
-                    saver: OfflineImportSaver(
-                      add: (accounts) async {
-                        final ok = await offlineRuntime.addKeysOffline(
-                          accounts,
-                        );
-                        if (ok) workspaceSync.nudge();
-                        return ok;
-                      },
-                    ),
-                    existing: {
-                      for (final e
-                          in offlineRuntime.snapshot?.entries ??
-                              const <ManagedEntry>[])
-                        if (e.totp) (e.issuer, e.account),
-                    },
-                    readFile: () async {
-                      final text = await _importPicker.pick();
-                      await _foreground.settled();
-                      return text;
-                    },
-                  ),
-                )
-              : null,
+          hasLocalView: () => workspace.hasLocalView,
           signedInBuilder: (context) => NativeNavigation(
             history: navigationHistory,
             builder: (context, route, navigate) {

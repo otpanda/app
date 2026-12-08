@@ -117,7 +117,8 @@ void main() {
         NativeApp(
           controller: c,
           googleAvailable: false,
-          localOfflineBuilder: (_) => const SizedBox(key: Key('local-codes')),
+          hasLocalView: () => true,
+          signedInBuilder: (_) => const SizedBox(key: Key('local-codes')),
         ),
       );
       await t.pumpAndSettle();
