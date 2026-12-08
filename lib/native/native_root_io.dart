@@ -7,7 +7,6 @@ import '../sharing_contract.dart';
 import '../sharing_transport.dart';
 import '../transfer/owner_bound_import_coordinator.dart';
 import '../transfer/android_import_picker.dart';
-import '../session_contract.dart';
 import '../import_recovery_journal.dart';
 import '../transfer/verified_import_flow.dart';
 import 'native_rule.dart';
