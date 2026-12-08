@@ -310,7 +310,7 @@ void checkPendingAddPayload(Map<String, Object?> v, String id) {
   };
   final keys = v.keys.toSet();
   if (!keys.containsAll(required) ||
-      !{...required, 'issuer'}.containsAll(keys)) {
+      !{...required, 'issuer', 'catalogId'}.containsAll(keys)) {
     throw const FormatException('Invalid pending add');
   }
   bool text(Object? x, RegExp r) => x is String && r.hasMatch(x);
@@ -326,6 +326,8 @@ void checkPendingAddPayload(Map<String, Object?> v, String id) {
           (v['issuer'] is! String ||
               (v['issuer'] as String).isEmpty ||
               (v['issuer'] as String).length > 254)) ||
+      (v.containsKey('catalogId') &&
+          !text(v['catalogId'], RegExp(r'^[a-z0-9][a-z0-9._-]{0,127}$'))) ||
       !const {'sha1', 'sha256', 'sha512'}.contains(v['algorithm']) ||
       v['digits'] is! int ||
       (v['digits'] as int) < 6 ||

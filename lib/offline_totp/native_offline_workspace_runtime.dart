@@ -107,6 +107,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   Future<bool> addKeysOffline(
     List<OtpAccount> accounts, {
     Random? random,
+    List<String?>? catalogIds,
   }) async {
     final session = _session, saved = snapshot, custody = _custody;
     final store = pendingAdds;
@@ -122,9 +123,12 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     final nonce = 'v2:${_token(r, 32)}', admission = _token(r, 32);
     final now = clock();
     final batch = [
-      for (final a in accounts)
+      for (var i = 0; i < accounts.length; i++)
         PendingAdd.fromAccount(
-          a,
+          accounts[i],
+          catalogId: catalogIds != null && i < catalogIds.length
+              ? catalogIds[i]
+              : null,
           localId: 'local-${_token(r, 24)}',
           batchNonce: nonce,
           admissionId: admission,

@@ -1220,7 +1220,12 @@ class NativeSessionBridge
 
   /// Keeps a key added in the regular form when the server cannot be reached.
   /// Returns the new entry id, or null when it could not be kept.
-  Future<String?> Function(String label, String account, String secret)?
+  Future<String?> Function(
+    String label,
+    String account,
+    String secret,
+    String? catalogId,
+  )?
   offlineAddTotp;
 
   /// The saved pins and tags document, served when the server cannot be
@@ -1507,7 +1512,7 @@ class NativeSessionBridge
     if (identical(done, _paused)) {
       // The server cannot be reached: the key is saved on this device and the
       // server part waits in the queue.
-      final id = await offlineAddTotp?.call(label, account, secret);
+      final id = await offlineAddTotp?.call(label, account, secret, catalogId);
       if (id != null) return id;
     }
     if (done.status != 201 && done.status != 200) {

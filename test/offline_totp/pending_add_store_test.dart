@@ -128,4 +128,32 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('the catalogue id is kept, shown and uploaded; none stays none', () {
+    final withLogo = PendingAdd.fromAccount(
+      OtpAccount(
+        issuer: 'GitHub',
+        accountName: 'me',
+        secret: Uint8List.fromList(List.generate(20, (i) => i + 1)),
+      ),
+      localId: 'local-cccccccccccccccc',
+      batchNonce: nonce,
+      admissionId: admission,
+      createdAtMs: 5,
+      catalogId: 'github.com',
+    );
+    store.addBatch([withLogo, add('local-dddddddddddddddd')]);
+    db.close();
+    db = open();
+    store = PendingAddStore(db);
+    final all = {for (final p in store.list()) p.localId: p};
+    final a = all['local-cccccccccccccccc']!;
+    expect(a.catalogId, 'github.com');
+    expect(a.toEntry().catalogId, 'github.com');
+    expect(a.toUploadItem()['catalogId'], 'github.com');
+    expect(a.asSent().toUploadItem()['catalogId'], 'github.com');
+    final b = all['local-dddddddddddddddd']!;
+    expect(b.catalogId, isNull);
+    expect(b.toUploadItem().containsKey('catalogId'), isFalse);
+  });
 }
