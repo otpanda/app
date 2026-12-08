@@ -100,7 +100,8 @@ void main() {
   late Map<String, ({int status, Map<String, dynamic>? body})> routes;
   var throwPaths = <String>{};
 
-  NativeAuth make() => NativeAuth(
+  NativeAuth make({Future<String?> Function()? label}) => NativeAuth(
+    deviceLabel: label,
     post: (p, b) async {
       calls.add((p, b));
       if (throwPaths.contains(p)) throw const SocketException('offline');
@@ -154,9 +155,32 @@ void main() {
         'verifier',
         'redirect_uri',
         'renewal_key',
+        'platform',
       });
+      // No label source (not the Android app): nothing it cannot vouch for.
+      expect(b['platform'], {'browser': null, 'os': null, 'name': null});
     },
   );
+
+  test('browser sign-in reports the OS and a clean device name', () async {
+    br.reply = (u) => Uri.parse(
+      '$api/app-return#code=CODE&state=${u.queryParameters['native_state']}',
+    );
+    routes['/auth/native/exchange'] = (
+      status: 200,
+      body: {
+        'device_id': 'AbCdEfGhIjKl',
+        'access': 'a',
+        'access_expires_at': 1,
+      },
+    );
+    await make(label: () async => 'Pixel\u0000 8a\u200b').signInWithBrowser();
+    expect(calls.single.$2['platform'], {
+      'browser': null,
+      'os': 'android',
+      'name': 'Pixel 8a',
+    });
+  });
 
   test(
     'browser sign-in: wrong state, cancel, and 401 all fail without storing',
