@@ -20,7 +20,7 @@ class NativeApp extends StatelessWidget {
     required this.googleAvailable,
     this.version = '',
     this.signedInBuilder,
-    this.localOfflineBuilder,
+    this.hasLocalView,
     this.authBridge,
     this.onPhoneSignIn,
     this.appWrapper,
@@ -42,9 +42,11 @@ class NativeApp extends StatelessWidget {
   /// Replaces the status page when signed in (the shared account UI).
   final WidgetBuilder? signedInBuilder;
 
-  /// Independent local-unlock surface. Returning null preserves the ordinary
-  /// account screen. Never changes phase, bearer or server authority.
-  final Widget? Function(BuildContext)? localOfflineBuilder;
+  /// True when this device holds a saved, unlocked copy of the account. The
+  /// regular screen then runs from it while the connection is down or the
+  /// session is still starting. Never changes phase, bearer or server
+  /// authority.
+  final bool Function()? hasLocalView;
 
   @override
   Widget build(BuildContext context) => ThemeScope(
@@ -62,7 +64,7 @@ class NativeApp extends StatelessWidget {
         googleAvailable: googleAvailable,
         version: version,
         signedInBuilder: signedInBuilder,
-        localOfflineBuilder: localOfflineBuilder,
+        hasLocalView: hasLocalView,
         authBridge: authBridge,
         onPhoneSignIn: onPhoneSignIn,
       ),
@@ -77,7 +79,7 @@ class NativeSessionPage extends StatefulWidget {
     required this.googleAvailable,
     this.version = '',
     this.signedInBuilder,
-    this.localOfflineBuilder,
+    this.hasLocalView,
     this.authBridge,
     this.onPhoneSignIn,
   });
@@ -86,9 +88,11 @@ class NativeSessionPage extends StatefulWidget {
   final String version;
   final WidgetBuilder? signedInBuilder;
 
-  /// Independent local-unlock surface. Returning null preserves the ordinary
-  /// account screen. Never changes phase, bearer or server authority.
-  final Widget? Function(BuildContext)? localOfflineBuilder;
+  /// True when this device holds a saved, unlocked copy of the account. The
+  /// regular screen then runs from it while the connection is down or the
+  /// session is still starting. Never changes phase, bearer or server
+  /// authority.
+  final bool Function()? hasLocalView;
   final BrowserSessionBridge? authBridge;
   final void Function(BuildContext)? onPhoneSignIn;
   @override
@@ -155,18 +159,15 @@ class _State extends State<NativeSessionPage> {
           widget.signedInBuilder != null) {
         return widget.signedInBuilder!(context);
       }
-      // A kept session with no connection is still the regular screen: it
-      // shows the copy saved on this device and reconnects in the background.
-      if (c.phase == NativeSessionPhase.offline &&
-          widget.signedInBuilder != null &&
-          widget.localOfflineBuilder != null) {
+      // A kept session with no connection, or one still starting with a saved
+      // copy on this device, is still the regular screen: it shows the saved
+      // copy and reconnects in the background.
+      if (widget.signedInBuilder != null &&
+          widget.hasLocalView != null &&
+          (c.phase == NativeSessionPhase.offline ||
+              (c.phase == NativeSessionPhase.unknown &&
+                  widget.hasLocalView!()))) {
         return widget.signedInBuilder!(context);
-      }
-      if (c.phase == NativeSessionPhase.offline ||
-          c.phase == NativeSessionPhase.unknown ||
-          c.phase == NativeSessionPhase.signInRequired) {
-        final local = widget.localOfflineBuilder?.call(context);
-        if (local != null) return local;
       }
       final err = _error(c.lastError);
       final shared = widget.authBridge;
