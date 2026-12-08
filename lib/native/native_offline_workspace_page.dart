@@ -13,8 +13,14 @@ class NativeOfflineWorkspacePage extends StatefulWidget {
     super.key,
     required this.runtime,
     required this.onReconnect,
+    this.onRename,
+    this.onPin,
     this.clock,
   });
+
+  /// Offline edits. Each returns false when the change cannot be kept offline.
+  final bool Function(String entryId, String label)? onRename;
+  final bool Function(String entryId, bool pinned)? onPin;
   final NativeOfflineWorkspaceRuntime runtime;
   final VoidCallback onReconnect;
   final int Function()? clock;
@@ -50,6 +56,36 @@ class _State extends State<NativeOfflineWorkspacePage> {
       return;
     }
     await Clipboard.setData(ClipboardData(text: code.value));
+  }
+
+  void _refused() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text("This can't be changed offline.")),
+    );
+  }
+
+  Future<void> _rename(ManagedEntry entry) async {
+    final controller = TextEditingController(text: entry.service);
+    final label = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Rename'),
+        content: TextField(controller: controller, autofocus: true),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (label == null || label.isEmpty || label == entry.service) return;
+    if (!(widget.onRename?.call(entry.id, label) ?? false)) _refused();
   }
 
   @override
@@ -219,13 +255,48 @@ class _State extends State<NativeOfflineWorkspacePage> {
                                       ),
                                     ],
                                   ),
-                                  trailing: code == null
-                                      ? null
-                                      : IconButton(
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (code != null)
+                                        IconButton(
                                           tooltip: 'Copy code',
                                           onPressed: () => copy(code),
                                           icon: const Icon(Icons.copy_outlined),
                                         ),
+                                      if (entry.manage &&
+                                          (widget.onRename != null ||
+                                              widget.onPin != null))
+                                        PopupMenuButton<String>(
+                                          tooltip: 'More',
+                                          onSelected: (value) {
+                                            if (value == 'rename') {
+                                              unawaited(_rename(entry));
+                                            } else if (!(widget.onPin?.call(
+                                                  entry.id,
+                                                  !pinned.contains(entry.id),
+                                                ) ??
+                                                false)) {
+                                              _refused();
+                                            }
+                                          },
+                                          itemBuilder: (context) => [
+                                            const PopupMenuItem(
+                                              value: 'rename',
+                                              child: Text('Rename'),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'pin',
+                                              child: Text(
+                                                pinned.contains(entry.id)
+                                                    ? 'Unpin'
+                                                    : 'Pin',
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               );
                             },

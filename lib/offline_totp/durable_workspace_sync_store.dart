@@ -38,13 +38,18 @@ final class DurableWorkspaceSyncStore
   }
 
   /// Commits the optimistic UI snapshot and the pending intent together.
-  void applyLocal(NativeWorkspaceSnapshot snapshot, Iterable<WorkspaceEdit> e) {
+  void applyLocal(
+    NativeWorkspaceSnapshot snapshot,
+    Iterable<WorkspaceEdit> e, {
+    void Function()? alsoInTransaction,
+  }) {
     final batch = e.toList();
     _metadataOnly(batch);
     edits.applyLocal(
       snapshot,
       batch,
       beforeCommit: () {
+        alsoInTransaction?.call();
         crashPoint?.call('local-before-commit');
       },
     );
@@ -103,6 +108,11 @@ final class DurableWorkspaceSyncStore
       }),
     );
   }
+
+  /// Writes an already validated organization record. Call it only inside
+  /// [applyLocal]'s `alsoInTransaction`, so it commits with the queued edit.
+  void putOrganizationRecord(Map<String, Object?> record) =>
+      edits.database.put('syncState', 'organization', record);
 
   /// The last saved organization document, or null if none was saved.
   Map<String, Object?>? organization() =>

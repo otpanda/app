@@ -88,6 +88,61 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Pins or unpins an owned entry from the offline view. Queues a 'pinned'
+  /// edit and updates the saved pins document in the same transaction.
+  bool queuePinned(String entryId, bool pinned) {
+    try {
+      final store = runtime.syncStore, snap = runtime.snapshot;
+      if (store == null || snap == null) return false;
+      final incarnation = store.incarnations()[entryId];
+      final saved = store.organization();
+      if (incarnation == null ||
+          saved == null ||
+          !snap.entries.any((e) => e.id == entryId && e.manage)) {
+        return false;
+      }
+      final random = Random.secure();
+      final op = [
+        for (var i = 0; i < 16; i++)
+          random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ].join();
+      final edit = WorkspaceEdit(
+        ownerId: snap.ownerId,
+        entryId: entryId,
+        incarnation: incarnation,
+        field: 'pinned',
+        value: pinned,
+        stamp: EditStamp(
+          DateTime.now().millisecondsSinceEpoch,
+          snap.installId,
+          op,
+        ),
+      );
+      final rows = [
+        for (final e in (saved['entries'] as List? ?? const []))
+          if (e is Map && e['entryId'] != entryId) Map<String, Object?>.from(e),
+      ];
+      final old = [
+        for (final e in (saved['entries'] as List? ?? const []))
+          if (e is Map && e['entryId'] == entryId) e,
+      ];
+      rows.add({
+        'entryId': entryId,
+        'pinned': pinned,
+        'tagIds': old.isEmpty ? <Object?>[] : (old.first['tagIds'] as List),
+      });
+      final record = <String, Object?>{...saved, 'entries': rows};
+      store.applyLocal(snap, [
+        edit,
+      ], alsoInTransaction: () => store.putOrganizationRecord(record));
+      runtime.adoptLocalSnapshot(snap);
+      nudge();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Keeps the last pins and tags the server sent, for owned entries only.
   /// Never throws: offline copy problems must not break the online screen.
   void observeOrganization(String body) {
