@@ -259,7 +259,7 @@ final class NativeWorkspaceSyncMount {
       final owner = runtime.snapshot?.ownerId;
       if (owner == null) return;
       final parsed = WorkspaceBootstrap.parse(reply.body, viewerId: owner);
-      runtime.syncStore?.applyBootstrap(parsed);
+      store.applyBootstrap(parsed);
     } catch (_) {
       // Offline or refused: the local copy and queue are left as they are.
     }

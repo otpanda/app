@@ -93,6 +93,9 @@ void main() {
             viewerId: 'owner',
           ),
         );
+        // The runtime hands out a fresh store wrapper per call, so the merge
+        // hook is not on this one: ask the mount to rebuild the view.
+        mount.reproject();
         final own = runtime.snapshot!.entries.firstWhere((e) => e.id == 'own');
         expect(own.service, 'Server name');
         expect(
@@ -110,6 +113,7 @@ void main() {
         runtime.syncStore!.mergeRemote([
           WorkspaceEdit.fromJson(winner('pinned', true, 2000)),
         ]);
+        mount.reproject();
         final after =
             (runtime.syncStore!.organization()!['entries'] as List).single
                 as Map;
