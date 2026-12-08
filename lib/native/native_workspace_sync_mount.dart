@@ -179,6 +179,17 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Codes made from keys stored on this device, in the server's batch format.
+  Future<String?> localCodes(
+    List<String> ids,
+    int windowSeconds,
+    int fromSeconds,
+  ) => runtime.localBatchBody(
+    ids,
+    windowSeconds: windowSeconds,
+    fromSeconds: fromSeconds,
+  );
+
   /// The saved pins and tags as the same document the server sends, for the
   /// regular screen when the server cannot be reached. Null when none is saved.
   String? savedOrganizationBody() {

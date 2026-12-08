@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -420,6 +422,104 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         phase = NativeOfflineWorkspacePhase.unavailable;
         notifyListeners();
       }
+    }
+  }
+
+  /// Codes for [ids] in the same document the server sends for a batch, made
+  /// from the keys stored on this device. Only entries whose key is stored,
+  /// unlocked and current are included; the rest are listed as unavailable.
+  /// Null when nothing can be made here (locked, no custody, no stored key),
+  /// so the caller asks the server as before.
+  Future<String?> localBatchBody(
+    List<String> ids, {
+    required int windowSeconds,
+    required int fromSeconds,
+    int minPeriodSeconds = 20,
+  }) async {
+    final custody = _custody, saved = snapshot, generation = _generation;
+    if (custody == null || saved == null || _unlocked?.call() != true) {
+      return null;
+    }
+    bool alive() =>
+        !_disposed && generation == _generation && _unlocked?.call() == true;
+    try {
+      final nowMs = clock();
+      if (nowMs < 0) return null;
+      final reference = nowMs + fromSeconds * 1000;
+      final horizon =
+          reference + (windowSeconds < 60 ? windowSeconds : 60) * 1000;
+      final catalog = await custody.readCatalog(saved.ownerId);
+      if (!alive() || !catalog.enabled || catalog.epoch != _epoch) return null;
+      final byId = {for (final e in catalog.entries) e.entryId: e};
+      final entries = <Map<String, Object?>>[];
+      final omitted = <Map<String, Object?>>[];
+      var total = 0;
+      for (final id in ids) {
+        final e = byId[id];
+        final usable =
+            e != null &&
+            e.epoch == _epoch &&
+            e.seedVersion >= e.floor &&
+            e.seedVersion >= e.minAcceptedVersion &&
+            e.period >= 1 &&
+            e.period <= 86400 &&
+            [6, 7, 8].contains(e.digits) &&
+            !catalog.pendingPurge.contains(id);
+        if (!usable) {
+          omitted.add({'entryId': id, 'reason': 'unavailable'});
+          continue;
+        }
+        if (e.period < minPeriodSeconds) {
+          omitted.add({'entryId': id, 'reason': 'period_too_short'});
+          continue;
+        }
+        final start = (reference ~/ (e.period * 1000)) * e.period;
+        final codes = <String>[];
+        try {
+          for (var t = start; t * 1000 < horizon; t += e.period) {
+            codes.add(
+              await custody.generate(
+                ownerId: saved.ownerId,
+                entryId: id,
+                seedVersion: e.seedVersion,
+                unixSeconds: t,
+              ),
+            );
+          }
+        } on CustodyException {
+          omitted.add({'entryId': id, 'reason': 'unavailable'});
+          continue;
+        }
+        if (!alive()) return null;
+        total += codes.length;
+        entries.add({
+          'entryId': id,
+          'period': e.period,
+          'digits': e.digits,
+          'validFrom': start,
+          'codes': codes,
+        });
+      }
+      if (entries.isEmpty) return null;
+      // One shared horizon: the end of the last code any entry reached.
+      var coverage = horizon;
+      for (final e in entries) {
+        final end =
+            ((e['validFrom'] as int) +
+                (e['codes'] as List).length * (e['period'] as int)) *
+            1000;
+        if (end < coverage) coverage = end;
+      }
+      if (coverage - reference < 1) return null;
+      return jsonEncode({
+        'serverNow': nowMs,
+        'coverageUntil': coverage,
+        'totalCodes': total,
+        'entries': entries,
+        'omitted': omitted,
+      });
+    } catch (_) {
+      return null;
     }
   }
 
