@@ -113,7 +113,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         custody == null ||
         store == null ||
         accounts.isEmpty ||
-        accounts.length > 100) {
+        accounts.length > 200) {
       return false;
     }
     final r = random ?? Random.secure();

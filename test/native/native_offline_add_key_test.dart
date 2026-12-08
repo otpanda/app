@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/native/native_workspace_sync_mount.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/otpauth_uri.dart';
+import 'package:otpanda_client/transfer/import_review.dart';
+import 'package:otpanda_client/transfer/offline_import_saver.dart';
 import 'package:otpanda_client/offline_totp/secret_store.dart';
 import 'package:otpanda_client/offline_totp/workspace_metadata_transport.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -268,4 +271,40 @@ void main() {
       }
     },
   );
+
+  test('a bulk import is kept whole or not at all', () async {
+    final custody = FakeSeedCustody();
+    final runtime = await open(custody);
+    try {
+      runtime.publishAuthenticated(_snap());
+      final saver = OfflineImportSaver(add: runtime.addKeysOffline);
+      final many = [
+        for (var i = 0; i < 150; i++)
+          parseOtpauthUri(
+            'otpauth://totp/Svc$i:me$i@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Svc$i',
+          ),
+      ];
+      expect(saver.atomic, isTrue);
+      expect(await saver.save(many), ImportSaveOutcome.saved);
+      expect(runtime.pendingChangeCount, 150);
+      expect(runtime.pendingAddIds, hasLength(150));
+      // The batch shares one nonce, so it uploads as one batch.
+      expect(
+        runtime.pendingAdds!.list().map((p) => p.batchNonce).toSet(),
+        hasLength(1),
+      );
+      final tooMany = [for (var i = 0; i < 201; i++) many[i % 150]];
+      expect(await saver.save(tooMany), ImportSaveOutcome.notSaved);
+      expect(await saver.save(const []), ImportSaveOutcome.notSaved);
+      expect(runtime.pendingChangeCount, 150);
+      custody.unavailable = true;
+      expect(
+        await saver.save(many.take(2).toList()),
+        ImportSaveOutcome.notSaved,
+      );
+      expect(runtime.pendingChangeCount, 150);
+    } finally {
+      runtime.dispose();
+    }
+  });
 }
