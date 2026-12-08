@@ -650,6 +650,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   onRename: (id, label) =>
                       workspaceSync.queueTextEdit(id, 'label', label),
                   onPin: workspaceSync.queuePinned,
+                  onTag: workspaceSync.queueTag,
                 )
               : null,
           signedInBuilder: (context) => NativeNavigation(

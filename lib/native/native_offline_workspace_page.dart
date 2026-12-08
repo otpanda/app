@@ -15,12 +15,14 @@ class NativeOfflineWorkspacePage extends StatefulWidget {
     required this.onReconnect,
     this.onRename,
     this.onPin,
+    this.onTag,
     this.clock,
   });
 
   /// Offline edits. Each returns false when the change cannot be kept offline.
   final bool Function(String entryId, String label)? onRename;
   final bool Function(String entryId, bool pinned)? onPin;
+  final bool Function(String entryId, String tagId, bool on)? onTag;
   final NativeOfflineWorkspaceRuntime runtime;
   final VoidCallback onReconnect;
   final int Function()? clock;
@@ -61,6 +63,59 @@ class _State extends State<NativeOfflineWorkspacePage> {
   void _refused() {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text("This can't be changed offline.")),
+    );
+  }
+
+  Future<void> _tags(ManagedEntry entry) async {
+    final org = widget.runtime.organization;
+    final tags = [
+      for (final t in (org?['tags'] as List? ?? const []))
+        if (t is Map && t['id'] is String && t['label'] is String)
+          (id: t['id'] as String, label: t['label'] as String),
+    ];
+    final on = <String>{
+      for (final e in (org?['entries'] as List? ?? const []))
+        if (e is Map && e['entryId'] == entry.id)
+          for (final t in (e['tagIds'] as List? ?? const []))
+            if (t is String) t,
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Tags'),
+          content: tags.isEmpty
+              ? const Text('No tags saved on this device yet.')
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final t in tags)
+                      CheckboxListTile(
+                        value: on.contains(t.id),
+                        title: Text(t.label),
+                        onChanged: (value) {
+                          final next = value ?? false;
+                          if (widget.onTag?.call(entry.id, t.id, next) ??
+                              false) {
+                            setState(
+                              () => next ? on.add(t.id) : on.remove(t.id),
+                            );
+                          } else {
+                            Navigator.of(context).pop();
+                            _refused();
+                          }
+                        },
+                      ),
+                  ],
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -266,12 +321,15 @@ class _State extends State<NativeOfflineWorkspacePage> {
                                         ),
                                       if (entry.manage &&
                                           (widget.onRename != null ||
-                                              widget.onPin != null))
+                                              widget.onPin != null ||
+                                              widget.onTag != null))
                                         PopupMenuButton<String>(
                                           tooltip: 'More',
                                           onSelected: (value) {
                                             if (value == 'rename') {
                                               unawaited(_rename(entry));
+                                            } else if (value == 'tags') {
+                                              unawaited(_tags(entry));
                                             } else if (!(widget.onPin?.call(
                                                   entry.id,
                                                   !pinned.contains(entry.id),
@@ -285,6 +343,11 @@ class _State extends State<NativeOfflineWorkspacePage> {
                                               value: 'rename',
                                               child: Text('Rename'),
                                             ),
+                                            if (widget.onTag != null)
+                                              const PopupMenuItem(
+                                                value: 'tags',
+                                                child: Text('Tags'),
+                                              ),
                                             PopupMenuItem(
                                               value: 'pin',
                                               child: Text(
