@@ -175,6 +175,28 @@ final class NativeWorkspaceSyncMount {
         for (final e in snap.entries)
           if (e.manage) e.id,
       });
+      reproject();
+    } catch (_) {}
+  }
+
+  /// Rebuilds the offline view from the journal, so a winner that came from
+  /// the server (or another device) shows in the labels, pins and tags here.
+  /// Writes only when something actually changed. Never throws.
+  void reproject() {
+    try {
+      final store = runtime.syncStore, snap = runtime.snapshot;
+      if (store == null || snap == null) return;
+      final p = store.project(snap);
+      final before = jsonEncode([snap.toJson(), store.organization()]);
+      if (jsonEncode([
+            p.snapshot.toJson(),
+            p.organization ?? store.organization(),
+          ]) ==
+          before) {
+        return;
+      }
+      store.commitProjection(p.snapshot, p.organization);
+      runtime.adoptLocalSnapshot(p.snapshot);
     } catch (_) {}
   }
 
@@ -193,6 +215,7 @@ final class NativeWorkspaceSyncMount {
     if (_nudger != null && _store?.scope == ready.scope) return;
     _stop();
     final store = ready;
+    store.onMerged = reproject;
     final transport = WorkspaceMetadataTransport(
       request: request,
       expectedScope: () => store.scope,

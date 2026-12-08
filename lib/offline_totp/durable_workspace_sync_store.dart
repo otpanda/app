@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../session_contract.dart';
 import 'durable_workspace_edits.dart';
 import 'native_workspace_snapshot.dart';
 import 'workspace_bootstrap.dart';
@@ -37,6 +38,111 @@ final class DurableWorkspaceSyncStore
     }
   }
 
+  /// Called after server winners were merged or the organization document was
+  /// replaced, so the view can be rebuilt from the journal. Never throws into
+  /// the caller. Null in tests that do not need it.
+  void Function()? onMerged;
+
+  void _merged() {
+    try {
+      onMerged?.call();
+    } catch (_) {}
+  }
+
+  /// The snapshot and organization document with every latest journal value
+  /// applied: server winners and still-pending local edits alike (the later
+  /// stamp already won inside the journal). Pure; nothing is written.
+  ({NativeWorkspaceSnapshot snapshot, Map<String, Object?>? organization})
+  project(NativeWorkspaceSnapshot snap) {
+    final journal = edits.read(), inc = incarnations();
+    final entries = [
+      for (final e in snap.entries)
+        if (!e.manage || inc[e.id] == null)
+          e
+        else
+          _project(e, journal, inc[e.id]!),
+    ];
+    final next = NativeWorkspaceSnapshot(
+      ownerId: snap.ownerId,
+      installId: snap.installId,
+      epoch: snap.epoch,
+      savedAtMs: snap.savedAtMs,
+      entries: entries,
+      codes: snap.codes,
+      sources: snap.sources,
+      unassigned: snap.unassigned,
+    );
+    final saved = organization();
+    if (saved == null) return (snapshot: next, organization: null);
+    final tags = [
+      for (final t in (saved['tags'] as List? ?? const []))
+        if (t is Map && t['id'] is String) t['id'] as String,
+    ];
+    final rows = <String, Map<String, Object?>>{
+      for (final e in (saved['entries'] as List? ?? const []))
+        if (e is Map && e['entryId'] is String)
+          e['entryId'] as String: {
+            'entryId': e['entryId'],
+            'pinned': e['pinned'] == true,
+            'tagIds': [
+              for (final t in (e['tagIds'] as List? ?? const []))
+                if (t is String) t,
+            ],
+          },
+    };
+    for (final e in snap.entries) {
+      final i = inc[e.id];
+      if (!e.manage || i == null) continue;
+      final pinned = journal.value(e.id, i, 'pinned');
+      final row =
+          rows[e.id] ??
+          {'entryId': e.id, 'pinned': false, 'tagIds': <String>[]};
+      if (pinned is bool) row['pinned'] = pinned;
+      final ids = (row['tagIds'] as List).cast<String>().toList();
+      for (final t in tags) {
+        final v = journal.value(e.id, i, 'tag/$t');
+        if (v is! bool) continue;
+        ids.remove(t);
+        if (v) ids.add(t);
+      }
+      row['tagIds'] = ids;
+      if (row['pinned'] == true || ids.isNotEmpty || rows.containsKey(e.id)) {
+        rows[e.id] = row;
+      }
+    }
+    return (
+      snapshot: next,
+      organization: {...saved, 'entries': rows.values.toList()},
+    );
+  }
+
+  static ManagedEntry _project(
+    ManagedEntry e,
+    WorkspaceEditJournal journal,
+    String incarnation,
+  ) {
+    final label = journal.value(e.id, incarnation, 'label');
+    final account = journal.value(e.id, incarnation, 'account');
+    return e.withText(
+      service: label is String && label.isNotEmpty ? label : null,
+      account: account is String ? account : null,
+    );
+  }
+
+  /// Writes a projection from [project] in one transaction.
+  void commitProjection(
+    NativeWorkspaceSnapshot snapshot,
+    Map<String, Object?>? organization,
+  ) {
+    final db = edits.database;
+    db.transaction(() {
+      db.put('snapshot', 'ui', snapshot.toJson());
+      if (organization != null) {
+        db.put('syncState', 'organization', organization);
+      }
+    });
+  }
+
   /// Commits the optimistic UI snapshot and the pending intent together.
   void applyLocal(
     NativeWorkspaceSnapshot snapshot,
@@ -69,6 +175,7 @@ final class DurableWorkspaceSyncStore
     );
     final winners = [for (final e in bootstrap.owned) ...e.winners];
     if (winners.isNotEmpty) mergeRemote(winners);
+    _merged();
   }
 
   /// Keeps the last organization document (pins and tags) for the entries in
@@ -138,6 +245,7 @@ final class DurableWorkspaceSyncStore
     final batch = winners.toList();
     _metadataOnly(batch);
     edits.mergeRemote(batch);
+    _merged();
   }
 
   @override
@@ -156,6 +264,7 @@ final class DurableWorkspaceSyncStore
         crashPoint?.call('confirm-before-commit');
       },
     );
+    _merged();
   }
 
   // Pause records live in the encrypted workspace database (syncState kind),
