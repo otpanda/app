@@ -1188,14 +1188,42 @@ class NativeSessionBridge
         (method == 'GET' && body.isNotEmpty)) {
       throw StateError('Organization request required');
     }
-    final r = await _call(
-      method,
-      '/v1/manage/organization',
-      body: method == 'PUT' ? body : null,
-    );
+    SessionResponse r;
+    var unreachable = false;
+    try {
+      r = await _call(
+        method,
+        '/v1/manage/organization',
+        body: method == 'PUT' ? body : null,
+      );
+      unreachable = r.status >= 500;
+    } on StateError {
+      rethrow;
+    } catch (_) {
+      unreachable = true;
+      r = _paused;
+    }
+    if (unreachable) {
+      // The server cannot be reached: the same screen keeps working from the
+      // copy saved on this device, and a pin or tag change waits in the queue.
+      if (method == 'GET') {
+        final saved = offlineOrganizationBody?.call();
+        if (saved != null) return SessionResponse(200, saved);
+      } else if (offlineOrganizationSave?.call(body) ?? false) {
+        return const SessionResponse(200, '{"ok":true}');
+      }
+      return r;
+    }
     if (method == 'GET' && r.status == 200) organizationObserved?.call(r.body);
     return r;
   }
+
+  /// The saved pins and tags document, served when the server cannot be
+  /// reached. Null in builds without an offline workspace.
+  String? Function()? offlineOrganizationBody;
+
+  /// Keeps a pins and tags save for later when the server cannot be reached.
+  bool Function(String body)? offlineOrganizationSave;
 
   /// Told each organization document the server returns, so an offline copy
   /// can keep it. Must not throw.

@@ -177,6 +177,81 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// The saved pins and tags as the same document the server sends, for the
+  /// regular screen when the server cannot be reached. Null when none is saved.
+  String? savedOrganizationBody() {
+    try {
+      final saved = runtime.syncStore?.organization();
+      if (saved == null) return null;
+      return jsonEncode({...saved, 'ranking': const <Object?>[]});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Keeps a pins and tags save when the server cannot be reached. [body] is
+  /// the same request the server would get. Only pin and tag changes on
+  /// entries saved here are kept; anything else (tags created, renamed or
+  /// deleted) is refused, and nothing is applied then. True when kept.
+  bool saveOrganizationOffline(String body) {
+    try {
+      final saved = runtime.syncStore?.organization();
+      if (saved == null || body.length > 131072) return false;
+      final req = jsonDecode(body);
+      final doc = req is Map ? req['document'] : null;
+      if (doc is! Map) return false;
+      Map<String, String> tagsOf(Object? v) => {
+        for (final t in (v as List? ?? const []))
+          if (t is Map && t['id'] is String && t['label'] is String)
+            t['id'] as String: t['label'] as String,
+      };
+      final before = tagsOf(saved['tags']), after = tagsOf(doc['tags']);
+      if (before.length != after.length ||
+          before.entries.any((e) => after[e.key] != e.value)) {
+        return false;
+      }
+      final old = {
+        for (final e in (saved['entries'] as List? ?? const []))
+          if (e is Map && e['entryId'] is String) e['entryId'] as String: e,
+      };
+      final changes = <(String, String?, bool)>[];
+      for (final e in (doc['entries'] as List? ?? const [])) {
+        if (e is! Map || e['entryId'] is! String) return false;
+        final id = e['entryId'] as String, prev = old[id];
+        if (prev == null) continue;
+        if (e['pinned'] is bool && e['pinned'] != (prev['pinned'] == true)) {
+          changes.add((id, null, e['pinned'] as bool));
+        }
+        final was = {
+          for (final t in (prev['tagIds'] as List? ?? const []))
+            if (t is String) t,
+        };
+        final now = {
+          for (final t in (e['tagIds'] as List? ?? const []))
+            if (t is String) t,
+        };
+        for (final t in now.difference(was)) {
+          if (!before.containsKey(t)) return false;
+          changes.add((id, t, true));
+        }
+        for (final t in was.difference(now)) {
+          changes.add((id, t, false));
+        }
+      }
+      var ok = true;
+      for (final c in changes) {
+        ok =
+            (c.$2 == null
+                ? queuePinned(c.$1, c.$3)
+                : queueTag(c.$1, c.$2!, c.$3)) &&
+            ok;
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Keeps the last pins and tags the server sent, for owned entries only.
   /// Never throws: offline copy problems must not break the online screen.
   void observeOrganization(String body) {

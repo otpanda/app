@@ -225,7 +225,9 @@ class CodeStore {
 
   /// Local UI hydration is not a session or permission grant. The caller must
   /// have unlocked and fenced the encrypted owner/install workspace first.
-  /// Cached metadata never enables management before a fresh server read.
+  /// The saved copy keeps which entries are owned, so the same tiles stay
+  /// editable offline. An edit is only ever a queued request: the server still
+  /// decides it when the connection is back.
   void hydrateLocalView({
     required String owner,
     required Iterable<ManagedEntry> entries,
@@ -241,7 +243,7 @@ class CodeStore {
           e.id,
           e.service,
           e.account,
-          false,
+          e.manage,
           e.totp,
           e.catalogId,
           e.issuer,
