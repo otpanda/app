@@ -62,6 +62,7 @@ import 'profile_cache.dart';
 import 'session_contract.dart';
 import 'main_page_batch.dart';
 import 'settings_hub.dart';
+import 'offline_gate.dart';
 
 // One static, state-neutral description: it never loads, so it is never
 // skeletonized and never reserves height for a longer variant. Only the
@@ -2321,7 +2322,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         final wide = box.maxWidth > settingsWideBreakpoint;
         final inCategory = !wide && settingsCategory != null;
         return Scaffold(
-          floatingActionButton: passkeysOpen && _canAddPasskey
+          floatingActionButton:
+              passkeysOpen && _canAddPasskey && !workspace.offlineView
               ? FloatingActionButton.extended(
                   key: const Key('add-passkey-fab'),
                   onPressed: busy ? null : addPasskey,
@@ -2411,6 +2413,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.account: _WhenShown(
                       onShown: () {
                         accountPagesShown++;
+                        if (workspace.offlineView) return;
                         ensureOverview();
                         if (!securityRequested) {
                           securityRequested = true;
@@ -2431,36 +2434,46 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         accountPagesShown--;
                         if (accountPagesShown <= 0) stopSecurityListening();
                       },
-                      child: passkeysOpen
-                          ? passkeysPage()
-                          : accountSecurityPage(),
+                      child: OfflineGate(
+                        offline: workspace.offlineView,
+                        child: passkeysOpen
+                            ? passkeysPage()
+                            : accountSecurityPage(),
+                      ),
                     ),
-                    SettingsCategory.sources: SourceSettings(
-                      key: ValueKey((sessionOwner, sessionKey)),
-                      controller: workspace,
-                      onOpenAccount: () =>
-                          navigated(SettingsCategory.account.route),
+                    SettingsCategory.sources: OfflineGate(
+                      offline: workspace.offlineView,
+                      child: SourceSettings(
+                        key: ValueKey((sessionOwner, sessionKey)),
+                        controller: workspace,
+                        onOpenAccount: () =>
+                            navigated(SettingsCategory.account.route),
+                      ),
                     ),
                     SettingsCategory.display: DisplaySettings(
                       preference: tileDisplay,
                     ),
                     SettingsCategory.about: const AboutPage(),
                     if (sharingClient != null)
-                      SettingsCategory.sharing: SharingPage(
-                        key: ValueKey((
-                          sharingIdentity,
-                          _shareSelection?.toList().join(','),
-                        )),
-                        client: sharingClient!,
-                        initialEntryIds: _shareSelection,
-                        contacts:
-                            !kIsWeb &&
-                                defaultTargetPlatform == TargetPlatform.android
-                            ? ChannelContactEmails()
-                            : const UnavailableContactEmails(),
-                        entries: workspace.store.entries
-                            .where((e) => e.manage)
-                            .toList(),
+                      SettingsCategory.sharing: OfflineGate(
+                        offline: workspace.offlineView,
+                        child: SharingPage(
+                          key: ValueKey((
+                            sharingIdentity,
+                            _shareSelection?.toList().join(','),
+                          )),
+                          client: sharingClient!,
+                          initialEntryIds: _shareSelection,
+                          contacts:
+                              !kIsWeb &&
+                                  defaultTargetPlatform ==
+                                      TargetPlatform.android
+                              ? ChannelContactEmails()
+                              : const UnavailableContactEmails(),
+                          entries: workspace.store.entries
+                              .where((e) => e.manage)
+                              .toList(),
+                        ),
                       ),
                     SettingsCategory.transfer:
                         widget.transferPageBuilder?.call(
