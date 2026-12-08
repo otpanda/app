@@ -1536,8 +1536,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// change.
   Future<String?> saveOrganizationQuietly() async {
     if (!organizationReady) return 'Tags are still loading';
-    if (organizationBusy || status != 'restored')
-      return 'Another save is running';
+    if (organizationBusy || status != 'restored') return 'Another save is running';
     final epoch = organizationEpoch;
     setState(() => organizationBusy = true);
     String? detail;
@@ -1550,11 +1549,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }),
       );
       if (!mounted || epoch != organizationEpoch) return 'Session changed';
-      if (response.status != 200)
-        detail = "The server didn't accept the change";
+      if (response.status != 200) detail = "The server didn't accept the change";
       await loadOrganization();
-      if (detail == null && !organizationReady)
-        detail = 'Tags are still loading';
+      if (detail == null && !organizationReady) detail = 'Tags are still loading';
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return 'Session changed';
       detail = 'No answer from the server';
