@@ -90,14 +90,28 @@ final class NativeWorkspaceSyncMount {
 
   /// Pins or unpins an owned entry from the offline view. Queues a 'pinned'
   /// edit and updates the saved pins document in the same transaction.
-  bool queuePinned(String entryId, bool pinned) {
+  bool queuePinned(String entryId, bool pinned) =>
+      _queueOrganization(entryId, 'pinned', pinned);
+
+  /// Puts a saved tag on an owned entry, or takes it off. The tag must already
+  /// be in the saved document: tags are never created, renamed or deleted
+  /// offline.
+  bool queueTag(String entryId, String tagId, bool on) =>
+      _queueOrganization(entryId, 'tag/$tagId', on);
+
+  bool _queueOrganization(String entryId, String field, bool value) {
     try {
       final store = runtime.syncStore, snap = runtime.snapshot;
       if (store == null || snap == null) return false;
       final incarnation = store.incarnations()[entryId];
       final saved = store.organization();
+      final tagId = field.startsWith('tag/') ? field.substring(4) : null;
       if (incarnation == null ||
           saved == null ||
+          (tagId != null &&
+              !(saved['tags'] as List? ?? const []).any(
+                (t) => t is Map && t['id'] == tagId,
+              )) ||
           !snap.entries.any((e) => e.id == entryId && e.manage)) {
         return false;
       }
@@ -110,8 +124,8 @@ final class NativeWorkspaceSyncMount {
         ownerId: snap.ownerId,
         entryId: entryId,
         incarnation: incarnation,
-        field: 'pinned',
-        value: pinned,
+        field: field,
+        value: value,
         stamp: EditStamp(
           DateTime.now().millisecondsSinceEpoch,
           snap.installId,
@@ -126,10 +140,16 @@ final class NativeWorkspaceSyncMount {
         for (final e in (saved['entries'] as List? ?? const []))
           if (e is Map && e['entryId'] == entryId) e,
       ];
+      final prev = old.isEmpty ? const <String, Object?>{} : old.first;
+      final tagIds = [
+        for (final t in (prev['tagIds'] as List? ?? const []))
+          if (t is String && t != tagId) t,
+        if (tagId != null && value) tagId,
+      ];
       rows.add({
         'entryId': entryId,
-        'pinned': pinned,
-        'tagIds': old.isEmpty ? <Object?>[] : (old.first['tagIds'] as List),
+        'pinned': tagId == null ? value : prev['pinned'] == true,
+        'tagIds': tagIds,
       });
       final record = <String, Object?>{...saved, 'entries': rows};
       store.applyLocal(snap, [
