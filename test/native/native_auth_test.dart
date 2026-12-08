@@ -247,6 +247,55 @@ void main() {
     },
   );
 
+  test('google: complete carries only the hash of a fresh secret; the grant it returns is kept with that secret', () async {
+    routes['/auth/native/google/begin'] = (
+      status: 200,
+      body: {'nonce': 'N1', 'expires_at': 9},
+    );
+    final grant = 'otpda_${'G' * 55}';
+    routes['/auth/native/google/complete'] = (
+      status: 200,
+      body: {
+        'device_id': 'AbCdEfGhIjKl',
+        'access': 'a',
+        'access_expires_at': 7,
+        'seed_enroll_grant': grant,
+        'seed_enroll_grant_expires_at': 99,
+      },
+    );
+    final s = await make().signInWithGoogle();
+    final enroll = calls[1].$2['enroll'] as Map;
+    expect(enroll.keys.toList(), ['secretHash']);
+    expect(enroll['secretHash'], matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+    expect(s.seedGrant, grant);
+    // The secret itself never goes on the wire; only its hash does.
+    expect(s.seedSecret, isNot(enroll['secretHash']));
+    expect(s.seedSecret, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+    expect(calls[1].$2.toString().contains(s.seedSecret!), isFalse);
+  });
+
+  test(
+    'google: a malformed grant is ignored, the sign-in still succeeds',
+    () async {
+      routes['/auth/native/google/begin'] = (
+        status: 200,
+        body: {'nonce': 'N1', 'expires_at': 9},
+      );
+      routes['/auth/native/google/complete'] = (
+        status: 200,
+        body: {
+          'device_id': 'AbCdEfGhIjKl',
+          'access': 'a',
+          'access_expires_at': 7,
+          'seed_enroll_grant': 'nope',
+        },
+      );
+      final s = await make().signInWithGoogle();
+      expect(s.seedGrant, isNull);
+      expect(s.deviceId, 'AbCdEfGhIjKl');
+    },
+  );
+
   // UNRUN: written without a Dart toolchain. Primary runs these.
   final gvPending = 'otpda_${'B' * 55}';
   Future<NativeAuth> heldVerify() async {

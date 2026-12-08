@@ -30,6 +30,7 @@ const seedSyncBodyKeys = <String, Set<String>>{
   'context': <String>{},
   'stepup-begin': {'installId', 'keyId', 'publicJwk'},
   'enroll-begin': {'installId', 'keyId', 'publicJwk', 'response', 'token'},
+  'enroll-grant-begin': {'grant', 'installId', 'keyId', 'publicJwk', 'secret'},
   'enroll-finish': {'signature', 'token'},
   'status-begin': {'keyId'},
   'status-finish': {'signature', 'token'},
@@ -181,6 +182,38 @@ final class SeedEnrollmentHttp implements SeedEnrollmentApi {
       'response': assertion,
       'token': token,
     });
+    return _challenge(r, installId, keyId);
+  }
+
+  /// Enrollment with the single-use grant a sign-in left for this session and the
+  /// secret whose hash that sign-in carried. No passkey prompt. Same challenge shape.
+  @override
+  Future<SeedEnrollChallenge> enrollBeginWithGrant({
+    required String installId,
+    required String keyId,
+    required Map<String, String> publicJwk,
+    required String grant,
+    required String secret,
+  }) async {
+    _checkIds(installId, keyId);
+    if (!_token.hasMatch(grant) || !_nonce.hasMatch(secret)) {
+      throw ArgumentError('grant and secret required');
+    }
+    final r = await _send('enroll-grant-begin', {
+      'grant': grant,
+      'installId': installId,
+      'keyId': keyId,
+      'publicJwk': _jwk(publicJwk),
+      'secret': secret,
+    });
+    return _challenge(r, installId, keyId);
+  }
+
+  SeedEnrollChallenge _challenge(
+    ({int status, Map<String, dynamic>? body}) r,
+    String installId,
+    String keyId,
+  ) {
     final b = _ok(r, {'token', 'challenge'});
     final c = b['challenge'];
     if (b['token'] is! String ||

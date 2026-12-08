@@ -53,7 +53,8 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
-  Future<void> setUp() async {
+  /// [grant]: what this sign-in left, so the key enrolls with no passkey prompt.
+  Future<void> setUp({SeedEnrollGrant? grant}) async {
     final who = owner, generation = _generation;
     if (who == null || busy || !await isCurrent(who)) return;
     busy = true;
@@ -66,7 +67,11 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
       }
-      final result = await enrollment.run(owner: who, installId: id);
+      final result = await enrollment.run(
+        owner: who,
+        installId: id,
+        grant: grant,
+      );
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
       }

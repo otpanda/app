@@ -416,6 +416,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
             [
                   if (d.current) 'This device',
                   'signed in ${recoveryDate(d.createdAt)}',
+                  if (d.worksOffline) 'works offline',
                   if (d.lastUsedAt != null)
                     'last used ${recoveryDate(d.lastUsedAt!)}',
                 ]

@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: otpanda/api
-          ref: 63f739a2ad25167e5134c87a86e5d59fdec72f06
+          ref: cdb7112f9a827fde64c8670a751e1e4b2f08ff44
           path: api-fixture
       - uses: actions/setup-java@v4
         with:

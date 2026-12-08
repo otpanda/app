@@ -132,6 +132,19 @@ class NativeSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The offline-key grant was spent or is stale: stop holding it.
+  void consumeSeedGrant() {
+    final s = _session;
+    if (s == null || s.seedGrant == null) return;
+    _session = NativeSession(
+      s.deviceId,
+      s.access,
+      s.accessExpiresAt,
+      enrollGrant: s.enrollGrant,
+      grantAtMs: s.grantAtMs,
+    );
+  }
+
   /// The requester has already committed the validated session to OS custody.
   /// Never replace an existing signed-in session through this entry point.
   void adoptPhoneSession(NativeSession session) {

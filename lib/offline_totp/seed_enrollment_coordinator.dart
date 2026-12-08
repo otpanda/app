@@ -71,6 +71,13 @@ final class SeedEnrollResult {
   String toString() => 'SeedEnrollResult(${outcome.name})';
 }
 
+/// What a sign-in left to enroll without a passkey prompt: the single-use grant
+/// and the secret whose hash the sign-in carried. Memory only, never persisted.
+final class SeedEnrollGrant {
+  const SeedEnrollGrant(this.grant, this.secret);
+  final String grant, secret;
+}
+
 enum SeedServerKeyState { active, revoked, generationChanged, unknown }
 
 final class SeedStepUpBegin {
@@ -112,6 +119,16 @@ abstract interface class SeedEnrollmentApi {
     required Map<String, String> publicJwk,
     required Object assertion,
     required String token,
+  });
+
+  /// Same challenge as [enrollBegin], authorized by the sign-in's grant and secret
+  /// instead of a passkey step-up.
+  Future<SeedEnrollChallenge> enrollBeginWithGrant({
+    required String installId,
+    required String keyId,
+    required Map<String, String> publicJwk,
+    required String grant,
+    required String secret,
   });
 
   /// True only when the server returned a successful finish. Anything else,
@@ -227,9 +244,10 @@ final class SeedEnrollmentCoordinator {
   Future<SeedEnrollResult> run({
     required String owner,
     required String installId,
+    SeedEnrollGrant? grant,
   }) => _running.putIfAbsent(
     owner,
-    () => _run(owner, installId).whenComplete(() {
+    () => _run(owner, installId, grant).whenComplete(() {
       _running.remove(owner);
     }),
   );
@@ -245,7 +263,11 @@ final class SeedEnrollmentCoordinator {
   SeedEnrollResult _r(SeedEnrollOutcome o, [String? key]) =>
       SeedEnrollResult(o, keyId: key);
 
-  Future<SeedEnrollResult> _run(String owner, String installId) async {
+  Future<SeedEnrollResult> _run(
+    String owner,
+    String installId,
+    SeedEnrollGrant? grant,
+  ) async {
     SeedEnrollmentJournal? journal;
     try {
       journal = await native.journal(owner);
@@ -292,7 +314,7 @@ final class SeedEnrollmentCoordinator {
         journal.keyId,
       ),
       SeedEnrollmentPhase.signed => _reconcile(owner, journal),
-      SeedEnrollmentPhase.prepared => _enroll(owner, journal),
+      SeedEnrollmentPhase.prepared => _enroll(owner, journal, grant: grant),
     };
   }
 
@@ -346,6 +368,7 @@ final class SeedEnrollmentCoordinator {
     String owner,
     SeedEnrollmentJournal j, {
     bool resumed = false,
+    SeedEnrollGrant? grant,
   }) async {
     final jwk = seedPublicJwk(j.publicKey);
     final int generation;
@@ -358,28 +381,41 @@ final class SeedEnrollmentCoordinator {
       return _r(SeedEnrollOutcome.staleGeneration, j.keyId);
     }
     if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
-    final SeedStepUpBegin step;
-    final Object assertion;
-    try {
-      step = await api.stepUpBegin(
-        installId: j.installId,
-        keyId: j.keyId,
-        publicJwk: jwk,
-      );
-      assertion = await passkey.assertStepUp(step.options);
-    } catch (_) {
-      return _r(SeedEnrollOutcome.serverUnavailable, j.keyId);
+    // With a sign-in grant there is no step-up and so no prompt. A grant that is
+    // refused or spent never falls back to a prompt: the user can still set up
+    // offline from settings, which asks as before.
+    SeedStepUpBegin? step;
+    Object? assertion;
+    if (grant == null) {
+      try {
+        step = await api.stepUpBegin(
+          installId: j.installId,
+          keyId: j.keyId,
+          publicJwk: jwk,
+        );
+        assertion = await passkey.assertStepUp(step.options);
+      } catch (_) {
+        return _r(SeedEnrollOutcome.serverUnavailable, j.keyId);
+      }
+      if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
     }
-    if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
     final SeedEnrollChallenge challenge;
     try {
-      challenge = await api.enrollBegin(
-        installId: j.installId,
-        keyId: j.keyId,
-        publicJwk: jwk,
-        assertion: assertion,
-        token: step.token,
-      );
+      challenge = grant != null
+          ? await api.enrollBeginWithGrant(
+              installId: j.installId,
+              keyId: j.keyId,
+              publicJwk: jwk,
+              grant: grant.grant,
+              secret: grant.secret,
+            )
+          : await api.enrollBegin(
+              installId: j.installId,
+              keyId: j.keyId,
+              publicJwk: jwk,
+              assertion: assertion!,
+              token: step!.token,
+            );
     } catch (_) {
       // On a resume the refusal can mean the earlier attempt did commit (the server
       // refuses a key id that already exists). Stay pending, reconcile by status.
