@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:otpanda_client/native/native_workspace_admission.dart';
-import 'package:otpanda_client/native/native_offline_workspace_page.dart';
 import 'package:otpanda_client/offline_totp/android_wrapping_key_store.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
@@ -144,15 +143,7 @@ Future<void> workspaceCheck(bool create) async {
     'workspace_local_code',
     localRuntime.visibleCodes.single.value == '94287082',
   );
-  runApp(
-    MaterialApp(
-      home: NativeOfflineWorkspacePage(
-        runtime: localRuntime,
-        clock: () => 59000,
-        onReconnect: () {},
-      ),
-    ),
-  );
+  runApp(const MaterialApp(home: Scaffold()));
 }
 
 Future<T?> call<T>(String method, [Map<String, Object?> args = const {}]) =>
