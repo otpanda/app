@@ -66,6 +66,48 @@ final class DurableWorkspaceSyncStore
     if (winners.isNotEmpty) mergeRemote(winners);
   }
 
+  /// Keeps the last organization document (pins and tags) for the entries in
+  /// [keepEntryIds] only. Ranking and everything else is not kept.
+  void saveOrganization(Map<String, Object?> doc, Set<String> keepEntryIds) {
+    final tags = doc['tags'],
+        entries = doc['entries'],
+        revision = doc['revision'];
+    if (revision is! int || tags is! List || entries is! List) {
+      throw const FormatException('Invalid organization document');
+    }
+    final db = edits.database;
+    db.transaction(
+      () => db.put('syncState', 'organization', {
+        'revision': revision,
+        'tags': [
+          for (final t in tags)
+            if (t is Map && t['id'] is String && t['label'] is String)
+              {'id': t['id'], 'label': t['label']},
+        ],
+        'entries': [
+          for (final e in entries)
+            if (e is Map &&
+                e['entryId'] is String &&
+                keepEntryIds.contains(e['entryId']) &&
+                e['pinned'] is bool &&
+                e['tagIds'] is List)
+              {
+                'entryId': e['entryId'],
+                'pinned': e['pinned'],
+                'tagIds': [
+                  for (final id in e['tagIds'] as List)
+                    if (id is String) id,
+                ],
+              },
+        ],
+      }),
+    );
+  }
+
+  /// The last saved organization document, or null if none was saved.
+  Map<String, Object?>? organization() =>
+      edits.database.read('syncState', 'organization');
+
   /// Entry id to server incarnation from the last bootstrap, empty if none.
   Map<String, String> incarnations() {
     final row = edits.database.read('syncState', 'bootstrap');
