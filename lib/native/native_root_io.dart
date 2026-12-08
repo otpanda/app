@@ -456,6 +456,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     workspaceSync = NativeWorkspaceSyncMount(
       runtime: offlineRuntime,
       request: bridge.workspaceMetadataPost,
+      bootstrap: bridge.workspaceBootstrapGet,
     );
     _workspaceInitialized = true;
     localLock.recovery = NativeLocalLockRecovery(

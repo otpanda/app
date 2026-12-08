@@ -1,3 +1,4 @@
+import '../offline_totp/workspace_bootstrap.dart';
 import '../offline_totp/workspace_metadata_transport.dart';
 import '../transfer/export_routes.dart';
 import '../sharing_transport.dart';
@@ -1092,6 +1093,15 @@ class NativeSessionBridge
       throw StateError('Unsupported workspace request');
     }
     final r = await _call('POST', path, body: jsonEncode(body));
+    return WorkspaceMetadataReply(r.status, r.body);
+  }
+
+  /// Authenticated workspace bootstrap read: one fixed GET path.
+  Future<WorkspaceMetadataReply> workspaceBootstrapGet(String path) async {
+    if (path != WorkspaceBootstrap.path) {
+      throw StateError('Unsupported workspace request');
+    }
+    final r = await _call('GET', path);
     return WorkspaceMetadataReply(r.status, r.body);
   }
 

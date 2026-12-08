@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'durable_workspace_edits.dart';
 import 'native_workspace_snapshot.dart';
+import 'workspace_bootstrap.dart';
 import 'workspace_edit_journal.dart';
 import 'workspace_sync_pause.dart';
 import 'workspace_sync_pump.dart';
@@ -47,6 +48,34 @@ final class DurableWorkspaceSyncStore
         crashPoint?.call('local-before-commit');
       },
     );
+  }
+
+  /// Records the server-issued incarnations and merges owned-entry winners.
+  /// Shared entries are not in [bootstrap] (dropped at parse time).
+  void applyBootstrap(WorkspaceBootstrap bootstrap) {
+    final db = edits.database;
+    db.transaction(
+      () => db.put('bootstrap', 'current', {
+        'revision': bootstrap.revision,
+        'incarnations': {
+          for (final e in bootstrap.owned) e.entryId: e.incarnation,
+        },
+      }),
+    );
+    final winners = [for (final e in bootstrap.owned) ...e.winners];
+    if (winners.isNotEmpty) mergeRemote(winners);
+  }
+
+  /// Entry id to server incarnation from the last bootstrap, empty if none.
+  Map<String, String> incarnations() {
+    final row = edits.database.read('bootstrap', 'current');
+    final raw = row?['incarnations'];
+    if (raw is! Map) return const {};
+    return {
+      for (final e in raw.entries)
+        if (e.key is String && e.value is String)
+          e.key as String: e.value as String,
+    };
   }
 
   @override
