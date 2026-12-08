@@ -59,6 +59,26 @@ class _State extends State<NativeOfflineWorkspacePage> {
       final runtime = widget.runtime;
       final snapshot = runtime.snapshot;
       final codes = {for (final c in runtime.visibleCodes) c.entryId: c};
+      final org = runtime.organization;
+      final pinned = <String>{}, tagIdsByEntry = <String, List<String>>{};
+      final tagLabels = <String, String>{};
+      if (org != null) {
+        for (final t in (org['tags'] as List? ?? const [])) {
+          if (t is Map && t['id'] is String && t['label'] is String) {
+            tagLabels[t['id'] as String] = t['label'] as String;
+          }
+        }
+        for (final e in (org['entries'] as List? ?? const [])) {
+          if (e is Map && e['entryId'] is String) {
+            final id = e['entryId'] as String;
+            if (e['pinned'] == true) pinned.add(id);
+            tagIdsByEntry[id] = [
+              for (final t in (e['tagIds'] as List? ?? const []))
+                if (t is String && tagLabels.containsKey(t)) tagLabels[t]!,
+            ];
+          }
+        }
+      }
       final entries = snapshot?.entries
           .where(
             (e) => '${e.service} ${e.account}'.toLowerCase().contains(
@@ -66,6 +86,18 @@ class _State extends State<NativeOfflineWorkspacePage> {
             ),
           )
           .toList();
+      // Pinned entries first, otherwise the saved order.
+      if (entries != null) {
+        final order = {
+          for (var i = 0; i < entries.length; i++) entries[i].id: i,
+        };
+        entries.sort((a, b) {
+          final pa = pinned.contains(a.id), pb = pinned.contains(b.id);
+          if (pa != pb) return pa ? -1 : 1;
+          return order[a.id]!.compareTo(order[b.id]!);
+        });
+      }
+      final waiting = runtime.pendingChangeCount;
       return Scaffold(
         appBar: AppBar(
           title: TextField(
@@ -114,6 +146,23 @@ class _State extends State<NativeOfflineWorkspacePage> {
                       ],
                     ),
                   ),
+                  if (waiting > 0)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.sync, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              waiting == 1
+                                  ? '1 change will sync when you are back online.'
+                                  : '$waiting changes will sync when you are back online.',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   Expanded(
                     child: entries!.isEmpty
                         ? Center(
@@ -136,13 +185,27 @@ class _State extends State<NativeOfflineWorkspacePage> {
                                         ? Icons.key_outlined
                                         : Icons.message_outlined,
                                   ),
-                                  title: Text(entry.service),
+                                  title: Row(
+                                    children: [
+                                      if (pinned.contains(entry.id))
+                                        const Padding(
+                                          padding: EdgeInsets.only(right: 6),
+                                          child: Icon(Icons.push_pin, size: 16),
+                                        ),
+                                      Expanded(child: Text(entry.service)),
+                                    ],
+                                  ),
                                   subtitle: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
                                       if (entry.account.isNotEmpty)
                                         Text(entry.account),
+                                      if ((tagIdsByEntry[entry.id] ?? const [])
+                                          .isNotEmpty)
+                                        Text(
+                                          tagIdsByEntry[entry.id]!.join(', '),
+                                        ),
                                       Text(
                                         code?.value ??
                                             (entry.manage && entry.totp

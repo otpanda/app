@@ -44,6 +44,24 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     return DurableWorkspaceSyncStore(DurableWorkspaceEdits(session.database));
   }
 
+  /// Pins and tags last saved for owned entries, or null when unavailable.
+  Map<String, Object?>? get organization {
+    try {
+      return syncStore?.organization();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Offline changes still waiting to reach the server. Zero when locked.
+  int get pendingChangeCount {
+    try {
+      return syncStore?.pending().length ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   List<ReceivedCode> get visibleCodes {
     final saved = snapshot;
     if (saved == null) return const [];
