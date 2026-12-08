@@ -56,6 +56,16 @@ class ManagedEntry {
     this.createdAt,
   ]);
 
+  /// An entry made on this device while offline, before the server has seen
+  /// it. Its id is local until the server confirms it. Owned, a TOTP key.
+  factory ManagedEntry.local(
+    String id,
+    String service,
+    String account,
+    int digits, {
+    String? issuer,
+  }) => ManagedEntry(id, service, account, true, true, null, issuer, digits);
+
   /// The same entry with a new display label and/or account. Every other
   /// field, including the logo identity, is carried over unchanged.
   ManagedEntry withText({String? service, String? account}) => ManagedEntry(

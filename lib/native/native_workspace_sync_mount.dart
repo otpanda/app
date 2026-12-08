@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import '../offline_totp/durable_workspace_sync_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
+import '../offline_totp/otp_account.dart';
+import '../offline_totp/otpauth_uri.dart';
 import '../offline_totp/workspace_bootstrap.dart';
 import '../offline_totp/workspace_edit_journal.dart';
 import '../offline_totp/workspace_metadata_transport.dart';
@@ -200,8 +202,33 @@ final class NativeWorkspaceSyncMount {
     } catch (_) {}
   }
 
+  /// Adds keys typed or pasted in the offline view, one otpauth link per line.
+  /// Returns null when every key was kept, or a plain-language reason.
+  Future<String?> addKeysFromText(String text) async {
+    final lines = [
+      for (final l in text.split(RegExp(r'[\r\n]+')))
+        if (l.trim().isNotEmpty) l.trim(),
+    ];
+    if (lines.isEmpty) return 'Paste an otpauth:// link first.';
+    if (lines.length > 100) return 'Add at most 100 keys at a time.';
+    final accounts = <OtpAccount>[];
+    for (var i = 0; i < lines.length; i++) {
+      try {
+        accounts.add(parseOtpauthUri(lines[i]));
+      } catch (_) {
+        return lines.length == 1
+            ? "That doesn't look like a valid authenticator link."
+            : 'Link ${i + 1} is not a valid authenticator link. Nothing was added.';
+      }
+    }
+    final ok = await runtime.addKeysOffline(accounts);
+    return ok
+        ? null
+        : "This couldn't be saved on this device. Nothing was added.";
+  }
+
   /// Changes saved on this device that the server has not confirmed yet.
-  int pendingCount() => runtime.syncStore?.pending().length ?? 0;
+  int pendingCount() => runtime.pendingChangeCount;
 
   /// Call after a local edit is queued, and on reconnect.
   void nudge() {

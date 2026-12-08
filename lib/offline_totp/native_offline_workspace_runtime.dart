@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 
 import '../session_contract.dart';
@@ -7,6 +9,8 @@ import 'native_seed_custody.dart';
 import 'native_workspace_code_reader.dart';
 import 'native_workspace_snapshot.dart';
 import 'native_workspace_unlock.dart';
+import 'otp_account.dart';
+import 'pending_add_store.dart';
 import 'secret_store.dart';
 
 enum NativeOfflineWorkspacePhase { locked, opening, ready, unavailable }
@@ -25,6 +29,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   bool _disposed = false;
   bool Function()? _unlocked;
   List<ReceivedCode> _local = const [];
+  NativeSeedCustody? _custody;
+  int _epoch = 0;
 
   NativeWorkspaceSnapshot? get snapshot =>
       phase == NativeOfflineWorkspacePhase.ready && _unlocked?.call() == true
@@ -56,11 +62,173 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// Offline changes still waiting to reach the server. Zero when locked.
   int get pendingChangeCount {
     try {
-      return syncStore?.pending().length ?? 0;
+      return (syncStore?.pending().length ?? 0) + (pendingAdds?.count() ?? 0);
     } catch (_) {
       return 0;
     }
   }
+
+  /// Keys added offline that the server has not confirmed yet.
+  PendingAddStore? get pendingAdds {
+    final session = _session;
+    if (session == null ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return null;
+    }
+    return PendingAddStore(session.database);
+  }
+
+  /// Ids of entries that exist only on this device so far.
+  Set<String> get pendingAddIds {
+    try {
+      return {
+        for (final p in pendingAdds?.list() ?? const <PendingAdd>[]) p.localId,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static String _token(Random r, int bytes) {
+    const a =
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    return [for (var i = 0; i < bytes; i++) a[r.nextInt(64)]].join();
+  }
+
+  /// Adds keys while the server cannot be reached. Order matters for crashes:
+  /// the encrypted pending record and the list entry are saved first in one
+  /// transaction, then the key goes into native custody so its code works. If
+  /// custody refuses, everything is rolled back. If the app dies between the
+  /// two, [restorePendingCustody] puts the key into custody from the pending
+  /// record. Returns false when nothing was kept.
+  Future<bool> addKeysOffline(
+    List<OtpAccount> accounts, {
+    Random? random,
+  }) async {
+    final session = _session, saved = snapshot, custody = _custody;
+    final store = pendingAdds;
+    if (session == null ||
+        saved == null ||
+        custody == null ||
+        store == null ||
+        accounts.isEmpty ||
+        accounts.length > 100) {
+      return false;
+    }
+    final r = random ?? Random.secure();
+    final nonce = 'v2:${_token(r, 32)}', admission = _token(r, 32);
+    final now = clock();
+    final batch = [
+      for (final a in accounts)
+        PendingAdd.fromAccount(
+          a,
+          localId: 'local-${_token(r, 24)}',
+          batchNonce: nonce,
+          admissionId: admission,
+          createdAtMs: now,
+        ),
+    ];
+    final next = _withEntries(saved, [for (final p in batch) p.toEntry()]);
+    try {
+      store.addBatch(
+        batch,
+        alsoInTransaction: () =>
+            session.database.put('snapshot', 'ui', next.toJson()),
+      );
+    } catch (_) {
+      return false;
+    }
+    final done = <PendingAdd>[];
+    try {
+      for (final p in batch) {
+        await _provision(custody, p);
+        done.add(p);
+      }
+    } catch (_) {
+      for (final p in done) {
+        try {
+          await custody.delete(saved.ownerId, p.localId, seedVersion: 1);
+        } catch (_) {}
+      }
+      try {
+        store.remove(
+          [for (final p in batch) p.localId],
+          alsoInTransaction: () =>
+              session.database.put('snapshot', 'ui', saved.toJson()),
+        );
+      } catch (_) {}
+      return false;
+    }
+    if (_disposed || _session != session) return true;
+    _snapshot = next;
+    notifyListeners();
+    await refreshLocalCodes();
+    return true;
+  }
+
+  Future<void> _provision(NativeSeedCustody custody, PendingAdd p) async {
+    final seed = p.secretBytes();
+    try {
+      await custody.provision(
+        ownerId: _snapshot!.ownerId,
+        entryId: p.localId,
+        seedVersion: 1,
+        algorithm: p.algorithm,
+        digits: p.digits,
+        period: p.period,
+        seed: seed,
+        epoch: _epoch,
+      );
+    } finally {
+      seed.fillRange(0, seed.length, 0);
+    }
+  }
+
+  /// After a crash between saving a pending add and putting its key into
+  /// custody, the key is provisioned again from the pending record. A key that
+  /// is already in custody is left alone.
+  Future<void> restorePendingCustody() async {
+    final custody = _custody, store = pendingAdds, saved = snapshot;
+    if (custody == null || store == null || saved == null) return;
+    try {
+      final catalog = await custody.readCatalog(saved.ownerId);
+      final have = {for (final e in catalog.entries) e.entryId};
+      for (final p in store.list()) {
+        if (!have.contains(p.localId)) await _provision(custody, p);
+      }
+      await refreshLocalCodes();
+    } catch (_) {}
+  }
+
+  /// A fresh server snapshot must not drop keys that only exist here yet.
+  NativeWorkspaceSnapshot _keepPending(NativeWorkspaceSnapshot incoming) {
+    try {
+      final pending = pendingAdds?.list() ?? const <PendingAdd>[];
+      final have = {for (final e in incoming.entries) e.id};
+      final extra = [
+        for (final p in pending)
+          if (!have.contains(p.localId)) p.toEntry(),
+      ];
+      return extra.isEmpty ? incoming : _withEntries(incoming, extra);
+    } catch (_) {
+      return incoming;
+    }
+  }
+
+  static NativeWorkspaceSnapshot _withEntries(
+    NativeWorkspaceSnapshot s,
+    List<ManagedEntry> extra,
+  ) => NativeWorkspaceSnapshot(
+    ownerId: s.ownerId,
+    installId: s.installId,
+    epoch: s.epoch,
+    savedAtMs: s.savedAtMs,
+    entries: [...s.entries, ...extra],
+    codes: s.codes,
+    sources: s.sources,
+    unassigned: s.unassigned,
+  );
 
   List<ReceivedCode> get visibleCodes {
     final saved = snapshot;
@@ -94,6 +262,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     if (_disposed) return;
     final generation = _generation;
     _unlocked = stillLocallyUnlocked;
+    _custody = custody;
+    _epoch = epoch;
     bool active() =>
         !_disposed && generation == _generation && stillLocallyUnlocked();
     phase = NativeOfflineWorkspacePhase.opening;
@@ -126,6 +296,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       );
       phase = NativeOfflineWorkspacePhase.ready;
       notifyListeners();
+      await restorePendingCustody();
       await refreshLocalCodes();
     } catch (_) {
       opened?.close();
@@ -163,8 +334,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         _unlocked?.call() != true) {
       throw StateError('Local workspace unavailable');
     }
-    session.cache.save(saved);
-    _snapshot = saved;
+    final kept = _keepPending(saved);
+    session.cache.save(kept);
+    _snapshot = kept;
     _local = const [];
     notifyListeners();
   }
@@ -185,6 +357,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     ++_generation;
     _codes?.close();
     _codes = null;
+    _custody = null;
     _session?.close();
     _session = null;
     _unlocked = null;

@@ -16,6 +16,7 @@ class NativeOfflineWorkspacePage extends StatefulWidget {
     this.onRename,
     this.onPin,
     this.onTag,
+    this.onAddKeys,
     this.clock,
   });
 
@@ -23,6 +24,9 @@ class NativeOfflineWorkspacePage extends StatefulWidget {
   final bool Function(String entryId, String label)? onRename;
   final bool Function(String entryId, bool pinned)? onPin;
   final bool Function(String entryId, String tagId, bool on)? onTag;
+
+  /// Adds keys from pasted links. Returns null on success, else a reason.
+  final Future<String?> Function(String text)? onAddKeys;
   final NativeOfflineWorkspaceRuntime runtime;
   final VoidCallback onReconnect;
   final int Function()? clock;
@@ -119,6 +123,59 @@ class _State extends State<NativeOfflineWorkspacePage> {
     );
   }
 
+  Future<void> _addKeys() async {
+    final controller = TextEditingController();
+    String? problem;
+    final text = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Add keys'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Paste one otpauth:// link per line. They work here at once '
+                'and are saved to your account when you are back online.',
+              ),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                minLines: 2,
+                maxLines: 6,
+                decoration: InputDecoration(errorText: problem),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () async {
+                final reason = await widget.onAddKeys?.call(controller.text);
+                if (!context.mounted) return;
+                if (reason == null) {
+                  Navigator.of(context).pop(controller.text);
+                } else {
+                  setState(() => problem = reason);
+                }
+              },
+              child: const Text('Add'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (text != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Added. Not backed up yet.')),
+      );
+    }
+  }
+
   Future<void> _rename(ManagedEntry entry) async {
     final controller = TextEditingController(text: entry.service);
     final label = await showDialog<String>(
@@ -189,7 +246,15 @@ class _State extends State<NativeOfflineWorkspacePage> {
         });
       }
       final waiting = runtime.pendingChangeCount;
+      final unsynced = runtime.pendingAddIds;
       return Scaffold(
+        floatingActionButton: widget.onAddKeys == null
+            ? null
+            : FloatingActionButton.extended(
+                onPressed: () => unawaited(_addKeys()),
+                icon: const Icon(Icons.add),
+                label: const Text('Add key'),
+              ),
         appBar: AppBar(
           title: TextField(
             decoration: const InputDecoration(
@@ -292,6 +357,8 @@ class _State extends State<NativeOfflineWorkspacePage> {
                                     children: [
                                       if (entry.account.isNotEmpty)
                                         Text(entry.account),
+                                      if (unsynced.contains(entry.id))
+                                        const Text('Not backed up yet'),
                                       if ((tagIdsByEntry[entry.id] ?? const [])
                                           .isNotEmpty)
                                         Text(
