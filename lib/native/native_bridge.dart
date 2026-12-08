@@ -758,12 +758,23 @@ class NativeSessionBridge
   /// clears it. One request, never repeated by this code: a 401 is renewed and
   /// retried by [_call] only because the server rejected it before any write.
   /// Anything but a typed 200 {ok:true} is "not confirmed".
-  Future<void> _entryEdit(String kind, Map<String, dynamic> body) async {
-    final r = await _call(
-      'POST',
-      '/v1/manage/entry/$kind',
-      body: jsonEncode(body),
-    );
+  Future<void> _entryEdit(
+    String kind,
+    Map<String, dynamic> body, {
+    bool unreachableAsOffline = false,
+  }) async {
+    final SessionResponse r;
+    try {
+      r = await _call('POST', '/v1/manage/entry/$kind', body: jsonEncode(body));
+    } on StateError {
+      rethrow;
+    } catch (_) {
+      if (!unreachableAsOffline) throw StateError('Not confirmed');
+      throw const _EntryEditUnreachable();
+    }
+    if (r.status >= 500 && unreachableAsOffline) {
+      throw const _EntryEditUnreachable();
+    }
     var ok = false;
     try {
       final v = r.body.length <= 1024 ? jsonDecode(r.body) : null;
@@ -773,6 +784,10 @@ class NativeSessionBridge
     }
     if (!ok) throw StateError('Not confirmed');
   }
+
+  /// Keeps a rename offline when the server cannot be reached. Null in
+  /// builds without an offline workspace.
+  bool Function(String entryId, String field, String value)? offlineTextEdit;
 
   static final _entryId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
@@ -826,7 +841,16 @@ class NativeSessionBridge
     if (!_entryId.hasMatch(entryId) || v.isEmpty || v.length > 120) {
       throw StateError('Entry change required');
     }
-    await _entryEdit('rename', {'entryId': entryId, 'label': v});
+    try {
+      await _entryEdit('rename', {
+        'entryId': entryId,
+        'label': v,
+      }, unreachableAsOffline: true);
+    } on _EntryEditUnreachable {
+      if (!(offlineTextEdit?.call(entryId, 'label', v) ?? false)) {
+        throw StateError('Not confirmed');
+      }
+    }
   }
 
   @override
@@ -836,7 +860,17 @@ class NativeSessionBridge
         (account != null && (v!.isEmpty || v.length > 120))) {
       throw StateError('Entry change required');
     }
-    await _entryEdit('account', {'entryId': entryId, 'accountName': v});
+    try {
+      await _entryEdit('account', {
+        'entryId': entryId,
+        'accountName': v,
+      }, unreachableAsOffline: true);
+    } on _EntryEditUnreachable {
+      if (v == null ||
+          !(offlineTextEdit?.call(entryId, 'account', v) ?? false)) {
+        throw StateError('Not confirmed');
+      }
+    }
   }
 
   /// Assignment POSTs: only the three assignment paths with their exact key
@@ -1034,7 +1068,6 @@ class NativeSessionBridge
     }
     return (status: response.status, body: parsed);
   }
-
 
   /// Sharing writes are never replayed. Identity is captured before token await.
   Future<SessionResponse> sharingPost(
@@ -1379,4 +1412,10 @@ class NativeSessionBridge
     }
     return id;
   }
+}
+
+/// The server could not be reached (network failure or 5xx). Only this case
+/// may be kept as an offline edit; a refusal is never queued.
+final class _EntryEditUnreachable implements Exception {
+  const _EntryEditUnreachable();
 }

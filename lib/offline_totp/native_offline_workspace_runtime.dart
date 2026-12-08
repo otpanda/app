@@ -30,6 +30,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       phase == NativeOfflineWorkspacePhase.ready && _unlocked?.call() == true
       ? _snapshot
       : null;
+
   /// The durable queue of offline metadata edits, only while the workspace is
   /// open and the app is unlocked. A new wrapper each call; state lives in the
   /// encrypted database.
@@ -147,6 +148,18 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     session.cache.save(saved);
     _snapshot = saved;
     _local = const [];
+    notifyListeners();
+  }
+
+  /// After a local edit was committed together with its pending intent, show it.
+  void adoptLocalSnapshot(NativeWorkspaceSnapshot saved) {
+    if (_disposed ||
+        _session == null ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      throw StateError('Local workspace unavailable');
+    }
+    _snapshot = saved;
     notifyListeners();
   }
 

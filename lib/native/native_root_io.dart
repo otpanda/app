@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import '../transfer/android_export_saver.dart';
 import 'foreground_settle.dart';
 import '../transfer/native_export_flow.dart';
@@ -458,6 +459,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       request: bridge.workspaceMetadataPost,
       bootstrap: bridge.workspaceBootstrapGet,
     );
+    bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     _workspaceInitialized = true;
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),

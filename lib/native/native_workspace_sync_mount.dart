@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
 import '../offline_totp/durable_workspace_sync_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
+import '../offline_totp/native_workspace_snapshot.dart';
 import '../offline_totp/workspace_bootstrap.dart';
+import '../offline_totp/workspace_edit_journal.dart';
 import '../offline_totp/workspace_metadata_transport.dart';
 import '../offline_totp/workspace_sync_nudger.dart';
 import '../offline_totp/workspace_sync_pump.dart';
+import '../session_contract.dart';
 
 /// Runs the offline edit upload while the local workspace is open. It starts
 /// when the workspace becomes ready and unlocked, stops (without deleting any
@@ -29,6 +33,68 @@ final class NativeWorkspaceSyncMount {
   final Future<WorkspaceMetadataReply> Function(String path)? bootstrap;
   WorkspaceSyncNudger? _nudger;
   DurableWorkspaceSyncStore? _store;
+
+  /// Queues a rename or account change made while the server is unreachable.
+  /// Only entries the viewer owns qualify (their incarnation is known from the
+  /// bootstrap, which never includes shared entries). Returns false when the
+  /// edit cannot be kept offline, so the caller reports the failure as usual.
+  bool queueTextEdit(String entryId, String field, String value) {
+    try {
+      if (field != 'label' && field != 'account') return false;
+      final store = runtime.syncStore, snap = runtime.snapshot;
+      if (store == null || snap == null) return false;
+      final incarnation = store.incarnations()[entryId];
+      if (incarnation == null) return false;
+      final index = snap.entries.indexWhere((e) => e.id == entryId);
+      if (index < 0 || !snap.entries[index].manage) return false;
+      final random = Random.secure();
+      final op = [
+        for (var i = 0; i < 16; i++)
+          random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ].join();
+      final edit = WorkspaceEdit(
+        ownerId: snap.ownerId,
+        entryId: entryId,
+        incarnation: incarnation,
+        field: field,
+        value: value,
+        stamp: EditStamp(
+          DateTime.now().millisecondsSinceEpoch,
+          snap.installId,
+          op,
+        ),
+      );
+      final old = snap.entries[index];
+      final changed = ManagedEntry(
+        old.id,
+        field == 'label' ? value : old.service,
+        field == 'account' ? value : old.account,
+        old.manage,
+        old.totp,
+        old.catalogId,
+        old.issuer,
+        old.expectedDigits,
+        old.createdAt,
+      );
+      final entries = [...snap.entries]..[index] = changed;
+      final next = NativeWorkspaceSnapshot(
+        ownerId: snap.ownerId,
+        installId: snap.installId,
+        epoch: snap.epoch,
+        savedAtMs: snap.savedAtMs,
+        entries: entries,
+        codes: snap.codes,
+        sources: snap.sources,
+        unassigned: snap.unassigned,
+      );
+      store.applyLocal(next, [edit]);
+      runtime.adoptLocalSnapshot(next);
+      nudge();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Call after a local edit is queued, and on reconnect.
   void nudge() {
