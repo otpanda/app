@@ -155,6 +155,13 @@ class _State extends State<NativeSessionPage> {
           widget.signedInBuilder != null) {
         return widget.signedInBuilder!(context);
       }
+      // A kept session with no connection is still the regular screen: it
+      // shows the copy saved on this device and reconnects in the background.
+      if (c.phase == NativeSessionPhase.offline &&
+          widget.signedInBuilder != null &&
+          widget.localOfflineBuilder != null) {
+        return widget.signedInBuilder!(context);
+      }
       if (c.phase == NativeSessionPhase.offline ||
           c.phase == NativeSessionPhase.unknown ||
           c.phase == NativeSessionPhase.signInRequired) {
