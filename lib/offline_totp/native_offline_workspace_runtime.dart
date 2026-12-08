@@ -237,8 +237,10 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
             ids.length == batch.length &&
             ids.every((x) => x is String && x.isNotEmpty) &&
             ids.toSet().length == ids.length;
-        if (!saved)
-          return confirmed; // Kept, still on this device, retried later.
+        // Not confirmed: kept on this device and retried later.
+        if (!saved) {
+          return confirmed;
+        }
         await _finishUpload(batch);
         confirmed += batch.length;
       }
