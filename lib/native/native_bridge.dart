@@ -1265,6 +1265,49 @@ class NativeSessionBridge
     List<String> entryIds, {
     required int windowSeconds,
     required int fromSeconds,
+  }) async {
+    final local = localTotpBatch;
+    String? body;
+    if (local != null) {
+      try {
+        body = await local(entryIds, windowSeconds, fromSeconds);
+      } catch (_) {
+        body = null;
+      }
+    }
+    if (body != null) {
+      // When every key is stored here the codes never need the server.
+      final doc = jsonDecode(body) as Map<String, dynamic>;
+      if ((doc['omitted'] as List).isEmpty) return SessionResponse(200, body);
+      try {
+        final r = await _totpBatchServer(
+          entryIds,
+          windowSeconds: windowSeconds,
+          fromSeconds: fromSeconds,
+        );
+        if (r.status == 200) return r;
+      } catch (_) {}
+      return SessionResponse(200, body);
+    }
+    return _totpBatchServer(
+      entryIds,
+      windowSeconds: windowSeconds,
+      fromSeconds: fromSeconds,
+    );
+  }
+
+  /// Codes from keys stored on this device (batch document), or null.
+  Future<String?> Function(
+    List<String> ids,
+    int windowSeconds,
+    int fromSeconds,
+  )?
+  localTotpBatch;
+
+  Future<SessionResponse> _totpBatchServer(
+    List<String> entryIds, {
+    required int windowSeconds,
+    required int fromSeconds,
   }) {
     if (entryIds.isEmpty ||
         entryIds.length > 49 ||
