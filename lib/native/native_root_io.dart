@@ -652,6 +652,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       workspaceSync.queueTextEdit(id, 'label', label),
                   onPin: workspaceSync.queuePinned,
                   onTag: workspaceSync.queueTag,
+                  onAddKeys: workspaceSync.addKeysFromText,
                 )
               : null,
           signedInBuilder: (context) => NativeNavigation(

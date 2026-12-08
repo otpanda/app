@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../session_contract.dart';
 import 'base32.dart';
 import 'encrypted_workspace_database.dart';
 import 'otp_account.dart';
@@ -53,6 +54,15 @@ final class PendingAdd {
 
   /// A fresh copy; the caller zeroes it when done.
   Uint8List secretBytes() => decodeBase32(_secret);
+
+  /// How this key shows in the list before the server has it.
+  ManagedEntry toEntry() => ManagedEntry.local(
+    localId,
+    issuer ?? account,
+    issuer == null ? '' : account,
+    digits,
+    issuer: issuer,
+  );
 
   PendingAdd asSent() => PendingAdd(
     localId: localId,
