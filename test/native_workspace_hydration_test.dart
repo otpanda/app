@@ -23,7 +23,7 @@ void main() {
     sources: [],
     unassigned: [],
   );
-  test('unlocked cache hydrates immediately, strips management and retains code expiry', () {
+  test('unlocked cache hydrates immediately, keeps ownership and retains code expiry', () {
     var now = 2000;
     final b = FakeTransport(routes());
     final c = ReadWorkspaceController(bridge: b, clock: () => now);
@@ -32,7 +32,7 @@ void main() {
     expect(c.hasLoaded, true);
     expect(c.locallyHydrated, true);
     expect(b.calls, 0);
-    expect(c.store.entries.single.manage, false);
+    expect(c.store.entries.single.manage, true);
     expect(c.store.visibleCodes(now).single.value, '123456');
     now = 3000;
     expect(c.store.visibleCodes(now), isEmpty);
