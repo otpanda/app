@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 
 import '../session_contract.dart';
+import 'durable_workspace_edits.dart';
+import 'durable_workspace_sync_store.dart';
 import 'native_seed_custody.dart';
 import 'native_workspace_code_reader.dart';
 import 'native_workspace_snapshot.dart';
@@ -28,6 +30,19 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       phase == NativeOfflineWorkspacePhase.ready && _unlocked?.call() == true
       ? _snapshot
       : null;
+  /// The durable queue of offline metadata edits, only while the workspace is
+  /// open and the app is unlocked. A new wrapper each call; state lives in the
+  /// encrypted database.
+  DurableWorkspaceSyncStore? get syncStore {
+    final session = _session;
+    if (session == null ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return null;
+    }
+    return DurableWorkspaceSyncStore(DurableWorkspaceEdits(session.database));
+  }
+
   List<ReceivedCode> get visibleCodes {
     final saved = snapshot;
     if (saved == null) return const [];

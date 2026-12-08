@@ -22,6 +22,7 @@ import '../offline_totp/android_wrapping_key_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import 'native_workspace_admission.dart';
 import 'native_workspace_coordinator.dart';
+import 'native_workspace_sync_mount.dart';
 import 'native_offline_enrollment.dart';
 import '../offline_totp/seed_sync_coordinator.dart';
 import '../offline_totp/seed_sync_http.dart';
@@ -162,6 +163,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeSessionBridge bridge;
   late final NativeWorkspaceCoordinator workspace;
   late final NativeOfflineWorkspaceRuntime offlineRuntime;
+  late final NativeWorkspaceSyncMount workspaceSync;
   bool _admitting = false;
   late final NativeOfflineEnrollment offlineEnrollment;
   late final SeedStatusCoordinator offlineStatus;
@@ -451,6 +453,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     offlineEnrollment.addListener(_offlineEnrollmentChanged);
     workspace.addListener(_workspaceChanged);
     offlineRuntime.addListener(_workspaceChanged);
+    workspaceSync = NativeWorkspaceSyncMount(
+      runtime: offlineRuntime,
+      request: bridge.workspaceMetadataPost,
+    );
     _workspaceInitialized = true;
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),
@@ -562,6 +568,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _pageLinks.dispose();
     workspace.removeListener(_workspaceChanged);
     offlineRuntime.removeListener(_workspaceChanged);
+    workspaceSync.dispose();
     offlineEnrollment.removeListener(_offlineEnrollmentChanged);
     offlineEnrollment.dispose();
     workspace.dispose();
