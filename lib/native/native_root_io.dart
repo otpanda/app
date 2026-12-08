@@ -647,6 +647,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               ? NativeOfflineWorkspacePage(
                   runtime: offlineRuntime,
                   onReconnect: () => unawaited(controller.forceRenew()),
+                  onRename: (id, label) =>
+                      workspaceSync.queueTextEdit(id, 'label', label),
+                  onPin: workspaceSync.queuePinned,
                 )
               : null,
           signedInBuilder: (context) => NativeNavigation(

@@ -116,6 +116,14 @@ void main() {
         'own',
       ]);
       expect(org.containsKey('ranking'), isFalse);
+      expect(mount.queuePinned('shared', true), isFalse);
+      expect(mount.queuePinned('own', false), isTrue);
+      final afterPin = runtime.syncStore!.organization()!;
+      final pinRow = (afterPin['entries'] as List).single as Map;
+      expect(pinRow['pinned'], isFalse);
+      expect(pinRow['tagIds'], ['t1']);
+      final fields = runtime.syncStore!.pending().map((e) => e.field).toSet();
+      expect(fields, {'label', 'pinned'});
       unlocked = false;
       runtime.lock();
       expect(mount.queueTextEdit('own', 'label', 'Again'), isFalse);
