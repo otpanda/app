@@ -185,6 +185,111 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
+  bool _uploading = false;
+
+  /// Sends keys added offline to the server, one batch at a time, once the
+  /// server can be reached. The batch is marked "sent" on disk before it leaves,
+  /// and a sent batch is only ever retried with the same nonce and the same
+  /// items, so the server recognises it and never saves a key twice. Returns
+  /// how many keys the server confirmed and this device cleaned up.
+  Future<int> uploadPendingAdds(
+    Future<({int status, Map<String, dynamic>? body})> Function(
+      String path,
+      Map<String, dynamic> body,
+    )
+    post,
+  ) async {
+    if (_uploading) return 0;
+    _uploading = true;
+    var confirmed = 0;
+    try {
+      while (true) {
+        final session = _session, store = pendingAdds;
+        if (session == null || store == null || _disposed) return confirmed;
+        final all = store.list();
+        if (all.isEmpty) return confirmed;
+        final nonce = all.first.batchNonce;
+        final batch = [
+          for (final p in all)
+            if (p.batchNonce == nonce) p,
+        ];
+        if (batch.any((p) => p.admissionId != batch.first.admissionId)) {
+          return confirmed;
+        }
+        if (!batch.every((p) => p.sent)) store.markSent(nonce);
+        final ({int status, Map<String, dynamic>? body}) reply;
+        try {
+          reply = await post('/v1/manage/totp/batch-begin', {
+            'protocol': 3,
+            'admissionId': batch.first.admissionId,
+            'batchNonce': nonce,
+            'items': [for (final p in batch) p.toUploadItem()],
+          });
+        } catch (_) {
+          return confirmed; // Outcome unknown: same nonce next time.
+        }
+        if (_disposed || _session != session) return confirmed;
+        final ids = reply.body?['entryIds'];
+        final saved =
+            (reply.status == 200 || reply.status == 201) &&
+            reply.body?['status'] == 'saved' &&
+            ids is List &&
+            ids.length == batch.length &&
+            ids.every((x) => x is String && x.isNotEmpty) &&
+            ids.toSet().length == ids.length;
+        // Not confirmed: kept on this device and retried later.
+        if (!saved) {
+          return confirmed;
+        }
+        await _finishUpload(batch);
+        confirmed += batch.length;
+      }
+    } finally {
+      _uploading = false;
+    }
+  }
+
+  /// The server has the batch. Drop the queue copies and the local list entries
+  /// in one transaction, then the local custody entries. The server's own
+  /// entries arrive through the normal sync. If the app dies in between, a
+  /// leftover custody entry is not in the list (so shows nothing) and is
+  /// removed on the next open.
+  Future<void> _finishUpload(List<PendingAdd> batch) async {
+    final session = _session, store = pendingAdds, saved = _snapshot;
+    final custody = _custody;
+    if (session == null || store == null || saved == null) return;
+    final ids = {for (final p in batch) p.localId};
+    final next = NativeWorkspaceSnapshot(
+      ownerId: saved.ownerId,
+      installId: saved.installId,
+      epoch: saved.epoch,
+      savedAtMs: saved.savedAtMs,
+      entries: [
+        for (final e in saved.entries)
+          if (!ids.contains(e.id)) e,
+      ],
+      codes: saved.codes,
+      sources: saved.sources,
+      unassigned: saved.unassigned,
+    );
+    store.remove(
+      ids,
+      alsoInTransaction: () =>
+          session.database.put('snapshot', 'ui', next.toJson()),
+    );
+    if (custody != null) {
+      for (final id in ids) {
+        try {
+          await custody.delete(saved.ownerId, id, seedVersion: 1);
+        } catch (_) {}
+      }
+    }
+    if (_disposed || _session != session) return;
+    _snapshot = next;
+    notifyListeners();
+    await refreshLocalCodes();
+  }
+
   /// After a crash between saving a pending add and putting its key into
   /// custody, the key is provisioned again from the pending record. A key that
   /// is already in custody is left alone.
@@ -194,8 +299,16 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     try {
       final catalog = await custody.readCatalog(saved.ownerId);
       final have = {for (final e in catalog.entries) e.entryId};
-      for (final p in store.list()) {
+      final pending = store.list();
+      for (final p in pending) {
         if (!have.contains(p.localId)) await _provision(custody, p);
+      }
+      // Left over from a crash after the server confirmed a key.
+      final keep = {for (final p in pending) p.localId};
+      for (final id in have) {
+        if (id.startsWith('local-') && !keep.contains(id)) {
+          await custody.delete(saved.ownerId, id, seedVersion: 1);
+        }
       }
       await refreshLocalCodes();
     } catch (_) {}

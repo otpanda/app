@@ -64,6 +64,32 @@ final class PendingAdd {
     issuer: issuer,
   );
 
+  /// The exact batch item the server's protocol 3 import expects. Built the
+  /// same way every time, so a retry of a sent batch is byte-identical.
+  Map<String, String> toUploadItem() {
+    final label = issuer ?? account;
+    final name = issuer == null || issuer == account ? '' : account;
+    final q = <String>[
+      'secret=${_secret.replaceAll('=', '')}',
+      if (issuer != null) 'issuer=${Uri.encodeComponent(issuer!)}',
+      'algorithm=${switch (algorithm) {
+        OtpAlgorithm.sha1 => 'SHA1',
+        OtpAlgorithm.sha256 => 'SHA256',
+        OtpAlgorithm.sha512 => 'SHA512',
+      }}',
+      'digits=$digits',
+      'period=$period',
+    ];
+    final path = issuer == null
+        ? Uri.encodeComponent(account)
+        : '${Uri.encodeComponent(issuer!)}:${Uri.encodeComponent(account)}';
+    return {
+      'label': label,
+      'account': name,
+      'secret': 'otpauth://totp/$path?${q.join('&')}',
+    };
+  }
+
   PendingAdd asSent() => PendingAdd(
     localId: localId,
     batchNonce: batchNonce,
@@ -147,11 +173,17 @@ final class PendingAddStore {
     });
   }
 
-  List<PendingAdd> list() => [
-    for (final r
-        in database.records(EncryptedWorkspaceDatabase.pendingAddKind).values)
-      PendingAdd.fromJson(r),
-  ]..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+  List<PendingAdd> list() =>
+      [
+        for (final r
+            in database
+                .records(EncryptedWorkspaceDatabase.pendingAddKind)
+                .values)
+          PendingAdd.fromJson(r),
+      ]..sort((a, b) {
+        final c = a.createdAtMs.compareTo(b.createdAtMs);
+        return c != 0 ? c : a.localId.compareTo(b.localId);
+      });
 
   int count() =>
       database.records(EncryptedWorkspaceDatabase.pendingAddKind).length;
