@@ -109,6 +109,7 @@ class NativeAuth {
     required this.launchUrl,
     this.passkeys,
     this.recognition,
+    this.deviceLabel,
     int Function()? now,
   }) : _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
 
@@ -122,7 +123,30 @@ class NativeAuth {
   /// OS passkey (Credential Manager). Null or unavailable: no OS passkey.
   final PasskeyAssertionSource? passkeys;
   final RecognitionStore? recognition;
+
+  /// The device's display label (user-set name, else model). Reported once at
+  /// sign-in with the OS; display only.
+  final Future<String?> Function()? deviceLabel;
   final int Function() _now;
+
+  /// The platform report every session-creating sign-in request carries: the OS
+  /// and device name, fixed for the session by the server. A label the server
+  /// would refuse is dropped here: a report must never break a sign-in.
+  Future<Map<String, Object?>> _platform() async {
+    String? name;
+    try {
+      name = await deviceLabel?.call();
+    } catch (_) {
+      name = null;
+    }
+    name = name
+        ?.replaceAll(RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true), '')
+        .trim();
+    if (name != null && (name.isEmpty || name.runes.length > 40)) name = null;
+    // Only the Android app wires a label source; any other client reports nothing it cannot vouch for.
+    return {'browser': null, 'os': deviceLabel == null ? null : 'android', 'name': name};
+  }
+
 
   /// Builds the URL the Custom Tab opens (the Pages app, which signs in and
   /// continues to /auth/native/approve) for a PKCE challenge and state.
@@ -226,6 +250,7 @@ class NativeAuth {
         'verifier': pkce.verifier,
         'redirect_uri': _redirect.toString(),
         'renewal_key': key,
+        'platform': await _platform(),
       });
     });
   }
@@ -270,6 +295,7 @@ class NativeAuth {
         'renewal_key': key,
         'token': b.body!['token'],
         'response': response,
+        'platform': await _platform(),
       });
     });
   }
@@ -292,8 +318,10 @@ class NativeAuth {
       } catch (_) {
         known = null;
       }
+      final platform = await _platform();
       Map<String, dynamic> body({required bool verify}) => {
         'id_token': token,
+        'platform': platform,
         'renewal_key': key,
         'remember': true,
         if (verify) 'verify': true,
@@ -501,6 +529,7 @@ class NativeAuth {
       r = await post('/auth/native/google/verify/complete', {
         'pending': pending,
         'renewal_key': key,
+        'platform': await _platform(),
         if (known != null && known.isNotEmpty && known.length <= 200)
           'recognition': known,
       });
@@ -632,6 +661,7 @@ class NativeAuth {
       r = await post('/auth/native/google/continue/finish', {
         'continuation': cont,
         'renewal_key': key,
+        'platform': await _platform(),
         'token': b.body!['token'],
         'response': response,
         if (known != null && known.isNotEmpty && known.length <= 200)
@@ -910,6 +940,7 @@ class NativeAuth {
     try {
       r = await post('/auth/native/signup/finish', {
         'renewal_key': key,
+        'platform': await _platform(),
         'token': token,
         'response': response,
       });

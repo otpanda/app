@@ -11,7 +11,8 @@
 // this test fails unless the review page appears with the fixture accounts.
 // The confirm IS exercised against the REAL Android import journal: the pinned
 // harness predates the protocol-3 import endpoints and answers batch-begin
-// without saving, so the review page must report 'Nothing was saved'. That
+// without saving (the review page reports 'Nothing was saved'); the current
+// API saves and the page returns to the transfer page. Either way that
 // proves claim/clear round-trip protocol-3 records on the real Kotlin store -
 // a0.16/a0.17 rejected v3 records there and blocked every import as 'a
 // previous import needs recovery'. Doubles: the Custom Tab (harness mints the
@@ -165,7 +166,21 @@ void main() {
       await t.ensureVisible(find.text('Import 3 accounts'));
       await t.pumpAndSettle();
       await t.tap(find.text('Import 3 accounts'));
-      await _until(t, find.text('Nothing was saved. You can try again.'), secs: 60);
+      // Either way the begin request reached the server and the Kotlin store
+      // took the v3 record: an API without the protocol-3 import endpoints
+      // answers without saving (notSaved); the current API saves, and the
+      // review page returns to the transfer page it came from.
+      await _until(
+        t,
+        find.byWidgetPredicate((w) {
+          if (w is! Text) return false;
+          final d = w.data ?? '';
+          return d == 'Nothing was saved. You can try again.' ||
+              d == 'Import saved.' ||
+              d == 'Import codes';
+        }),
+        secs: 60,
+      );
       expect(
         find.textContaining('check your earlier import first'),
         findsNothing,

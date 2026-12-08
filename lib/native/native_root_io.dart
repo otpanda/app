@@ -334,6 +334,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             launchUrl: pagesNativeLaunchUrl,
             passkeys: passkeys,
             recognition: AndroidRecognitionStore(),
+            deviceLabel: androidDeviceLabel,
           ),
         );
     _bearer = widget.requestOverride ?? androidBearerRequest(apiOrigin);
