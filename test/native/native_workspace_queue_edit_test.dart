@@ -116,6 +116,7 @@ void main() {
         'own',
       ]);
       expect(org.containsKey('ranking'), isFalse);
+      expect(mount.pendingCount(), 1);
       expect(mount.queuePinned('shared', true), isFalse);
       expect(mount.queuePinned('own', false), isTrue);
       final afterPin = runtime.syncStore!.organization()!;

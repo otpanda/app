@@ -1755,7 +1755,44 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  /// Asks before signing out when changes have not synced yet, because signing
+  /// out throws them away. Returns true to go ahead.
+  Future<bool> confirmSignOutWithUnsynced() async {
+    final b = bridge;
+    final n = b is UnsyncedWorkBridge
+        ? (b as UnsyncedWorkBridge).unsyncedCount
+        : 0;
+    if (n <= 0) return true;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Some changes have not synced'),
+        content: Text(
+          n == 1
+              ? '1 change made on this device has not reached the server yet. '
+                    'If you sign out now it will be lost.'
+              : '$n changes made on this device have not reached the server yet. '
+                    'If you sign out now they will be lost.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('signout-keep'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Stay signed in'),
+          ),
+          TextButton(
+            key: const Key('signout-discard'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Sign out and lose them'),
+          ),
+        ],
+      ),
+    );
+    return go == true && mounted;
+  }
+
   Future<void> signOutBrowser() async {
+    if (!await confirmSignOutWithUnsynced()) return;
     revision++;
     clearOrganization();
     workspace.clear();

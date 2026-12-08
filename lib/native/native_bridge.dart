@@ -63,6 +63,7 @@ typedef HeaderRequest = Future<SessionResponse> Function(
 /// action can run. Planned native features are not build-time opt-ins.
 class NativeSessionBridge
     implements
+        UnsyncedWorkBridge,
         BrowserSessionBridge,
         ClientApprovalBridge,
         ProtectionWatchBridge,
@@ -788,6 +789,18 @@ class NativeSessionBridge
   /// Keeps a rename offline when the server cannot be reached. Null in
   /// builds without an offline workspace.
   bool Function(String entryId, String field, String value)? offlineTextEdit;
+
+  /// Count of changes still waiting to sync, from the offline queue.
+  int Function()? unsyncedWork;
+
+  @override
+  int get unsyncedCount {
+    try {
+      return unsyncedWork?.call() ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
 
   static final _entryId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 

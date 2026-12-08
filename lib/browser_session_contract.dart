@@ -225,6 +225,13 @@ abstract interface class PhoneRequesterBridge {
   Future<void> phoneClaim({bool remember = true});
 }
 
+/// Implemented by a bridge that keeps changes on the device until they reach
+/// the server. Signing out discards them, so the sign-out screen warns first.
+abstract interface class UnsyncedWorkBridge {
+  /// How many changes or keys have not synced yet. Zero when nothing is waiting.
+  int get unsyncedCount;
+}
+
 /// Browser logout can report local-only completion when server confirmation fails.
 abstract interface class ConfirmedLogoutBridge {
   bool get retainsLocalOnLogoutFailure;

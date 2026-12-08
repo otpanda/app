@@ -178,6 +178,9 @@ final class NativeWorkspaceSyncMount {
     } catch (_) {}
   }
 
+  /// Changes saved on this device that the server has not confirmed yet.
+  int pendingCount() => runtime.syncStore?.pending().length ?? 0;
+
   /// Call after a local edit is queued, and on reconnect.
   void nudge() {
     final n = _nudger;
