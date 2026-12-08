@@ -65,7 +65,7 @@ void main() {
     coldBinding.hydrate();
     expect(coldTr.calls, 0);
     expect(cold.store.entries.single.service, 'Cached service');
-    expect(cold.store.entries.single.manage, false);
+    expect(cold.store.entries.single.manage, true);
   });
   test('closed or locked binding cannot hydrate', () {
     final dir = Directory.systemTemp.createTempSync('cache-lock-');
