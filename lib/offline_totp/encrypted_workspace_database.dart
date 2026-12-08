@@ -137,7 +137,12 @@ final class EncryptedWorkspaceDatabase {
     'settings',
     'profile',
     'syncState',
+    pendingAddKind,
   };
+
+  /// The one kind allowed to hold a key: a TOTP key added offline that the
+  /// server has not confirmed yet. Strict schema, see [checkPendingAddPayload].
+  static const pendingAddKind = 'pendingAdd';
   void _ready() {
     if (_closed) {
       throw const WorkspaceDatabaseException(
@@ -181,7 +186,9 @@ final class EncryptedWorkspaceDatabase {
     _ready();
     _record(kind, id);
     if (!_inTransaction) throw StateError('Workspace transaction required');
-    _checkPayload(payload);
+    kind == pendingAddKind
+        ? checkPendingAddPayload(payload, id)
+        : _checkPayload(payload);
     final encoded = jsonEncode(payload);
     if (encoded.length > 4 * 1024 * 1024) {
       throw const FormatException('Workspace record too large');
@@ -203,7 +210,9 @@ final class EncryptedWorkspaceDatabase {
     try {
       final payload = jsonDecode(rows.single['payload'] as String);
       if (payload is! Map<String, dynamic>) throw const FormatException();
-      _checkPayload(payload);
+      kind == pendingAddKind
+          ? checkPendingAddPayload(payload, id)
+          : _checkPayload(payload);
       return payload;
     } catch (_) {
       throw const WorkspaceDatabaseException(
@@ -255,6 +264,10 @@ final class EncryptedWorkspaceDatabase {
 
 // Defense-in-depth guard, not a substitute for typed snapshot serialization.
 // Neither credentials nor seeds belong in a UI cache, even when encrypted.
+// The ONE exception is the 'pendingAdd' kind (see checkPendingAddPayload): a key
+// the owner added offline must wait here, encrypted, until the server confirms
+// it. The owner decided this explicitly (Dec 8, app issue 440). That kind has
+// its own exact schema; every other kind still rejects secret-like fields.
 void _checkPayload(Object? value, [int depth = 0]) {
   if (depth > 32) throw const FormatException('Workspace payload too deep');
   if (value is Map) {
@@ -277,5 +290,51 @@ void _checkPayload(Object? value, [int depth = 0]) {
       value is! num &&
       value is! bool) {
     throw const FormatException('Invalid workspace payload');
+  }
+}
+
+/// Exact shape of a pending add. Anything else is refused, so this kind cannot
+/// become a second place that credentials leak into.
+void checkPendingAddPayload(Map<String, Object?> v, String id) {
+  const required = {
+    'localId',
+    'batchNonce',
+    'admissionId',
+    'account',
+    'algorithm',
+    'digits',
+    'period',
+    'secretBase32',
+    'createdAtMs',
+    'state',
+  };
+  final keys = v.keys.toSet();
+  if (!keys.containsAll(required) ||
+      !{...required, 'issuer'}.containsAll(keys)) {
+    throw const FormatException('Invalid pending add');
+  }
+  bool text(Object? x, RegExp r) => x is String && r.hasMatch(x);
+  if (v['localId'] != id ||
+      !text(v['localId'], RegExp(r'^local-[A-Za-z0-9_-]{16,64}$')) ||
+      !text(v['batchNonce'], RegExp(r'^v2:[A-Za-z0-9_-]{22,61}$')) ||
+      !text(v['admissionId'], RegExp(r'^[-A-Za-z0-9_]{22,64}$')) ||
+      !text(v['secretBase32'], RegExp(r'^[A-Z2-7]{16,208}$')) ||
+      v['account'] is! String ||
+      (v['account'] as String).isEmpty ||
+      (v['account'] as String).length > 254 ||
+      (v.containsKey('issuer') &&
+          (v['issuer'] is! String ||
+              (v['issuer'] as String).isEmpty ||
+              (v['issuer'] as String).length > 254)) ||
+      !const {'sha1', 'sha256', 'sha512'}.contains(v['algorithm']) ||
+      v['digits'] is! int ||
+      (v['digits'] as int) < 6 ||
+      (v['digits'] as int) > 10 ||
+      v['period'] is! int ||
+      (v['period'] as int) < 1 ||
+      (v['period'] as int) > 86400 ||
+      v['createdAtMs'] is! int ||
+      !const {'queued', 'sent'}.contains(v['state'])) {
+    throw const FormatException('Invalid pending add');
   }
 }
