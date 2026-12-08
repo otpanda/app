@@ -24,6 +24,7 @@ final class PendingAdd {
     required String secretBase32,
     required this.createdAtMs,
     this.sent = false,
+    this.catalogId,
   }) : _secret = secretBase32;
 
   factory PendingAdd.fromAccount(
@@ -32,6 +33,7 @@ final class PendingAdd {
     required String batchNonce,
     required String admissionId,
     required int createdAtMs,
+    String? catalogId,
   }) => PendingAdd(
     localId: localId,
     batchNonce: batchNonce,
@@ -43,10 +45,14 @@ final class PendingAdd {
     period: a.period,
     secretBase32: encodeBase32(a.secretBytes()).replaceAll('=', ''),
     createdAtMs: createdAtMs,
+    catalogId: catalogId,
   );
 
   final String localId, batchNonce, admissionId, account;
   final String? issuer;
+
+  /// The catalogue entry picked when the key was added (brand icon), if any.
+  final String? catalogId;
   final OtpAlgorithm algorithm;
   final int digits, period, createdAtMs;
   final bool sent;
@@ -62,6 +68,7 @@ final class PendingAdd {
     issuer == null ? '' : account,
     digits,
     issuer: issuer,
+    catalogId: catalogId,
   );
 
   /// The exact batch item the server's protocol 3 import expects. Built the
@@ -87,6 +94,7 @@ final class PendingAdd {
       'label': label,
       'account': name,
       'secret': 'otpauth://totp/$path?${q.join('&')}',
+      'catalogId': ?catalogId,
     };
   }
 
@@ -102,6 +110,7 @@ final class PendingAdd {
     secretBase32: _secret,
     createdAtMs: createdAtMs,
     sent: true,
+    catalogId: catalogId,
   );
 
   Map<String, Object?> toJson() => {
@@ -109,6 +118,7 @@ final class PendingAdd {
     'batchNonce': batchNonce,
     'admissionId': admissionId,
     'issuer': ?issuer,
+    'catalogId': ?catalogId,
     'account': account,
     'algorithm': algorithm.name,
     'digits': digits,
@@ -130,6 +140,7 @@ final class PendingAdd {
     secretBase32: v['secretBase32']! as String,
     createdAtMs: v['createdAtMs']! as int,
     sent: v['state'] == 'sent',
+    catalogId: v['catalogId'] as String?,
   );
 
   @override

@@ -333,8 +333,9 @@ final class NativeWorkspaceSyncMount {
   Future<String?> addOneKeyOffline(
     String label,
     String account,
-    String secret,
-  ) async {
+    String secret, [
+    String? catalogId,
+  ]) async {
     try {
       final before = {
         for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[])
@@ -347,7 +348,8 @@ final class NativeWorkspaceSyncMount {
         accountName: name.isEmpty ? service : name,
         secret: decodeBase32(secret.replaceAll(RegExp(r'\s'), '')),
       );
-      if (!await runtime.addKeysOffline([a])) return null;
+      final kept = await runtime.addKeysOffline([a], catalogIds: [catalogId]);
+      if (!kept) return null;
       nudge();
       for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[]) {
         if (!before.contains(e.id)) return e.id;

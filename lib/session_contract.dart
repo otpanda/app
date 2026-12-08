@@ -64,7 +64,9 @@ class ManagedEntry {
     String account,
     int digits, {
     String? issuer,
-  }) => ManagedEntry(id, service, account, true, true, null, issuer, digits);
+    String? catalogId,
+  }) =>
+      ManagedEntry(id, service, account, true, true, catalogId, issuer, digits);
 
   /// The same entry with a new display label and/or account. Every other
   /// field, including the logo identity, is carried over unchanged.
