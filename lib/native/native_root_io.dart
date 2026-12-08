@@ -458,6 +458,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       runtime: offlineRuntime,
       request: bridge.workspaceMetadataPost,
       bootstrap: bridge.workspaceBootstrapGet,
+      upload: bridge.transferPost,
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.organizationObserved = workspaceSync.observeOrganization;

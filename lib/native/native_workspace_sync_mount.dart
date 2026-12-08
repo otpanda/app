@@ -24,6 +24,7 @@ final class NativeWorkspaceSyncMount {
     required this.runtime,
     required this.request,
     this.bootstrap,
+    this.upload,
   }) {
     runtime.addListener(_changed);
     _changed();
@@ -33,6 +34,17 @@ final class NativeWorkspaceSyncMount {
 
   /// Fetches the authenticated bootstrap. Null disables the fetch.
   final Future<WorkspaceMetadataReply> Function(String path)? bootstrap;
+
+  /// Sends keys added offline once the server answers. Null disables it.
+  final Future<({int status, Map<String, dynamic>? body})> Function(
+    String path,
+    Map<String, dynamic> body,
+  )?
+  upload;
+
+  /// Called after keys added offline reached the server, so the app can
+  /// refresh its list from the server.
+  VoidCallback? onUploaded;
   WorkspaceSyncNudger? _nudger;
   DurableWorkspaceSyncStore? _store;
 
@@ -222,6 +234,7 @@ final class NativeWorkspaceSyncMount {
       }
     }
     final ok = await runtime.addKeysOffline(accounts);
+    if (ok) nudge();
     return ok
         ? null
         : "This couldn't be saved on this device. Nothing was added.";
@@ -232,8 +245,18 @@ final class NativeWorkspaceSyncMount {
 
   /// Call after a local edit is queued, and on reconnect.
   void nudge() {
+    unawaited(_uploadPending());
     final n = _nudger;
     if (n != null) unawaited(n.nudge());
+  }
+
+  Future<void> _uploadPending() async {
+    final post = upload;
+    if (post == null || runtime.pendingAdds == null) return;
+    try {
+      final n = await runtime.uploadPendingAdds(post);
+      if (n > 0) onUploaded?.call();
+    } catch (_) {}
   }
 
   void _changed() {

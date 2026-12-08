@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -128,4 +129,143 @@ void main() {
       second.dispose();
     }
   });
+
+  Future<(NativeOfflineWorkspaceRuntime, NativeWorkspaceSyncMount, String)>
+  withPending(FakeSeedCustody custody) async {
+    final runtime = await open(custody);
+    final mount = NativeWorkspaceSyncMount(
+      runtime: runtime,
+      request: (path, body) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    runtime.publishAuthenticated(_snap());
+    expect(await mount.addKeysFromText(_uri), isNull);
+    return (runtime, mount, runtime.pendingAddIds.single);
+  }
+
+  Future<Set<String>> custodyIds(FakeSeedCustody custody) async => {
+    for (final e in (await custody.readCatalog('owner')).entries) e.entryId,
+  };
+
+  test('upload sends one protocol 3 batch and cleans up on success', () async {
+    final custody = FakeSeedCustody();
+    final (runtime, mount, id) = await withPending(custody);
+    try {
+      final sent = <Map<String, dynamic>>[];
+      final n = await runtime.uploadPendingAdds((path, body) async {
+        expect(path, '/v1/manage/totp/batch-begin');
+        sent.add(body);
+        return (
+          status: 201,
+          body: <String, dynamic>{
+            'status': 'saved',
+            'entryIds': ['server-1'],
+          },
+        );
+      });
+      expect(n, 1);
+      expect(sent, hasLength(1));
+      expect(sent.single['protocol'], 3);
+      expect(sent.single.keys.toSet(), {
+        'protocol',
+        'admissionId',
+        'batchNonce',
+        'items',
+      });
+      final item = (sent.single['items'] as List).single as Map;
+      expect(item['label'], 'Mail');
+      expect(item['account'], 'me@example.com');
+      expect(item['secret'], startsWith('otpauth://totp/'));
+      expect(runtime.pendingChangeCount, 0);
+      expect(runtime.snapshot!.entries.map((e) => e.id), ['own']);
+      expect(await custodyIds(custody), isNot(contains(id)));
+    } finally {
+      mount.dispose();
+      runtime.dispose();
+    }
+  });
+
+  test('an unknown outcome is retried with the same nonce and items', () async {
+    final custody = FakeSeedCustody();
+    final (runtime, mount, id) = await withPending(custody);
+    try {
+      final bodies = <String>[];
+      var first = true;
+      Future<({int status, Map<String, dynamic>? body})> post(
+        String path,
+        Map<String, dynamic> body,
+      ) async {
+        bodies.add(jsonEncode(body));
+        if (first) {
+          first = false;
+          throw StateError('connection lost');
+        }
+        return (
+          status: 201,
+          body: <String, dynamic>{
+            'status': 'saved',
+            'entryIds': ['server-1'],
+          },
+        );
+      }
+
+      expect(await runtime.uploadPendingAdds(post), 0);
+      // Still on this device, still working, and marked as sent.
+      expect(runtime.pendingAddIds, {id});
+      expect(runtime.pendingAdds!.list().single.sent, isTrue);
+      expect(await custodyIds(custody), contains(id));
+      expect(await runtime.uploadPendingAdds(post), 1);
+      expect(bodies, hasLength(2));
+      expect(bodies[0], bodies[1]);
+      expect(runtime.pendingChangeCount, 0);
+    } finally {
+      mount.dispose();
+      runtime.dispose();
+    }
+  });
+
+  test('a refused or odd reply keeps the key and never cleans up', () async {
+    final custody = FakeSeedCustody();
+    final (runtime, mount, id) = await withPending(custody);
+    try {
+      for (final reply in <({int status, Map<String, dynamic>? body})>[
+        (status: 503, body: <String, dynamic>{'error': 'down'}),
+        (status: 400, body: <String, dynamic>{'error': 'invalid_request'}),
+        (status: 0, body: null),
+        (
+          status: 201,
+          body: <String, dynamic>{
+            'status': 'saved',
+            'entryIds': ['a', 'b'],
+          },
+        ),
+      ]) {
+        expect(await runtime.uploadPendingAdds((p, b) async => reply), 0);
+        expect(runtime.pendingAddIds, {id});
+        expect(await custodyIds(custody), contains(id));
+      }
+    } finally {
+      mount.dispose();
+      runtime.dispose();
+    }
+  });
+
+  test(
+    'a custody key left behind after the server confirmed is removed',
+    () async {
+      final custody = FakeSeedCustody();
+      final (first, mount, id) = await withPending(custody);
+      // Simulates a crash after the queue copy was removed but before the local
+      // custody entry was.
+      first.pendingAdds!.remove([id]);
+      mount.dispose();
+      first.dispose();
+      expect(await custodyIds(custody), contains(id));
+      final second = await open(custody, fresh: false);
+      try {
+        expect(await custodyIds(custody), isNot(contains(id)));
+      } finally {
+        second.dispose();
+      }
+    },
+  );
 }
