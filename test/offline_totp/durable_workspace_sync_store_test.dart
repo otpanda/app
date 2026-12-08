@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:otpanda_client/offline_totp/encrypted_workspace_database.dart';
+import 'package:otpanda_client/offline_totp/workspace_bootstrap.dart';
 import 'package:otpanda_client/offline_totp/workspace_edit_journal.dart';
 import 'package:otpanda_client/offline_totp/workspace_sync_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -297,5 +299,65 @@ void main() {
         db.close();
       },
     );
+  });
+
+  group('delete wins', () {
+    String bootstrapOf(List<String> ids) => jsonEncode({
+      'revision': 'rev',
+      'serverTime': 1,
+      'complete': true,
+      'tags': [],
+      'entries': [
+        for (final id in ids)
+          {
+            'entry': id,
+            'role': 'owner',
+            'incarnation': 'inc-$id',
+            'winners': [],
+          },
+      ],
+    });
+    WorkspaceEdit live(String entry, int at) => WorkspaceEdit(
+      ownerId: 'owner',
+      entryId: entry,
+      incarnation: 'inc-$entry',
+      field: 'label',
+      value: 'New',
+      stamp: EditStamp(at, 'dev1', 'op-$entry'),
+    );
+
+    test('edits for an entry that is gone are dropped, others stay', () {
+      final db = openDb(path);
+      final s = store(db);
+      s.applyLocal(snapshot(), [live('e1', 10), live('e2', 11)]);
+      s.applyBootstrap(
+        WorkspaceBootstrap.parse(bootstrapOf(['e2']), viewerId: 'owner'),
+      );
+      expect(s.pending().map((e) => e.entryId), ['e2']);
+      db.close();
+    });
+
+    test('an entry made again under a new incarnation drops the old edit', () {
+      final db = openDb(path);
+      final s = store(db);
+      s.applyLocal(snapshot(), [edit('label', 'Old', 10)]);
+      expect(s.pending(), hasLength(1));
+      s.applyBootstrap(
+        WorkspaceBootstrap.parse(bootstrapOf(['e1']), viewerId: 'owner'),
+      );
+      expect(s.pending(), isEmpty);
+      db.close();
+    });
+
+    test('a bootstrap that still has the entry keeps its edit', () {
+      final db = openDb(path);
+      final s = store(db);
+      s.applyLocal(snapshot(), [live('e1', 10)]);
+      s.applyBootstrap(
+        WorkspaceBootstrap.parse(bootstrapOf(['e1']), viewerId: 'owner'),
+      );
+      expect(s.pending().single.entryId, 'e1');
+      db.close();
+    });
   });
 }

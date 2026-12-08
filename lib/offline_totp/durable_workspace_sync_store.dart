@@ -175,7 +175,28 @@ final class DurableWorkspaceSyncStore
     );
     final winners = [for (final e in bootstrap.owned) ...e.winners];
     if (winners.isNotEmpty) mergeRemote(winners);
+    dropEditsForDeletedEntries(bootstrap);
     _merged();
+  }
+
+  /// Delete wins. The bootstrap lists every owned entry, so an entry that is
+  /// missing (deleted somewhere else) or has a different incarnation (deleted
+  /// and made again) can no longer take an offline edit. Those pending edits
+  /// are discarded for good instead of waiting forever. Returns how many.
+  int dropEditsForDeletedEntries(WorkspaceBootstrap bootstrap) {
+    var dropped = 0;
+    for (final e in edits.read().pending) {
+      if (e.field == 'deleted') continue;
+      if (bootstrap.ownedEntry(e.entryId)?.incarnation == e.incarnation) {
+        continue;
+      }
+      edits.acknowledge(e);
+      edits.database.transaction(
+        () => edits.database.remove('syncState', _pauseId(e)),
+      );
+      dropped++;
+    }
+    return dropped;
   }
 
   /// Keeps the last organization document (pins and tags) for the entries in
