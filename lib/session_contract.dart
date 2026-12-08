@@ -55,6 +55,20 @@ class ManagedEntry {
     this.expectedDigits,
     this.createdAt,
   ]);
+
+  /// The same entry with a new display label and/or account. Every other
+  /// field, including the logo identity, is carried over unchanged.
+  ManagedEntry withText({String? service, String? account}) => ManagedEntry(
+    id,
+    service ?? this.service,
+    account ?? this.account,
+    manage,
+    totp,
+    catalogId,
+    issuer,
+    expectedDigits,
+    createdAt,
+  );
   factory ManagedEntry.fromJson(Map<String, dynamic> json) {
     final capabilities = json['capabilities'];
     if (capabilities is! Map<String, dynamic> ||
