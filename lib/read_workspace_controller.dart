@@ -180,6 +180,11 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   bool locallyHydrated = false;
 
+  /// True while the last server read failed for lack of a connection and the
+  /// list on screen comes from the copy saved on this device. The screen shows
+  /// a small offline icon for it, never a banner or a different page.
+  bool offlineView = false;
+
   /// Hydrates only after an explicit successful owner/install/epoch unlock.
   /// Never changes bridge/session state or replays pending mutations.
   void hydrateUnlocked(
@@ -196,8 +201,9 @@ class ReadWorkspaceController extends ChangeNotifier {
         (store.ownerId != null && store.ownerId != owner)) {
       throw StateError('Workspace unlock scope mismatch');
     }
-    ++_epoch;
-    loading = false;
+    // A server read already in flight keeps going and replaces this view when
+    // it lands; only an idle controller moves to a new epoch.
+    if (!loading) ++_epoch;
     contexts = const [];
     store.hydrateLocalView(
       owner: owner,
@@ -453,6 +459,7 @@ class ReadWorkspaceController extends ChangeNotifier {
         contexts = List.unmodifiable(reviews);
         store = staged;
         locallyHydrated = false;
+        offlineView = false;
         publishedRevision++;
         hasLoaded = true;
         _sourcesUseWorkspace = true;
@@ -472,11 +479,15 @@ class ReadWorkspaceController extends ChangeNotifier {
       rateLimited = error.status == 429;
       if (rateLimited) _nextRefreshAt = clock() + 60000;
       message = error.toString();
+      offlineView =
+          hasLoaded &&
+          (error.status == null || error.status == 0 || error.status == 503);
       if (!error.signedOut) _retryFailedRead(error.retryAfterSeconds);
     } catch (_) {
       if (_disposed || epoch != _epoch) return;
       message =
           'Waiting for your connection. Updates will retry automatically.';
+      offlineView = hasLoaded;
       _retryFailedRead();
     } finally {
       if (!_disposed && epoch == _epoch) {
@@ -523,6 +534,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     loading = false;
     hasLoaded = false;
     locallyHydrated = false;
+    offlineView = false;
     _transportLost = false;
     _confirmed.clear();
     _confirmedRemovals.clear();

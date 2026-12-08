@@ -2050,7 +2050,17 @@ class _ProductShellState extends State<ProductShell>
         hintText: 'Search accounts',
         prefixIcon: const Icon(Icons.search, size: 20),
         suffixIcon: query.isEmpty
-            ? null
+            ? (widget.controller.offlineView
+                  ? Tooltip(
+                      message: 'Offline. Showing the copy saved on this device.',
+                      child: Icon(
+                        Icons.cloud_off_outlined,
+                        key: const Key('offline-indicator'),
+                        size: 18,
+                        color: context.pal.muted,
+                      ),
+                    )
+                  : null)
             : IconButton(
                 key: const Key('search-clear'),
                 tooltip: 'Clear search',

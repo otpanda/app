@@ -88,6 +88,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     scope = found;
     _admittedOwner = found.owner;
     unavailable = false;
+    _hydrate();
     notifyListeners();
   }
 
@@ -142,7 +143,31 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _controller = null;
   }
 
+  /// Shows the copy saved on this device on the regular screen until the
+  /// server's own list arrives. Never replaces a list that already loaded.
+  void _hydrate() {
+    final c = _controller, s = scope, saved = runtime.snapshot;
+    if (c == null ||
+        s == null ||
+        saved == null ||
+        c.hasLoaded ||
+        c.locallyHydrated ||
+        !c.signedIn ||
+        saved.ownerId != s.owner) {
+      return;
+    }
+    try {
+      c.hydrateUnlocked(
+        saved,
+        owner: s.owner,
+        install: s.install,
+        epoch: s.epoch,
+      );
+    } catch (_) {}
+  }
+
   void _published() {
+    _hydrate();
     final c = _controller, s = scope, generation = _generation;
     if (c == null ||
         s == null ||
