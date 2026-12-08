@@ -1536,7 +1536,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// change.
   Future<String?> saveOrganizationQuietly() async {
     if (!organizationReady) return 'Tags are still loading';
-    if (organizationBusy || status != 'restored') return 'Another save is running';
+    if (organizationBusy || status != 'restored')
+      return 'Another save is running';
     final epoch = organizationEpoch;
     setState(() => organizationBusy = true);
     String? detail;
@@ -1549,9 +1550,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }),
       );
       if (!mounted || epoch != organizationEpoch) return 'Session changed';
-      if (response.status != 200) detail = "The server didn't accept the change";
+      if (response.status != 200)
+        detail = "The server didn't accept the change";
       await loadOrganization();
-      if (detail == null && !organizationReady) detail = 'Tags are still loading';
+      if (detail == null && !organizationReady)
+        detail = 'Tags are still loading';
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return 'Session changed';
       detail = 'No answer from the server';
@@ -1755,7 +1758,44 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  /// Asks before signing out when changes have not synced yet, because signing
+  /// out throws them away. Returns true to go ahead.
+  Future<bool> confirmSignOutWithUnsynced() async {
+    final b = bridge;
+    final n = b is UnsyncedWorkBridge
+        ? (b as UnsyncedWorkBridge).unsyncedCount
+        : 0;
+    if (n <= 0) return true;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Some changes have not synced'),
+        content: Text(
+          n == 1
+              ? '1 change made on this device has not reached the server yet. '
+                    'If you sign out now it will be lost.'
+              : '$n changes made on this device have not reached the server yet. '
+                    'If you sign out now they will be lost.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('signout-keep'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Stay signed in'),
+          ),
+          TextButton(
+            key: const Key('signout-discard'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Sign out and lose them'),
+          ),
+        ],
+      ),
+    );
+    return go == true && mounted;
+  }
+
   Future<void> signOutBrowser() async {
+    if (!await confirmSignOutWithUnsynced()) return;
     revision++;
     clearOrganization();
     workspace.clear();

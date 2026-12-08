@@ -461,6 +461,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.organizationObserved = workspaceSync.observeOrganization;
+    bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),
