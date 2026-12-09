@@ -427,6 +427,61 @@ void main() {
     expect(st.id, 'PriorDeviceId1');
   });
 
+  test(
+    'verify: complete carries one enroll for the attempt; the returned grant is kept with its secret',
+    () async {
+      final a = await heldVerify();
+      routes['/auth/native/google/verify/status'] = (
+        status: 200,
+        body: {'status': 'approved'},
+      );
+      final grant = 'otpda_${'V' * 55}';
+      // A retry first: the enroll must be identical on both attempts.
+      routes['/auth/native/google/verify/complete'] = (
+        status: 503,
+        body: null,
+      );
+      expect(await a.googleVerifyCheck(), isNull);
+      routes['/auth/native/google/verify/complete'] = (
+        status: 200,
+        body: okBody({
+          'seed_enroll_grant': grant,
+          'seed_enroll_grant_expires_at': 99,
+        }),
+      );
+      final s = await a.googleVerifyCheck();
+      expect(s, isNotNull);
+      final completes =
+          calls
+              .where((c) => c.$1 == '/auth/native/google/verify/complete')
+              .toList();
+      expect(completes, hasLength(2));
+      final first = completes[0].$2['enroll'] as Map;
+      expect(first.keys.toList(), ['secretHash']);
+      expect(completes[1].$2['enroll'], first);
+      expect(s!.seedGrant, grant);
+      expect(s.seedSecret, isNot(first['secretHash']));
+      expect(s.seedSecret, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+      expect(s.seedGrantAtMs, isNotNull);
+    },
+  );
+
+  test('verify: no grant returned means no grant held', () async {
+    final a = await heldVerify();
+    routes['/auth/native/google/verify/status'] = (
+      status: 200,
+      body: {'status': 'approved'},
+    );
+    routes['/auth/native/google/verify/complete'] = (
+      status: 200,
+      body: okBody(),
+    );
+    final s = await a.googleVerifyCheck();
+    expect(s, isNotNull);
+    expect(s!.seedGrant, isNull);
+    expect(s.seedSecret, isNull);
+  });
+
   final grantTok = 'otpda_${'A' * 55}';
 
   test('enroll_grant: optional on exchange and google complete, absent means none, kept in memory only', () async {

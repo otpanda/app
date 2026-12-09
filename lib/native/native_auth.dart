@@ -443,6 +443,11 @@ class NativeAuth {
   String? _gvKey, _gvPending;
   int _gvExpires = 0;
   String _gvNumber = '';
+  // One offline-key enroll for the whole verification attempt: generated when
+  // the attempt starts so every verify/complete retry sends the identical
+  // request, and captured when the session is built.
+  Map<String, String>? _gvEnroll;
+  String? _gvSecret;
 
   /// 'extra-verification' (the shared screen's waiting state) while held.
   String? get googleVerifyStage => _gvKey == null ? null : 'extra-verification';
@@ -464,6 +469,10 @@ class NativeAuth {
     _gvExpires = x;
     _gvNumber = '';
     _gvApproved = false;
+    final enroll = _newSeedEnroll();
+    _gvEnroll = enroll;
+    _gvSecret = _seedSecret;
+    _seedSecret = null;
     _keepPending = true;
     return true;
   }
@@ -475,6 +484,8 @@ class NativeAuth {
     _gvExpires = 0;
     _gvNumber = '';
     _gvApproved = false;
+    _gvEnroll = null;
+    _gvSecret = null;
     if (held) {
       _keepPending = false;
       try {
@@ -570,6 +581,7 @@ class NativeAuth {
         'pending': pending,
         'renewal_key': key,
         'platform': await _platform(),
+        if (_gvEnroll != null) 'enroll': _gvEnroll,
         if (known != null && known.isNotEmpty && known.length <= 200)
           'recognition': known,
       });
@@ -610,6 +622,12 @@ class NativeAuth {
       session = _session(p.body, id);
     } else {
       session = _session(r.body, null, false);
+      // A fresh issue can carry the offline-key grant the attempt asked for;
+      // the 'existing' recovery above cannot (its first response was lost).
+      final g = r.body?['seed_enroll_grant'], secret = _gvSecret;
+      if (secret != null && g is String && _seedGrantShape.hasMatch(g)) {
+        session = session.withSeedGrant(g, secret, _now());
+      }
     }
     final n = r.body?['recognition'];
     await store.writeDeviceId(session.deviceId);
@@ -618,6 +636,8 @@ class NativeAuth {
     _gvPending = null;
     _gvNumber = '';
     _gvApproved = false;
+    _gvEnroll = null;
+    _gvSecret = null;
     _keepPending = false;
     _signingIn = false;
     if (n is String && n.isNotEmpty && n.length <= 200) {
