@@ -73,7 +73,6 @@ import 'native_session.dart';
 /// separately gated until its independent qualification is complete.
 // Staging switch until the matching server seed-sync routes are deployed and
 // authenticated enrollment is qualified. Local cold storage has its own host.
-const nativeSeedSyncEnabled = bool.fromEnvironment('NATIVE_SEED_SYNC_ENABLED');
 
 const String apiOrigin = String.fromEnvironment(
   'OTPANDA_API_ORIGIN',
@@ -171,8 +170,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   bool _pulling = false;
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope;
-    if (!nativeSeedSyncEnabled ||
-        _pulling ||
+    if (_pulling ||
         scope == null ||
         !await _currentOfflineOwner(scope.owner)) {
       return;
@@ -252,7 +250,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           }
         }
         await workspace.admitAuthenticated(owner);
-        if (nativeSeedSyncEnabled) unawaited(_pullOfflineCodes());
+        unawaited(_pullOfflineCodes());
       }
     } catch (_) {
     } finally {
@@ -570,7 +568,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _foreground.update(state);
     if (state == AppLifecycleState.resumed) {
       bridge.realtimeSetForeground(true);
-      if (nativeSeedSyncEnabled) unawaited(offlineStatus.checkAll());
+      unawaited(offlineStatus.checkAll());
       workspace.localLockChanged();
       unawaited(_admitWorkspace());
     } else if (state != AppLifecycleState.inactive) {
@@ -782,8 +780,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 localSecuritySetting: Column(
                   children: [
                     LocalLockSetting(controller: localLock),
-                    if (nativeSeedSyncEnabled)
-                      NativeOfflineSetting(enrollment: offlineEnrollment),
+                    NativeOfflineSetting(enrollment: offlineEnrollment),
                   ],
                 ),
                 // Planned phone sign-in lives in Settings > Sign-in methods; missing
