@@ -157,4 +157,40 @@ void main() {
   test('result never carries seed diagnostics', () {
     expect(reader.toString(), 'NativeWorkspaceCodeReader(redacted)');
   });
+  test('a full page of entries generates in one store round trip', () async {
+    await custody.provision(
+      ownerId: 'owner',
+      entryId: 'second',
+      seedVersion: 1,
+      algorithm: OtpAlgorithm.sha1,
+      digits: 8,
+      period: 30,
+      seed: Uint8List.fromList('12345678901234567890'.codeUnits),
+      epoch: 0,
+    );
+    final codes = await reader.read(const [
+      ManagedEntry('entry', 'Example', 'user', true, true),
+      ManagedEntry('second', 'Other', 'me', true, true),
+    ]);
+    expect(codes.map((c) => c.entryId), containsAll(['entry', 'second']));
+    expect(custody.generateBatchCalls, 1);
+  });
+  test('one failing entry never fails the rest of the batch', () async {
+    await custody.provision(
+      ownerId: 'owner',
+      entryId: 'second',
+      seedVersion: 1,
+      algorithm: OtpAlgorithm.sha1,
+      digits: 8,
+      period: 30,
+      seed: Uint8List.fromList('12345678901234567890'.codeUnits),
+      epoch: 0,
+    );
+    custody.corrupt('owner', 'second');
+    final codes = await reader.read(const [
+      ManagedEntry('entry', 'Example', 'user', true, true),
+      ManagedEntry('second', 'Other', 'me', true, true),
+    ]);
+    expect(codes.map((c) => c.entryId), ['entry']);
+  });
 }

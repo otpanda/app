@@ -51,6 +51,23 @@ fun main() {
     val expected = "0000001d6f7470616e64612d6e61746976652d736565642d7265636f72642d7631000000076f776e6572203100000008656e7472792fc3a900000001370000000673686132353600000001370000000236300000000133"
     check(hexOf(custodyAad("owner 1", "entry/\u00e9", 7, TotpCalculator.Algorithm.SHA256, 7, 60, 3)) == expected) { "AAD differs from Dart" }
 
+    // generateBatch: per-item generate semantics in request order; a failed item never fails the rest.
+    run {
+        val t = Env(); t.prov(); t.prov(e = "f", v = 3, d = 6, p = 60, alg = TotpCalculator.Algorithm.SHA256)
+        val out = t.c.generateBatch("o", listOf(
+            NativeSeedCustodyCore.BatchRequest("e", 1, 59),
+            NativeSeedCustodyCore.BatchRequest("g", 1, 59),
+            NativeSeedCustodyCore.BatchRequest("e", 2, 59),
+            NativeSeedCustodyCore.BatchRequest("f", 3, 59),
+        ))
+        check(out.size == 4)
+        check(out[0].code == t.gen() && out[0].error == null && out[0].entry == "e" && out[0].unixSeconds == 59L)
+        check(out[1].code == null && out[1].error == CustodyError.NOT_FOUND.name)
+        check(out[2].code == null && out[2].error == CustodyError.VERSION_CONFLICT.name)
+        check(out[3].code != null && out[3].entry == "f")
+        want(CustodyError.INVALID_INPUT) { t.c.generateBatch("o", (1..4097).map { NativeSeedCustodyCore.BatchRequest("e", 1, 59) }) }
+    }
+
 
     // Sign-out/owner-switch purge versus persistent opt-out; default ON and explicit opt-out are each preserved; durable catalog survives restart.
     run {

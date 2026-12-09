@@ -282,4 +282,54 @@ void main() {
       '012345',
     );
   });
+  test('generateBatch maps per-item codes and errors in order', () async {
+    messenger.setMockMethodCallHandler(channel, (c) async {
+      expect(c.method, 'generateBatch');
+      expect(c.arguments, {
+        'owner': 'owner',
+        'items': [
+          {'entry': 'a', 'seedVersion': 1, 'unixSeconds': 59},
+          {'entry': 'b', 'seedVersion': 2, 'unixSeconds': 59},
+        ],
+      });
+      return [
+        {'entry': 'a', 'unixSeconds': 59, 'code': '123456'},
+        {'entry': 'b', 'unixSeconds': 59, 'error': 'LOCKED'},
+      ];
+    });
+    final results = await custody.generateBatch('owner', const [
+      BatchCodeRequest(entryId: 'a', seedVersion: 1, unixSeconds: 59),
+      BatchCodeRequest(entryId: 'b', seedVersion: 2, unixSeconds: 59),
+    ]);
+    expect(results, hasLength(2));
+    expect(results[0].value, '123456');
+    expect(results[0].error, isNull);
+    expect(results[1].value, isNull);
+    expect(results[1].error!.error, CustodyError.locked);
+  });
+  test('generateBatch refuses a mismatched or malformed reply', () async {
+    for (final answer in [
+      [
+        {'entry': 'other', 'unixSeconds': 59, 'code': '123456'},
+      ],
+      [
+        {'entry': 'a', 'unixSeconds': 59},
+      ],
+      [
+        {'entry': 'a', 'unixSeconds': 59, 'code': ''},
+      ],
+      [
+        {'entry': 'a', 'unixSeconds': 59, 'error': 'NOT_A_ERROR'},
+      ],
+      <Object?>[],
+    ]) {
+      messenger.setMockMethodCallHandler(channel, (c) async => answer);
+      await expectLater(
+        custody.generateBatch('owner', const [
+          BatchCodeRequest(entryId: 'a', seedVersion: 1, unixSeconds: 59),
+        ]),
+        throwsA(isA<CustodyException>()),
+      );
+    }
+  });
 }

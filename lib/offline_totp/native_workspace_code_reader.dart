@@ -34,44 +34,53 @@ final class NativeWorkspaceCodeReader {
     };
     final catalog = await custody.readCatalog(owner);
     if (!alive() || !catalog.enabled || catalog.epoch != epoch) return const [];
+    final eligible = [
+      for (final entry in catalog.entries)
+        if (entries.contains(entry.entryId) &&
+            entry.epoch == epoch &&
+            entry.seedVersion >= entry.floor &&
+            entry.seedVersion >= entry.minAcceptedVersion &&
+            entry.period >= 1 &&
+            entry.period <= 86400 &&
+            [6, 7, 8].contains(entry.digits) &&
+            !catalog.pendingPurge.contains(entry.entryId))
+          entry,
+    ];
+    // One store round trip for every code: per-code channel calls made a cold
+    // open take about a second for a full page of entries.
+    final generated = eligible.isEmpty
+        ? const <BatchCodeResult>[]
+        : await custody.generateBatch(owner, [
+            for (final entry in eligible)
+              BatchCodeRequest(
+                entryId: entry.entryId,
+                seedVersion: entry.seedVersion,
+                unixSeconds: now ~/ 1000,
+              ),
+          ]);
+    final after = clock();
+    if (!alive() || after < now) return const [];
     final result = <ReceivedCode>[];
-    for (final entry in catalog.entries) {
-      if (!entries.contains(entry.entryId) ||
-          entry.epoch != epoch ||
-          entry.seedVersion < entry.floor ||
-          entry.seedVersion < entry.minAcceptedVersion ||
-          entry.period < 1 ||
-          entry.period > 86400 ||
-          ![6, 7, 8].contains(entry.digits) ||
-          catalog.pendingPurge.contains(entry.entryId)) {
-        continue;
-      }
+    for (var i = 0; i < eligible.length; i++) {
+      final entry = eligible[i], item = generated[i];
+      // A failed item never yields a code: locked/missing/tamper/revoked state
+      // must never retain the last code.
+      final value = item.value;
+      if (value == null) continue;
       final start = (now ~/ (entry.period * 1000)) * entry.period * 1000;
       final end = start + entry.period * 1000;
-      try {
-        final value = await custody.generate(
-          ownerId: owner,
-          entryId: entry.entryId,
-          seedVersion: entry.seedVersion,
-          unixSeconds: now ~/ 1000,
-        );
-        final after = clock();
-        if (!alive() || after < now) return const [];
-        if (after >= end ||
-            !RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) {
-          continue;
-        }
-        result.add(
-          ReceivedCode.fromJson({
-            'entryId': entry.entryId,
-            'code': value,
-            'receivedAt': start,
-            'expiresAt': end,
-          }),
-        );
-      } on CustodyException {
-        // Never retain the last code after locked/missing/tamper/revoked state.
+      if (after >= end ||
+          !RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) {
+        continue;
       }
+      result.add(
+        ReceivedCode.fromJson({
+          'entryId': entry.entryId,
+          'code': value,
+          'receivedAt': start,
+          'expiresAt': end,
+        }),
+      );
     }
     final finalCatalog = await custody.readCatalog(owner);
     final finish = clock();
