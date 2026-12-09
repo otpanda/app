@@ -596,8 +596,20 @@ void main() {
       ),
     );
     await panel(t, bridge);
-    expect(find.text('Offline'), findsOneWidget);
+    expect(find.text('Works offline'), findsOneWidget);
     expect(find.textContaining('works offline'), findsNothing);
+    // Outlined, not filled: the tag is a capability note, not a status alarm.
+    final tag = t.widget<Container>(
+      find.ancestor(
+        of: find.text('Works offline'),
+        matching: find.byWidgetPredicate(
+          (w) => w is Container && w.decoration is BoxDecoration,
+        ),
+      ),
+    );
+    final deco = tag.decoration! as BoxDecoration;
+    expect(deco.color, isNull);
+    expect(deco.border, isNotNull);
   });
 
   testWidgets('a refresh notification re-reads the status in place', (
@@ -640,12 +652,12 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('Offline'), findsNothing);
+    expect(find.text('Works offline'), findsNothing);
     // The state changes elsewhere on the page (offline setup completed) and
     // the panel is told: it re-reads and the tag appears without a rebuild.
     bridge.state = status(true);
     trigger.notifyListeners();
     await t.pumpAndSettle();
-    expect(find.text('Offline'), findsOneWidget);
+    expect(find.text('Works offline'), findsOneWidget);
   });
 }
