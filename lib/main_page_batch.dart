@@ -54,7 +54,7 @@ class MainPageBatchController extends ChangeNotifier {
   bool get _clockOk {
     final difference = (_wall() - _wallStart - _mono()).abs();
     if (difference > 2000) {
-      invalidate(notify: false);
+      invalidate(notify: false, clockReset: true);
       _wallStart = _wall() - _mono();
       return false;
     }
@@ -186,23 +186,31 @@ class MainPageBatchController extends ChangeNotifier {
     );
   }
 
-  void invalidate({bool notify = true}) {
+  void invalidate({bool notify = true, bool clockReset = false}) {
     _generation++;
     _onScreen = null;
     _warmAttempts.clear();
     _futureFallback.clear();
-    // Rate gates are monotonic while code expiry is wall-time: a doze freezes
-    // the monotonic clock, so a stale gate would keep the re-selected entries
-    // waiting after the resume (#502). Starting over means starting over.
-    _eligibleAt.clear();
-    _requestStamps.clear();
-    _retryAt = 0;
+    if (clockReset) {
+      // The rate gates measure on the monotonic clock, which a sleep or an
+      // NTP jump just proved unreliable: a stale gate would keep the
+      // re-selected entries waiting after the resume (#502). Revision,
+      // owner and identity invalidates keep them - their backoff must
+      // survive.
+      _eligibleAt.clear();
+      _requestStamps.clear();
+      _retryAt = 0;
+    }
     _ids = [];
     _authorized = {};
     store.clear();
     busy = false;
     error = null;
-    debugPrint('otpanda: code batch invalidated, reloading from scratch');
+    debugPrint(
+      clockReset
+          ? 'otpanda: code batch invalidated by clock skew, reloading from scratch'
+          : 'otpanda: code batch invalidated, reloading from scratch',
+    );
     if (notify) _notify();
   }
 

@@ -3165,7 +3165,7 @@ void batchLoadingTests() {
   );
 
   test(
-    'invalidate clears the retry backoff so a post-failure renewal is immediate (#502)',
+    'a backoff earned before a doze does not stall the renewal after resume (#502)',
     () async {
       var wall = 1700000000000, mono = 500000;
       final bridge = DozeWallBridge(() => wall);
@@ -3200,16 +3200,30 @@ void batchLoadingTests() {
       expect(c.error, isNotNull);
       expect(c.tileCurrent('a'), null);
 
-      // Starting over (identity loss or clock skew) drops the backoff: the
-      // very next tick renews instead of waiting out 15 s.
-      c.invalidate();
-      wall += 1000;
-      mono += 1000;
-      c.select(['a']);
-      c.tick();
-      await _settle();
-      expect(bridge.requests, 2);
-      expect(c.tileCurrent('a'), isNotNull);
+      // Doze: wall time passes while the monotonic clock freezes. The
+      // backoff was measured on the frozen clock, so on resume it is stale:
+      // the clock-skew invalidation must drop it along with the held codes.
+      c.foreground(false);
+      wall += 90000;
+      c.foreground(true);
+      var recovered = -1;
+      for (var i = 1; i <= 10; i++) {
+        wall += 1000;
+        mono += 1000;
+        c.select(['a']);
+        c.tick();
+        await _settle();
+        if (c.tileCurrent('a') != null) {
+          recovered = i;
+          break;
+        }
+      }
+      expect(recovered, greaterThan(0), reason: 'renewal happens after resume');
+      expect(
+        recovered,
+        lessThanOrEqualTo(5),
+        reason: 'no stale backoff stall after a doze',
+      );
       c.dispose();
     },
   );
