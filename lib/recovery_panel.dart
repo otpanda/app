@@ -652,7 +652,8 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   }
 }
 
-/// The offline-capable marker on a device tile: a real tag, not subtitle text.
+/// The offline-capable marker on a device tile: a real tag, not subtitle
+/// text. Outlined rather than filled: a capability note, not a status alarm.
 class _OfflineTag extends StatelessWidget {
   const _OfflineTag();
 
@@ -664,7 +665,7 @@ class _OfflineTag extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: BoxDecoration(
-          color: scheme.primaryContainer,
+          border: Border.all(color: scheme.outline),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
@@ -673,15 +674,15 @@ class _OfflineTag extends StatelessWidget {
             Icon(
               Icons.offline_bolt_outlined,
               size: 14,
-              color: scheme.onPrimaryContainer,
+              color: scheme.onSurfaceVariant,
             ),
             const SizedBox(width: 4),
             Text(
-              'Offline',
+              'Works offline',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: scheme.onPrimaryContainer,
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ],
