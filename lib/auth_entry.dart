@@ -16,6 +16,10 @@ class AuthEntry extends StatefulWidget {
   final String status, message;
   final bool busy;
 
+  /// Attempt identity for [message]: a new value re-shows a dismissed notice
+  /// even when the text is identical (a retry that fails the same way).
+  final Object? messageResetToken;
+
   /// Native clients always remember the device, so they hide the checkbox.
   final bool showRemember;
   final VoidCallback? onLostAccess;
@@ -30,6 +34,7 @@ class AuthEntry extends StatefulWidget {
     this.onLostAccess,
     this.onPhoneSignIn,
     this.showRemember = true,
+    this.messageResetToken,
     required this.run,
   });
   @override
@@ -178,6 +183,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   key: const ValueKey('auth-message'),
                   message: widget.message,
                   dismiss: OtpNoticeDismiss.manual,
+                  resetToken: widget.messageResetToken,
                 ),
               ),
             const SizedBox(height: 24),

@@ -28,6 +28,11 @@ class NativeSessionController extends ChangeNotifier {
   NativeSessionPhase _phase = NativeSessionPhase.unknown;
   NativeSession? _session;
   String? lastError;
+
+  /// Bumped each time a sign-in attempt fails, so a dismissed error notice
+  /// reappears on the next failure even when the message is identical and no
+  /// frame rendered with the old one cleared (a fast, synchronous failure).
+  int errorVersion = 0;
   int _identityEpoch = 0;
   String? _identityDevice;
 
@@ -170,11 +175,20 @@ class NativeSessionController extends ChangeNotifier {
   });
 
   Future<void> _signIn(Future<NativeSession> Function() f) async {
+    // A new attempt retires the previous failure before it starts, so an
+    // error the user dismissed shows again when this attempt fails the same
+    // way. errorVersion, not the brief clear, is what re-shows it: a fast
+    // failure can re-set the same message before any frame renders the clear.
+    if (lastError != null) {
+      lastError = null;
+      notifyListeners();
+    }
     try {
       _set(NativeSessionPhase.signedIn, await f());
     } on NativeAuthException catch (e) {
       // Cancel or failure leaves the previous state, not a false sign-out.
       lastError = e.kind;
+      errorVersion++;
       notifyListeners();
     }
   }

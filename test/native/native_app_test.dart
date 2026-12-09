@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:otpanda_client/native/android_adapters.dart';
 
 import 'package:material_ui/material_ui.dart'
-    show Checkbox, MaterialApp, Scaffold;
+    show Checkbox, MaterialApp, Scaffold, SelectableText;
 import 'package:otpanda_client/auth_entry.dart';
 import 'package:flutter/widgets.dart' show Key, Size, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
@@ -69,6 +69,7 @@ void main() {
   late _St st;
   late _Br br;
   late int renewStatus;
+  late int googleBeginStatus;
 
   NativeSessionController ctl() => NativeSessionController(
     NativeAuth(
@@ -88,7 +89,9 @@ void main() {
               : (status: renewStatus, body: null);
         }
         if (p == '/auth/native/google/begin') {
-          return (status: 200, body: {'nonce': 'N', 'expires_at': 9});
+          return googleBeginStatus == 200
+              ? (status: 200, body: {'nonce': 'N', 'expires_at': 9})
+              : (status: googleBeginStatus, body: null);
         }
         return (status: 404, body: null);
       },
@@ -105,6 +108,7 @@ void main() {
     st = _St();
     br = _Br();
     renewStatus = 200;
+    googleBeginStatus = 200;
   });
 
   testWidgets(
@@ -251,6 +255,55 @@ void main() {
         );
       }
     });
+
+    testWidgets(
+      'a dismissed sign-in error shows again when the next attempt fails the same way (#480)',
+      (t) async {
+        googleBeginStatus = 503;
+        await pumpShared(t, ctl(), google: true);
+        final google = find.textContaining('Google').first;
+        await t.tap(google);
+        await t.pumpAndSettle();
+        expect(find.byKey(const Key('auth-message')), findsOneWidget);
+        expect(
+          t.widget<OtpNotice>(find.byKey(const Key('auth-message'))).message,
+          'OTPanda could not be reached. Try again later.',
+        );
+        await t.tap(find.byTooltip('Dismiss'));
+        await t.pumpAndSettle();
+        // A dismissed notice stays mounted but renders nothing. The message
+        // is a SelectableText, which find.text never matches, so assert on
+        // the descendant SelectableText itself.
+        expect(find.byKey(const Key('auth-message')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('auth-message')),
+            matching: find.byType(SelectableText),
+          ),
+          findsNothing,
+        );
+        await t.tap(google);
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('auth-message')),
+            matching: find.byType(SelectableText),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          t
+              .widget<SelectableText>(
+                find.descendant(
+                  of: find.byKey(const Key('auth-message')),
+                  matching: find.byType(SelectableText),
+                ),
+              )
+              .data,
+          'OTPanda could not be reached. Try again later.',
+        );
+      },
+    );
 
     testWidgets('Google with SDK uses the OS source, not the browser', (
       t,
