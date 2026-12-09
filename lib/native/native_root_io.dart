@@ -248,15 +248,31 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         offlineEnrollment.bindOwner(owner);
         await offlineEnrollment.refresh();
         // A sign-in that left an offline-key grant enrolls this phone now, with no
-        // passkey prompt. Spent or stale, it is dropped; settings still offer setup.
+        // passkey prompt. The grant is held until enrollment confirms: a bailed
+        // attempt (lock not ready yet, a system sheet still settling) keeps it,
+        // and every later admission retries while it is fresh. Confirmed or
+        // stale, it is dropped; settings still offer setup.
         final held = controller.session;
         final seed = held?.seedGrant, secret = held?.seedSecret;
         final at = held?.seedGrantAtMs;
         if (seed != null && secret != null && at != null) {
-          controller.consumeSeedGrant();
-          if (!offlineEnrollment.confirmed &&
-              DateTime.now().millisecondsSinceEpoch - at < 100000) {
+          if (offlineEnrollment.confirmed ||
+              DateTime.now().millisecondsSinceEpoch - at >= 100000) {
+            if (!offlineEnrollment.confirmed) {
+              debugPrint(
+                'otpanda: offline sign-in grant went stale unspent; settings setup remains',
+              );
+            }
+            controller.consumeSeedGrant();
+          } else {
             await offlineEnrollment.setUp(grant: SeedEnrollGrant(seed, secret));
+            if (offlineEnrollment.confirmed) {
+              controller.consumeSeedGrant();
+            } else {
+              debugPrint(
+                'otpanda: offline auto-enrollment did not confirm: ${offlineEnrollment.message ?? 'no detail'}',
+              );
+            }
           }
         }
         await workspace.admitAuthenticated(owner);
@@ -793,6 +809,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     NativeOfflineSetting(enrollment: offlineEnrollment),
                   ],
                 ),
+                // The offline toggle above the devices list changes what the
+                // list shows: enrollment notifications re-read the panel.
+                statusRefreshListenable: offlineEnrollment,
                 // Planned phone sign-in lives in Settings > Sign-in methods; missing
                 // adapters fail honestly on its page.
                 phoneSignIn: Column(

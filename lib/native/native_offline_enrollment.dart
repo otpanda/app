@@ -56,13 +56,27 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   /// [grant]: what this sign-in left, so the key enrolls with no passkey prompt.
   Future<void> setUp({SeedEnrollGrant? grant}) async {
     final who = owner, generation = _generation;
-    if (who == null || busy || !await isCurrent(who)) return;
+    if (who == null || busy || !await isCurrent(who)) {
+      if (grant != null) {
+        debugPrint(
+          'otpanda: offline auto-enrollment skipped: current-check failed',
+        );
+      }
+      return;
+    }
     busy = true;
     message = null;
     _emit();
     try {
       final state = await custody.readOwnerState(who);
-      if (!state.enabled || !await isCurrent(who)) return;
+      if (!state.enabled || !await isCurrent(who)) {
+        if (grant != null) {
+          debugPrint(
+            'otpanda: offline auto-enrollment skipped: custody off or no longer current',
+          );
+        }
+        return;
+      }
       final id = await installId();
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
@@ -81,7 +95,15 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       message = confirmed
           ? 'Offline key setup is complete. Codes must finish downloading before they work offline.'
           : 'Offline setup did not finish. Existing data was kept. Try again when connected.';
-    } catch (_) {
+      if (!confirmed && grant != null) {
+        debugPrint(
+          'otpanda: offline auto-enrollment outcome: ${result.outcome.name}',
+        );
+      }
+    } catch (e) {
+      if (grant != null) {
+        debugPrint('otpanda: offline auto-enrollment failed: $e');
+      }
       if (!_disposed && generation == _generation) {
         message = 'Offline setup is unavailable. Existing data was kept.';
       }

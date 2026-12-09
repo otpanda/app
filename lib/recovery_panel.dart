@@ -72,8 +72,14 @@ class RecoveryPanel extends StatefulWidget {
     this.devicesCard,
     this.cachedStatus,
     this.onStatus,
+    this.refreshListenable,
   });
   bool get _all => sections.length == RecoverySection.values.length;
+  /// Fires when something outside this panel changed the account state it
+  /// shows (for example an offline enrollment completing on the same page):
+  /// the panel re-reads instead of showing the stale snapshot.
+  final Listenable? refreshListenable;
+
   @override
   State<RecoveryPanel> createState() => _RecoveryPanelState();
 }
@@ -89,12 +95,20 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   void initState() {
     super.initState();
     status = widget.cachedStatus;
+    widget.refreshListenable?.addListener(_onExternalRefresh);
     load();
   }
 
   @override
   void didUpdateWidget(covariant RecoveryPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(
+      oldWidget.refreshListenable,
+      widget.refreshListenable,
+    )) {
+      oldWidget.refreshListenable?.removeListener(_onExternalRefresh);
+      widget.refreshListenable?.addListener(_onExternalRefresh);
+    }
     if (!identical(oldWidget.bridge, widget.bridge)) {
       epoch++;
       status = null;
@@ -104,8 +118,13 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
     }
   }
 
+  void _onExternalRefresh() {
+    if (mounted && !busy) load();
+  }
+
   @override
   void dispose() {
+    widget.refreshListenable?.removeListener(_onExternalRefresh);
     epoch++;
     super.dispose();
   }
@@ -411,12 +430,19 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                 ? Icons.phone_android
                 : Icons.language,
           ),
-          title: Text(d.title),
+          title: Row(
+            children: [
+              Flexible(child: Text(d.title)),
+              if (d.worksOffline) ...[
+                const SizedBox(width: 8),
+                const _OfflineTag(),
+              ],
+            ],
+          ),
           subtitle: Text(
             [
                   if (d.current) 'This device',
                   'signed in ${recoveryDate(d.createdAt)}',
-                  if (d.worksOffline) 'works offline',
                   if (d.lastUsedAt != null)
                     'last used ${recoveryDate(d.lastUsedAt!)}',
                 ]
@@ -622,6 +648,45 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           ..._groups(s),
         ],
       ],
+    );
+  }
+}
+
+/// The offline-capable marker on a device tile: a real tag, not subtitle text.
+class _OfflineTag extends StatelessWidget {
+  const _OfflineTag();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: 'This device is set up to work offline',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: scheme.primaryContainer,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.offline_bolt_outlined,
+              size: 14,
+              color: scheme.onPrimaryContainer,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              'Offline',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: scheme.onPrimaryContainer,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -572,4 +572,80 @@ void main() {
       expect(reads, 2);
     },
   );
+
+  testWidgets('device tile tags an offline session, no subtitle text', (
+    t,
+  ) async {
+    final bridge = FakeRecovery(
+      const RecoveryStatus(
+        escapeEnabled: false,
+        blockedByGoogleProtection: false,
+        delayDays: 7,
+        passkeys: [],
+        sessions: [
+          RecoverySession(
+            'd1',
+            'android',
+            1700000000000,
+            null,
+            true,
+            worksOffline: true,
+          ),
+          RecoverySession('d2', 'web', 1700000100000, null, false),
+        ],
+      ),
+    );
+    await panel(t, bridge);
+    expect(find.text('Offline'), findsOneWidget);
+    expect(find.textContaining('works offline'), findsNothing);
+  });
+
+  testWidgets('a refresh notification re-reads the status in place', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(400, 1800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    RecoveryStatus status(bool offline) => RecoveryStatus(
+      escapeEnabled: false,
+      blockedByGoogleProtection: false,
+      delayDays: 7,
+      passkeys: const [],
+      sessions: [
+        RecoverySession(
+          'd1',
+          'android',
+          1700000000000,
+          null,
+          true,
+          worksOffline: offline,
+        ),
+      ],
+    );
+    final bridge = FakeRecovery(status(false));
+    final trigger = ChangeNotifier();
+    addTearDown(trigger.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecoveryPanel(
+              key: UniqueKey(),
+              bridge: bridge,
+              refreshListenable: trigger,
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Offline'), findsNothing);
+    // The state changes elsewhere on the page (offline setup completed) and
+    // the panel is told: it re-reads and the tag appears without a rebuild.
+    bridge.state = status(true);
+    trigger.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.text('Offline'), findsOneWidget);
+  });
 }
