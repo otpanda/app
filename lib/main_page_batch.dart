@@ -54,7 +54,7 @@ class MainPageBatchController extends ChangeNotifier {
   bool get _clockOk {
     final difference = (_wall() - _wallStart - _mono()).abs();
     if (difference > 2000) {
-      invalidate(notify: false);
+      invalidate(notify: false, clockReset: true);
       _wallStart = _wall() - _mono();
       return false;
     }
@@ -186,16 +186,31 @@ class MainPageBatchController extends ChangeNotifier {
     );
   }
 
-  void invalidate({bool notify = true}) {
+  void invalidate({bool notify = true, bool clockReset = false}) {
     _generation++;
     _onScreen = null;
     _warmAttempts.clear();
     _futureFallback.clear();
+    if (clockReset) {
+      // The rate gates measure on the monotonic clock, which a sleep or an
+      // NTP jump just proved unreliable: a stale gate would keep the
+      // re-selected entries waiting after the resume (#502). Revision,
+      // owner and identity invalidates keep them - their backoff must
+      // survive.
+      _eligibleAt.clear();
+      _requestStamps.clear();
+      _retryAt = 0;
+    }
     _ids = [];
     _authorized = {};
     store.clear();
     busy = false;
     error = null;
+    debugPrint(
+      clockReset
+          ? 'otpanda: code batch invalidated by clock skew, reloading from scratch'
+          : 'otpanda: code batch invalidated, reloading from scratch',
+    );
     if (notify) _notify();
   }
 
@@ -279,12 +294,13 @@ class MainPageBatchController extends ChangeNotifier {
       if (generation == _generation) {
         if (attemptedFuture) _futureFallback.addAll(selected);
         error = 'Generated codes are waiting for your connection.';
-        _retryAt =
-            _mono() +
-            (attemptedFuture ||
-                    e is FormatException && e.message == 'Expired on arrival'
-                ? 3000
-                : 15000);
+        final backoff =
+            attemptedFuture || e is FormatException && e.message == 'Expired on arrival'
+            ? 3000
+            : 15000;
+        _retryAt = _mono() + backoff;
+        // #502: every bail in this chain was silent; say why codes stall.
+        debugPrint('otpanda: code batch request failed (${e.runtimeType}), retry in ${backoff}ms');
       }
     } finally {
       if (generation == _generation) {

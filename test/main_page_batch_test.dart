@@ -3105,6 +3105,128 @@ void batchLoadingTests() {
     expect(bridge.failedCalls, 1, reason: 'a failed batch waits before retrying');
     c.dispose();
   });
+
+  test(
+    'a doze that freezes the monotonic clock does not stall renewal: the '
+    'clock-skew invalidate clears stale rate gates (#502)',
+    () async {
+      var wall = 1700000000000, mono = 500000;
+      final bridge = DozeWallBridge(() => wall);
+      final c = MainPageBatchController(
+        bridge: bridge,
+        policy: const BatchPolicy(
+          maxEntries: 1,
+          maxTotalCodes: 100,
+          minPeriodSeconds: 20,
+          maxPeriodSeconds: 86400,
+          maxWindowSeconds: 600,
+          minRemainingMs: 1,
+        ),
+        active: () => true,
+        wallMilliseconds: () => wall,
+        monotonicMilliseconds: () => mono,
+      );
+      c.retainAuthorized({'a'});
+      c.select(['a']);
+      c.tick();
+      await _settle();
+      final first = c.tileCurrent('a')?.value;
+      expect(first, isNotNull);
+      expect(bridge.requests, 1);
+
+      // Doze: wall time passes while the monotonic clock freezes.
+      c.foreground(false);
+      wall += 90000;
+
+      // Resume: the skew invalidation reloads from scratch, and the renewal
+      // must not wait out a stale pre-doze eligibility gate (#502 saw ~15 s).
+      c.foreground(true);
+      var recovered = -1;
+      for (var i = 1; i <= 10; i++) {
+        wall += 1000;
+        mono += 1000;
+        c.select(['a']);
+        c.tick();
+        await _settle();
+        final v = c.tileCurrent('a')?.value;
+        if (v != null && v != first) {
+          recovered = i;
+          break;
+        }
+      }
+      expect(recovered, greaterThan(0), reason: 'renewal happens after resume');
+      expect(
+        recovered,
+        lessThanOrEqualTo(5),
+        reason: 'no stale eligibility stall after a doze',
+      );
+      c.dispose();
+    },
+  );
+
+  test(
+    'a backoff earned before a doze does not stall the renewal after resume (#502)',
+    () async {
+      var wall = 1700000000000, mono = 500000;
+      final bridge = DozeWallBridge(() => wall);
+      final c = MainPageBatchController(
+        bridge: bridge,
+        policy: const BatchPolicy(
+          maxEntries: 1,
+          maxTotalCodes: 100,
+          minPeriodSeconds: 20,
+          maxPeriodSeconds: 86400,
+          maxWindowSeconds: 600,
+          minRemainingMs: 1,
+        ),
+        active: () => true,
+        wallMilliseconds: () => wall,
+        monotonicMilliseconds: () => mono,
+      );
+      c.retainAuthorized({'a'});
+      c.select(['a']);
+      c.tick();
+      await _settle();
+      expect(c.tileCurrent('a'), isNotNull);
+
+      // Coverage spent, then one failed request earns a 15 s backoff.
+      wall += 120000;
+      mono += 120000;
+      bridge.failNext = true;
+      c.select(['a']);
+      c.tick();
+      await _settle();
+      expect(bridge.failures, 1);
+      expect(c.error, isNotNull);
+      expect(c.tileCurrent('a'), null);
+
+      // Doze: wall time passes while the monotonic clock freezes. The
+      // backoff was measured on the frozen clock, so on resume it is stale:
+      // the clock-skew invalidation must drop it along with the held codes.
+      c.foreground(false);
+      wall += 90000;
+      c.foreground(true);
+      var recovered = -1;
+      for (var i = 1; i <= 10; i++) {
+        wall += 1000;
+        mono += 1000;
+        c.select(['a']);
+        c.tick();
+        await _settle();
+        if (c.tileCurrent('a') != null) {
+          recovered = i;
+          break;
+        }
+      }
+      expect(recovered, greaterThan(0), reason: 'renewal happens after resume');
+      expect(
+        recovered,
+        lessThanOrEqualTo(5),
+        reason: 'no stale backoff stall after a doze',
+      );
+      c.dispose();
+    },
+  );
 }
 
 class Unavailable503Bridge extends FakeTransport implements TotpBatchBridge {
@@ -3117,5 +3239,57 @@ class Unavailable503Bridge extends FakeTransport implements TotpBatchBridge {
   }) async {
     failedCalls++;
     return const SessionResponse(503, '{}');
+  }
+}
+
+class DozeWallBridge extends FakeTransport implements TotpBatchBridge {
+  DozeWallBridge(this.wall) : super({});
+  final int Function() wall;
+  int requests = 0;
+  int failures = 0;
+  var failNext = false;
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) async {
+    if (failNext) {
+      failNext = false;
+      failures++;
+      return const SessionResponse(503, '{}');
+    }
+    requests++;
+    final now = wall();
+    final entries = <Map<String, Object?>>[];
+    var cover = 1 << 62, total = 0;
+    for (final id in ids) {
+      const period = 30;
+      final start = now ~/ (period * 1000) * period;
+      final n =
+          ((now + 60000) ~/ (period * 1000)) - (now ~/ (period * 1000)) + 1;
+      final codes = [
+        for (var i = 0; i < n; i++) '00000${(start ~/ period + i) % 10}',
+      ];
+      total += codes.length;
+      final until = (start + period * n) * 1000 - 1000;
+      if (until < cover) cover = until;
+      entries.add({
+        'entryId': id,
+        'period': period,
+        'digits': 6,
+        'validFrom': start,
+        'codes': codes,
+      });
+    }
+    return SessionResponse(
+      200,
+      jsonEncode({
+        'serverNow': now,
+        'coverageUntil': cover,
+        'totalCodes': total,
+        'entries': entries,
+        'omitted': [],
+      }),
+    );
   }
 }
