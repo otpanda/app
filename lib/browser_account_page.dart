@@ -4,7 +4,7 @@ import 'otp_notice.dart';
 import 'native/native_contacts.dart';
 
 import 'package:flutter/foundation.dart'
-    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+    show Listenable, kIsWeb, defaultTargetPlatform, TargetPlatform;
 
 import 'transfer/export_catalogue.dart';
 import 'transfer/export_selection_page.dart';
@@ -100,6 +100,11 @@ class BrowserAccountPage extends StatefulWidget {
   final int Function()? clock;
   final Widget? localSecuritySetting, pendingSignIns;
 
+  /// Fires when account state the recovery panel shows changed elsewhere on
+  /// the page (for example offline setup completing from a setting above the
+  /// devices list): the panel re-reads instead of keeping its first snapshot.
+  final Listenable? statusRefreshListenable;
+
   /// Optional entry shown at the top of Settings > Devices (the native app's
   /// phone sign-in). Never a floating action.
   final Widget? phoneSignIn;
@@ -134,6 +139,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.clock,
     this.localSecuritySetting,
     this.pendingSignIns,
+    this.statusRefreshListenable,
     this.phoneSignIn,
     this.sharingClient,
     this.sharingIdentity,
@@ -2254,6 +2260,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 sessionOwner != null && lastRecoveryOwner == sessionOwner
                 ? lastRecovery
                 : null,
+            refreshListenable: widget.statusRefreshListenable,
             onStatus: (v) {
               lastRecovery = v;
               lastRecoveryOwner = sessionOwner;
