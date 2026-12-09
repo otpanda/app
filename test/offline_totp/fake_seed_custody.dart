@@ -268,6 +268,44 @@ final class FakeSeedCustody implements NativeSeedCustody {
     return result;
   }
 
+  /// Store round trips the batch API was asked for; a real adapter turns each
+  /// into one channel call, so tests assert this stays one per batch.
+  int generateBatchCalls = 0;
+
+  @override
+  Future<List<BatchCodeResult>> generateBatch(
+    String ownerId,
+    List<BatchCodeRequest> items,
+  ) async {
+    generateBatchCalls++;
+    if (!validCustodyId(ownerId) || items.length > 4096) {
+      throw const CustodyException(CustodyError.invalidInput);
+    }
+    return [
+      for (final it in items)
+        await _generateItem(ownerId, it),
+    ];
+  }
+
+  Future<BatchCodeResult> _generateItem(
+    String ownerId,
+    BatchCodeRequest it,
+  ) async {
+    try {
+      return BatchCodeResult.code(
+        it,
+        await generate(
+          ownerId: ownerId,
+          entryId: it.entryId,
+          seedVersion: it.seedVersion,
+          unixSeconds: it.unixSeconds,
+        ),
+      );
+    } on CustodyException catch (e) {
+      return BatchCodeResult.failure(it, e);
+    }
+  }
+
   @override
   Future<void> delete(
     String ownerId,

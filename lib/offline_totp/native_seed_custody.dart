@@ -228,6 +228,31 @@ final class PurgeOwnerResult {
   final int epoch;
 }
 
+/// One code request within [NativeSeedCustody.generateBatch].
+final class BatchCodeRequest {
+  const BatchCodeRequest({
+    required this.entryId,
+    required this.seedVersion,
+    required this.unixSeconds,
+  });
+  final String entryId;
+  final int seedVersion, unixSeconds;
+}
+
+/// One item's outcome from [NativeSeedCustody.generateBatch]. Exactly one of
+/// [value] and [error] is set; a failed item never fails the rest of the
+/// batch. Results come back in request order.
+final class BatchCodeResult {
+  const BatchCodeResult._(this.request, this.value, this.error);
+  const BatchCodeResult.code(BatchCodeRequest request, String value)
+    : this._(request, value, null);
+  const BatchCodeResult.failure(BatchCodeRequest request, CustodyException error)
+    : this._(request, null, error);
+  final BatchCodeRequest request;
+  final String? value;
+  final CustodyException? error;
+}
+
 abstract interface class NativeSeedCustody {
   /// Read-only. A never-seen owner starts at epoch 0, enabled by default.
   /// Unreadable metadata fails closed; it is never treated as a new owner.
@@ -266,6 +291,18 @@ abstract interface class NativeSeedCustody {
     required int seedVersion,
     required int unixSeconds,
   });
+
+  /// Codes for many entries or timestamps in one store round trip. Each item
+  /// has exactly [generate]'s semantics and failure modes, reported on that
+  /// item's [BatchCodeResult]; one item's failure never fails the others.
+  /// Throws only when the request itself is invalid (bad owner or item
+  /// fields). Callers generating more than one code at once must use this
+  /// rather than looping [generate]: per-code round trips are what made a
+  /// cold workspace open take about a second for thirty entries.
+  Future<List<BatchCodeResult>> generateBatch(
+    String ownerId,
+    List<BatchCodeRequest> items,
+  );
 
   /// Deletes the entry up to [seedVersion], which is required: the deletion
   /// floor is recorded first, even when no record exists, so an in-flight

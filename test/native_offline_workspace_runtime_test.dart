@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -131,5 +132,35 @@ void main() {
     await open();
     expect(runtime.phase, NativeOfflineWorkspacePhase.unavailable);
     expect(keys.creates, 1);
+  });
+  test('local batch body covers every entry in one store round trip', () async {
+    await open(fresh: true);
+    runtime.publishAuthenticated(saved());
+    final before = custody.generateBatchCalls;
+    final body = await runtime.localBatchBody(const [
+      'entry',
+      'shared',
+    ], windowSeconds: 60, fromSeconds: 0);
+    expect(custody.generateBatchCalls - before, 1);
+    final doc = jsonDecode(body!) as Map<String, Object?>;
+    final entries = doc['entries']! as List<Object?>;
+    final entry = entries.single as Map<String, Object?>;
+    expect(entry['entryId'], 'entry');
+    expect(entry['codes'], hasLength(3));
+    expect(entry['validFrom'], 30);
+    expect(doc['omitted'], [
+      {'entryId': 'shared', 'reason': 'unavailable'},
+    ]);
+  });
+  test('local batch body fails closed when the store locks', () async {
+    await open(fresh: true);
+    runtime.publishAuthenticated(saved());
+    custody.locked = true;
+    expect(
+      await runtime.localBatchBody(const [
+        'entry',
+      ], windowSeconds: 60, fromSeconds: 0),
+      isNull,
+    );
   });
 }

@@ -458,6 +458,10 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       final entries = <Map<String, Object?>>[];
       final omitted = <Map<String, Object?>>[];
       var total = 0;
+      // Plan every entry's timestamps first, then generate them all in one
+      // store round trip: per-code channel calls made a cold workspace open
+      // take about a second for a full page of entries.
+      final planned = <(String, CustodyCatalogEntry, int, List<int>)>[];
       for (final id in ids) {
         final e = byId[id];
         final usable =
@@ -478,30 +482,38 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
           continue;
         }
         final start = (reference ~/ (e.period * 1000)) * e.period;
-        final codes = <String>[];
-        try {
-          for (var t = start; t * 1000 < horizon; t += e.period) {
-            codes.add(
-              await custody.generate(
-                ownerId: saved.ownerId,
-                entryId: id,
-                seedVersion: e.seedVersion,
-                unixSeconds: t,
-              ),
-            );
-          }
-        } on CustodyException {
+        planned.add((id, e, start, [
+          for (var t = start; t * 1000 < horizon; t += e.period) t,
+        ]));
+      }
+      final requests = [
+        for (final (id, e, _, times) in planned)
+          for (final t in times)
+            BatchCodeRequest(
+              entryId: id,
+              seedVersion: e.seedVersion,
+              unixSeconds: t,
+            ),
+      ];
+      final generated = requests.isEmpty
+          ? const <BatchCodeResult>[]
+          : await custody.generateBatch(saved.ownerId, requests);
+      if (!alive()) return null;
+      var at = 0;
+      for (final (id, e, start, times) in planned) {
+        final items = generated.sublist(at, at + times.length);
+        at += times.length;
+        if (items.any((item) => item.value == null)) {
           omitted.add({'entryId': id, 'reason': 'unavailable'});
           continue;
         }
-        if (!alive()) return null;
-        total += codes.length;
+        total += items.length;
         entries.add({
           'entryId': id,
           'period': e.period,
           'digits': e.digits,
           'validFrom': start,
-          'codes': codes,
+          'codes': [for (final item in items) item.value!],
         });
       }
       if (entries.isEmpty) return null;

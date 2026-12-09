@@ -269,6 +269,19 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         }
     }
 
+    data class BatchRequest(val entry: String, val seedVersion: Long, val unixSeconds: Long)
+    /** One batch item: exactly one of code and error is set; a failed item never fails the rest. Order matches the request. */
+    data class BatchCode(val entry: String, val unixSeconds: Long, val code: String?, val error: String?)
+
+    /** Many codes in one channel round trip; each item has exactly generate's semantics, captured per item. */
+    fun generateBatch(owner: String, items: List<BatchRequest>): List<BatchCode> = synchronized(lock) {
+        if (items.size > 4096) fail(CustodyError.INVALID_INPUT)
+        items.map { req ->
+            try { BatchCode(req.entry, req.unixSeconds, generate(owner, req.entry, req.seedVersion, req.unixSeconds), null) }
+            catch (f: CustodyFailure) { BatchCode(req.entry, req.unixSeconds, null, f.error.name) }
+        }
+    }
+
     /** Deletes the entry up to [seedVersion] (required). Records the floor even without a record, so an in-flight provision at or below it cannot resurrect. */
     fun delete(owner: String, entry: String, seedVersion: Long) = synchronized(lock) {
         checkIds(owner, entry); checkVersion(seedVersion)

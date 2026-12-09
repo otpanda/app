@@ -256,6 +256,63 @@ final class AndroidSeedCustody implements NativeSeedCustody {
   }
 
   @override
+  Future<List<BatchCodeResult>> generateBatch(
+    String ownerId,
+    List<BatchCodeRequest> items,
+  ) async {
+    if (!validCustodyId(ownerId) || items.length > 4096) {
+      throw const CustodyException(CustodyError.invalidInput);
+    }
+    for (final it in items) {
+      if (!validCustodyId(it.entryId) ||
+          it.seedVersion < 1 ||
+          it.seedVersion > custodyMaxSafeInt ||
+          it.unixSeconds < 0 ||
+          it.unixSeconds > custodyMaxSafeInt) {
+        throw const CustodyException(CustodyError.invalidInput);
+      }
+    }
+    final v = await _call('generateBatch', {
+      'owner': ownerId,
+      'items': [
+        for (final it in items)
+          {
+            'entry': it.entryId,
+            'seedVersion': it.seedVersion,
+            'unixSeconds': it.unixSeconds,
+          },
+      ],
+    });
+    if (v is! List || v.length != items.length) _invalid();
+    return [
+      for (var i = 0; i < items.length; i++)
+        _batchItem(items[i], v[i]),
+    ];
+  }
+
+  BatchCodeResult _batchItem(BatchCodeRequest request, Object? v) {
+    if (v is! Map) _invalid();
+    if (v['entry'] != request.entryId ||
+        v['unixSeconds'] != request.unixSeconds) {
+      _invalid();
+    }
+    final code = v['code'], error = v['error'];
+    if (code is String &&
+        code.isNotEmpty &&
+        error == null &&
+        v.length == 3) {
+      return BatchCodeResult.code(request, code);
+    }
+    if (error is String &&
+        _errors.containsKey(error) &&
+        code == null &&
+        v.length == 3) {
+      return BatchCodeResult.failure(request, CustodyException(_errors[error]!));
+    }
+    _invalid();
+  }
+
+  @override
   Future<void> delete(
     String ownerId,
     String entryId, {

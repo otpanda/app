@@ -41,7 +41,7 @@ class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
         return out.toSet()
     }
 
-    private val known = setOf("readOwnerState", "capability", "provision", "generate", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
+    private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) { ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0); return ChannelReply.NotImplemented }
         val seed = (arguments as? Map<*, *>)?.get("seed") as? ByteArray
@@ -52,6 +52,12 @@ class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
                 "readOwnerState", "readCatalog" -> a.exact("owner")
                 "provision" -> a.exact("owner", "entry", "seedVersion", "algorithm", "digits", "periodSeconds", "seed", "epoch")
                 "generate" -> a.exact("owner", "entry", "seedVersion", "unixSeconds")
+                "generateBatch" -> {
+                    a.exact("owner", "items")
+                    val items = a["items"] as? List<*> ?: throw Bad()
+                    if (items.size > 4096) throw Bad()
+                    for (it in items) (it as? Map<*, *> ?: throw Bad()).exact("entry", "seedVersion", "unixSeconds")
+                }
                 "delete" -> a.exact("owner", "entry", "seedVersion")
                 "clearOwner", "purgeOwner", "enableOwner" -> a.exact("owner", "epoch")
                 "reconcile" -> { a.exact("owner", "snapshot"); a.map("snapshot").exact("epoch", "revision", "complete", "versions", "tombstones", "preserve") }
@@ -61,6 +67,13 @@ class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
                 "capability" -> core.capability().let { ChannelReply.Ok(mapOf("protection" to it.protection.name, "reason" to it.reason)) }
                 "provision" -> { core.provision(a.str("owner"), a.str("entry"), a.long("seedVersion"), a.alg(), a.int("digits"), a.int("periodSeconds"), a.bytes("seed"), a.long("epoch")); ChannelReply.Ok(null) }
                 "generate" -> ChannelReply.Ok(core.generate(a.str("owner"), a.str("entry"), a.long("seedVersion"), a.long("unixSeconds")))
+                "generateBatch" -> {
+                    val items = (a["items"] as List<*>).map { it as Map<*, *> }
+                    ChannelReply.Ok(core.generateBatch(a.str("owner"), items.map { NativeSeedCustodyCore.BatchRequest(it.str("entry"), it.long("seedVersion"), it.long("unixSeconds")) }).map {
+                        if (it.code != null) mapOf("entry" to it.entry, "unixSeconds" to it.unixSeconds, "code" to it.code)
+                        else mapOf("entry" to it.entry, "unixSeconds" to it.unixSeconds, "error" to it.error)
+                    })
+                }
                 "delete" -> { core.delete(a.str("owner"), a.str("entry"), a.long("seedVersion")); ChannelReply.Ok(null) }
                 "clearOwner" -> ChannelReply.Ok(mapOf("denied" to true, "purged" to core.clearOwner(a.str("owner"), a.long("epoch")).purged))
                 "purgeOwner" -> core.purgeOwner(a.str("owner"), a.long("epoch")).let { ChannelReply.Ok(mapOf("purged" to it.purged, "epoch" to it.epoch)) }
