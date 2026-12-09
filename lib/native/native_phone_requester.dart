@@ -489,7 +489,7 @@ class NativePhoneRequester {
       'verifier': p['verifier'],
       'claim_nonce': p['nonce'],
       'kind': clientKind,
-      if (report != null) 'platform': report,
+      'platform': ?report,
     });
     final recv = _mono();
     if (b['serverNow'] != null && _validInstant(b['serverNow'])) {
