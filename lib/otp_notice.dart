@@ -60,6 +60,7 @@ class OtpNotice extends StatefulWidget {
     this.onDismiss,
     this.actionLabel,
     this.onAction,
+    this.resetToken,
   });
 
   factory OtpNotice.fromError(
@@ -83,6 +84,12 @@ class OtpNotice extends StatefulWidget {
   final OtpNoticeSeverity severity;
   final String? title;
   final String? detail;
+
+  /// Identifies the attempt this message belongs to. A new token un-hides the
+  /// notice even when the message text is unchanged, which is how a dismissed
+  /// error reappears when a retry fails the same way without a frame in
+  /// between (the message never visibly leaves the tree).
+  final Object? resetToken;
   final OtpNoticeDismiss? dismiss;
   final VoidCallback? onDismiss;
   final String? actionLabel;
@@ -120,7 +127,9 @@ class _OtpNoticeState extends State<OtpNotice> {
   @override
   void didUpdateWidget(OtpNotice old) {
     super.didUpdateWidget(old);
-    if (old.message != widget.message || old.severity != widget.severity) {
+    if (old.message != widget.message ||
+        old.severity != widget.severity ||
+        old.resetToken != widget.resetToken) {
       _hidden = false;
     }
   }

@@ -180,6 +180,7 @@ class _State extends State<NativeSessionPage> {
             bridge: shared,
             status: _authStatus(shared.status),
             message: err ?? '',
+            messageResetToken: c.errorVersion,
             busy: busy,
             showRemember: false,
             onPhoneSignIn: widget.onPhoneSignIn == null
