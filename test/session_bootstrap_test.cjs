@@ -1318,3 +1318,35 @@ test('5xx and 401 on finish keep the stash; non-JSON 403 drops it',async()=>{
     assert.equal(shared.has('otpanda.security.toggle.v1'),keeps,'status '+status);
   }
 });
+
+// Refs #444: a reopened invite link must land on the invite page, whose copy
+// explains the link is no longer held or already used, never on the bare code
+// list. The first open strips the token from the URL, so a reload or revisit
+// of that entry arrives as '#/invite' with no token and no stashed
+// continuation; the route must still survive the silent session restore.
+test('stripped invite route survives the silent restore as a continuation',async()=>{
+ const first=env({sharing:true,hash:'#/invite',hint:true});await first.context.OTPandaSession.ready;
+ const p=JSON.parse(first.stored);assert.equal(p.inviteContinuation,true);assert.equal(p.inviteAuto,undefined);
+ const second=env({sharing:true,hash:'#code='+token+'&state='+p.state,saved:first.stored});await second.context.OTPandaSession.ready;
+ assert.equal(second.context.OTPandaSession.status(),'restored');
+ assert.equal(second.context.OTPandaNavigation.current(),'invite');
+ assert.equal(second.context.OTPandaSession.invitePending(),false);
+ assert.equal(second.context.location.hash,'#/invite');
+});
+test('invite continuation without a stashed token still lands on the invite page',async()=>{
+ const saved=JSON.stringify({state,verifier:'v'.repeat(43),created:NOW,restore:true,inviteContinuation:true});
+ const e=env({sharing:true,hash:'#code='+token+'&state='+state,saved});await e.context.OTPandaSession.ready;
+ assert.equal(e.context.OTPandaSession.status(),'restored');
+ assert.equal(e.context.OTPandaNavigation.current(),'invite');
+ assert.equal(e.context.OTPandaSession.invitePending(),false);
+ assert.equal(e.context.location.hash,'#/invite');
+});
+test('signed-in reopen restores onto the invite page with the token pending and no auto-accept',async()=>{
+ const secret='R'.repeat(43),storage=new Map(),first=env({sharing:true,hash:'#/invite/'+secret,hint:true,sessionValues:storage});
+ await first.context.OTPandaSession.ready;const p=JSON.parse(first.stored);assert.equal(p.inviteContinuation,true);assert.ok(!first.stored.includes(secret));
+ const second=env({sharing:true,hash:'#code='+token+'&state='+p.state,saved:first.stored,sessionValues:storage});await second.context.OTPandaSession.ready;
+ assert.equal(second.context.OTPandaNavigation.current(),'invite');
+ assert.equal(second.context.OTPandaSession.invitePending(),true);
+ assert.equal(second.context.OTPandaSession.inviteAutoAccept(),false);
+ assert.equal(second.context.location.hash,'#/invite');
+});
