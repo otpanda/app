@@ -17,7 +17,6 @@ import '../offline_totp/android_seed_custody.dart';
 import '../offline_totp/seed_install_id.dart';
 import '../offline_totp/seed_install_id_channel.dart';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../offline_totp/android_wrapping_key_store.dart';
