@@ -170,6 +170,13 @@ class NativeSessionController extends ChangeNotifier {
   });
 
   Future<void> _signIn(Future<NativeSession> Function() f) async {
+    // A new attempt retires the previous failure before it starts, so an
+    // error the user dismissed shows again when this attempt fails the same
+    // way (the notice hides only until its message leaves the tree).
+    if (lastError != null) {
+      lastError = null;
+      notifyListeners();
+    }
     try {
       _set(NativeSessionPhase.signedIn, await f());
     } on NativeAuthException catch (e) {
