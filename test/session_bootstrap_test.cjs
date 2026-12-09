@@ -37,6 +37,38 @@ function signupEnv(patch={}){const c={token,expiresAt:NOW+120000,options:{rp:{id
 test('signup fragment clears synchronously and waits for explicit create action',async()=>{const e=signupEnv();assert.ok(e.cleaned);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'signup-ready');assert.equal(e.calls,0);assert.equal(e.stored,undefined);});
 test('signup requires exact RP and mandatory resident verified credential',async()=>{for(const changes of [{rp:{id:'evil.test',name:'OTPanda'}},{authenticatorSelection:{residentKey:'preferred',userVerification:'required'}},{attestation:'direct'},{extensions:{appid:'evil'}}]){const good=signupEnv();await good.context.OTPandaSession.ready;const c={token,expiresAt:NOW+120000,options:{rp:{id:'otpanda.github.io',name:'OTPanda'},user:{id:'YWNjb3VudA',name:'a@example.com',displayName:'a@example.com'},challenge:'A'.repeat(43),pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:120000,attestation:'none',excludeCredentials:[],authenticatorSelection:{residentKey:'required',userVerification:'required'},...changes}};const e=signupEnv(c);await e.context.OTPandaSession.ready;assert.equal(e.context.OTPandaSession.status(),'sign-in-required');}});
 test('explicit signup creates credential then verifies without cookies and completes existing protocol',async()=>{const e=signupEnv();await e.context.OTPandaSession.ready;const bytes=new Uint8Array([1,2,3]).buffer;e.context.navigator={credentials:{create:async({publicKey:o})=>{assert.equal(o.rp.id,'otpanda.github.io');assert.equal(o.authenticatorSelection.userVerification,'required');return{id:'AQID',rawId:bytes,type:'public-key',getClientExtensionResults:()=>({credProps:{rk:true}}),response:{clientDataJSON:bytes,attestationObject:bytes,getTransports:()=>['internal']}};}}};e.context.fetch=async(url,o)=>{assert.equal(url,'https://otpanda-api.abrahammurciano.workers.dev/auth/signup/verify');assert.equal(o.credentials,'omit');assert.ok(JSON.parse(o.body).response.response.attestationObject);return{ok:true,text:async()=>JSON.stringify({handoff:token,expiresAt:NOW+60000})};};await e.context.OTPandaSession.passkey();assert.equal(e.context.OTPandaSession.status(),'completing');assert.ok(e.context.location.assigned.includes('/auth/login/complete#handoff='));});
+test('session-creating starts carry the self-declared platform report; restore does not',async()=>{
+ for(const [mode,path] of [['login','/auth/login/start'],['signup','/auth/signup/start'],['google','/auth/google/start']]){
+  const e=env({navigator:{userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',locks:{request:(_n,f)=>f()}}});
+  await e.context.OTPandaSession.start(mode);
+  const u=new URL(e.context.location.assigned);
+  assert.ok(u.pathname===path,mode);
+  assert.deepEqual(JSON.parse(u.searchParams.get('platform')),{browser:'chrome',os:'windows',name:null},mode);
+ }
+ for(const [mode,ua,want] of [['login','Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15','safari'],['login','Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1','safari'],['login','Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36','chrome']]){
+  const e=env({navigator:{userAgent:ua,locks:{request:(_n,f)=>f()}}});
+  await e.context.OTPandaSession.start(mode);
+  assert.equal(JSON.parse(new URL(e.context.location.assigned).searchParams.get('platform')).browser,want);
+ }
+ const android=env({navigator:{userAgent:'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',locks:{request:(_n,f)=>f()}}});
+ await android.context.OTPandaSession.start('login');
+ assert.equal(JSON.parse(new URL(android.context.location.assigned).searchParams.get('platform')).os,'android');
+ const r=env({navigator:{userAgent:'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',locks:{request:(_n,f)=>f()}}});
+ await r.context.OTPandaSession.start('restore');
+ assert.equal(new URL(r.context.location.assigned).searchParams.has('platform'),false);
+ const odd=env({navigator:{locks:{request:(_n,f)=>f()}}});
+ await odd.context.OTPandaSession.start('login');
+ const p=new URL(odd.context.location.assigned).searchParams.get('platform');
+ if(p!==null)assert.deepEqual(JSON.parse(p),{browser:'other',os:'other',name:null});
+});
+test('app signup bridge fragment carries the platform report',async()=>{
+ const e=env({navigator:{userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0',locks:{request:(_n,f)=>f()}}});
+ await e.context.OTPandaSession.signupEmail('a@example.com',token);
+ const u=new URL(e.context.location.assigned);
+ assert.equal(u.pathname,'/auth/signup/app');
+ assert.equal(u.searchParams.has('platform'),false);
+ assert.deepEqual(JSON.parse(new URLSearchParams(u.hash.slice(1)).get('platform')),{browser:'edge',os:'mac',name:null});
+});
 test('signup navigation uses top-level API start and no mailproof in app storage',async()=>{const e=env();await e.context.OTPandaSession.start('signup');assert.ok(e.context.location.assigned.startsWith('https://otpanda-api.abrahammurciano.workers.dev/auth/signup/start?'));assert.deepEqual(Object.keys(JSON.parse(e.stored)).sort(),['created','state','verifier']);});
 test('older authenticator API without getTransports still verifies with an empty optional list',async()=>{const e=signupEnv();await e.context.OTPandaSession.ready;const bytes=new Uint8Array([1]).buffer;e.context.navigator={credentials:{create:async()=>({id:'AQ',rawId:bytes,type:'public-key',getClientExtensionResults:()=>({}),response:{clientDataJSON:bytes,attestationObject:bytes}})}};e.context.fetch=async(url,o)=>{assert.deepEqual(JSON.parse(o.body).response.response.transports,[]);return{ok:true,text:async()=>JSON.stringify({handoff:token,expiresAt:NOW+60000})};};await e.context.OTPandaSession.passkey();assert.equal(e.context.OTPandaSession.status(),'completing');});
 test('signup cancellation exposes explicit retry status without keeping ceremony secret',async()=>{const e=signupEnv();await e.context.OTPandaSession.ready;e.context.navigator={credentials:{create:async()=>{throw Error('cancelled');}}};await e.context.OTPandaSession.passkey();assert.equal(e.context.OTPandaSession.status(),'signup-retry-required');assert.equal(e.stored,undefined);});

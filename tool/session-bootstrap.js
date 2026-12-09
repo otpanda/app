@@ -7,6 +7,16 @@
   const CHALLENGE_MAX_AHEAD = 120000 + 300000;
   const API = 'https://otpanda-api.abrahammurciano.workers.dev';
   const REDIRECT = 'https://otpanda.github.io/app/';
+  // The self-declared platform report every session-creating start carries (display only, never authority).
+  // Anything odd while reading the user agent means no report: a report must never break a sign-in.
+  const platformReport = () => {
+    try {
+      const ua = navigator.userAgent ?? '';
+      const browser = /Edg\//.test(ua) ? 'edge' : /OPR\//.test(ua) ? 'opera' : /SamsungBrowser\//.test(ua) ? 'samsung' : /Chrome\//.test(ua) ? 'chrome' : /Firefox\//.test(ua) ? 'firefox' : /Safari\//.test(ua) ? 'safari' : 'other';
+      const os = /Windows/.test(ua) ? 'windows' : /Android/.test(ua) ? 'android' : /iPhone|iPad|iPod/.test(ua) ? 'ios' : /CrOS/.test(ua) ? 'chromeos' : /Mac OS X|Macintosh/.test(ua) ? 'mac' : /Linux/.test(ua) ? 'linux' : 'other';
+      return { browser, os, name: null };
+    } catch { return undefined; }
+  };
   const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.labels', 'https://www.googleapis.com/auth/gmail.settings.basic'];
   const sameScopes = v => { if (typeof v !== 'string') return false; const p = v.split(' '); return p.length === GMAIL_SCOPES.length && new Set(p).size === p.length && GMAIL_SCOPES.every(x => p.includes(x)); };
   const KEY = 'otpanda.restore.tab.v1';
@@ -662,7 +672,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(location.origin+location.pathname!==REDIRECT||location.search||typeof email!=='string'||email.length>254||typeof proof!=='string'||(proof&&!/^otpda_[A-Za-z0-9_-]{55}$/.test(proof)&&! /^[A-HJ-NP-Z2-9]{8}$/i.test(proof.replaceAll(' ','').replaceAll('-',''))))throw Error('Valid signup details required');
       const carry=sharingEnabled&&route==='invite'?inviteToken:null;clear();if(carry){inviteToken=carry;stashInvite(carry);}const attempt=generation,verifier=random(),state=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));if(attempt!==generation)return;
       sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(route&&route!=='invite'?{route}:{}),...(carry?{inviteContinuation:true,inviteAuto:true}:{}),created:Date.now(),email}));
-      const u=new URL(API+'/auth/signup/app');u.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT});u.hash=new URLSearchParams({action:proof?'begin':'email',email,...(proof?{email_token:proof}:{})});location.assign(u.href);
+      const u=new URL(API+'/auth/signup/app');u.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT});const report=platformReport();u.hash=new URLSearchParams({action:proof?'begin':'email',email,...(proof?{email_token:proof}:{}), ...(report?{platform:JSON.stringify(report)}:{})});location.assign(u.href);
     },
     access:()=>{if(phoneLoggingOut)return undefined;if(access!==undefined&&serverNow()>=expires){status='session-paused';return undefined;}return access;},
     clear:()=>{clearPhoneProfile();if(access)dropHandoffIntents();showRoute('codes',true);resetReadRestore();forgetView();forgetProfile();try{localStorage.removeItem('otpanda-session-present');}catch{}clear();status='idle';try{sessionStorage.removeItem(KEY);}catch{}},
@@ -1091,7 +1101,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       if(mode==='restore'){if(!await takeLease(state,()=>attempt===generation)){if(attempt===generation)status='session-paused';return;}if(attempt!==generation){releaseLease(state);return;}}
       try{
       sessionStorage.setItem(KEY,JSON.stringify({verifier,state,...(mode==='restore'?{restore:true}:{}),...(route&&route!=='invite'?{route}:{}),...(sharingEnabled&&route==='invite'&&inviteToken?{inviteContinuation:true}:{}),created:Date.now(),...(mode==='google'?{action:'google'}:{}),...(carry?{inviteContinuation:true,inviteAuto:mode==='signup'}:{}),...(mode==='restore'?{view}:{})}));
-      const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='restore'?{restore_v:'1'}:{}),...(mode==='google'?{remember:remember?'yes':'no'}:{})});location.assign(url.href);}catch(err){if(mode==='restore')releaseLease(state);throw err;}
+      const url=new URL(API+(mode==='google'?'/auth/google/start':mode==='signup'?'/auth/signup/start':mode==='login'?'/auth/login/start':'/auth/restore'));const report=mode==='restore'?undefined:platformReport();url.search=new URLSearchParams({challenge,state,redirect_uri:REDIRECT,...(mode==='restore'?{restore_v:'1'}:{}),...(mode==='google'?{remember:remember?'yes':'no'}:{}),...(report?{platform:JSON.stringify(report)}:{})});location.assign(url.href);}catch(err){if(mode==='restore')releaseLease(state);throw err;}
     },
   }),writable:false,configurable:false});
 })();
