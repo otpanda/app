@@ -184,4 +184,72 @@ void main() {
     expect(device.id, isNull);
     expect(custody.record, isNull);
   });
+  for (final c in [
+    (
+      name: 'sends the platform report with the claim',
+      provider: () async => <String, Object?>{
+        'browser': null,
+        'os': 'android',
+        'name': 'Pixel 8',
+      },
+      expected: <String, Object?>{
+        'browser': null,
+        'os': 'android',
+        'name': 'Pixel 8',
+      },
+    ),
+    (
+      name: 'a platform report that fails to build is left out of the claim',
+      provider: () async => throw StateError('no label'),
+      expected: null,
+    ),
+  ]) {
+    test(c.name, () async {
+      final custody = Custody(), key = FakeKeystore(), device = Store();
+      key.der = Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+      Map<String, dynamic>? claimBody;
+      Future<({int status, Map<String, dynamic>? body})> post(
+        String path,
+        Map<String, dynamic> b,
+      ) async {
+        if (path.endsWith('/time')) return (status: 404, body: null);
+        if (path.endsWith('/begin')) {
+          return (
+            status: 200,
+            body: {
+              'requestId': 'abcdefghijkl',
+              'rendezvous': 'otpda_${'A' * 55}',
+              'number': '123456',
+              'expiresAt': 500000,
+            },
+          );
+        }
+        claimBody = b;
+        return (
+          status: 200,
+          body: {
+            'outcome': 'claimed',
+            'kind': 'android',
+            'deviceId': 'mnopqrstuvwx',
+            'access': 'otpda_${'B' * 55}',
+            'accessExpiresAt': 600000,
+          },
+        );
+      }
+
+      final r = NativePhoneRequester(
+        post: post,
+        key: key,
+        custody: custody,
+        deviceStore: device,
+        platform: c.provider,
+        now: () => 1000,
+      );
+      await r.start();
+      final session = await r.claim();
+      expect(session.deviceId, 'mnopqrstuvwx');
+      expect(claimBody!['platform'], c.expected);
+      expect(claimBody!.containsKey('platform'), c.expected != null);
+    });
+  }
 }

@@ -157,21 +157,7 @@ class NativeAuth {
   /// The platform report every session-creating sign-in request carries: the OS
   /// and device name, fixed for the session by the server. A label the server
   /// would refuse is dropped here: a report must never break a sign-in.
-  Future<Map<String, Object?>> _platform() async {
-    String? name;
-    try {
-      name = await deviceLabel?.call();
-    } catch (_) {
-      name = null;
-    }
-    name = name
-        ?.replaceAll(RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true), '')
-        .trim();
-    if (name != null && (name.isEmpty || name.runes.length > 40)) name = null;
-    // Only the Android app wires a label source; any other client reports nothing it cannot vouch for.
-    return {'browser': null, 'os': deviceLabel == null ? null : 'android', 'name': name};
-  }
-
+  Future<Map<String, Object?>> _platform() => platformReport(deviceLabel);
 
   /// Builds the URL the Custom Tab opens (the Pages app, which signs in and
   /// continues to /auth/native/approve) for a PKCE challenge and state.
@@ -1033,4 +1019,29 @@ class NativeAuth {
     await store.clear();
     await keystore.deleteKey();
   }
+}
+
+/// The platform a native client reports when it signs in: the OS family and
+/// device name, fixed for the session by the server. A label the server would
+/// refuse is dropped here: a report must never break a sign-in. Only the
+/// Android app wires a label source; any other client reports nothing it
+/// cannot vouch for.
+Future<Map<String, Object?>> platformReport(
+  Future<String?> Function()? deviceLabel,
+) async {
+  String? name;
+  try {
+    name = await deviceLabel?.call();
+  } catch (_) {
+    name = null;
+  }
+  name = name
+      ?.replaceAll(RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true), '')
+      .trim();
+  if (name != null && (name.isEmpty || name.runes.length > 40)) name = null;
+  return {
+    'browser': null,
+    'os': deviceLabel == null ? null : 'android',
+    'name': name,
+  };
 }
