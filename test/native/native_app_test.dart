@@ -271,10 +271,18 @@ void main() {
         );
         await t.tap(find.byTooltip('Dismiss'));
         await t.pumpAndSettle();
-        expect(find.byKey(const Key('auth-message')), findsNothing);
+        // A dismissed notice stays mounted but renders nothing.
+        expect(find.byKey(const Key('auth-message')), findsOneWidget);
+        expect(
+          find.text('OTPanda could not be reached. Try again later.'),
+          findsNothing,
+        );
         await t.tap(google);
         await t.pumpAndSettle();
-        expect(find.byKey(const Key('auth-message')), findsOneWidget);
+        expect(
+          find.text('OTPanda could not be reached. Try again later.'),
+          findsOneWidget,
+        );
       },
     );
 
