@@ -29,6 +29,16 @@ export const b64url = bytes => {
   return btoa(s).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 };
 const random = c => b64url(c.getRandomValues(new Uint8Array(32)));
+// The self-declared platform report carried on sign-in (display only, never authority). An unreadable
+// user agent reports nothing: a report must never break a sign-in.
+export function platformReport() {
+  try {
+    const ua = globalThis.navigator?.userAgent ?? '';
+    const browser = /Edg\//.test(ua) ? 'edge' : /OPR\//.test(ua) ? 'opera' : /SamsungBrowser\//.test(ua) ? 'samsung' : /Chrome\//.test(ua) ? 'chrome' : /Firefox\//.test(ua) ? 'firefox' : /Safari\//.test(ua) ? 'safari' : 'other';
+    const os = /Windows/.test(ua) ? 'windows' : /Android/.test(ua) ? 'android' : /iPhone|iPad|iPod/.test(ua) ? 'ios' : /CrOS/.test(ua) ? 'chromeos' : /Mac OS X|Macintosh/.test(ua) ? 'mac' : /Linux/.test(ua) ? 'linux' : 'other';
+    return { browser, os, name: null };
+  } catch { return undefined; }
+}
 export async function pkceChallenge(verifier, c = globalThis.crypto) {
   return b64url(await c.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
 }
@@ -122,7 +132,8 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
     // The key is made only now, non-extractable. It replaces the old record only after the exchange succeeds.
     const pair = await c.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
     const publicKey = b64url(await c.subtle.exportKey('raw', pair.publicKey));
-    const r = await post('/auth/extension/exchange', { code, redirect: redirectKey, renewal_key: publicKey, verifier });
+    const report = platformReport();
+    const r = await post('/auth/extension/exchange', { code, redirect: redirectKey, renewal_key: publicKey, verifier, ...(report ? { platform: report } : {}) });
     if (r.status === 401 || r.status === 400 || r.status === 403) return { ok: false, error: 'rejected' };
     if (r.status !== 200 || !r.json || !validExchange(r.json) || typeof r.json.device_id !== 'string' || typeof r.json.access !== 'string' || !Number.isSafeInteger(r.json.access_expires_at)) return { ok: false, error: 'unavailable' };
     if (mine !== generation) return { ok: false, error: 'cancelled' };
