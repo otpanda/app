@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:otpanda_client/native/android_adapters.dart';
 
 import 'package:material_ui/material_ui.dart'
-    show Checkbox, MaterialApp, Scaffold;
+    show Checkbox, MaterialApp, Scaffold, SelectableText;
 import 'package:otpanda_client/auth_entry.dart';
 import 'package:flutter/widgets.dart' show Key, Size, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
@@ -271,17 +271,36 @@ void main() {
         );
         await t.tap(find.byTooltip('Dismiss'));
         await t.pumpAndSettle();
-        // A dismissed notice stays mounted but renders nothing.
+        // A dismissed notice stays mounted but renders nothing. The message
+        // is a SelectableText, which find.text never matches, so assert on
+        // the descendant SelectableText itself.
         expect(find.byKey(const Key('auth-message')), findsOneWidget);
         expect(
-          find.text('OTPanda could not be reached. Try again later.'),
+          find.descendant(
+            of: find.byKey(const Key('auth-message')),
+            matching: find.byType(SelectableText),
+          ),
           findsNothing,
         );
         await t.tap(google);
         await t.pumpAndSettle();
         expect(
-          find.text('OTPanda could not be reached. Try again later.'),
+          find.descendant(
+            of: find.byKey(const Key('auth-message')),
+            matching: find.byType(SelectableText),
+          ),
           findsOneWidget,
+        );
+        expect(
+          t
+              .widget<SelectableText>(
+                find.descendant(
+                  of: find.byKey(const Key('auth-message')),
+                  matching: find.byType(SelectableText),
+                ),
+              )
+              .data,
+          'OTPanda could not be reached. Try again later.',
         );
       },
     );
