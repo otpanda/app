@@ -274,8 +274,15 @@ class NativeAuth {
     if (source == null || !source.available) {
       throw const NativeAuthException('unavailable');
     }
-    return _withNewKey((key) async {
+    String? issued;
+    final session = await _withNewKey((key) async {
       final enroll = _newSeedEnroll();
+      String? known;
+      try {
+        known = await recognition?.read();
+      } catch (_) {
+        known = null;
+      }
       final b = await _post('/auth/native/passkey/begin', {
         'renewal_key': key,
         'enroll': enroll,
@@ -306,14 +313,29 @@ class NativeAuth {
       if ((response['response'] as Map)['userHandle'] is! String) {
         throw const NativeAuthException('protocol');
       }
-      return _post('/auth/native/passkey/complete', {
+      final r = await _post('/auth/native/passkey/complete', {
         'renewal_key': key,
         'token': b.body!['token'],
         'response': response,
         'platform': await _platform(),
         'enroll': enroll,
+        if (known != null && known.isNotEmpty && known.length <= 200)
+          'recognition': known,
       });
+      final n = r.body?['recognition'];
+      if (r.status == 200 && n is String && n.isNotEmpty && n.length <= 200) {
+        issued = n;
+      }
+      return r;
     });
+    // Storage failure must not undo a completed sign-in.
+    final v = issued;
+    if (v != null) {
+      try {
+        await recognition?.write(v);
+      } catch (_) {}
+    }
+    return session;
   }
 
   /// Google flavor only. 409 browser_required means the account needs the
@@ -1003,6 +1025,12 @@ class NativeAuth {
     _signupToken = null;
     _signupOptions = null;
     _signingIn = false;
+    final n = r.body?['recognition'];
+    if (n is String && n.isNotEmpty && n.length <= 200) {
+      try {
+        await recognition?.write(n);
+      } catch (_) {}
+    }
     return s;
   }
 
