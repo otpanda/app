@@ -59,6 +59,7 @@ class NativePhoneRequester {
     required this.deviceStore,
     this.clientKind = 'android',
     this.adopt,
+    this.platform,
     int Function()? now,
     int Function()? monotonic,
   }) : now = now ?? (() => DateTime.now().millisecondsSinceEpoch),
@@ -72,6 +73,11 @@ class NativePhoneRequester {
   final PhoneRequestCustody custody;
   final NativeSecureStore deviceStore;
   final Future<void> Function(String deviceId, Uint8List publicKey)? adopt;
+
+  /// The platform report sent with the claim. Null sends none (a client that
+  /// cannot vouch for one). A report that fails to build is left out: it must
+  /// never break a sign-in.
+  final Future<Map<String, Object?>> Function()? platform;
   final int Function() now;
   Future<void> _tail = Future<void>.value();
 
@@ -471,12 +477,19 @@ class NativePhoneRequester {
       throw const NativeAuthException('phone_expired');
     }
     final signed = await _signed(p, 'claim');
+    Map<String, Object?>? report;
+    try {
+      report = await platform?.call();
+    } catch (_) {
+      report = null;
+    }
     final sent = _mono();
     final b = await _post('claim', {
       ...signed,
       'verifier': p['verifier'],
       'claim_nonce': p['nonce'],
       'kind': clientKind,
+      if (report != null) 'platform': report,
     });
     final recv = _mono();
     if (b['serverNow'] != null && _validInstant(b['serverNow'])) {

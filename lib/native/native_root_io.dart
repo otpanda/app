@@ -365,6 +365,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       key: phoneKey,
       custody: const ChannelPhoneRequestCustody(),
       deviceStore: _PrefsDeviceStore(),
+      platform: () => platformReport(androidDeviceLabel),
       adopt: (id, publicKey) {
         if (!signedOut()) throw const NativeAuthException('already_signed_in');
         return phoneKey.adopt(id, publicKey);
