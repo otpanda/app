@@ -15,3 +15,11 @@ The release workflow runs when a release is published for a tag that is `vX.Y.Z`
 - Android: `versionName` is the full tag without `v` (`1.0.0a0.1`). `versionCode` is `2026112600 + run number`, which only goes up, so a new build always updates over an older one without uninstalling. It never depends on the tag text, so `v1.0.0a0.1` updates over `v0.1.0-alpha.35`.
 - Web, Windows, macOS, Linux: the build name is the leading numeric `X.Y.Z` of the tag (`1.0.0`), the build number is the run number, and the full version is passed as `APP_VERSION` and shown in About.
 - Browser extension: its manifest version is the fixed `0.0.1` in `tool/extension/package.mjs`, not derived from the tag.
+
+## Pre-release checklist: client releases that depend on new API behavior
+
+A client that sends what the deployed API rejects breaks sign-in in the field; this is what broke a1.4. Before publishing any client release whose changes need new API behavior:
+
+1. **Record the minimum compatible API version.** The client PR that introduces the dependency names the lowest API version that accepts it (for example "needs API v0.1.47 or later"), and the release notes of the first client release carrying it repeat that version.
+2. **Confirm that API version is actually deployed to production, by probing production.** A merge to `main`, a tag, or a published API release is not proof: the API deploys only when its release workflow finishes. Probe a production endpoint for the new behavior. If production is behind, deploy the API first or hold the client release.
+3. **Verify both the candidate client and the previous supported client work against production.** Exercise the changed path on the candidate build against production, and check the previous supported client version still works against the same production. Both must pass before publishing.
