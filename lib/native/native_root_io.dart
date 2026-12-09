@@ -203,6 +203,16 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       localLock.ready &&
       !localLock.locked &&
       localLock.foreground;
+
+  /// Current-check for the offline enrollment flow. The passkey sheet hands
+  /// its result back before Flutter reports `resumed` (the same ordering
+  /// exportCurrent handles), and the lock controller marks foreground=false on
+  /// any non-resumed state, so a check made right at the callback would fail
+  /// and cancel the enrollment. Wait, bounded, for the settle, then run the
+  /// same checks; a user who really left still fails them.
+  Future<bool> _enrollmentCurrent(String owner) async =>
+      await _foreground.settled() && await _currentOfflineOwner(owner);
+
   void _workspaceChanged() {
     if (mounted) setState(() {});
   }
@@ -448,11 +458,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         native: SeedEnrollmentNativeAdapter(seedNative),
         api: seedApi,
         passkey: SeedPasskeyStepUp(passkeys),
-        isCurrent: _currentOfflineOwner,
+        isCurrent: _enrollmentCurrent,
       ),
       custody: AndroidSeedCustody(),
       sync: seedNative,
-      isCurrent: _currentOfflineOwner,
+      isCurrent: _enrollmentCurrent,
       installId: () =>
           SeedInstallId(SeedInstallIdChannelStore(seedChannel)).get(),
     );
