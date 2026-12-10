@@ -304,6 +304,58 @@ void main() {
     },
   );
 
+  testWidgets('device sign-out feedback stays in Devices and sessions', (
+    t,
+  ) async {
+    final f = FakeRecovery(st());
+    t.view.physicalSize = const Size(390, 1800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    const protectionKey = Key('fixture-protection-section');
+    const devicesKey = Key('fixture-devices-section');
+    Widget section(Key key, String title, List<Widget> children) =>
+        Column(key: key, children: [Text(title), ...children]);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecoveryPanel(
+              bridge: f,
+              sections: const {
+                RecoverySection.emailRecovery,
+                RecoverySection.devices,
+              },
+              sectionCard: (title, children) =>
+                  section(protectionKey, title, children),
+              devicesCard: (children) =>
+                  section(devicesKey, 'Devices & sessions', children),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Sign out this device'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, 'Sign out'));
+    await t.pumpAndSettle();
+    expect(f.log.single, 'change:session-revoke:d2:false');
+    final message = find.text('Device signed out.');
+    expect(message, findsOneWidget);
+    expect(
+      find.descendant(of: find.byKey(devicesKey), matching: message),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byKey(protectionKey), matching: message),
+      findsNothing,
+    );
+    expect(
+      t.getTopLeft(message).dy,
+      lessThan(t.getTopLeft(find.byTooltip('Sign out this device')).dy),
+    );
+  });
+
   testWidgets('refusal is generic and state reloads', (t) async {
     final f = FakeRecovery(st())..failChange = true;
     await panel(t, f);
