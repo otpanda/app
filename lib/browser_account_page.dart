@@ -2112,7 +2112,21 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   List<Widget> protectionItems() {
     if (bridge is! AuthEntryBridge) return const [];
     return [
-      if (securityInfo == null && securityFailed)
+      if (securityInfo == null && settingsOffline)
+        // Offline: no read is running, so no spinner and no error. The last
+        // known position for this sign-in shows disabled when we have it.
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Extra verification on new devices'),
+          subtitle: const Text(_verificationCopy),
+          trailing:
+              lastExtraVerificationOwner != null &&
+                  lastExtraVerificationOwner == sessionOwner &&
+                  lastExtraVerification != null
+              ? Switch(value: lastExtraVerification!, onChanged: null)
+              : null,
+        )
+      else if (securityInfo == null && securityFailed)
         // The owner (the security read) clears this on the next good read.
         OtpNotice(
           key: const Key('security-load-failed'),
@@ -2147,7 +2161,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 ),
         )
       else ...[
-        if (securityFailed)
+        if (securityFailed && !settingsOffline)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: OtpNotice(
@@ -2166,7 +2180,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           title: const Text('Extra verification on new devices'),
           subtitle: const Text(_verificationCopy),
           value: securityInfo!['enabled'] as bool,
-          onChanged: busy ? null : (enabled) => changeSecurity(enabled, false),
+          onChanged: busy || settingsOffline
+              ? null
+              : (enabled) => changeSecurity(enabled, false),
         ),
         if (_recovery == null && securityInfo!['enabled'] == true)
           const Padding(
@@ -2242,6 +2258,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       ? bridge as RecoveryBridge
       : null;
 
+  /// The app knows there is no connection: the session is paused, or the
+  /// workspace read already lost the transport. Server-dependent settings
+  /// sections show their last known or static state, disabled, behind the
+  /// single offline status card - no scattered spinners or load errors.
+  bool get settingsOffline =>
+      status == 'session-paused' || workspace.offlineView;
+
   Widget accountSecurityPage() {
     final r = _recovery;
     final items = [
@@ -2251,7 +2274,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (overviewStale && overview != null)
+        if (overviewStale && overview != null && !settingsOffline)
           const Padding(
             padding: EdgeInsets.only(bottom: 8),
             child: OtpNotice(
@@ -2277,6 +2300,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 sessionOwner != null && lastRecoveryOwner == sessionOwner
                 ? lastRecovery
                 : null,
+            offline: settingsOffline,
             refreshListenable: widget.statusRefreshListenable,
             onStatus: (v) {
               lastRecovery = v;
@@ -2313,6 +2337,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         : RecoveryPanel(
             bridge: r,
             extraVerificationEnabled: securityInfo?['enabled'] == true,
+            offline: settingsOffline,
             sections: const {RecoverySection.passkeys},
             sectionCard: (title, children) => Padding(
               padding: const EdgeInsets.only(bottom: 72),
@@ -2345,6 +2370,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       builder: (context, box) {
         final wide = box.maxWidth > settingsWideBreakpoint;
         final inCategory = !wide && settingsCategory != null;
+        // One offline concept for the whole settings page: a paused session
+        // or a workspace that lost its transport. Every server-dependent
+        // section degrades behind the single status card below.
+        final offline = paused || workspace.offlineView;
         return Scaffold(
           floatingActionButton:
               passkeysOpen && _canAddPasskey && !workspace.offlineView
@@ -2396,18 +2425,21 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 height: 4,
                 child: busy ? const LinearProgressIndicator() : null,
               ),
-              if (paused)
-                MaterialBanner(
-                  content: const Text(
-                    'Your session is paused. Settings that need the server '
-                    'will load when it continues.',
+              if (offline)
+                // The one status indicator for offline: the app's standard
+                // status card, not a banner, persistent while it applies.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: OtpNotice(
+                    key: const Key('settings-offline'),
+                    severity: OtpNoticeSeverity.info,
+                    message: "You're offline.",
+                    dismiss: OtpNoticeDismiss.persistent,
+                    actionLabel: paused ? 'Continue session' : null,
+                    onAction: paused
+                        ? () => run(() => bridge.start('restore'))
+                        : null,
                   ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => run(() => bridge.start('restore')),
-                      child: const Text('Continue session'),
-                    ),
-                  ],
                 ),
               if (message.isNotEmpty)
                 Padding(
@@ -2451,7 +2483,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.account: _WhenShown(
                       onShown: () {
                         accountPagesShown++;
-                        if (workspace.offlineView) return;
+                        if (offline) {
+                          // Mark the read wanted: the per-second tick starts
+                          // it once the session is restored, and the panel
+                          // re-reads when its offline flag lifts.
+                          securityRequested = true;
+                          return;
+                        }
                         ensureOverview();
                         if (!securityRequested) {
                           securityRequested = true;
@@ -2473,14 +2511,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         if (accountPagesShown <= 0) stopSecurityListening();
                       },
                       child: OfflineGate(
-                        offline: workspace.offlineView,
+                        offline: offline,
                         child: passkeysOpen
                             ? passkeysPage()
                             : accountSecurityPage(),
                       ),
                     ),
                     SettingsCategory.sources: OfflineGate(
-                      offline: workspace.offlineView,
+                      offline: offline,
                       child: SourceSettings(
                         key: ValueKey((sessionOwner, sessionKey)),
                         controller: workspace,
@@ -2494,7 +2532,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.about: const AboutPage(),
                     if (sharingClient != null)
                       SettingsCategory.sharing: OfflineGate(
-                        offline: workspace.offlineView,
+                        offline: offline,
                         child: SharingPage(
                           key: ValueKey((
                             sharingIdentity,

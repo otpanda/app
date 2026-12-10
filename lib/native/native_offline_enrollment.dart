@@ -113,6 +113,40 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
+  /// Toggle off: stop offline capability for this owner and delete every
+  /// offline key and seed, locally and (through the owed server delete the
+  /// status loop retries) on the server. The UI confirms before calling.
+  /// Works offline: the local erase commits now, the server catches up.
+  Future<void> disable() async {
+    final who = owner, generation = _generation;
+    if (who == null || busy || !await isCurrent(who)) return;
+    busy = true;
+    message = null;
+    _emit();
+    try {
+      final state = await custody.readOwnerState(who);
+      await sync.erase(
+        owner: who,
+        epoch: state.epoch,
+        reason: SeedEraseReason.disable,
+      );
+      if (_disposed || generation != _generation || !await isCurrent(who)) {
+        return;
+      }
+      confirmed = false;
+      message =
+          'Offline keys were deleted. Codes on this device no longer work without a connection.';
+    } catch (_) {
+      if (!_disposed && generation == _generation) {
+        message = 'Offline keys could not be deleted. Try again.';
+      }
+    } finally {
+      busy = false;
+      _emit();
+    }
+    await refresh();
+  }
+
   void _emit() {
     if (!_disposed) notifyListeners();
   }
