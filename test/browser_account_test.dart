@@ -1498,6 +1498,30 @@ void main() {
     );
   });
 
+  testWidgets('only mounts the online sign-in requests on the codes page', (
+    t,
+  ) async {
+    const approval = Key('test-pending-sign-ins');
+    Widget page(String status) => MaterialApp(
+      home: BrowserAccountPage(
+        key: ValueKey(status),
+        bridge: Bridge()..status = status,
+        workspaceEnabled: true,
+        accountOnly: true,
+        pendingSignIns: const SizedBox(key: approval),
+      ),
+    );
+
+    await t.pumpWidget(page('restored'));
+    await t.pumpAndSettle();
+    expect(find.byKey(approval), findsOneWidget);
+
+    await t.pumpWidget(page('session-paused'));
+    await t.pumpAndSettle();
+    expect(find.byKey(approval), findsNothing);
+    expect(find.byKey(const Key('product-top-bar')), findsOneWidget);
+  });
+
   testWidgets(
     'a paused session degrades the settings page instead of replacing it',
     (t) async {
