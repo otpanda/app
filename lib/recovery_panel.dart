@@ -99,6 +99,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   bool busy = false, failed = false;
   String message = '';
   bool messageIsError = false;
+  RecoverySection? messageSection;
   int epoch = 0;
 
   @override
@@ -165,7 +166,11 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
     }
   }
 
-  Future<void> act(Future<void> Function() action, String done) async {
+  Future<void> act(
+    Future<void> Function() action,
+    String done, {
+    RecoverySection? section,
+  }) async {
     if (!mounted) return;
     final mine = ++epoch;
     setState(() {
@@ -190,6 +195,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
     setState(() {
       message = result;
       messageIsError = failedAction;
+      messageSection = section;
     });
     await load();
   }
@@ -379,6 +385,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         RecoveryChange(RecoveryKind.sessionRevoke, target: s.id),
       ),
       'Device signed out.',
+      section: RecoverySection.devices,
     );
   }
 
@@ -436,6 +443,8 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         ),
     ];
     final deviceKids = <Widget>[
+      if (message.isNotEmpty && messageSection == RecoverySection.devices)
+        _actionFeedback(),
       for (final d in s.sessions)
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -611,6 +620,15 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
     ];
   }
 
+  Widget _actionFeedback() => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: OtpError(
+      message,
+      key: const Key('recovery-message'),
+      notice: !messageIsError,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final s = status;
@@ -649,15 +667,9 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
             ],
           ),
         if (s == null) ...loadingGroups(),
-        if (message.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OtpError(
-              message,
-              key: const Key('recovery-message'),
-              notice: !messageIsError,
-            ),
-          ),
+        if (message.isNotEmpty &&
+            (messageSection != RecoverySection.devices || s == null))
+          _actionFeedback(),
         if (s != null) ...[
           if (s.request != null)
             OfflineGate(
