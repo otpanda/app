@@ -256,6 +256,9 @@ class NativeSessionBridge
   static const _reads = {
     '/v1/manage/account',
     '/v1/manage/session',
+    // Opt-in identity view the profile cache keys on (#515); without it the
+    // allowlist throw silently starves the cache write (#518).
+    '/v1/manage/session?view=cache-v1',
     '/v1/manage/entries',
     '/v1/manage/active-codes',
     '/v1/manage/sources',
