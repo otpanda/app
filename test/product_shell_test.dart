@@ -18,11 +18,21 @@ import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/main.dart';
 import 'package:otpanda_client/branding.dart';
 import 'package:otpanda_client/product_shell.dart';
+
+import 'package:otpanda_client/avatar_cache.dart';
 import 'package:otpanda_client/profile_header.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/service_logo.dart';
 import 'package:otpanda_client/session_contract.dart';
+
+class _NullAvatarStore implements AvatarStore {
+  const _NullAvatarStore();
+  @override
+  Future<CachedAvatar?> read(String key) async => null;
+  @override
+  Future<void> write(String key, Uint8List bytes) async {}
+}
 
 class FakeTransport implements BrowserSessionBridge {
   String state = 'restored';
@@ -2365,6 +2375,16 @@ void main() {
     WidgetTester t, {
     String? picture,
   }) async {
+    final requests = <String>[];
+    ProfileAvatar.debugStore = const _NullAvatarStore();
+    ProfileAvatar.debugLoader = (url) async {
+      requests.add(url);
+      return null;
+    };
+    addTearDown(() {
+      ProfileAvatar.debugLoader = null;
+      ProfileAvatar.debugStore = null;
+    });
     final tr = FakeTransport(routes());
     final controller = ReadWorkspaceController(bridge: tr, clock: () => now);
     addTearDown(controller.dispose);
@@ -2385,12 +2405,8 @@ void main() {
     );
     final avatar = find.byType(ProfileAvatar);
     expect(avatar, findsOneWidget);
-    return [
-      for (final i in t.widgetList<Image>(
-        find.descendant(of: avatar, matching: find.byType(Image)),
-      ))
-        (i.image as NetworkImage).url,
-    ];
+    await t.pumpAndSettle();
+    return requests;
   }
 
   testWidgets('home header avatar falls back to Gravatar like Settings', (
@@ -2401,7 +2417,7 @@ void main() {
 
   testWidgets('home header avatar tries the Google picture first', (t) async {
     const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
-    expect(await headerAvatarUrls(t, picture: g), [g]);
+    expect((await headerAvatarUrls(t, picture: g)).first, g);
   });
 
   // #432: the selection affordance follows the device's primary input,
