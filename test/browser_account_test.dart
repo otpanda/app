@@ -1513,10 +1513,11 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      // The settings menu still renders; the paused state shows as a banner
-      // with the manual restore, not a replacement screen.
+      // The settings menu still renders; offline shows as a single status
+      // card with the manual restore, not a replacement screen.
       expect(find.text('Settings'), findsWidgets);
-      expect(find.textContaining('Your session is paused.'), findsOneWidget);
+      expect(find.text("You're offline."), findsOneWidget);
+      expect(find.byKey(const Key('settings-offline')), findsOneWidget);
       await t.tap(find.text('Continue session'));
       await t.pumpAndSettle();
       expect(b.startedModes, ['restore']);

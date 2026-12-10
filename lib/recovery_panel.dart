@@ -58,6 +58,13 @@ class RecoveryPanel extends StatefulWidget {
 
   /// Called with every status a live read lands.
   final void Function(RecoveryStatus status)? onStatus;
+
+  /// The app knows there is no connection (paused session or offline
+  /// workspace). The panel shows only what it already has - a cached or
+  /// loaded status, else static copy with no controls - and starts no read
+  /// until the flag lifts, so nothing spins or errors just from being
+  /// offline. The host dims and blocks the section on top of this.
+  final bool offline;
   const RecoveryPanel({
     super.key,
     required this.bridge,
@@ -73,6 +80,7 @@ class RecoveryPanel extends StatefulWidget {
     this.cachedStatus,
     this.onStatus,
     this.refreshListenable,
+    this.offline = false,
   });
   bool get _all => sections.length == RecoverySection.values.length;
   /// Fires when something outside this panel changed the account state it
@@ -96,7 +104,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
     super.initState();
     status = widget.cachedStatus;
     widget.refreshListenable?.addListener(_onExternalRefresh);
-    load();
+    if (!widget.offline) load();
   }
 
   @override
@@ -114,12 +122,20 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       status = null;
       failed = false;
       message = '';
+      if (!widget.offline) load();
+    } else if (oldWidget.offline && !widget.offline) {
+      // Back online: read fresh rather than keep the static offline state.
+      failed = false;
       load();
+    } else if (widget.offline &&
+        !identical(oldWidget.cachedStatus, widget.cachedStatus)) {
+      // No read runs while offline; adopt the host's newer cached state.
+      status = widget.cachedStatus;
     }
   }
 
   void _onExternalRefresh() {
-    if (mounted && !busy) load();
+    if (mounted && !busy && !widget.offline) load();
   }
 
   @override
@@ -466,7 +482,11 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         // the state. The notice below explains how the two protections interact.
         subtitle: const Text(_emailCopy),
         value: s.escapeEnabled,
-        onChanged: busy ? null : (on) => on ? enable() : disable(),
+        // No writes while offline: the switch shows the last known state,
+        // disabled. The host gate blocks the whole section on top of this.
+        onChanged: busy || widget.offline
+            ? null
+            : (on) => on ? enable() : disable(),
       ),
       // Always shown, loading and loaded: the text is conditional ("If
       // Email-only recovery is on"), so it is true in every state and the
@@ -531,7 +551,10 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
             contentPadding: EdgeInsets.zero,
             title: const Text('Email-only recovery'),
             subtitle: const Text(_emailCopy),
-            trailing: failed
+            // After a failed read the retry row is the only state, and
+            // offline the section is simply unavailable: a spinner would
+            // animate forever in both cases.
+            trailing: failed || widget.offline
                 ? null
                 : const Padding(
                     padding: EdgeInsets.all(12),
@@ -588,10 +611,13 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           ),
           const SizedBox(height: 8),
         ],
-        if (busy && s == null && widget.sectionCard == null)
+        if (busy && s == null && widget.sectionCard == null && !widget.offline)
           const LinearProgressIndicator(),
-        if (s == null) ...loadingGroups(),
-        if (failed)
+        // A load failure leads the panel: the notice and its retry sit
+        // directly above the section they concern, never stranded below
+        // every card. Offline there is no error to show at all - the
+        // page-level status card already says why sections are disabled.
+        if (failed && !widget.offline)
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -609,6 +635,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
               const SizedBox(height: 8),
             ],
           ),
+        if (s == null) ...loadingGroups(),
         if (message.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),

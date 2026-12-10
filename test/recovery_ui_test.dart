@@ -567,9 +567,71 @@ void main() {
       );
       await t.ensureVisible(find.text('Try again'));
       await t.pumpAndSettle();
+      // The failure notice leads the panel: it sits above the section it
+      // concerns, never stranded below every card.
+      final noticeY = t
+          .getTopLeft(find.byKey(const Key('recovery-load-failed')))
+          .dy;
+      final sectionY = t.getTopLeft(find.text('Email-only recovery')).dy;
+      expect(
+        noticeY,
+        lessThan(sectionY),
+        reason: 'the load failure sits next to the recovery settings',
+      );
       await t.tap(find.text('Try again'));
       await t.pumpAndSettle();
       expect(reads, 2);
+    },
+  );
+
+  testWidgets(
+    'offline shows only what it has: no read, no spinner, no load error, and it re-reads when back online',
+    (t) async {
+      var reads = 0;
+      final bridge = FakeRecovery(st())
+        ..statusReader = () {
+          reads++;
+          return Future<RecoveryStatus>.value(st());
+        };
+      Widget panelFor(bool offline, {RecoveryStatus? cached}) => MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecoveryPanel(
+              bridge: bridge,
+              sections: const {RecoverySection.emailRecovery},
+              offline: offline,
+              cachedStatus: cached,
+              sectionCard: (title, kids) =>
+                  Column(children: [Text(title), ...kids]),
+            ),
+          ),
+        ),
+      );
+      await t.pumpWidget(panelFor(true));
+      await t.pumpAndSettle();
+      expect(reads, 0, reason: 'no read starts while offline');
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byKey(const Key('recovery-load-failed')), findsNothing);
+      // Static copy still renders; the switch slot stays empty, dimmed by
+      // the host's gate, never an endless spinner.
+      expect(find.text('Email-only recovery'), findsOneWidget);
+      expect(find.byType(SwitchListTile), findsNothing);
+
+      // A cached status shows its last known state, disabled.
+      await t.pumpWidget(panelFor(true, cached: st(on: true)));
+      await t.pumpAndSettle();
+      expect(reads, 0);
+      final cachedSwitch = t.widget<SwitchListTile>(
+        find.byType(SwitchListTile).first,
+      );
+      expect(cachedSwitch.value, isTrue);
+      expect(cachedSwitch.onChanged, isNull);
+
+      // Back online: the panel re-reads and the live state takes over.
+      await t.pumpWidget(panelFor(false));
+      await t.pumpAndSettle();
+      expect(reads, 1);
+      expect(find.byType(SwitchListTile), findsOneWidget);
     },
   );
 

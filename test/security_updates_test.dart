@@ -121,6 +121,28 @@ Future<void> open(
 
 void main() {
   testWidgets(
+    'a paused session shows one offline status card and a static, disabled extra verification row',
+    (t) async {
+      final b = SecurityBridge()
+        ..status = 'session-paused'
+        ..clockNow = 100000;
+      await open(t, b);
+      // The single status indicator, in the app's standard status-card style.
+      expect(find.text("You're offline."), findsOneWidget);
+      expect(find.byKey(const Key('settings-offline')), findsOneWidget);
+      // The row is there with its copy, but nothing spins and nothing errors.
+      expect(find.text('Extra verification on new devices'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('Verification settings could not load.'), findsNothing);
+      // No read starts while offline; the tick starts one once restored.
+      expect(b.checks, 0);
+      // The section is dimmed and blocked by the gate.
+      expect(find.byKey(const Key('offline-gate-blocker')), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'first security read failure leaves a retry state, not a loading skeleton',
     (t) async {
       final b = SecurityBridge()
