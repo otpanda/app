@@ -55,7 +55,11 @@ class _G implements GoogleIdTokenSource {
 }
 
 class _Rig {
-  _Rig({this.ttlMs = 300000});
+  _Rig({this.ttlMs = 300000}) {
+    // The rig owns its controller: dispose it so an offline retry scheduled
+    // during a test never outlives the widget tree.
+    addTearDown(() => c.dispose());
+  }
   final int ttlMs;
   int now = 1800000000000;
   int renews = 0, challenges = 0;

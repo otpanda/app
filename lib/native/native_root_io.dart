@@ -159,6 +159,10 @@ class _Boot extends StatefulWidget {
 
 class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeSessionController controller;
+
+  /// The root disposes the controller only when it built it; an override
+  /// passed by a test or an embedder belongs to its caller.
+  late final bool _ownsController = widget.sessionOverride == null;
   late final NativeSessionBridge bridge;
   late final NativeWorkspaceCoordinator workspace;
   late final NativeOfflineWorkspaceRuntime offlineRuntime;
@@ -607,6 +611,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_maybeRecover);
+    if (_ownsController) controller.dispose();
     startup.dispose();
     devices.dispose();
     bridge.disposeRealtime();

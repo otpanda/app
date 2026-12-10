@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 
 import 'native_auth.dart';
@@ -19,15 +22,40 @@ enum NativeSessionPhase {
 /// Holds the current native session and drives renewal. No UI, no secrets
 /// beyond the in-memory access handle.
 class NativeSessionController extends ChangeNotifier {
-  NativeSessionController(this.auth, {DateTime Function()? clock})
-    : _now = clock ?? DateTime.now;
+  NativeSessionController(
+    this.auth, {
+    DateTime Function()? clock,
+    void Function() Function(Duration, void Function())? scheduleRetry,
+  }) : _now = clock ?? DateTime.now,
+       _scheduleRetry = scheduleRetry ?? _timerRetry;
 
   final NativeAuth auth;
   final DateTime Function() _now;
 
+  /// Returns a cancel handle for the scheduled action. Injectable so tests
+  /// drive the offline retry by hand instead of waiting on real timers.
+  final void Function() Function(Duration, void Function()) _scheduleRetry;
+
+  static void Function() _timerRetry(Duration delay, void Function() action) {
+    final timer = Timer(delay, action);
+    return timer.cancel;
+  }
+
   NativeSessionPhase _phase = NativeSessionPhase.unknown;
   NativeSession? _session;
   String? lastError;
+
+  /// While a renewal failure leaves the session offline, renewal is retried
+  /// on this backoff so pages recover within seconds of the connection
+  /// returning instead of waiting for the access token to expire.
+  static const List<Duration> offlineRetryDelays = [
+    Duration(seconds: 5),
+    Duration(seconds: 15),
+    Duration(seconds: 45),
+    Duration(minutes: 2),
+  ];
+  void Function()? _cancelRetry;
+  int _offlineRetryAttempt = 0;
 
   /// Bumped each time a sign-in attempt fails, so a dismissed error notice
   /// reappears on the next failure even when the message is identical and no
@@ -54,7 +82,37 @@ class NativeSessionController extends ChangeNotifier {
     _phase = p;
     _session = s;
     lastError = err;
+    if (p == NativeSessionPhase.offline) {
+      _scheduleOfflineRetry();
+    } else {
+      _cancelOfflineRetry();
+    }
     notifyListeners();
+  }
+
+  void _scheduleOfflineRetry() {
+    _cancelRetry?.call();
+    final delay = offlineRetryDelays[min(
+      _offlineRetryAttempt,
+      offlineRetryDelays.length - 1,
+    )];
+    _offlineRetryAttempt++;
+    _cancelRetry = _scheduleRetry(delay, () {
+      _cancelRetry = null;
+      if (_phase == NativeSessionPhase.offline) unawaited(_renew());
+    });
+  }
+
+  void _cancelOfflineRetry() {
+    _cancelRetry?.call();
+    _cancelRetry = null;
+    _offlineRetryAttempt = 0;
+  }
+
+  @override
+  void dispose() {
+    _cancelOfflineRetry();
+    super.dispose();
   }
 
   /// App start: renew from the Keystore key if a device id is stored.
