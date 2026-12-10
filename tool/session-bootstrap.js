@@ -1039,17 +1039,18 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
         if(profileRevoked||status!=='restored'||localStorage.getItem('otpanda-session-present')!=='yes'||typeof ownerId!=='string'||!/^[0-9a-f]{64}$/.test(sessionId))return '';
         const raw=localStorage.getItem(PROFILE_KEY);if(raw===null)return '';
         const v=raw.length<=4096?JSON.parse(raw):null,keys=v&&typeof v==='object'?Object.keys(v).sort().join(','):'';
-        if(!['email,ownerId,savedAt,sessionId','email,ownerId,picture,savedAt,sessionId'].includes(keys)||v.ownerId!==ownerId||v.sessionId!==sessionId||typeof v.email!=='string'||!v.email||v.email.length>254||!Number.isSafeInteger(v.savedAt)||(v.picture!==undefined&&(typeof v.picture!=='string'||v.picture.length>2048))){forgetProfile();return '';}
-        return JSON.stringify({email:v.email,...(v.picture===undefined?{}:{picture:v.picture}),savedAt:v.savedAt});
+        if(!['email,ownerId,savedAt,sessionId','email,ownerId,picture,savedAt,sessionId','email,name,ownerId,savedAt,sessionId','email,name,ownerId,picture,savedAt,sessionId'].includes(keys)||v.ownerId!==ownerId||v.sessionId!==sessionId||typeof v.email!=='string'||!v.email||v.email.length>254||!Number.isSafeInteger(v.savedAt)||(v.picture!==undefined&&(typeof v.picture!=='string'||v.picture.length>2048))||(v.name!==undefined&&(typeof v.name!=='string'||!v.name||v.name.length>100))){forgetProfile();return '';}
+        return JSON.stringify({email:v.email,...(v.picture===undefined?{}:{picture:v.picture}),...(v.name===undefined?{}:{name:v.name}),savedAt:v.savedAt});
       }catch{forgetProfile();return '';}
     },
-    profileWrite:(ownerId,sessionId,email,picture)=>{
+    profileWrite:(ownerId,sessionId,email,picture,name)=>{
       try{
         // A late response after sign-out finds the flag gone and writes nothing.
         if(profileRevoked||status!=='restored'||localStorage.getItem('otpanda-session-present')!=='yes')return;
         if(typeof ownerId!=='string'||!ownerId||ownerId.length>256||!/^[0-9a-f]{64}$/.test(sessionId)||typeof email!=='string'||!email||email.length>254||/[\u0000-\u001f\u007f]/.test(email))return;
         let pic;if(typeof picture==='string'&&picture.length<=2048){try{const u=new URL(picture);if(u.protocol==='https:'&&!u.username&&!u.password&&(u.hostname==='googleusercontent.com'||u.hostname.endsWith('.googleusercontent.com')))pic=picture;}catch{}}
-        localStorage.setItem(PROFILE_KEY,JSON.stringify({ownerId,sessionId,email,...(pic===undefined?{}:{picture:pic}),savedAt:Date.now()}));
+        let nm;if(typeof name==='string'){const v=name.normalize('NFC').trim();if(v&&v.length<=100&&!/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(v))nm=v;}
+        localStorage.setItem(PROFILE_KEY,JSON.stringify({ownerId,sessionId,email,...(pic===undefined?{}:{picture:pic}),...(nm===undefined?{}:{name:nm}),savedAt:Date.now()}));
       }catch{}
     },
     profileClear:forgetProfile,

@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/avatar_cache.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/google_link.dart';
 import 'package:otpanda_client/profile_cache.dart';
@@ -64,7 +67,7 @@ class CacheBridge extends Bridge implements ProfileCacheBridge {
   }
 
   @override
-  void profileWrite(String o, String s, String e, String? p) {
+  void profileWrite(String o, String s, String e, String? p, {String? name}) {
     writes++;
     stored = jsonEncode({
       'email': e,
@@ -112,6 +115,41 @@ class LinkBridge extends CacheBridge implements GoogleConnectBridge {
 
 const pictureA = 'https://lh3.googleusercontent.com/a/A=s96-c';
 const pictureB = 'https://lh3.googleusercontent.com/a/B=s96-c';
+
+final avatarPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+  'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
+class MemAvatarStore implements AvatarStore {
+  final entries = <String, CachedAvatar>{};
+  @override
+  Future<CachedAvatar?> read(String key) async => entries[key];
+  @override
+  Future<void> write(String key, Uint8List bytes) async {
+    entries[key] = (
+      bytes: bytes,
+      savedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}
+
+/// Replaces the avatar network fetch and disk cache with a recorder, and
+/// returns the list of requested URLs. The loader never serves bytes.
+List<String> stubAvatarLoader() {
+  final requests = <String>[];
+  ProfileAvatar.debugStore = MemAvatarStore();
+  ProfileAvatar.debugLoader = (url) async {
+    requests.add(url);
+    return null;
+  };
+  addTearDown(() {
+    ProfileAvatar.debugLoader = null;
+    ProfileAvatar.debugStore = null;
+  });
+  return requests;
+}
+
 String cacheWith(String? picture) => jsonEncode({
   'email': 'live@example.test',
   'picture': ?picture,
@@ -266,13 +304,23 @@ void main() {
   Finder googleImage() => find.byWidgetPredicate(
     (w) =>
         w is Image &&
-        w.image is NetworkImage &&
-        (w.image as NetworkImage).url.contains('googleusercontent'),
+        w.image is MemoryImage &&
+        listEquals((w.image as MemoryImage).bytes, avatarPng),
   );
 
   testWidgets(
     'cached picture shows first, live overview without one replaces it',
     (t) async {
+      final requests = <String>[];
+      ProfileAvatar.debugStore = MemAvatarStore();
+      ProfileAvatar.debugLoader = (url) async {
+        requests.add(url);
+        return url.contains('googleusercontent') ? avatarPng : null;
+      };
+      addTearDown(() {
+        ProfileAvatar.debugLoader = null;
+        ProfileAvatar.debugStore = null;
+      });
       final b = CacheBridge()
         ..status = 'restored'
         ..stored = jsonEncode({
@@ -392,16 +440,10 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  Finder imageUrl(String u) => find.byWidgetPredicate(
-    (w) =>
-        w is Image &&
-        w.image is NetworkImage &&
-        (w.image as NetworkImage).url == u,
-  );
-
   testWidgets(
     'connect return: cached picture A is dropped, live B is written',
     (t) async {
+      final requests = stubAvatarLoader();
       final b = LinkBridge()
         ..status = 'restored'
         ..google = true
@@ -411,14 +453,14 @@ void main() {
       await t.pumpWidget(page(b));
       await t.pump();
       await t.pump();
-      expect(imageUrl(pictureA), findsNothing);
+      expect(requests.contains(pictureA), isFalse);
       expect(find.text('Google connected.'), findsNothing);
       b.gate!.complete();
       var sawB = false;
       for (var i = 0; i < 10; i++) {
         await t.pump();
-        expect(imageUrl(pictureA), findsNothing);
-        if (imageUrl(pictureB).evaluate().isNotEmpty) sawB = true;
+        expect(requests.contains(pictureA), isFalse);
+        if (requests.contains(pictureB)) sawB = true;
       }
       expect(sawB, true);
       await t.pumpAndSettle();
@@ -433,9 +475,10 @@ void main() {
       ..status = 'restored'
       ..google = true
       ..stored = cacheWith(pictureA);
+    final requests = stubAvatarLoader();
     await t.pumpWidget(page(b));
     await t.pumpAndSettle();
-    expect(imageUrl(pictureA), findsNothing);
+    expect(requests.contains(pictureA), isFalse);
     expect(jsonDecode(b.stored).containsKey('picture'), false);
     await t.pumpWidget(const SizedBox());
   });
@@ -447,6 +490,7 @@ void main() {
       ..status = 'restored'
       ..overviewStatus = 500
       ..stored = cacheWith(pictureA);
+    final requests = stubAvatarLoader();
     await t.pumpWidget(page(b));
     await t.pumpAndSettle();
     expect(find.text('Google connected.'), findsNothing);
@@ -454,7 +498,7 @@ void main() {
       find.text('Could not confirm that Google is connected. Check below.'),
       findsOneWidget,
     );
-    expect(imageUrl(pictureA), findsNothing);
+    expect(requests.contains(pictureA), isFalse);
     expect(b.stored, '');
     await t.pumpWidget(const SizedBox());
   });

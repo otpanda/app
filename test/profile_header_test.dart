@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/avatar_cache.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/profile_header.dart';
 import 'package:otpanda_client/settings_hub.dart';
@@ -14,10 +18,45 @@ Widget host(Widget child, {double width = 390}) => MaterialApp(
   ),
 );
 
+final avatarPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+  'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
+class MemAvatarStore implements AvatarStore {
+  final entries = <String, CachedAvatar>{};
+  @override
+  Future<CachedAvatar?> read(String key) async => entries[key];
+  @override
+  Future<void> write(String key, Uint8List bytes) async {
+    entries[key] = (
+      bytes: bytes,
+      savedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}
+
+/// Replaces the avatar fetch and disk cache with a recorder; returns the
+/// requested URLs. [serve] decides which URLs get bytes.
+List<String> stubAvatarLoader(Uint8List? Function(String url)? serve) {
+  final requests = <String>[];
+  ProfileAvatar.debugStore = MemAvatarStore();
+  ProfileAvatar.debugLoader = (url) async {
+    requests.add(url);
+    return serve?.call(url);
+  };
+  addTearDown(() {
+    ProfileAvatar.debugLoader = null;
+    ProfileAvatar.debugStore = null;
+  });
+  return requests;
+}
+
 void main() {
   testWidgets(
     'home avatar uses no third-party lookup and keeps initials on failure',
     (t) async {
+      final requests = stubAvatarLoader((_) => null);
       await t.pumpWidget(
         host(
           const ProfileAvatar(
@@ -27,6 +66,8 @@ void main() {
           ),
         ),
       );
+      await t.pumpAndSettle();
+      expect(requests, isEmpty);
       expect(find.byType(Image), findsNothing);
       expect(find.text('AM'), findsOneWidget);
       await t.pumpWidget(
@@ -39,11 +80,8 @@ void main() {
           ),
         ),
       );
-      expect(
-        (t.widget<Image>(find.byType(Image)).image as NetworkImage).url,
-        contains('googleusercontent.com'),
-      );
       await t.pumpAndSettle();
+      expect(requests, ['https://lh3.googleusercontent.com/a/fail']);
       expect(find.byType(Image), findsNothing);
       expect(find.text('AM'), findsOneWidget);
       expect(t.takeException(), isNull);
@@ -132,6 +170,7 @@ void main() {
   testWidgets('a bad Google picture host is never requested, Gravatar is', (
     t,
   ) async {
+    final requests = stubAvatarLoader((_) => null);
     await t.pumpWidget(
       host(
         const ProfileHeader(
@@ -140,27 +179,95 @@ void main() {
         ),
       ),
     );
-    final urls = [
-      for (final i in t.widgetList<Image>(find.byType(Image)))
-        (i.image as NetworkImage).url,
-    ];
-    expect(urls.length, 1);
-    expect(urls.single, startsWith('https://gravatar.com/avatar/'));
     await t.pumpAndSettle();
+    expect(requests.length, 1);
+    expect(requests.single, startsWith('https://gravatar.com/avatar/'));
+    expect(find.byType(Image), findsNothing);
   });
 
   testWidgets('a Google picture is tried first and failure falls back', (
     t,
   ) async {
     const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
+    final requests = stubAvatarLoader((_) => null);
     await t.pumpWidget(
       host(const ProfileHeader(email: 'person@example.com', googlePicture: g)),
     );
-    String current() =>
-        (t.widget<Image>(find.byType(Image)).image as NetworkImage).url;
-    expect(current(), g);
     await t.pumpAndSettle();
+    expect(requests.first, g);
+    expect(requests.last, startsWith('https://gravatar.com/avatar/'));
+    expect(find.byType(Image), findsNothing);
     expect(find.text('PE'), findsOneWidget);
+  });
+
+  testWidgets('a cached photo shows offline without any request', (t) async {
+    const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
+    final store = MemAvatarStore();
+    store.entries[sha256Hex(g)] = (
+      bytes: avatarPng,
+      savedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    ProfileAvatar.debugStore = store;
+    ProfileAvatar.debugLoader = (_) async => throw StateError('offline');
+    addTearDown(() {
+      ProfileAvatar.debugLoader = null;
+      ProfileAvatar.debugStore = null;
+    });
+    await t.pumpWidget(
+      host(
+        const ProfileAvatar(
+          email: 'person@example.com',
+          googlePicture: g,
+          allowGravatar: false,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('a stale cached photo survives a failed refresh', (t) async {
+    const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
+    final store = MemAvatarStore();
+    store.entries[sha256Hex(g)] = (
+      bytes: avatarPng,
+      savedAtMs:
+          DateTime.now().millisecondsSinceEpoch - 2 * avatarRefreshAfterMs,
+    );
+    final requests = stubAvatarLoader((_) => null);
+    ProfileAvatar.debugStore = store;
+    await t.pumpWidget(
+      host(
+        const ProfileAvatar(
+          email: 'person@example.com',
+          googlePicture: g,
+          allowGravatar: false,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(requests, [g]);
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('a fetched photo is written to the disk cache', (t) async {
+    const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
+    final store = MemAvatarStore();
+    final requests = stubAvatarLoader((url) => avatarPng);
+    ProfileAvatar.debugStore = store;
+    await t.pumpWidget(
+      host(
+        const ProfileAvatar(
+          email: 'person@example.com',
+          googlePicture: g,
+          allowGravatar: false,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(requests, [g]);
+    expect(store.entries[sha256Hex(g)]!.bytes, avatarPng);
+    expect(find.byType(Image), findsOneWidget);
   });
 
   testWidgets(

@@ -162,7 +162,7 @@ Widget settingsCard(String title, List<Widget> children) => Builder(
 /// Wide screens show a category list beside the page. Narrow screens show the
 /// list first and each category as its own screen.
 class SettingsHub extends StatelessWidget {
-  final String? email, googlePicture;
+  final String? email, googlePicture, name;
 
   /// The account has not loaded yet: the header holds its space meanwhile.
   final bool emailLoading;
@@ -185,6 +185,7 @@ class SettingsHub extends StatelessWidget {
     required this.pages,
     this.email,
     this.googlePicture,
+    this.name,
     this.emailLoading = false,
   });
 
@@ -196,7 +197,7 @@ class SettingsHub extends StatelessWidget {
   Widget _list(BuildContext context, SettingsCategory? current) {
     final top = <Widget>[
       if (email != null || emailLoading)
-        ProfileHeader(email: email, googlePicture: googlePicture),
+        ProfileHeader(email: email, googlePicture: googlePicture, name: name),
       for (final c in categories)
         Padding(
           padding: const EdgeInsets.only(bottom: 10),

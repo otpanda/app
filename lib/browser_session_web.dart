@@ -159,6 +159,7 @@ extension type _Session(JSObject _) implements JSObject {
     JSString sessionId,
     JSString email,
     JSString? picture,
+    JSString? name,
   );
   external void profileClear();
   external JSBoolean profileRevoked();
@@ -482,12 +483,14 @@ class _Browser
     String ownerId,
     String sessionId,
     String email,
-    String? picture,
-  ) => _session.profileWrite(
+    String? picture, {
+    String? name,
+  }) => _session.profileWrite(
     ownerId.toJS,
     sessionId.toJS,
     email.toJS,
     picture?.toJS,
+    name?.toJS,
   );
   @override
   void profileClear() => _session.profileClear();

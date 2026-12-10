@@ -511,6 +511,22 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     });
     final Object cacheBridge = bridge;
     if (cacheBridge is ProfileCacheBridge) {
+      // Seed the header from the persistent identity cache before any
+      // network answer, so an offline launch still shows the photo, name
+      // and email. The web store is per-sign-in and misses this wildcard
+      // read; the native store answers it. A later online restore re-reads
+      // scoped to the owner and sign-in and replaces or clears this copy.
+      final Object asyncCache = bridge;
+      if (asyncCache is ProfileCacheAsyncRead) {
+        unawaited(
+          asyncCache.profileReadDeferred('', '').then((raw) {
+            final seeded = parseCachedProfile(raw);
+            if (seeded != null && mounted && cachedProfile == null) {
+              setState(() => cachedProfile = seeded);
+            }
+          }),
+        );
+      }
       cacheBridge.onProfileRevoked(() {
         if (!mounted) return;
         // Another tab ended this sign-in: show the skeleton, and make any
@@ -873,6 +889,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           key,
           v['email'] as String,
           v['picture'] is String ? v['picture'] as String : null,
+          name: v['name'] is String ? v['name'] as String : null,
         );
       }
     } else if (overview != null) {
@@ -2409,6 +2426,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   },
                   footer: settingsFooter(),
                   email: overview?['email'] as String? ?? cachedProfile?.email,
+                  name: overview?['name'] as String? ?? cachedProfile?.name,
                   emailLoading:
                       overview == null &&
                       cachedProfile == null &&

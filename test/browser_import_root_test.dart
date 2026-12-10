@@ -175,7 +175,7 @@ class Host extends Bridge implements BrowserImportBridge, ProfileCacheBridge {
   @override
   String profileRead(String o, String s) => '';
   @override
-  void profileWrite(String o, String s, String e, String? p) {}
+  void profileWrite(String o, String s, String e, String? p, {String? name}) {}
   @override
   void profileClear() {}
 }

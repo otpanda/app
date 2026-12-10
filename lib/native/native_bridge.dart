@@ -23,7 +23,9 @@ import 'native_device_routes.dart';
 import 'native_email_recovery.dart';
 import 'native_google_link.dart';
 import 'native_manage_settings.dart';
+import '../profile_cache.dart';
 import 'native_passkey.dart';
+import 'native_profile_cache.dart';
 import 'native_realtime.dart';
 import 'native_session.dart';
 
@@ -86,10 +88,15 @@ class NativeSessionBridge
         PasskeyLabelBridge,
         GoogleConnectBridge,
         GoogleLinkBridge,
-        RealtimeBridge {
+        RealtimeBridge,
+        ProfileCacheBridge,
+        ProfileCacheAsyncRead {
   /// Set once after construction (the driver needs this bridge's transport).
   /// Closed OS family sent in the display-only session description.
   final String deviceOs;
+
+  /// Persistent per-install identity cache for the offline settings header.
+  final NativeProfileCache profileCache;
 
   NativeAssignmentDriver? assignment;
   NativeRuleDriver? rules;
@@ -106,10 +113,12 @@ class NativeSessionBridge
     this.headerRequest,
     this.settingsEnabled = false,
     this.deviceOs = 'android',
+    NativeProfileCache? profileCache,
     RealtimeConnector? realtimeConnector,
     RealtimeConnector? verifyWaitConnector,
     int Function()? now,
-  }) : _verifyConnect = verifyWaitConnector,
+  }) : profileCache = profileCache ?? NativeProfileCache(),
+       _verifyConnect = verifyWaitConnector,
        _googleAvailability = googleAvailability ?? (() => googleAvailable),
        _now = now ?? (() => DateTime.now().millisecondsSinceEpoch) {
     if (realtimeConnector != null) {
@@ -124,6 +133,39 @@ class NativeSessionBridge
       controller.addListener(_onPhase);
     }
   }
+
+  @override
+  String profileRead(String ownerId, String sessionId) =>
+      profileCache.profileRead(ownerId, sessionId);
+
+  @override
+  void profileWrite(
+    String ownerId,
+    String sessionId,
+    String email,
+    String? googlePicture, {
+    String? name,
+  }) => profileCache.profileWrite(
+    ownerId,
+    sessionId,
+    email,
+    googlePicture,
+    name: name,
+  );
+
+  @override
+  void profileClear() => profileCache.profileClear();
+
+  /// No other tabs on native: the cache is never revoked from outside.
+  @override
+  bool get profileRevoked => false;
+
+  @override
+  void onProfileRevoked(void Function() listener) {}
+
+  @override
+  Future<String> profileReadDeferred(String ownerId, String sessionId) =>
+      profileCache.profileReadDeferred(ownerId, sessionId);
 
   NativeSessionPhase? _lastPhase;
   String? _rejectedAccess;
