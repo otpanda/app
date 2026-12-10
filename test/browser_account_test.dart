@@ -61,8 +61,11 @@ class Bridge
   List<Map<String, Object>> entries = [], codes = [];
   @override
   Future<void> get ready async {}
+  final startedModes = <String>[];
   @override
-  Future<void> start(String mode) async {}
+  Future<void> start(String mode) async {
+    startedModes.add(mode);
+  }
   @override
   Future<void> passkey() async {
     prompts++;
@@ -1494,6 +1497,31 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'a paused session degrades the settings page instead of replacing it',
+    (t) async {
+      final b = Bridge()..status = 'session-paused';
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: false,
+            accountOnly: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      // The settings menu still renders; the paused state shows as a banner
+      // with the manual restore, not a replacement screen.
+      expect(find.text('Settings'), findsWidgets);
+      expect(find.textContaining('Your session is paused.'), findsOneWidget);
+      await t.tap(find.text('Continue session'));
+      await t.pumpAndSettle();
+      expect(b.startedModes, ['restore']);
+    },
+  );
 }
 
 class ShellSharingTransport implements ManagementTransport {
