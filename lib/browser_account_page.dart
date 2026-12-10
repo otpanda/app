@@ -2650,7 +2650,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ['restored', 'session-paused', 'restoring'].contains(status) &&
         !accountOpen) {
       return ProductShell(
-        pendingSignIns: widget.pendingSignIns,
+        // Sign-in approvals need the server. Use the workspace's offline
+        // indicator rather than mounting a retry banner above local codes.
+        pendingSignIns: settingsOffline ? null : widget.pendingSignIns,
         onShareEntries: sharingClient == null
             ? null
             : (ids) {
