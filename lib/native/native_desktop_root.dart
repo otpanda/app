@@ -268,6 +268,7 @@ class _DesktopBootState extends State<_DesktopBoot>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_phase);
+    controller.dispose();
     bridge.disposeRealtime();
     navigationHistory.dispose();
     super.dispose();

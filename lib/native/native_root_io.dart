@@ -607,6 +607,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_maybeRecover);
+    controller.dispose();
     startup.dispose();
     devices.dispose();
     bridge.disposeRealtime();

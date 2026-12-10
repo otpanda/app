@@ -71,38 +71,44 @@ void main() {
   late int renewStatus;
   late int googleBeginStatus;
 
-  NativeSessionController ctl() => NativeSessionController(
-    NativeAuth(
-      post: (p, b) async {
-        if (p == '/auth/native/challenge') {
-          return (
-            status: 200,
-            body: {'device_id': 'DEV', 'nonce': 'n', 'expires_at': 5},
-          );
-        }
-        if (p == '/auth/native/renew') {
-          return renewStatus == 200
-              ? (
-                  status: 200,
-                  body: {'access': 'a', 'access_expires_at': 9999999999999},
-                )
-              : (status: renewStatus, body: null);
-        }
-        if (p == '/auth/native/google/begin') {
-          return googleBeginStatus == 200
-              ? (status: 200, body: {'nonce': 'N', 'expires_at': 9})
-              : (status: googleBeginStatus, body: null);
-        }
-        return (status: 404, body: null);
-      },
-      keystore: _Ks(),
-      browser: br,
-      google: _G(),
-      store: st,
-      apiOrigin: 'https://api.example',
-      launchUrl: (c, s) => Uri.parse('https://x/#$c$s'),
-    ),
-  );
+  // The harness owns every controller it builds: dispose it so an offline
+  // retry scheduled during a test never outlives the widget tree.
+  NativeSessionController ctl() {
+    final c = NativeSessionController(
+      NativeAuth(
+        post: (p, b) async {
+          if (p == '/auth/native/challenge') {
+            return (
+              status: 200,
+              body: {'device_id': 'DEV', 'nonce': 'n', 'expires_at': 5},
+            );
+          }
+          if (p == '/auth/native/renew') {
+            return renewStatus == 200
+                ? (
+                    status: 200,
+                    body: {'access': 'a', 'access_expires_at': 9999999999999},
+                  )
+                : (status: renewStatus, body: null);
+          }
+          if (p == '/auth/native/google/begin') {
+            return googleBeginStatus == 200
+                ? (status: 200, body: {'nonce': 'N', 'expires_at': 9})
+                : (status: googleBeginStatus, body: null);
+          }
+          return (status: 404, body: null);
+        },
+        keystore: _Ks(),
+        browser: br,
+        google: _G(),
+        store: st,
+        apiOrigin: 'https://api.example',
+        launchUrl: (c, s) => Uri.parse('https://x/#$c$s'),
+      ),
+    );
+    addTearDown(c.dispose);
+    return c;
+  }
 
   setUp(() {
     st = _St();
@@ -347,6 +353,7 @@ void main() {
             launchUrl: (c, s) => Uri.parse('https://x/'),
           ),
         );
+        addTearDown(c.dispose);
         final bridge = NativeSessionBridge(
           c,
           (m, p, {body, query, required bearer}) async =>
@@ -404,6 +411,7 @@ void main() {
             launchUrl: (c, s) => Uri.parse('https://x/'),
           ),
         );
+        addTearDown(c.dispose);
         final bridge = NativeSessionBridge(
           c,
           (m, p, {body, query, required bearer}) async =>
