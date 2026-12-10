@@ -479,6 +479,43 @@ void main() {
 }
 
 void settingsRoundTripTests() {
+  testWidgets('offline Settings recovers without leaving or reading codes', (
+    tester,
+  ) async {
+    var now = 100;
+    final b = Bridge();
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    c.resume();
+    await c.refresh();
+    b.handler = (_) async => const SessionResponse(503, '{}');
+    now += 15000;
+    await c.refresh();
+    expect(c.offlineView, true);
+    expect(b.status, 'restored'); // No session renewal failed (#510).
+    b.paths.clear();
+    c.suspend(preserve: true);
+    b.hint('connection-restored');
+    await tester.pump();
+    expect(c.settingsOfflineView, true);
+    expect(b.paths, isEmpty);
+    // Even after a reconnect hint, an unreachable API keeps Settings offline.
+    now += 15000;
+    await tester.pump(const Duration(seconds: 15));
+    expect(c.settingsOfflineView, true);
+    expect(b.paths, ['/v1/manage/session']);
+    b.handler = (path) async => _entriesOf(path, 1);
+    // No new socket hint. The authenticated fallback sees service recovery.
+    now += 15000;
+    await tester.pump(const Duration(seconds: 15));
+    expect(c.settingsOfflineView, false);
+    expect(c.offlineView, true); // The code snapshot itself was not refreshed.
+    expect(b.paths, List.filled(2, '/v1/manage/session'));
+    c.resume();
+    await c.refreshAfterReturn();
+    expect(c.offlineView, false);
+    c.dispose();
+  });
+
   testWidgets('settings round trip with the socket up and no hint skips the re-read', (
     tester,
   ) async {
