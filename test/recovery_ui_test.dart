@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/lost_access_page.dart';
+import 'package:otpanda_client/otp_error.dart';
 import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/recovery_contract.dart';
 import 'package:otpanda_client/recovery_panel.dart';
@@ -116,7 +117,21 @@ void main() {
         ),
       ),
     );
+    void expectPersistentProtectionNotice() {
+      final notice = find.widgetWithText(OtpNotice, recoveryProtectionNotice);
+      expect(notice, findsOneWidget);
+      expect(
+        find.descendant(of: notice, matching: find.byTooltip('Dismiss')),
+        findsNothing,
+      );
+      expect(
+        t.widget<OtpNotice>(notice).effectiveDismiss,
+        OtpNoticeDismiss.persistent,
+      );
+    }
+
     await t.pump();
+    expectPersistentProtectionNotice();
     expect(find.text('Email-only recovery'), findsOneWidget);
     expect(
       find.textContaining('regain access with only your email'),
@@ -131,6 +146,9 @@ void main() {
     held = false;
     hold.complete(f.state);
     await t.pumpAndSettle();
+    expectPersistentProtectionNotice();
+    await t.pump(const Duration(seconds: 5));
+    expectPersistentProtectionNotice();
     expect(
       t
           .widget<SwitchListTile>(

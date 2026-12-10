@@ -2199,7 +2199,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (_recovery == null && securityInfo!['enabled'] == true)
           const Padding(
             padding: EdgeInsets.only(top: 8),
-            child: OtpError(recoveryProtectionNotice, notice: true),
+            child: RecoveryProtectionNotice(),
           ),
         if (clientApprovalAvailable)
           OutlinedButton.icon(
