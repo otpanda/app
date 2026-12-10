@@ -808,11 +808,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       ),
                 onWorkspaceReady: workspace.bind,
                 onWorkspaceClosed: workspace.unbind,
-                localSecuritySetting: Column(
-                  children: [
-                    LocalLockSetting(controller: localLock),
-                    NativeOfflineSetting(enrollment: offlineEnrollment),
-                  ],
+                localDeviceUnlockSetting: LocalLockSetting(
+                  controller: localLock,
+                ),
+                localSecuritySetting: NativeOfflineSetting(
+                  enrollment: offlineEnrollment,
                 ),
                 // The offline toggle above the devices list changes what the
                 // list shows: enrollment notifications re-read the panel.
