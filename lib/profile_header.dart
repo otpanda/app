@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
+import 'avatar_cache.dart';
 
 /// SHA-256 of [input] as lowercase hex. Small and dependency free: it only
 /// builds the Gravatar address.
@@ -164,32 +168,57 @@ String initialsFor(String email) {
 
 const profileAvatarSize = 80.0;
 
+/// Downloads a photo. Null or a throw means unavailable (offline counts).
+Future<Uint8List?> defaultAvatarLoader(String url) async {
+  final r = await http.get(Uri.parse(url));
+  return r.statusCode == 200 ? r.bodyBytes : null;
+}
+
 /// A coloured circle with initials, covered by the profile picture once it
 /// has loaded: the Google picture first, then Gravatar. Any failure leaves
-/// the initials.
+/// the initials. Loaded bytes are cached on disk and served from there when
+/// the network is unavailable or slow, so the photo survives offline.
 class ProfileAvatar extends StatefulWidget {
   final String email;
   final String? googlePicture;
   final double size;
   final bool allowGravatar;
+  final AvatarStore? store;
+  final Future<Uint8List?> Function(String url)? loader;
   const ProfileAvatar({
     super.key,
     required this.email,
     this.googlePicture,
     this.size = profileAvatarSize,
     this.allowGravatar = true,
+    this.store,
+    this.loader,
   });
+
+  /// Test seams: widget tests replace the network fetch and the disk cache.
+  static Future<Uint8List?> Function(String url)? debugLoader;
+  static AvatarStore? debugStore;
   @override
   State<ProfileAvatar> createState() => _ProfileAvatarState();
 }
 
 class _ProfileAvatarState extends State<ProfileAvatar> {
+  static final AvatarStore? _sharedStore = createAvatarStore();
+
   int failed = 0;
+  Uint8List? _bytes;
+  int _loadEpoch = 0;
 
   List<String> get sources => [
     if (isGooglePicture(widget.googlePicture)) widget.googlePicture!,
     if (widget.allowGravatar) gravatarUrl(widget.email),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
 
   @override
   void didUpdateWidget(ProfileAvatar old) {
@@ -198,12 +227,57 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
         old.googlePicture != widget.googlePicture ||
         old.allowGravatar != widget.allowGravatar) {
       failed = 0;
+      _bytes = null;
+      _load();
     }
+  }
+
+  void _load() {
+    final epoch = ++_loadEpoch;
+    final list = sources;
+    if (failed >= list.length) return;
+    final url = list[failed];
+    final key = sha256Hex(url);
+    final store = widget.store ?? ProfileAvatar.debugStore ?? _sharedStore;
+    unawaited(() async {
+      final cached = await store?.read(key);
+      Uint8List? bytes;
+      final fresh =
+          cached != null &&
+          DateTime.now().millisecondsSinceEpoch - cached.savedAtMs <
+              avatarRefreshAfterMs;
+      if (fresh) {
+        bytes = cached.bytes;
+      } else {
+        try {
+          bytes =
+              await (widget.loader ??
+                  ProfileAvatar.debugLoader ??
+                  defaultAvatarLoader)(url);
+          if (bytes != null) {
+            unawaited(store?.write(key, bytes) ?? Future<void>.value());
+          }
+        } catch (_) {
+          bytes = null;
+        }
+        // A stale copy still beats initials when the network cannot answer.
+        bytes ??= cached?.bytes;
+      }
+      if (!mounted || epoch != _loadEpoch) return;
+      if (bytes != null) {
+        setState(() => _bytes = bytes);
+      } else {
+        setState(() {
+          failed++;
+          _load();
+        });
+      }
+    }());
   }
 
   @override
   Widget build(BuildContext context) {
-    final list = sources;
+    final bytes = _bytes;
     return ExcludeSemantics(
       child: SizedBox(
         width: widget.size,
@@ -226,10 +300,9 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
                   ),
                 ),
               ),
-              if (failed < list.length)
-                Image.network(
-                  list[failed],
-                  key: ValueKey(list[failed]),
+              if (bytes != null)
+                Image.memory(
+                  bytes,
                   fit: BoxFit.cover,
                   gaplessPlayback: true,
                   frameBuilder: (context, child, frame, sync) =>
@@ -240,8 +313,12 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
                       ),
                   errorBuilder: (context, error, stack) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted && failed < list.length) {
-                        setState(() => failed++);
+                      if (mounted) {
+                        setState(() {
+                          _bytes = null;
+                          failed++;
+                          _load();
+                        });
                       }
                     });
                     return const SizedBox.shrink();
@@ -260,7 +337,13 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
 class ProfileHeader extends StatelessWidget {
   final String? email;
   final String? googlePicture;
-  const ProfileHeader({super.key, required this.email, this.googlePicture});
+  final String? name;
+  const ProfileHeader({
+    super.key,
+    required this.email,
+    this.googlePicture,
+    this.name,
+  });
 
   static const _barSample = 'person@example.com';
 
@@ -287,6 +370,21 @@ class ProfileHeader extends StatelessWidget {
           else
             ProfileAvatar(email: loaded, googlePicture: googlePicture),
           const SizedBox(height: 12),
+          if (loaded != null && name != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(
+                name!,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: context.pal.ink,
+                ),
+              ),
+            ),
           if (loaded == null)
             const RedactedBar(_barSample)
           else

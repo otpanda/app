@@ -14,8 +14,9 @@ abstract interface class ProfileCacheBridge {
     String ownerId,
     String sessionId,
     String email,
-    String? picture,
-  );
+    String? picture, {
+    String? name,
+  });
   void profileClear();
 
   /// True once another tab ended this sign-in; the bridge then refuses reads
@@ -26,11 +27,19 @@ abstract interface class ProfileCacheBridge {
   void onProfileRevoked(void Function() listener);
 }
 
+/// Optional async read for bridges whose store cannot answer synchronously
+/// at cold start (the native file cache preloads). The page uses it to seed
+/// the header before any network answer is available.
+abstract interface class ProfileCacheAsyncRead {
+  Future<String> profileReadDeferred(String ownerId, String sessionId);
+}
+
 final class CachedProfile {
   final String email;
   final String? picture;
+  final String? name;
   final int savedAt;
-  const CachedProfile(this.email, this.picture, this.savedAt);
+  const CachedProfile(this.email, this.picture, this.savedAt, {this.name});
 
   /// A cached copy older than a day is shown but refreshed in the background.
   static const refreshAfterMs = 24 * 3600 * 1000;
@@ -45,17 +54,26 @@ CachedProfile? parseCachedProfile(String raw) {
   try {
     final v = jsonDecode(raw);
     if (v is! Map<String, dynamic>) return null;
-    final email = v['email'], picture = v['picture'], at = v['savedAt'];
+    final email = v['email'],
+        picture = v['picture'],
+        name = v['name'],
+        at = v['savedAt'];
     final keys = v.keys.toSet();
-    if (!(keys.length == 2 && keys.containsAll({'email', 'savedAt'}) ||
-        keys.length == 3 &&
-            keys.containsAll({'email', 'picture', 'savedAt'}))) {
+    keys.removeAll(['email', 'picture', 'name', 'savedAt']);
+    if (keys.isNotEmpty ||
+        v['email'] == null ||
+        v['savedAt'] == null ||
+        v.keys.length > 4) {
       return null;
     }
     if (email is! String || email.isEmpty || email.length > 254) return null;
     if (at is! int || at < 0) return null;
     if (picture != null && !isGooglePicture(picture)) return null;
-    return CachedProfile(email, picture as String?, at);
+    if (name != null &&
+        (name is! String || name.isEmpty || name.length > 100)) {
+      return null;
+    }
+    return CachedProfile(email, picture as String?, at, name: name as String?);
   } catch (_) {
     return null;
   }
