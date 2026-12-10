@@ -70,7 +70,9 @@ void main() {
   late List<String> paths;
   var now = DateTime.fromMillisecondsSinceEpoch(1000000);
 
-  NativeSessionController make() => NativeSessionController(
+  NativeSessionController make({
+    void Function() Function(Duration, void Function())? scheduleRetry,
+  }) => NativeSessionController(
     NativeAuth(
       post: (p, b) async {
         paths.add(p);
@@ -84,6 +86,7 @@ void main() {
       launchUrl: (c, s) => Uri.parse('https://x/#$c$s'),
     ),
     clock: () => now,
+    scheduleRetry: scheduleRetry,
   );
 
   setUp(() {
@@ -296,4 +299,104 @@ void main() {
     expect(c.identityEpoch, epoch);
     expect(journal.value?.outcome, 'saved');
   });
+
+  test(
+    'offline renewal retries on a backoff and recovers when the network '
+    'returns',
+    () async {
+      st.id = 'DEV';
+      routes['/auth/native/renew'] = (status: 503, body: null);
+      final retries = <_Retry>[];
+      final c = make(
+        scheduleRetry: (delay, action) {
+          final r = _Retry(delay, action);
+          retries.add(r);
+          return () => r.cancelled = true;
+        },
+      );
+      await c.start();
+      expect(c.phase, NativeSessionPhase.offline);
+      expect(retries.map((r) => r.delay), [const Duration(seconds: 5)]);
+
+      // Still down: the retry renews, stays offline, next backoff is 15 s.
+      retries.last.fire();
+      await pumpEventQueue();
+      expect(c.phase, NativeSessionPhase.offline);
+      expect(
+        retries.map((r) => r.delay),
+        [const Duration(seconds: 5), const Duration(seconds: 15)],
+      );
+
+      // Back online: the pending retry renews straight into signedIn.
+      routes['/auth/native/renew'] = (
+        status: 200,
+        body: {
+          'access': 'A2',
+          'access_expires_at': now.millisecondsSinceEpoch + 300000,
+        },
+      );
+      retries.last.fire();
+      await pumpEventQueue();
+      expect(c.phase, NativeSessionPhase.signedIn);
+      expect(c.session?.access, 'A2');
+      expect(retries, hasLength(2)); // no further retry once recovered
+      expect(retries.where((r) => r.pending), isEmpty);
+      c.dispose();
+    },
+  );
+
+  test(
+    'offline retry backoff caps and signOut cancels the pending retry',
+    () async {
+      st.id = 'DEV';
+      routes['/auth/native/renew'] = (status: 503, body: null);
+      routes['/auth/native/logout'] = (status: 204, body: null);
+      final retries = <_Retry>[];
+      final c = make(
+        scheduleRetry: (delay, action) {
+          final r = _Retry(delay, action);
+          retries.add(r);
+          return () => r.cancelled = true;
+        },
+      );
+      await c.start();
+      for (var i = 0; i < 4; i++) {
+        retries.last.fire();
+        await pumpEventQueue();
+      }
+      expect(
+        retries.map((r) => r.delay),
+        [
+          const Duration(seconds: 5),
+          const Duration(seconds: 15),
+          const Duration(seconds: 45),
+          const Duration(minutes: 2),
+          const Duration(minutes: 2), // capped
+        ],
+      );
+      await c.signOut();
+      expect(c.phase, NativeSessionPhase.signedOut);
+      expect(retries.last.cancelled, isTrue);
+      // A stale fire after sign-out must not renew.
+      final calls = paths.where((p) => p == '/auth/native/renew').length;
+      retries.last.fire();
+      await pumpEventQueue();
+      expect(paths.where((p) => p == '/auth/native/renew').length, calls);
+      c.dispose();
+    },
+  );
+}
+
+class _Retry {
+  _Retry(this.delay, this.action);
+  final Duration delay;
+  final void Function() action;
+  bool cancelled = false;
+  bool fired = false;
+  bool get pending => !cancelled && !fired;
+  void fire() {
+    if (cancelled || fired) return;
+    fired = true;
+    action();
+  }
 }
