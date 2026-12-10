@@ -493,7 +493,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
       // card does not change height when the state arrives.
       const Padding(
         padding: EdgeInsets.only(top: 8),
-        child: OtpError(recoveryProtectionNotice, notice: true),
+        child: RecoveryProtectionNotice(),
       ),
       if (!widget.bridge.enrolledClientApprovalAvailable)
         const Padding(
@@ -567,7 +567,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           ),
           const Padding(
             padding: EdgeInsets.only(top: 8),
-            child: OtpError(recoveryProtectionNotice, notice: true),
+            child: RecoveryProtectionNotice(),
           ),
           if (!widget.bridge.enrolledClientApprovalAvailable)
             const Padding(
