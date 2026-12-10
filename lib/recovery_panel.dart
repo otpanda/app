@@ -1,3 +1,4 @@
+import 'offline_gate.dart';
 import 'otp_error.dart';
 import 'otp_notice.dart';
 
@@ -83,6 +84,7 @@ class RecoveryPanel extends StatefulWidget {
     this.offline = false,
   });
   bool get _all => sections.length == RecoverySection.values.length;
+
   /// Fires when something outside this panel changed the account state it
   /// shows (for example an offline enrollment completing on the same page):
   /// the panel re-reads instead of showing the stale snapshot.
@@ -110,10 +112,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   @override
   void didUpdateWidget(covariant RecoveryPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(
-      oldWidget.refreshListenable,
-      widget.refreshListenable,
-    )) {
+    if (!identical(oldWidget.refreshListenable, widget.refreshListenable)) {
       oldWidget.refreshListenable?.removeListener(_onExternalRefresh);
       widget.refreshListenable?.addListener(_onExternalRefresh);
     }
@@ -511,7 +510,14 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
     if (card != null) {
       return [
         if (hasE || lead != null)
-          card('Protection', [?lead, if (hasE) ...emailKids]),
+          card('Protection', [
+            ?lead,
+            if (hasE)
+              OfflineGate(
+                offline: widget.offline,
+                child: Column(children: emailKids),
+              ),
+          ]),
         if (hasP) card('Passkeys', passkeyKids),
         if (hasD)
           widget.devicesCard?.call(deviceKids) ??
@@ -544,39 +550,46 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           widget.beforeEmailRecovery != null)
         card('Protection', [
           ?widget.beforeEmailRecovery,
-          // Static copy never skeletonizes: only the state loads, as a spinner.
-          // After a failed read the retry row below is the only state; a
-          // spinner would animate forever.
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Email-only recovery'),
-            subtitle: const Text(_emailCopy),
-            // After a failed read the retry row is the only state, and
-            // offline the section is simply unavailable: a spinner would
-            // animate forever in both cases.
-            trailing: failed || widget.offline
-                ? null
-                : const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+          OfflineGate(
+            offline: widget.offline,
+            child: Column(
+              children: [
+                // Static copy never skeletonizes: only the state loads, as a spinner.
+                // After a failed read the retry row below is the only state; a
+                // spinner would animate forever.
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Email-only recovery'),
+                  subtitle: const Text(_emailCopy),
+                  // After a failed read the retry row is the only state, and
+                  // offline the section is simply unavailable: a spinner would
+                  // animate forever in both cases.
+                  trailing: failed || widget.offline
+                      ? null
+                      : const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: RecoveryProtectionNotice(),
+                ),
+                if (!widget.bridge.enrolledClientApprovalAvailable)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Text(
+                      'Approving a change from another enrolled device is not available yet.',
+                      style: TextStyle(fontSize: 12),
                     ),
                   ),
-          ),
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: RecoveryProtectionNotice(),
-          ),
-          if (!widget.bridge.enrolledClientApprovalAvailable)
-            const Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: Text(
-                'Approving a change from another enrolled device is not available yet.',
-                style: TextStyle(fontSize: 12),
-              ),
+              ],
             ),
+          ),
         ]),
       if (widget.sections.contains(RecoverySection.passkeys))
         card('Passkeys', const [
@@ -647,28 +660,33 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           ),
         if (s != null) ...[
           if (s.request != null)
-            Card(
-              key: const Key('recovery-request'),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Email recovery requested',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'It can be completed from ${recoveryDate(s.request!.availableAt)}. '
-                      'If this was not you, cancel it now and review your passkeys and devices.',
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: busy ? null : () => cancelRequest(s.request!),
-                      icon: const Icon(Icons.cancel_outlined),
-                      label: const Text('Cancel recovery request'),
-                    ),
-                  ],
+            OfflineGate(
+              offline: widget.offline,
+              child: Card(
+                key: const Key('recovery-request'),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Email recovery requested',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'It can be completed from ${recoveryDate(s.request!.availableAt)}. '
+                        'If this was not you, cancel it now and review your passkeys and devices.',
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => cancelRequest(s.request!),
+                        icon: const Icon(Icons.cancel_outlined),
+                        label: const Text('Cancel recovery request'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

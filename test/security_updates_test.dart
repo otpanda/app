@@ -136,8 +136,15 @@ void main() {
       expect(find.text('Verification settings could not load.'), findsNothing);
       // No read starts while offline; the tick starts one once restored.
       expect(b.checks, 0);
-      // The section is dimmed and blocked by the gate.
-      expect(find.byKey(const Key('offline-gate-blocker')), findsOneWidget);
+      // Server-backed controls stay blocked; local controls may use separate
+      // gates. Assert coverage of the controls rather than the gate count.
+      final gates = find.byKey(const Key('offline-gate-blocker'));
+      for (final control in [
+        find.text('Extra verification on new devices'),
+        find.byKey(const Key('settings-passkeys-row')),
+      ]) {
+        expect(find.ancestor(of: control, matching: gates), findsOneWidget);
+      }
       await t.pumpWidget(const SizedBox());
     },
   );

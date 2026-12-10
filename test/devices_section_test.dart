@@ -104,7 +104,7 @@ Widget _app(Brightness b, String route, {bool entry = true, _Bridge? bridge}) =>
           loginEnabled: true,
           clock: () => 100000,
           navigation: route,
-          localSecuritySetting: LocalLockSetting(controller: lock),
+          localDeviceUnlockSetting: LocalLockSetting(controller: lock),
           phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
         ),
       ),
@@ -114,6 +114,45 @@ void main() {
   setUpAll(() async {
     await _fonts();
     await lock.load();
+  });
+
+  testWidgets('offline keeps local device unlock usable only when ready', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 1500);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final lock = LocalLockController(_Lock());
+    addTearDown(lock.dispose);
+    final bridge = _Bridge()..status = 'session-paused';
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          accountOnly: true,
+          localDeviceUnlockSetting: LocalLockSetting(controller: lock),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('Account & security').last);
+    await t.pumpAndSettle();
+    final unlock = find.ancestor(
+      of: find.text('Device unlock'),
+      matching: find.byType(SwitchListTile),
+    );
+    expect(find.byKey(const Key('settings-offline')), findsOneWidget);
+    expect(t.widget<SwitchListTile>(unlock).onChanged, isNull);
+    await lock.load();
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(unlock).value, isFalse);
+    await t.tap(find.text('Device unlock'));
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(unlock).value, isTrue);
+    final serverControl = find.byKey(const Key('settings-passkeys-row'));
+    expect(serverControl.hitTestable(), findsNothing);
+    expect(find.text('Email-only recovery'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
   });
 
   testWidgets('hub has no Devices & sessions entry', (t) async {

@@ -99,6 +99,7 @@ class BrowserAccountPage extends StatefulWidget {
   final bool workspaceEnabled;
   final int Function()? clock;
   final Widget? localSecuritySetting, pendingSignIns;
+  final Widget? localDeviceUnlockSetting;
 
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
@@ -138,6 +139,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.workspaceEnabled = false,
     this.clock,
     this.localSecuritySetting,
+    this.localDeviceUnlockSetting,
     this.pendingSignIns,
     this.statusRefreshListenable,
     this.phoneSignIn,
@@ -2280,8 +2282,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   Widget accountSecurityPage() {
     final r = _recovery;
     final items = [
-      if (widget.localSecuritySetting != null) widget.localSecuritySetting!,
-      ...protectionItems(),
+      ?widget.localDeviceUnlockSetting,
+      OfflineGate(
+        offline: settingsOffline,
+        child: Column(
+          children: [?widget.localSecuritySetting, ...protectionItems()],
+        ),
+      ),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2296,7 +2303,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               dismiss: OtpNoticeDismiss.manual,
             ),
           ),
-        signInMethods(),
+        OfflineGate(offline: settingsOffline, child: signInMethods()),
         if (r != null)
           RecoveryPanel(
             bridge: r,
@@ -2319,7 +2326,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               lastRecoveryOwner = sessionOwner;
             },
             sectionCard: stableSettingsCard,
-            devicesCard: devicesSection,
+            devicesCard: (children) => OfflineGate(
+              offline: settingsOffline,
+              child: devicesSection(children),
+            ),
           )
         else ...[
           if (items.isNotEmpty) stableSettingsCard('Protection', items),
@@ -2522,12 +2532,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         accountPagesShown--;
                         if (accountPagesShown <= 0) stopSecurityListening();
                       },
-                      child: OfflineGate(
-                        offline: offline,
-                        child: passkeysOpen
-                            ? passkeysPage()
-                            : accountSecurityPage(),
-                      ),
+                      child: passkeysOpen
+                          ? OfflineGate(offline: offline, child: passkeysPage())
+                          : accountSecurityPage(),
                     ),
                     SettingsCategory.sources: OfflineGate(
                       offline: offline,
