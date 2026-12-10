@@ -397,12 +397,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   void navigated(String id) => widget.onNavigate?.call(id);
   void openSettings() {
     overviewPreparedRevision = null;
-    workspace.suspend(preserve: true);
     setState(() {
       accountOpen = true;
       settingsCategory = null;
       passkeysOpen = false;
     });
+    workspace.suspend(preserve: true);
     navigated(settingsHubRoute);
   }
 
@@ -678,12 +678,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
+  bool _wasSettingsOffline = false;
+
   void workspaceChanged() {
     if (!mounted) return;
     if (workspace.sessionEnded) {
       status = 'sign-in-required';
     } else if (!workspace.signedIn) {
       status = bridge.status;
+    }
+    final recovered = _wasSettingsOffline && !settingsOffline;
+    _wasSettingsOffline = accountOpen && settingsOffline;
+    if (recovered &&
+        status == 'restored' &&
+        accountOpen &&
+        accountPagesShown > 0 &&
+        securityRequested) {
+      unawaited(refreshSecurity());
     }
     if (workspace.hasLoaded &&
         status == 'restored' &&
@@ -1626,6 +1637,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    workspace.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       if (widget.workspaceEnabled && !accountOpen) {
         workspace.resume();
@@ -2263,7 +2275,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// sections show their last known or static state, disabled, behind the
   /// single offline status card - no scattered spinners or load errors.
   bool get settingsOffline =>
-      status == 'session-paused' || workspace.offlineView;
+      status == 'session-paused' || workspace.settingsOfflineView;
 
   Widget accountSecurityPage() {
     final r = _recovery;
@@ -2373,10 +2385,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         // One offline concept for the whole settings page: a paused session
         // or a workspace that lost its transport. Every server-dependent
         // section degrades behind the single status card below.
-        final offline = paused || workspace.offlineView;
+        final offline = paused || workspace.settingsOfflineView;
         return Scaffold(
           floatingActionButton:
-              passkeysOpen && _canAddPasskey && !workspace.offlineView
+              passkeysOpen && _canAddPasskey && !offline
               ? FloatingActionButton.extended(
                   key: const Key('add-passkey-fab'),
                   onPressed: busy ? null : addPasskey,
@@ -2652,7 +2664,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return ProductShell(
         // Sign-in approvals need the server. Use the workspace's offline
         // indicator rather than mounting a retry banner above local codes.
-        pendingSignIns: settingsOffline ? null : widget.pendingSignIns,
+        pendingSignIns: status == 'session-paused' || workspace.offlineView
+            ? null
+            : widget.pendingSignIns,
         onShareEntries: sharingClient == null
             ? null
             : (ids) {

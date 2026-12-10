@@ -185,6 +185,107 @@ class ReadWorkspaceController extends ChangeNotifier {
   /// a small offline icon for it, never a banner or a different page.
   bool offlineView = false;
 
+  // Settings only needs proof that the signed-in service is reachable. It
+  // must not retry the whole Codes snapshot while the workspace is suspended.
+  bool get settingsOfflineView => offlineView && !_settingsReconnected;
+  bool _settingsReconnected = false, _foreground = true;
+  Timer? _settingsProbeTimer;
+  Object? _settingsProbeFlight;
+  int _settingsProbeFailures = 0, _settingsProbeAt = 0;
+
+  void setForeground(bool foreground) {
+    _foreground = foreground;
+    if (!foreground) {
+      _cancelSettingsProbe(reset: false);
+    } else {
+      _scheduleSettingsProbe();
+    }
+  }
+
+  void _cancelSettingsProbe({bool reset = true}) {
+    _settingsProbeTimer?.cancel();
+    _settingsProbeTimer = null;
+    if (reset) {
+      _settingsProbeFlight = null;
+      _settingsProbeFailures = 0;
+      _settingsProbeAt = 0;
+      _settingsReconnected = false;
+    }
+  }
+
+  bool get _canProbeSettings =>
+      !_disposed &&
+      _foreground &&
+      suspended &&
+      _away &&
+      bridge.status == 'restored' &&
+      !sessionEnded &&
+      settingsOfflineView &&
+      store.ownerId != null;
+
+  void _scheduleSettingsProbe() {
+    if (!_canProbeSettings ||
+        _settingsProbeTimer != null ||
+        _settingsProbeFlight != null) {
+      return;
+    }
+    final due = _settingsProbeAt > _nextRefreshAt
+        ? _settingsProbeAt
+        : _nextRefreshAt;
+    _settingsProbeTimer = Timer(
+      Duration(milliseconds: (due - clock()).clamp(0, 2147483647)),
+      () {
+        _settingsProbeTimer = null;
+        if (_canProbeSettings) unawaited(_probeSettings());
+      },
+    );
+  }
+
+  Future<void> _probeSettings() async {
+    final owner = store.ownerId;
+    final flight = _settingsProbeFlight = Object();
+    bool current() =>
+        identical(_settingsProbeFlight, flight) && store.ownerId == owner;
+    int retryAfter = 0;
+    try {
+      final response = await bridge
+          .read('/v1/manage/session')
+          .timeout(const Duration(seconds: 15));
+      if (!current()) return;
+      if (response.status == 401 || !signedIn) {
+        sessionEnded = true;
+        _stopRealtime();
+        bridge.clear();
+        clear();
+        return;
+      }
+      retryAfter = (response.retryAfterSeconds ?? 0).clamp(0, 300) * 1000;
+      final data = response.status == 200 ? jsonDecode(response.body) : null;
+      if (_foreground &&
+          bridge.status == 'restored' &&
+          data is Map<String, dynamic> &&
+          data['ownerId'] == owner &&
+          data['expiresAt'] is int &&
+          (data['expiresAt'] as int) > clock()) {
+        _settingsReconnected = true;
+        _notify();
+      }
+    } catch (_) {
+      // No authenticated, usable reply: keep Settings offline and back off.
+    } finally {
+      if (current()) {
+        _settingsProbeFlight = null;
+        if (!_settingsReconnected) {
+          final delay = 15000 * (1 << _settingsProbeFailures.clamp(0, 2));
+          _settingsProbeFailures++;
+          _settingsProbeAt =
+              clock() + (retryAfter > delay ? retryAfter : delay);
+          _scheduleSettingsProbe();
+        }
+      }
+    }
+  }
+
   /// Hydrates only after an explicit successful owner/install/epoch unlock.
   /// Never changes bridge/session state or replays pending mutations.
   void hydrateUnlocked(
@@ -252,6 +353,16 @@ class ReadWorkspaceController extends ChangeNotifier {
     if (_disposed || !signedIn) return;
     if (suspended) {
       if (_away) _awayDirty = true;
+      if (reason == 'connection-lost' && _settingsReconnected) {
+        _settingsReconnected = false;
+        _settingsProbeAt = clock() + 15000;
+        _settingsProbeFailures = 0;
+        _scheduleSettingsProbe();
+        _notify();
+      }
+      if (reason == 'connection-restored' || reason == 'connect') {
+        _scheduleSettingsProbe();
+      }
       return;
     }
     if (reason == 'connection-lost' || reason == 'connection-restored') {
@@ -525,6 +636,7 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   void clear() {
+    _cancelSettingsProbe();
     _away = false;
     _awayDirty = false;
     _returnClean = false;
@@ -553,10 +665,12 @@ class ReadWorkspaceController extends ChangeNotifier {
       _hintTimer = null;
       _hintPending = false;
       _away = true;
-      _awayDirty = failing || loading || _transportLost || !hasLoaded;
+      _awayDirty =
+          _awayDirty || failing || loading || _transportLost || !hasLoaded;
       _transportLost = false;
       ++_epoch;
       loading = false;
+      _scheduleSettingsProbe();
       _notify();
     } else {
       _stopRealtime();
@@ -573,6 +687,7 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   void resume() {
+    _cancelSettingsProbe();
     hideSources();
     _settingsSources = null;
     if (_disposed) return;
@@ -620,6 +735,7 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelSettingsProbe();
     hideSources();
     _stopRealtime();
     _cancelReadRetry();
