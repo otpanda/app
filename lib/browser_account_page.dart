@@ -2323,7 +2323,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
-  Widget settingsScaffold() {
+  Widget settingsScaffold({bool paused = false}) {
     return LayoutBuilder(
       builder: (context, box) {
         final wide = box.maxWidth > settingsWideBreakpoint;
@@ -2379,6 +2379,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 height: 4,
                 child: busy ? const LinearProgressIndicator() : null,
               ),
+              if (paused)
+                MaterialBanner(
+                  content: const Text(
+                    'Your session is paused. Settings that need the server '
+                    'will load when it continues.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => run(() => bridge.start('restore')),
+                      child: const Text('Continue session'),
+                    ),
+                  ],
+                ),
               if (message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.all(16),
@@ -2666,7 +2679,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       );
     }
 
-    if (['session-paused', 'restoring'].contains(status)) {
+    if (status == 'restoring') {
       return Scaffold(
         appBar: AppBar(
           title: Row(
@@ -2691,11 +2704,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  status == 'restoring'
-                      ? 'Restoring your session...'
-                      : 'Your session is paused.',
-                ),
+                const Text('Restoring your session...'),
                 const SizedBox(height: 16),
                 OutlinedButton(
                   onPressed: () => run(() => bridge.start('restore')),
@@ -2706,6 +2715,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           ),
         ),
       );
+    }
+    // A paused session degrades the settings page instead of replacing it:
+    // the menu stays usable offline and the banner offers the manual restore.
+    if (status == 'session-paused') {
+      return settingsScaffold(paused: true);
     }
     if (status != 'restored') {
       return Scaffold(
