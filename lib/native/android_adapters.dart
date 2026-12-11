@@ -208,8 +208,17 @@ class AndroidGoogleSource implements GoogleIdTokenSource {
         'nonce': nonce,
         'serverClientId': serverClientId,
       });
-    } on PlatformException {
-      throw const NativeAuthException('unavailable');
+    } on PlatformException catch (e) {
+      final reason = switch (e.code) {
+        'bad_args' => 'invalid request',
+        'unexpected' => 'unexpected credential',
+        _ => 'credential provider failed',
+      };
+      debugPrint('otpanda: Android Google sign-in: $reason');
+      throw const NativeAuthException('google_provider_failed');
+    } on MissingPluginException {
+      debugPrint('otpanda: Android Google sign-in: provider unavailable');
+      throw const NativeAuthException('google_provider_failed');
     }
   }
 }

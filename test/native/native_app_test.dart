@@ -73,7 +73,7 @@ void main() {
 
   // The harness owns every controller it builds: dispose it so an offline
   // retry scheduled during a test never outlives the widget tree.
-  NativeSessionController ctl() {
+  NativeSessionController ctl({GoogleIdTokenSource? google}) {
     final c = NativeSessionController(
       NativeAuth(
         post: (p, b) async {
@@ -100,7 +100,7 @@ void main() {
         },
         keystore: _Ks(),
         browser: br,
-        google: _G(),
+        google: google ?? _G(),
         store: st,
         apiOrigin: 'https://api.example',
         launchUrl: (c, s) => Uri.parse('https://x/#$c$s'),
@@ -308,6 +308,64 @@ void main() {
               .data,
           'OTPanda could not be reached. Try again later.',
         );
+      },
+    );
+
+    testWidgets(
+      'Google provider failure offers a passkey instead; cancellation stays silent',
+      (t) async {
+        final source = AndroidGoogleSource(
+          serverClientId: 'fixture-web-client',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(googleChannel, null),
+        );
+        var cancelled = false;
+        var requests = 0;
+        messenger.setMockMethodCallHandler(googleChannel, (call) async {
+          if (call.method == 'available') return true;
+          expect(call.method, 'idToken');
+          requests++;
+          if (cancelled) return null;
+          throw PlatformException(
+            code: 'google',
+            message: 'SyntheticProviderFailure',
+          );
+        });
+        await source.probe();
+        final c = ctl(google: source);
+        await pumpShared(t, c, google: true);
+        await t.ensureVisible(find.text('Continue with Google'));
+        await t.tap(find.text('Continue with Google'));
+        await t.pumpAndSettle();
+        expect(c.phase, NativeSessionPhase.signedOut);
+        expect(br.runs, 0);
+        final notice = find.byKey(const Key('auth-message'));
+        expect(notice, findsOneWidget);
+        expect(
+          t.widget<OtpNotice>(notice).message,
+          'Google sign-in did not complete. Try again or sign in with a passkey.',
+        );
+        await t.tap(find.byTooltip('Dismiss'));
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.text('Continue with Google'));
+        await t.tap(find.text('Continue with Google'));
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(of: notice, matching: find.byType(SelectableText)),
+          findsOneWidget,
+        );
+        cancelled = true;
+        await t.ensureVisible(find.text('Continue with Google'));
+        await t.tap(find.text('Continue with Google'));
+        await t.pumpAndSettle();
+        expect(requests, 3);
+        expect(c.lastError, 'cancelled');
+        expect(notice, findsNothing);
+        expect(c.phase, NativeSessionPhase.signedOut);
+        expect(br.runs, 0);
       },
     );
 
