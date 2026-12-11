@@ -443,6 +443,9 @@ class NativeAuth {
   String? _gvKey, _gvPending;
   int _gvExpires = 0;
   String _gvNumber = '';
+  bool _gvPasskeyAvailable = false;
+  bool get googleVerifyPasskeyAvailable =>
+      _gvKey != null && _gvPasskeyAvailable;
   // One offline-key enroll for the whole verification attempt: generated when
   // the attempt starts so every verify/complete retry sends the identical
   // request, and captured when the session is built.
@@ -468,6 +471,7 @@ class NativeAuth {
     _gvPending = p;
     _gvExpires = x;
     _gvNumber = '';
+    _gvPasskeyAvailable = b['passkey_available'] == true;
     _gvApproved = false;
     final enroll = _newSeedEnroll();
     _gvEnroll = enroll;
@@ -483,6 +487,7 @@ class NativeAuth {
     _gvPending = null;
     _gvExpires = 0;
     _gvNumber = '';
+    _gvPasskeyAvailable = false;
     _gvApproved = false;
     _gvEnroll = null;
     _gvSecret = null;
@@ -496,6 +501,56 @@ class NativeAuth {
     }
   }
 
+  Future<void> googleVerifyPasskey(PasskeyAssertionSource source) async {
+    final key = _gvKey, pending = _gvPending;
+    if (key == null ||
+        pending == null ||
+        !googleVerifyPasskeyAvailable ||
+        !source.available) {
+      throw const NativeAuthException('protection_passkey_failed');
+    }
+    if (_gvExpires <= _now()) {
+      await googleVerifyAbort();
+      throw const NativeAuthException('invalid_grant');
+    }
+    final common = {'pending': pending, 'renewal_key': key};
+    final b = await _post('/auth/native/google/verify/passkey-begin', common);
+    if (b.status != 200 || b.body == null) {
+      if (b.status == 401) {
+        throw const NativeAuthException('protection_passkey_failed');
+      }
+      throw _fail(b.status, b.body);
+    }
+    final Map<String, dynamic> response;
+    try {
+      final request = passkeyStepUpRequestJson(b.body!, nowMs: _now());
+      final raw = await source.get(request);
+      if (raw == null) throw const NativeAuthException('cancelled');
+      response = passkeyAssertionBody(raw);
+    } on FormatException {
+      throw const NativeAuthException('protection_passkey_failed');
+    } on PasskeyException catch (e) {
+      throw NativeAuthException(
+        e.code == 'cancelled' ? 'cancelled' : 'protection_passkey_failed',
+      );
+    }
+    // Never send a result from an OS prompt after this attempt was replaced.
+    if (_gvKey != key || _gvPending != pending) return;
+    final r = await _post('/auth/native/google/verify/passkey-finish', {
+      ...common,
+      'token': b.body!['token'],
+      'response': response,
+    });
+    if (_gvKey != key || _gvPending != pending) return;
+    if (r.status != 200 || r.body?['status'] != 'approved') {
+      if (r.status == 401 || r.status == 200) {
+        throw const NativeAuthException('protection_passkey_failed');
+      }
+      throw _fail(r.status, r.body);
+    }
+    _gvApproved = true;
+  }
+
   bool _gvApproved = false;
 
   /// True once the server said approved and completion has not finished yet.
@@ -503,7 +558,9 @@ class NativeAuth {
   /// will not send another hint after the decision).
   bool get googleVerifyApproved => _gvKey != null && _gvApproved;
 
-  static final _gvTicket = RegExp(r'^pw1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$');
+  static final _gvTicket = RegExp(
+    r'^pw1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$',
+  );
 
   /// One-use ticket for the requester wait socket, or null when it cannot be
   /// had right now (no hub, rate limited, server trouble, attempt over). Null
@@ -635,6 +692,7 @@ class NativeAuth {
     _gvKey = null;
     _gvPending = null;
     _gvNumber = '';
+    _gvPasskeyAvailable = false;
     _gvApproved = false;
     _gvEnroll = null;
     _gvSecret = null;
@@ -773,9 +831,8 @@ class NativeAuth {
     ).replaceAll('=', '');
     _seedSecret = secret;
     return {
-      'secretHash': base64UrlEncode(
-        sha256.convert(utf8.encode(secret)).bytes,
-      ).replaceAll('=', ''),
+      'secretHash': base64UrlEncode(sha256.convert(utf8.encode(secret)).bytes)
+          .replaceAll('=', ''),
     };
   }
 

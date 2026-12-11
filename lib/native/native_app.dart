@@ -134,6 +134,7 @@ class _State extends State<NativeSessionPage> {
     'signup_existing' =>
       'An account already uses this email. Sign in with your passkey instead.',
     'signup_unconfirmed' => 'Sign-up did not finish. If your account was created, sign in with your passkey.',
+    'protection_passkey_failed' => 'The passkey could not verify this sign-in. Try again or use another signed-in device.',
     'passkey_failed' => 'The passkey could not be created. Try again.',
     null => null,
     'cancelled' => null,

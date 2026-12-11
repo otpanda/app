@@ -119,6 +119,12 @@ class _AuthEntryState extends State<AuthEntry> {
     }
   }
 
+  bool get protectionPasskeyAvailable => switch (widget.bridge) {
+    ProtectionPasskeyCapability capability =>
+      capability.protectionPasskeyAvailable,
+    _ => true,
+  };
+
   bool get code => ['email-code', 'code-invalid'].contains(widget.status);
   Future<void> submit() async {
     final address = email.text.trim();
@@ -213,7 +219,7 @@ class _AuthEntryState extends State<AuthEntry> {
             const SizedBox(height: 12),
             Text(
               protected
-                  ? (widget.bridge is PasskeyVerifyUnavailable
+                  ? (!protectionPasskeyAvailable
                         ? 'Open OTPanda on a device you are already signed in on. A sign-in request appears on its home screen. Pick the number shown below.'
                         : 'Use a passkey, or open OTPanda on a device you are already signed in on. A sign-in request appears on its home screen. Pick the number shown below.')
                   : google
@@ -519,7 +525,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   onNudge: nudge,
                 ),
               const SizedBox(height: 12),
-              if (widget.bridge is! PasskeyVerifyUnavailable) ...[
+              if (protectionPasskeyAvailable) ...[
                 FilledButton(
                   onPressed: widget.busy
                       ? null
@@ -681,7 +687,11 @@ class _ProtectionWatcherState extends State<_ProtectionWatcher> {
   @override
   void initState() {
     super.initState();
-    stop = widget.bridge.protectionWatch(widget.onNudge);
+    // Some native watchers issue an immediate nudge when no socket is
+    // configured. Mount the screen before that callback can rebuild it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) stop = widget.bridge.protectionWatch(widget.onNudge);
+    });
   }
 
   @override
