@@ -238,8 +238,8 @@ abstract interface class ConfirmedLogoutBridge {
   Future<bool> logoutAndWait();
 }
 
-/// Implemented by a bridge that cannot verify a pending new-device sign-in with
-/// a passkey on this client (native today: the only second factor there is the
-/// number match on another signed-in client). The sign-in screen then shows no
-/// passkey button for it rather than a button that always fails.
-abstract interface class PasskeyVerifyUnavailable {}
+/// Optional capability for clients that cannot always perform a passkey
+/// step-up in a pending Google sign-in. The web bridge already supports it.
+abstract interface class ProtectionPasskeyCapability {
+  bool get protectionPasskeyAvailable;
+}

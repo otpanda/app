@@ -158,6 +158,8 @@ class NativeSessionController extends ChangeNotifier {
   Future<void> signupFinish(PasskeyCreationSource source) =>
       _signIn(() => auth.signupFinish(source));
 
+  Future<void> googleVerifyPasskey(PasskeyAssertionSource source) =>
+      _step(() => auth.googleVerifyPasskey(source));
   Future<void> googleVerifyAbort() => _step(auth.googleVerifyAbort);
   Future<void> googleVerifyCheck() async {
     try {

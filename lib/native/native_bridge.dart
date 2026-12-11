@@ -69,7 +69,7 @@ class NativeSessionBridge
         BrowserSessionBridge,
         ClientApprovalBridge,
         ProtectionWatchBridge,
-        PasskeyVerifyUnavailable,
+        ProtectionPasskeyCapability,
         ConfirmedLogoutBridge,
         SessionContinuityBridge,
         TotpManagementBridge,
@@ -488,6 +488,11 @@ class NativeSessionBridge
     await controller.googleLinkFinish(p);
   }
 
+  @override
+  bool get protectionPasskeyAvailable =>
+      (passkeys?.available ?? false) &&
+      controller.auth.googleVerifyPasskeyAvailable;
+
   Future<String>? _verifyFlight;
 
   /// Single flight: a hint, the retry timer and the person's tap can arrive
@@ -495,6 +500,11 @@ class NativeSessionBridge
   /// request can create the device and one sign-in is committed.
   @override
   Future<String> protectionContinue(String action) {
+    if (action == 'passkey') {
+      return _verifyFlight ??= _verifyPasskey().whenComplete(() {
+        _verifyFlight = null;
+      });
+    }
     if (action != 'check') {
       return Future.error(UnsupportedError('Not available on this device.'));
     }
@@ -503,7 +513,22 @@ class NativeSessionBridge
     });
   }
 
+  Future<String> _verifyPasskey() async {
+    if (controller.phase == NativeSessionPhase.signedIn) return 'approved';
+    final p = passkeys;
+    if (p == null || !protectionPasskeyAvailable) return 'waiting';
+    // Use the normal single-flight completion. Read status after an unknown
+    // finish outcome rather than replaying the one-use OS assertion.
+    await controller.googleVerifyPasskey(p);
+    if (controller.lastError == 'cancelled' ||
+        controller.auth.googleVerifyStage == null) {
+      return 'waiting';
+    }
+    return _verifyOnce();
+  }
+
   Future<String> _verifyOnce() async {
+    if (controller.phase == NativeSessionPhase.signedIn) return 'approved';
     if (controller.auth.googleVerifyStage == null) {
       throw StateError('Start Google sign-in again.');
     }
