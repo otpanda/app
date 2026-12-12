@@ -15,13 +15,13 @@ enum SettingsCategory {
   sources(
     'settings/sources',
     'Sources',
-    'Mailboxes and phones that receive codes',
+    'Inboxes and phones for codes',
     Icons.inbox_outlined,
   ),
   display(
     'settings/display',
     'Display',
-    'Account tile appearance on this device',
+    'Account tiles on this device',
     Icons.view_compact_outlined,
   ),
   sharing(
@@ -33,7 +33,7 @@ enum SettingsCategory {
   transfer(
     'settings/transfer-codes',
     'Transfer codes',
-    'Import or export authenticator accounts',
+    'Authenticator import and export',
     Icons.import_export,
   ),
   about(
