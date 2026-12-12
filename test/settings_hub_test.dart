@@ -115,6 +115,61 @@ void main() {
     expect(isSettingsRoute('codes'), isFalse);
   });
 
+  testWidgets('settings category descriptions fit narrow large-text layouts', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(320, 760);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final selected = <SettingsCategory>[];
+    await t.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SettingsHub(
+            selected: null,
+            onSelect: selected.add,
+            pages: {
+              for (final category in SettingsCategory.values)
+                category: const SizedBox(),
+            },
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    for (final (category, description) in [
+      (SettingsCategory.sources, 'Inboxes and phones for codes'),
+      (SettingsCategory.display, 'Account tiles on this device'),
+      (SettingsCategory.transfer, 'Authenticator import and export'),
+    ]) {
+      final tile = find.byKey(Key('settings-${category.route}'));
+      await t.scrollUntilVisible(
+        tile,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.ensureVisible(tile);
+      await t.pumpAndSettle();
+      final summary = find.descendant(
+        of: tile,
+        matching: find.text(description),
+      );
+      expect(summary, findsOneWidget);
+      final bounds = t.getRect(tile);
+      final textBounds = t.getRect(summary);
+      expect(bounds.contains(textBounds.topLeft), isTrue);
+      expect(bounds.contains(textBounds.bottomRight.translate(-1, -1)), isTrue);
+      expect(t.takeException(), isNull);
+      await t.tap(tile);
+      expect(selected.last, category);
+    }
+  });
+
   testWidgets(
     'workspace loads organization once and reuses loaded entry snapshot',
     (t) async {
