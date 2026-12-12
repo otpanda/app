@@ -95,7 +95,7 @@ class _DisplaySettingsState extends State<DisplaySettings> {
               ),
               const SizedBox(height: 8),
               Text(
-                'System follows your device setting. Only on this device.',
+                'System matches the device theme.',
                 style: TextStyle(color: context.pal.muted),
               ),
               if (themeError != null)
@@ -117,7 +117,7 @@ class _DisplaySettingsState extends State<DisplaySettings> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Show tags on account tiles'),
           subtitle: const Text(
-            'Adds a full-width tag row below each account. Accounts without tags show Add tags. Only on this device.',
+            'When on, untagged accounts show Add tags on this device.',
           ),
           value: widget.preference.showTags,
           onChanged: loading || saving ? null : change,
