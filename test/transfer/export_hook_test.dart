@@ -14,6 +14,8 @@ void main() {
     await t.pumpWidget(app(null));
     expect(find.text('Export'), findsNothing);
     expect(find.text('Scan QR code'), findsOneWidget);
+    expect(find.textContaining('or open a file'), findsNothing);
+    expect(find.textContaining('Review accounts before saving.'), findsOneWidget);
   });
   testWidgets('export hook: card with warning, tap opens it', (t) async {
     var opened = 0;

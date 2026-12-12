@@ -256,6 +256,8 @@ void main() {
     expect(find.text('Source code'), findsOneWidget);
     expect(find.text('Website'), findsOneWidget);
     expect(find.byKey(const Key('about-service-credit')), findsOneWidget);
+    expect(find.text('2FA Directory by 2factorauth (MIT)'), findsOneWidget);
+    expect(find.text('Fonts, icons and libraries'), findsOneWidget);
     await t.tap(find.text('Open-source licenses'));
     await t.pumpAndSettle();
     expect(find.byType(LicensePage), findsOneWidget);

@@ -55,8 +55,10 @@ class TransferCodesPage extends StatelessWidget {
     padding: const EdgeInsets.all(16),
     children: [
       _card(context, 'Import codes', [
-        const Text(
-          'Move accounts in from another app. Scan a Google Authenticator export or a normal setup QR code, or open a file. You review everything before anything is saved.',
+        Text(
+          'Scan a setup or Google Authenticator export QR code'
+          '${onImportFile == null ? '' : ', or open a file'}. '
+          'Review accounts before saving.',
         ),
         const SizedBox(height: 12),
         // One row at every phone width: the buttons shrink their text before
@@ -96,7 +98,7 @@ class TransferCodesPage extends StatelessWidget {
         if (onImportFile != null) ...[
           const SizedBox(height: 8),
           const Text(
-            'Aegis, 2FAS, Bitwarden and key-link lists. Password-protected files are not supported yet.',
+            'Files: Aegis, 2FAS, Bitwarden and key-link lists. No password-protected files.',
           ),
         ],
       ]),
