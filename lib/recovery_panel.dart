@@ -375,7 +375,8 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
   Future<void> signOutDevice(RecoverySession s) async {
     if (!await confirm(
       'Sign out this device?',
-      'It loses access right away. Your data stays as it is.',
+      'Synced data stays in your account. '
+          "Changes that haven't synced from this device may be lost.",
       'Sign out',
     )) {
       return;
