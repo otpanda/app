@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../local_codes_display.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
@@ -28,6 +29,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   bool unavailable = false;
   bool _disposed = false, _opening = false;
   int _generation = 0;
+  int _localDisplayGeneration = 0;
   ReadWorkspaceController? _controller;
   int _savedRevision = -1;
   String? _admittedOwner;
@@ -45,6 +47,64 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   bool get offlineView => _controller?.offlineView ?? false;
   bool active(int generation) =>
       !_disposed && generation == _generation && locallyUnlocked();
+
+  // An observed discovery failure revokes display proofs without changing
+  // workspace admission, reopening, the ordinary batch path, or online state.
+  void _observeLocalDisplayAdmission(
+    NativeWorkspaceScope? expected,
+    NativeWorkspaceScope? found,
+    int generation,
+  ) {
+    if (expected != null &&
+        active(generation) &&
+        identical(scope, expected) &&
+        (found == null || !expected.same(found))) {
+      _localDisplayGeneration++;
+      notifyListeners();
+    }
+  }
+
+  Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
+    final s = scope, saved = runtime.snapshot, generation = _generation;
+    final c = _controller;
+    if (c == null ||
+        s == null ||
+        saved == null ||
+        s.owner != owner ||
+        saved.ownerId != owner ||
+        saved.installId != s.install ||
+        saved.epoch != s.epoch) {
+      return null;
+    }
+    final store = c.store, displayGeneration = _localDisplayGeneration;
+    bool current() =>
+        active(generation) &&
+        _localDisplayGeneration == displayGeneration &&
+        identical(c.store, store) &&
+        identical(scope, s) &&
+        identical(_controller, c) &&
+        c.signedIn &&
+        !c.suspended &&
+        c.store.ownerId == owner;
+    if (!current()) return null;
+    Future<bool> stillAdmitted() async {
+      try {
+        final found = await admission.discover();
+        if (current()) _observeLocalDisplayAdmission(s, found, generation);
+        return current() && found != null && s.same(found);
+      } catch (_) {
+        if (current()) _observeLocalDisplayAdmission(s, null, generation);
+        return false;
+      }
+    }
+
+    if (!await stillAdmitted()) return null;
+    final answer = await runtime.readLocalDisplay(owner);
+    if (answer == null || !await stillAdmitted() || !answer.current()) {
+      return null;
+    }
+    return (codes: answer.codes, current: () => current() && answer.current());
+  }
 
   Future<void> discover() {
     final generation = _generation;
@@ -75,8 +135,16 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<void> _discover(int generation) async {
     if (_opening || !active(generation)) return;
     _opening = true;
+    final expected = scope;
     try {
-      final found = await admission.discover();
+      NativeWorkspaceScope? found;
+      try {
+        found = await admission.discover();
+      } catch (_) {
+        _observeLocalDisplayAdmission(expected, null, generation);
+        rethrow;
+      }
+      _observeLocalDisplayAdmission(expected, found, generation);
       if (!active(generation) || found == null) return;
       // The root and lock listener can both request discovery on resume.
       // Recheck native admission, but do not close a ready workspace to

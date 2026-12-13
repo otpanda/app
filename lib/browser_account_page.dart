@@ -1,3 +1,4 @@
+import 'local_codes_display.dart';
 import 'otp_error_message.dart';
 import 'otp_error.dart';
 import 'otp_notice.dart';
@@ -100,6 +101,7 @@ class BrowserAccountPage extends StatefulWidget {
   final int Function()? clock;
   final Widget? localSecuritySetting, pendingSignIns;
   final Widget? localDeviceUnlockSetting;
+  final LocalCodesDisplay? localWorkspaceCodes;
 
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
@@ -140,6 +142,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.clock,
     this.localSecuritySetting,
     this.localDeviceUnlockSetting,
+    this.localWorkspaceCodes,
     this.pendingSignIns,
     this.statusRefreshListenable,
     this.phoneSignIn,
@@ -2730,6 +2733,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         entryDomainsEnabled: widget.entryDomainsEnabled,
         controller: workspace,
         batchSlot: batchSlot,
+        localWorkspaceCodes: widget.localWorkspaceCodes,
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(
             'OTPANDA_BATCH_ENTRY_CAP',

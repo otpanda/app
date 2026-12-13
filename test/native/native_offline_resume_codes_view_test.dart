@@ -35,6 +35,10 @@ class _FixtureAdmission extends NativeWorkspaceAdmission {
   _FixtureAdmission(this.scope, this.reopen);
   final NativeWorkspaceScope scope;
   final Future<void> reopen;
+  bool reopened = false;
+  bool absent = false, unreadable = false;
+  Future<void>? hold;
+  int reads = 0;
   @override
   Future<({NativeWorkspaceScope scope, bool create})> admit(
     String owner,
@@ -43,9 +47,14 @@ class _FixtureAdmission extends NativeWorkspaceAdmission {
   @override
   Future<void> confirm(NativeWorkspaceScope scope) async {}
   @override
+  Future<void> invalidate(String owner) async {}
+  @override
   Future<NativeWorkspaceScope?> discover() async {
-    await reopen;
-    return scope;
+    reads++;
+    if (!reopened) await reopen;
+    await hold;
+    if (unreadable) throw StateError('Synthetic admission read failure');
+    return absent ? null : scope;
   }
 }
 
@@ -56,7 +65,14 @@ class _LocalFixtureBridge extends FakeTransport
   final NativeOfflineWorkspaceRuntime runtime;
   @override
   final int accessExpiresAt;
-  int batches = 0, misses = 0;
+  int batches = 0, misses = 0, copyReports = 0;
+  Completer<SessionResponse>? blockedBatch;
+  @override
+  Future<SessionResponse> copied(String id, int at) async {
+    copyReports++;
+    return const SessionResponse(503, '{}');
+  }
+
   NativeWorkspaceCoordinator? coordinator;
   @override
   Future<void> maintain() async {}
@@ -67,6 +83,7 @@ class _LocalFixtureBridge extends FakeTransport
     required int windowSeconds,
   }) async {
     batches++;
+    if (blockedBatch != null) return blockedBatch!.future;
     final body = await coordinator!.localCodesAfterReopen(
       () =>
           runtime.localBatch(ids, windowSeconds: windowSeconds, fromSeconds: 0),
@@ -131,19 +148,39 @@ void main() {
   for (final mode in [
     'remote',
     'expired',
+    'local-lock',
+    'local-signed-out',
+    'local-sign-in-required',
+    'local-opt-out',
+    'local-retired',
+    'local-lost-scope',
+    'local-native-admission-absent',
+    'local-native-admission-unreadable',
+    'local-native-loss-during-copy',
+    'local-native-observed-loss',
+    'local-native-check-pending',
+    'local-native-check-timeout',
+    'local-period-refresh',
+    'local-online-transport-pending',
+    'local-online-fallback-source',
+    'local-lock-during-copy',
     'committed',
     'committed-malformed',
     'uncommitted',
     'unreadable',
   ]) {
-    final expired = mode == 'expired';
+    final prototype = mode.startsWith('local-');
+    final onlinePending = mode == 'local-online-transport-pending';
+    final sourceFallback = mode == 'local-online-fallback-source';
+    final online = onlinePending || sourceFallback;
+    final expired = mode == 'expired' || (prototype && !online);
     final malformed = mode == 'committed-malformed';
     final committed = mode == 'committed' || malformed;
     final epoch = malformed ? 1 : 0;
     testWidgets('kept Codes view after delayed offline reopen: $mode', (
       t,
     ) async {
-      if (!expired && _screenshots.isNotEmpty) {
+      if ((!expired || prototype) && _screenshots.isNotEmpty) {
         await t.runAsync(_loadScreenshotFonts);
       }
       final dir = Directory.systemTemp.createTempSync('offline-resume-view-');
@@ -160,9 +197,26 @@ void main() {
             200,
             '{"ownerId":"owner","expiresAt":$expires}',
           ),
-          '/v1/manage/entries': const SessionResponse(
+          '/v1/manage/entries': SessionResponse(
             200,
-            '{"entries":[{"entry_id":"entry","label":"Local service","service_id":"custom-totp","capabilities":{"manage":true},"account_name":"fixture"}]}',
+            jsonEncode({
+              'entries': [
+                {
+                  'entry_id': 'entry',
+                  'label': 'Local service',
+                  'service_id': 'custom-totp',
+                  'capabilities': {'manage': true},
+                  'account_name': 'fixture',
+                },
+                if (sourceFallback)
+                  {
+                    'entry_id': 'server',
+                    'label': 'Server-only service',
+                    'service_id': 'custom-totp',
+                    'capabilities': {'manage': true},
+                  },
+              ],
+            }),
           ),
           '/v1/manage/active-codes': const SessionResponse(
             200,
@@ -237,6 +291,7 @@ void main() {
       });
       addTearDown(coordinator.dispose);
       bridge.coordinator = coordinator;
+      admission.reopened = true;
       await controller.refresh();
       coordinator.bind(controller);
       final slot = MainPageBatchSlot();
@@ -248,10 +303,13 @@ void main() {
             debugShowCheckedModeBanner: false,
             theme: otpandaTheme(),
             home: ListenableBuilder(
-              listenable: runtime,
+              listenable: Listenable.merge([runtime, coordinator]),
               builder: (_, _) => ProductShell(
                 controller: controller,
                 batchSlot: slot,
+                localWorkspaceCodes: prototype
+                    ? coordinator.readLocalDisplay
+                    : null,
                 copyHintStore: TestCopyHint(),
                 batchClock: () => now - 59000,
                 onCopyAssigned: (_) async {},
@@ -273,7 +331,10 @@ void main() {
       );
       await t.pump();
       await t.pump();
-      expect(find.textContaining(RegExp(r'3735\s*9152')), findsOneWidget);
+      if (!prototype) {
+        expect(find.textContaining(RegExp(r'3735\s*9152')), findsOneWidget);
+      }
+      admission.reopened = false;
       final before = bridge.batches;
       unlocked = false;
       coordinator.localLockChanged();
@@ -285,7 +346,8 @@ void main() {
         t.binding.handleAppLifecycleStateChanged(state);
       }
       now += 90000;
-      bridge.state = 'session-paused';
+      bridge.state = online ? 'restored' : 'session-paused';
+      if (onlinePending) bridge.blockedBatch = Completer<SessionResponse>();
       unlocked = true;
       for (final state in [
         AppLifecycleState.hidden,
@@ -303,6 +365,7 @@ void main() {
       await t.runAsync(() async {
         admitReply.complete();
         await reopening;
+        admission.reopened = true;
       });
       expect(coordinator.hasLocalView, isTrue);
       final freshBody = await runtime.localBatchBody(
@@ -317,12 +380,245 @@ void main() {
       );
       expect(find.text('Local service'), findsOneWidget);
       final afterResume = bridge.batches;
-      expect(afterResume, expired ? before : before + 1);
-      for (var i = 0; i < 2; i++) {
+      if (!sourceFallback) expect(afterResume, expired ? before : before + 1);
+      for (var i = 0; i < (prototype ? 5 : 2); i++) {
         now += 1000;
         await t.pump(const Duration(seconds: 1));
       }
-      if (expired) {
+      if (prototype) {
+        final current = (await coordinator.readLocalDisplay('owner'))!
+            .codes
+            .single;
+        final shown = current.value;
+        final localGlyphs = find.text(
+          '${shown.substring(0, 4)} ${shown.substring(4)}',
+        );
+        expect(localGlyphs, findsOneWidget);
+        expect(controller.store.sessionExpired(now), expired);
+        if (!sourceFallback) {
+          expect(bridge.batches, onlinePending ? before + 1 : before);
+        }
+        final reads = bridge.calls;
+        final messenger = t.binding.defaultBinaryMessenger;
+        final copied = <String>[];
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        VoidCallback currentTap(Finder glyphs) => t
+            .widget<InkWell>(
+              find.ancestor(of: glyphs, matching: find.byType(InkWell)).first,
+            )
+            .onTap!;
+        final firstTap = currentTap(localGlyphs);
+        firstTap();
+        await t.pump();
+        expect(copied, [shown]);
+        final tap = currentTap(localGlyphs);
+        expect(bridge.calls, reads);
+        expect(bridge.copyReports, 0);
+        if (mode == 'local-lock' && _screenshots.isNotEmpty) {
+          await t.pump(const Duration(milliseconds: 1400));
+          await captureRetirementFrame(t, 'otpanda-541-expired-local-visible');
+        }
+        Completer<void>? releaseCopy;
+        if (mode == 'local-lock-during-copy' ||
+            mode == 'local-native-loss-during-copy') {
+          final reached = Completer<void>();
+          final released = Completer<void>();
+          releaseCopy = released;
+          custody.afterGenerate = () {
+            if (!reached.isCompleted) reached.complete();
+            return released.future;
+          };
+          tap();
+          await reached.future;
+        }
+        switch (mode) {
+          case 'local-lock':
+          case 'local-lock-during-copy':
+            unlocked = false;
+            coordinator.localLockChanged();
+          case 'local-signed-out':
+            bridge.state = 'idle';
+            controller.clear();
+          case 'local-sign-in-required':
+            bridge.state = 'sign-in-required';
+            controller.clear();
+          case 'local-opt-out':
+            await custody.clearOwner('owner', epoch: epoch);
+            runtime.setEraseCheck('owner', epoch);
+          case 'local-retired':
+            await custody.purgeOwner('owner', epoch: epoch);
+            runtime.retireLocalCodesThrough('owner', epoch);
+          case 'local-lost-scope':
+            coordinator.unbind(controller);
+          case 'local-native-admission-absent':
+          case 'local-native-observed-loss':
+          case 'local-native-loss-during-copy':
+            admission.absent = true;
+          case 'local-native-admission-unreadable':
+            admission.unreadable = true;
+        }
+        if (sourceFallback) {
+          final batch = slot.controller!;
+          // Keep ordinary transport from replacing either independently held
+          // response while the mounted view switches its local admission.
+          bridge.blockedBatch = Completer<SessionResponse>();
+          Map<String, Object?> body(String id, String value) => {
+            'serverNow': now,
+            'coverageUntil': 180000,
+            'totalCodes': 1,
+            'entries': [
+              {
+                'entryId': id,
+                'period': 30,
+                'digits': 8,
+                'validFrom': 150,
+                'codes': [value],
+              },
+            ],
+            'omitted': [],
+          };
+          const policy = BatchPolicy(
+            maxEntries: 1,
+            maxTotalCodes: 32,
+            minPeriodSeconds: 20,
+            maxPeriodSeconds: 86400,
+            maxWindowSeconds: 30,
+            minRemainingMs: 1,
+          );
+          expect(
+            batch.store.accept(
+              batch.store.begin({'entry'}),
+              body('entry', shown),
+              policy: policy,
+              localRetired: () => false,
+            ),
+            isTrue,
+          );
+          expect(
+            batch.store.accept(
+              batch.store.begin({'server'}),
+              body('server', '11223344'),
+              policy: policy,
+            ),
+            isTrue,
+          );
+          expect(batch.tileCurrent('entry'), isNotNull);
+          admission.absent = true;
+          await t.runAsync(coordinator.discover);
+          await t.pump();
+          expect(coordinator.hasLocalView, isTrue);
+          expect(
+            batch.tileCurrent('entry'),
+            isNotNull,
+            reason: 'cached custody period remains independently held',
+          );
+          expect(localGlyphs, findsNothing);
+          tap();
+          expect(await batch.copy('entry', serverOnly: true), isFalse);
+          final server = find.text('1122 3344');
+          expect(server, findsOneWidget);
+          currentTap(server)();
+          await t.pump();
+          expect(copied, [shown, '11223344']);
+        } else if (mode == 'local-native-observed-loss') {
+          await t.runAsync(coordinator.discover);
+          await t.pump(); // No time elapsed: an observed failure revokes now.
+          expect(coordinator.hasLocalView, isTrue);
+          expect(localGlyphs, findsNothing);
+          tap();
+          await t.pump();
+          expect(copied, [shown]);
+        } else if (mode == 'local-period-refresh' || onlinePending) {
+          now = 180001;
+          await t.pump(const Duration(seconds: 1));
+          expect(localGlyphs, findsNothing);
+          final next = (await coordinator.readLocalDisplay('owner'))!
+              .codes
+              .single
+              .value;
+          expect(next, isNot(shown));
+          final nextGlyphs = find.text(
+            '${next.substring(0, 4)} ${next.substring(4)}',
+          );
+          expect(nextGlyphs, findsOneWidget);
+          tap();
+          await t.pump();
+          expect(copied, [shown]);
+          currentTap(nextGlyphs)();
+          await t.pump();
+          expect(copied, [shown, next]);
+          if (onlinePending) expect(bridge.blockedBatch!.isCompleted, isFalse);
+        } else if (mode == 'local-native-check-pending' ||
+            mode == 'local-native-check-timeout') {
+          final release = Completer<void>();
+          admission.hold = release.future;
+          final beforeProbe = admission.reads;
+          now += 2000;
+          await t.pump(const Duration(seconds: 2));
+          expect(admission.reads, beforeProbe + 1);
+          expect(coordinator.hasLocalView, isTrue);
+          expect(localGlyphs, findsNothing, reason: 'blank while pending');
+          if (mode == 'local-native-check-pending') {
+            await captureRetirementFrame(
+              t,
+              'otpanda-541-local-refresh-pending',
+            );
+          }
+          tap();
+          await t.pump();
+          expect(copied, [shown]);
+          if (mode == 'local-native-check-timeout') {
+            now += 2500;
+            await t.pump(const Duration(milliseconds: 2500));
+            expect(
+              admission.reads,
+              beforeProbe + 1,
+              reason: 'no second native request while the first is stuck',
+            );
+            expect(localGlyphs, findsNothing);
+          }
+          release.complete();
+          await t.pump();
+          if (mode == 'local-native-check-timeout') {
+            expect(
+              localGlyphs,
+              findsNothing,
+              reason: 'late success is discarded',
+            );
+          } else {
+            expect(localGlyphs, findsOneWidget, reason: 'fresh positive check');
+          }
+        } else {
+          if (mode.startsWith('local-native-')) {
+            expect(coordinator.hasLocalView, isTrue);
+          }
+          releaseCopy?.complete();
+          tap(); // The stale tap closure must not copy after the boundary.
+          now += 2000;
+          await t.pump(const Duration(seconds: 2));
+          expect(copied, [shown]);
+          expect(localGlyphs, findsNothing);
+        }
+        if (!sourceFallback) {
+          expect(bridge.batches, onlinePending ? before + 1 : before);
+        }
+        expect(bridge.calls, reads);
+        expect(bridge.copyReports, sourceFallback ? 1 : 0);
+        if (mode == 'local-lock') {
+          await captureRetirementFrame(t, 'otpanda-541-expired-local-locked');
+        }
+      } else if (expired) {
         expect(freshGlyphs, findsNothing);
         expect(bridge.batches, before);
         expect(controller.store.sessionExpired(now), isTrue);
@@ -452,6 +748,7 @@ void main() {
         expect(controller.store.sessionExpired(now), isFalse);
         expect(find.text('Local service'), findsOneWidget);
       }
+      bridge.blockedBatch?.complete(const SessionResponse(503, '{}'));
       await t.pumpWidget(const SizedBox.shrink());
     });
   }
