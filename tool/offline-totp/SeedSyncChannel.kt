@@ -29,7 +29,7 @@ import java.security.SecureRandom
 //   syncStatusKeyId {owner} -> keyId or null (null: nothing to ask; make no status request)
 //   syncStatusSign {owner, keyId, challenge, expiresAt} -> signature
 //   syncStatusApply {owner, keyId, state} -> {outcome:"kept"|"purged"|"noop"|"pending"|"unreadable", retiredThrough:Long only for purged}
-//   syncErase {owner, epoch, trigger:"sign_out"|"disable"|"owner_switch"} -> {seedsPurged, keyDeleted, epoch}   (remote triggers exist only through syncStatusApply)
+//   syncErase {owner, epoch, trigger:"sign_out"|"disable"|"owner_switch"} -> {seedsPurged, keyDeleted, epoch, retiredThrough}   (remote triggers exist only through syncStatusApply)
 //   syncRetryPending {} -> {keyDeletesPending, purgesOwed, unreadableOwners}
 // syncBatchOpen and a failed syncBatchSign discard the whole handle. syncBatchFinish ONLY discards: it never signs, opens or provisions.
 //
@@ -165,7 +165,7 @@ class SeedSyncChannelHandler(
                     } }
                 "syncErase" -> { a.exact("owner", "epoch", "trigger"); val owner = a.str("owner"); val tr = trigger(a.str("trigger"))
                     synchronized(lock) {
-                        try { core.erase(owner, a.long("epoch"), tr).let { ChannelReply.Ok(mapOf("seedsPurged" to it.seedsPurged, "keyDeleted" to it.keyDeleted, "epoch" to it.epoch)) } }
+                        try { core.erase(owner, a.long("epoch"), tr).let { ChannelReply.Ok(mapOf("seedsPurged" to it.seedsPurged, "keyDeleted" to it.keyDeleted, "epoch" to it.epoch, "retiredThrough" to it.retiredThrough)) } }
                         finally { discardOwner(owner); enrolled.remove(owner) }
                     } }
                 "syncInstallIdGet" -> { a.exact(); val st = installIds ?: return ChannelReply.NotImplemented; ChannelReply.Ok(mapOf("installId" to st.read())) }

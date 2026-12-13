@@ -760,7 +760,9 @@ private fun handleChecks() {
             check(r.custody.readCatalog("o").entries.isEmpty() && ok(call("syncStatusKeyId", mapOf("owner" to "o"))) == null)
             val rp = ok(call("syncRetryPending", null)) as Map<*, *>; check(rp["purgesOwed"] == 0L)
             val e3 = ok(call("syncEnroll", mapOf("owner" to "o", "installId" to INST, "generation" to 1L))) as Map<*, *>
-            val er = ok(call("syncErase", mapOf("owner" to "o", "epoch" to r.custody.readOwnerState("o").epoch, "trigger" to "sign_out"))) as Map<*, *>
+            val beforeErase = r.custody.readOwnerState("o").epoch
+            val er = ok(call("syncErase", mapOf("owner" to "o", "epoch" to beforeErase, "trigger" to "sign_out"))) as Map<*, *>
+            check(er["retiredThrough"] == beforeErase && er["epoch"] == beforeErase + 1)
             check(er["keyDeleted"] == true && ok(call("syncStatusKeyId", mapOf("owner" to "o"))) == null && e3["keyId"] != null)
         }
         // W15. review v9: seed zeroing through the channel, half enrollment repair, owner discovery, handle discard on erase/purge/enroll, finish only discards, concurrent erase

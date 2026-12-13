@@ -38,7 +38,12 @@ void main() {
         .setMockMethodCallHandler(channel, (call) async {
           if (call.method == 'syncErase') {
             erased.add(call.arguments as Map<Object?, Object?>);
-            return {'seedsPurged': true, 'keyDeleted': true, 'epoch': 0};
+            return {
+              'seedsPurged': true,
+              'keyDeleted': true,
+              'epoch': 1,
+              'retiredThrough': 0,
+            };
           }
           if (call.method == 'syncEnrollmentJournal') return null;
           throw UnimplementedError(call.method);
@@ -52,12 +57,11 @@ void main() {
   SwitchListTile toggle(WidgetTester t) =>
       t.widget<SwitchListTile>(find.byKey(const Key('offline-setting-toggle')));
 
-  Future<void> pump(WidgetTester t, NativeOfflineEnrollment c) =>
-      t.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: NativeOfflineSetting(enrollment: c)),
-        ),
-      );
+  Future<void> pump(WidgetTester t, NativeOfflineEnrollment c) => t.pumpWidget(
+    MaterialApp(
+      home: Scaffold(body: NativeOfflineSetting(enrollment: c)),
+    ),
+  );
 
   testWidgets('toggle is on when setup is confirmed', (t) async {
     await t.runAsync(() async {
@@ -116,6 +120,10 @@ void main() {
       await t.pumpAndSettle();
       expect(erased, hasLength(1));
       expect(erased.single['trigger'], 'disable');
+      expect(
+        find.text('Offline codes are off on this device.'),
+        findsOneWidget,
+      );
       expect(c.confirmed, isFalse);
       expect(toggle(t).value, isFalse);
       c.dispose();

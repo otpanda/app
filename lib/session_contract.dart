@@ -19,8 +19,11 @@ class SessionResponse {
 /// A local response carries its original custody scope through async fallback
 /// and into memory-only display. No wire response can supply this provenance.
 final class LocalTotpBatchResponse extends SessionResponse {
-  const LocalTotpBatchResponse(String body, this.retired) : super(200, body);
+  const LocalTotpBatchResponse(String body, this.retired, {this.suspended})
+    : super(200, body);
   final bool Function() retired;
+  final bool Function()? suspended;
+  bool get blocked => retired() || suspended?.call() == true;
 }
 
 class ClientFailure implements Exception {

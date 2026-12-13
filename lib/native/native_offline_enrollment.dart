@@ -14,12 +14,18 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     required this.sync,
     required this.isCurrent,
     required this.installId,
+    this.onRetired,
+    this.onEraseCheck,
   });
   final SeedEnrollmentCoordinator enrollment;
   final NativeSeedCustody custody;
   final SeedSyncChannel sync;
   final Future<bool> Function(String) isCurrent;
   final Future<String> Function() installId;
+  final void Function(String owner, int through)? onRetired;
+  final void Function(String owner, int? through)? onEraseCheck;
+  final _unconfirmedErase = <String, int>{};
+  bool get eraseUnknown => _unconfirmedErase.containsKey(owner);
   String? owner;
   bool busy = false, enabled = true, confirmed = false, _disposed = false;
   String? message;
@@ -29,17 +35,26 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     ++_generation;
     owner = value;
     confirmed = false;
-    message = null;
+    message = eraseUnknown ? _unknown : null;
     _emit();
   }
 
   Future<void> refresh() async {
     final who = owner, generation = _generation;
-    if (who == null) return;
+    if (who == null || busy) return;
+    final probing = _unconfirmedErase[who];
+    if (probing != null) {
+      await _reconcileErase(who, generation, probing);
+      return;
+    }
     try {
       final state = await custody.readOwnerState(who);
       final journal = await sync.enrollmentJournal(who);
-      if (_disposed || generation != _generation || !await isCurrent(who)) {
+      if (!await isCurrent(who) ||
+          _disposed ||
+          generation != _generation ||
+          busy ||
+          eraseUnknown) {
         return;
       }
       enabled = state.enabled;
@@ -56,7 +71,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   /// [grant]: what this sign-in left, so the key enrolls with no passkey prompt.
   Future<void> setUp({SeedEnrollGrant? grant}) async {
     final who = owner, generation = _generation;
-    if (who == null || busy || !await isCurrent(who)) {
+    if (who == null || busy || eraseUnknown || !await isCurrent(who)) {
       if (grant != null) {
         debugPrint(
           'otpanda: offline auto-enrollment skipped: current-check failed',
@@ -119,32 +134,105 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   /// Works offline: the local erase commits now, the server catches up.
   Future<void> disable() async {
     final who = owner, generation = _generation;
-    if (who == null || busy || !await isCurrent(who)) return;
+    if (who == null ||
+        !await isCurrent(who) ||
+        _disposed ||
+        generation != _generation ||
+        busy ||
+        eraseUnknown) {
+      return;
+    }
     busy = true;
     message = null;
     _emit();
+    int? before;
     try {
       final state = await custody.readOwnerState(who);
-      await sync.erase(
-        owner: who,
-        epoch: state.epoch,
-        reason: SeedEraseReason.disable,
-      );
-      if (_disposed || generation != _generation || !await isCurrent(who)) {
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
         return;
       }
+      before = state.epoch;
+      _unconfirmedErase[who] = before;
+      onEraseCheck?.call(who, before);
+      final erased = await sync.erase(
+        owner: who,
+        epoch: before,
+        reason: SeedEraseReason.disable,
+      );
+      onRetired?.call(who, erased.retiredThrough);
+      _finishEraseCheck(who);
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
+        return;
+      }
+      enabled = false;
       confirmed = false;
-      message =
-          'Offline keys were deleted. Codes on this device no longer work without a connection.';
+      message = erased.complete
+          ? _off
+          : 'Offline codes are off. Key cleanup is still pending.';
     } catch (_) {
-      if (!_disposed && generation == _generation) {
-        message = 'Offline keys could not be deleted. Try again.';
+      if (before != null) {
+        await _reconcileErase(who, generation, before);
+      } else if (!_disposed && generation == _generation) {
+        message = 'Could not check offline storage. No erase was started.';
       }
     } finally {
       busy = false;
       _emit();
     }
-    await refresh();
+  }
+
+  static const _off = 'Offline codes are off on this device.';
+  static const _unknown =
+      'Could not confirm whether offline codes are off. Local codes are hidden for now.';
+
+  void _finishEraseCheck(String who) {
+    _unconfirmedErase.remove(who);
+    onEraseCheck?.call(who, null);
+  }
+
+  Future<void> _reconcileErase(String who, int generation, int before) async {
+    CustodyOwnerState? state;
+    SeedEnrollmentJournal? journal;
+    var reconciled = false;
+    try {
+      // Android processes both calls on the same native worker as the erase.
+      // A newer custody epoch authoritatively denies older epochs. If still
+      // enabled at the original epoch, a confirmed journal is also required:
+      // an owed or uncommitted native intent makes that read fail closed.
+      state = await custody.readOwnerState(who);
+      if (_unconfirmedErase[who] != before || _disposed) return;
+      if (state.epoch > before) onRetired?.call(who, state.epoch - 1);
+      if (!state.enabled && state.epoch > before) {
+        reconciled = true;
+      } else if (state.enabled && state.epoch >= before) {
+        journal = await sync.enrollmentJournal(who);
+        final checked = await custody.readOwnerState(who);
+        if (checked.epoch != state.epoch || checked.enabled != state.enabled) {
+          throw StateError('Custody changed during status check');
+        }
+        reconciled =
+            journal?.phase == SeedEnrollmentPhase.confirmed ||
+            state.epoch > before;
+      }
+    } catch (_) {
+      // Keep only the affected local cause suspended; never replay the erase.
+    }
+    if (_disposed || _unconfirmedErase[who] != before) return;
+    if (reconciled) _finishEraseCheck(who);
+    if (!await isCurrent(who) || _disposed || generation != _generation) return;
+    if (!reconciled || state == null) {
+      message = _unknown;
+    } else {
+      enabled = state.enabled;
+      confirmed =
+          state.enabled && journal?.phase == SeedEnrollmentPhase.confirmed;
+      message = !state.enabled
+          ? 'Offline codes are off. Could not confirm key cleanup.'
+          : confirmed
+          ? 'Offline codes are still on.'
+          : 'Could not confirm offline setup for the current enrollment.';
+    }
+    _emit();
   }
 
   void _emit() {

@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/native/native_offline_enrollment.dart';
+import 'package:otpanda_client/offline_totp/seed_enrollment_coordinator.dart';
+import 'package:otpanda_client/offline_totp/seed_sync_channel.dart';
 import 'package:otpanda_client/offline_totp.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
@@ -11,8 +14,11 @@ import 'package:otpanda_client/offline_totp/secret_store.dart';
 import 'package:otpanda_client/session_contract.dart';
 
 import 'offline_totp/fake_seed_custody.dart';
+import 'offline_totp/seed_enrollment_coordinator_test.dart'
+    show FakeNative, FakeApi, FakePasskey;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late FakeSecretStore keys;
   late FakeSeedCustody custody;
@@ -231,6 +237,81 @@ void main() {
       expect(runtime.visibleCodes.any((c) => c.entryId == 'entry'), isTrue);
     },
   );
+  test('Settings opt-out receipt clears held and pending local Codes before physical cleanup', () async {
+    await open(fresh: true);
+    runtime.publishAuthenticated(saved());
+    await runtime.refreshLocalCodes();
+    expect(runtime.visibleCodes.map((code) => code.entryId), contains('entry'));
+    final held = await runtime.localBatch(
+      const ['entry'],
+      windowSeconds: 30,
+      fromSeconds: 0,
+    );
+    expect(held?.retired(), isFalse);
+    final started = Completer<void>(), finish = Completer<void>();
+    custody.afterGenerate = () {
+      if (!started.isCompleted) started.complete();
+      return finish.future;
+    };
+    final pending = runtime.refreshLocalCodes();
+    await started.future;
+    const channel = MethodChannel('test-opt-out-custody');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'syncEnrollmentJournal') return null;
+      expect(call.method, 'syncErase');
+      expect(call.arguments, {
+        'owner': 'owner',
+        'epoch': 0,
+        'trigger': 'disable',
+      });
+      final erased = await custody.clearOwner('owner', epoch: 0);
+      expect(erased.denied, isTrue);
+      return {
+        'seedsPurged': false,
+        'keyDeleted': false,
+        'epoch': 1,
+        'retiredThrough': 0,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final enrollment = NativeOfflineEnrollment(
+      enrollment: SeedEnrollmentCoordinator(
+        native: FakeNative(),
+        api: FakeApi(),
+        passkey: FakePasskey(),
+        isCurrent: (_) async => true,
+      ),
+      custody: custody,
+      sync: SeedSyncChannel(channel),
+      isCurrent: (_) async => true,
+      installId: () async => 'I' * 43,
+      onRetired: runtime.retireLocalCodesThrough,
+      onEraseCheck: runtime.setEraseCheck,
+    );
+    addTearDown(enrollment.dispose);
+    enrollment.bindOwner('owner');
+    await enrollment.disable();
+    expect(held?.retired(), isTrue);
+    expect(runtime.visibleCodes.map((code) => code.entryId), ['shared']);
+    expect(enrollment.enabled, isFalse);
+    expect(
+      enrollment.message,
+      'Offline codes are off. Key cleanup is still pending.',
+    );
+    finish.complete();
+    await pending;
+    expect(runtime.visibleCodes.map((code) => code.entryId), ['shared']);
+    expect(
+      await runtime.localBatch(
+        const ['entry'],
+        windowSeconds: 30,
+        fromSeconds: 0,
+      ),
+      isNull,
+    );
+  });
   test('local batch body fails closed when the store locks', () async {
     await open(fresh: true);
     runtime.publishAuthenticated(saved());

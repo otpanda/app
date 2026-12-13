@@ -486,6 +486,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       ),
       custody: AndroidSeedCustody(),
       sync: seedNative,
+      onRetired: offlineRuntime.retireLocalCodesThrough,
+      onEraseCheck: offlineRuntime.setEraseCheck,
       isCurrent: _enrollmentCurrent,
       installId: () =>
           SeedInstallId(SeedInstallIdChannelStore(seedChannel)).get(),
