@@ -15,6 +15,7 @@ import 'revealed_filter_list.dart';
 import 'unassigned_context.dart';
 
 import 'main_page_batch.dart';
+import 'local_codes_display.dart';
 import 'totp_batch_contract.dart';
 
 import 'browser_session_contract.dart';
@@ -28,7 +29,7 @@ import 'read_workspace_controller.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey;
 
 import 'branding.dart';
 import 'profile_header.dart';
@@ -73,6 +74,7 @@ class ProductShell extends StatefulWidget {
   final bool organizationMessageIsError;
   final VoidCallback? onOrganizationMessageDismissed;
   final BatchPolicy? batchPolicy;
+  final LocalCodesDisplay? localWorkspaceCodes;
 
   /// Holds the batch controller across this view being removed and rebuilt.
   final MainPageBatchSlot? batchSlot;
@@ -123,6 +125,7 @@ class ProductShell extends StatefulWidget {
     this.onOrganizationMessageDismissed,
     this.copyHintStore,
     this.batchPolicy,
+    this.localWorkspaceCodes,
     this.batchSlot,
     this.batchClock,
     required this.onCopyAssigned,
@@ -157,8 +160,182 @@ class _ProductShellState extends State<ProductShell>
       batch?.foreground(true);
     } else {
       batch?.foreground(false);
+      _localProofTimer?.cancel();
+      _nextLocalAttempt = 0;
+      _workspaceLocal = null;
+      _localReadGeneration++;
     }
     queueBatchSelection();
+  }
+
+  static const _localReadTimeout = Duration(seconds: 2);
+  LocalDisplayResult? _workspaceLocal;
+  Future<LocalDisplayResult?>? _localReadInFlight;
+  final _localReadClock = Stopwatch()..start();
+  int _nextLocalAttempt = 0;
+  int _localDisplayUntil = 0;
+  Timer? _localProofTimer;
+
+  void _publishLocalProof(LocalDisplayResult result) {
+    final now = widget.clock();
+    final tick = _localTick;
+    final active = result.codes.where((c) => c.active(now));
+    var delay = 2000;
+    for (final code in active) {
+      final remaining = code.expiresAt - now;
+      if (remaining < delay) delay = remaining;
+    }
+    if (active.isEmpty) {
+      _nextLocalAttempt = tick + 3000;
+      return;
+    }
+    _nextLocalAttempt = tick + delay;
+    _localProofTimer?.cancel();
+    _localProofTimer = Timer(Duration(milliseconds: delay), () {
+      if (mounted) unawaited(_refreshWorkspaceLocal());
+    });
+    setState(() {
+      _workspaceLocal = result;
+      _localDisplayUntil = tick + 2000;
+    });
+  }
+
+  int get _localTick =>
+      widget.batchClock?.call() ?? _localReadClock.elapsedMilliseconds;
+  int _localReadGeneration = 0;
+  String? get _localOwner {
+    final c = widget.controller;
+    return widget.localWorkspaceCodes != null &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+            c.signedIn &&
+            c.hasLoaded &&
+            !c.suspended
+        ? c.store.ownerId
+        : null;
+  }
+
+  bool _eligibleLocalTile(ManagedEntry entry, ReceivedCode code) =>
+      entry.id == code.entryId &&
+      entry.manage &&
+      entry.totp &&
+      (entry.expectedDigits == null ||
+          entry.expectedDigits == code.value.length) &&
+      code.active(widget.clock());
+
+  bool _localResultCurrent(LocalDisplayResult? result) =>
+      result != null &&
+      identical(result, _workspaceLocal) &&
+      _localTick < _localDisplayUntil &&
+      result.current();
+
+  // With a separate native proof lane, a mixed-batch local period is never
+  // a display or clipboard fallback. Independently server-confirmed periods
+  // still obey the ordinary session and validity gates.
+  bool get _serverOnlyBatchTiles => widget.localWorkspaceCodes != null;
+  BatchCode? _batchTile(String id) =>
+      batch?.tileCurrent(id, serverOnly: _serverOnlyBatchTiles);
+
+  ReceivedCode? _localTile(ManagedEntry entry) {
+    final answer = _workspaceLocal;
+    if (_localOwner == null || !_localResultCurrent(answer)) return null;
+    for (final code in answer!.codes) {
+      if (_eligibleLocalTile(entry, code)) return code;
+    }
+    return null;
+  }
+
+  Future<LocalDisplayResult?> _readWorkspaceLocal(
+    LocalCodesDisplay read,
+    String owner,
+  ) {
+    // The UI deadline does not cancel native I/O. Keep one real read in
+    // flight until it settles so a stalled worker does not build a queue.
+    late final Future<LocalDisplayResult?> attempt;
+    attempt = Future.sync(() => read(owner)).whenComplete(() {
+      if (identical(_localReadInFlight, attempt)) _localReadInFlight = null;
+    });
+    _localReadInFlight = attempt;
+    return attempt.timeout(_localReadTimeout);
+  }
+
+  Future<void> _refreshWorkspaceLocal() async {
+    final owner = _localOwner, read = widget.localWorkspaceCodes;
+    if (owner == null ||
+        read == null ||
+        _localTick < _nextLocalAttempt ||
+        !mounted) {
+      return;
+    }
+    // Revalidation starts with no display proof. A result is published only
+    // after both native admission checks and the fresh custody read succeed.
+    _localProofTimer?.cancel();
+    if (_workspaceLocal != null) setState(() => _workspaceLocal = null);
+    if (_localReadInFlight != null) return;
+    final generation = _localReadGeneration;
+    LocalDisplayResult? result;
+    try {
+      final found = await _readWorkspaceLocal(read, owner);
+      if (found != null && found.current() && found.codes.isNotEmpty) {
+        result = found;
+      }
+    } catch (_) {
+      // Neither a timeout nor an unreadable result is a positive local check.
+    }
+    if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
+      return;
+    }
+    if (result == null) {
+      _nextLocalAttempt = _localTick + 3000;
+    } else {
+      _publishLocalProof(result);
+    }
+  }
+
+  Future<bool> _copyWorkspaceLocal(
+    ReceivedCode shown,
+    LocalDisplayResult? displayed,
+  ) async {
+    final owner = _localOwner, read = widget.localWorkspaceCodes;
+    final generation = _localReadGeneration;
+    if (owner == null ||
+        read == null ||
+        _localReadInFlight != null ||
+        !shown.active(widget.clock()) ||
+        !_localResultCurrent(displayed)) {
+      return false;
+    }
+    // A copy check is also a local revalidation. Do not leave the held
+    // digits visible while waiting for it, even if the next tick is not due.
+    _localProofTimer?.cancel();
+    // Retry on the next routine tick if this check fails. A pending physical
+    // read still blocks other refresh/copy reads until it has settled.
+    _nextLocalAttempt = _localTick;
+    setState(() => _workspaceLocal = null);
+    try {
+      final answer = await _readWorkspaceLocal(read, owner);
+      if (!mounted ||
+          generation != _localReadGeneration ||
+          _localOwner != owner ||
+          displayed?.current() != true ||
+          answer == null ||
+          !answer.current()) {
+        return false;
+      }
+      final entry = widget.controller.store.entries
+          .where((e) => e.id == shown.entryId)
+          .firstOrNull;
+      final fresh = entry != null && answer.codes.any(
+        (c) => _eligibleLocalTile(entry, c) &&
+            c.receivedAt == shown.receivedAt &&
+            c.value == shown.value,
+      );
+      if (!fresh) return false;
+      _publishLocalProof(answer);
+      await Clipboard.setData(ClipboardData(text: shown.value));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   bool get _canAddTotp =>
@@ -260,7 +437,10 @@ class _ProductShellState extends State<ProductShell>
     };
     return c.store.entries.any((e) {
       if (!'${e.service} ${e.account}'.toLowerCase().contains(q)) return false;
-      if (e.totp) return batch?.tileCurrent(e.id)?.copyable ?? false;
+      if (e.totp) {
+        return _localTile(e) != null ||
+            (_batchTile(e.id)?.copyable ?? false);
+      }
       final code = codes[e.id];
       return code != null && c.canCopyAssigned(code);
     });
@@ -485,13 +665,22 @@ class _ProductShellState extends State<ProductShell>
     freshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       queueBatchSelection();
       batch?.tick();
-      if (mounted && (hadFresh || batch != null)) setState(() {});
+      unawaited(_refreshWorkspaceLocal());
+      if (mounted && (hadFresh || batch != null || _workspaceLocal != null)) {
+        setState(() {});
+      }
     });
   }
 
   @override
   void didUpdateWidget(covariant ProductShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.controller, oldWidget.controller)) {
+      _localProofTimer?.cancel();
+      _nextLocalAttempt = 0;
+      _workspaceLocal = null;
+      _localReadGeneration++;
+    }
     if (widget.navigation != oldWidget.navigation) {
       scheduledUnavailableRoute = null;
       if (widget.navigation == 'codes') detailOwner = null;
@@ -511,6 +700,12 @@ class _ProductShellState extends State<ProductShell>
       filters.clear();
       localLastUsed.clear();
     }
+    if (_localOwner == null) {
+      _localProofTimer?.cancel();
+      _nextLocalAttempt = 0;
+      _workspaceLocal = null;
+      _localReadGeneration++;
+    }
     scheduleBoundaryRepaint();
     queueBatchSelection();
     if (mounted) setState(() {});
@@ -519,6 +714,7 @@ class _ProductShellState extends State<ProductShell>
   @override
   void dispose() {
     freshTimer?.cancel();
+    _localProofTimer?.cancel();
     _copiedTimer?.cancel();
     _boundaryTimer?.cancel();
     _batchScroll.dispose();
@@ -992,15 +1188,23 @@ class _ProductShellState extends State<ProductShell>
           );
     Widget account(ManagedEntry e, {bool arrival = false}) {
       final received = !e.totp || arrival ? codes[e.id] : null,
-          generated = e.totp && !arrival ? batch?.tileCurrent(e.id) : null;
-      final value = received?.value ?? generated?.value;
+          generated = e.totp && !arrival ? _batchTile(e.id) : null;
+      final local = e.totp && !arrival ? _localTile(e) : null;
+      final displayedLocal = _workspaceLocal;
+      final value = received?.value ?? local?.value ?? generated?.value;
       final copyId = received != null
           ? 'entry/${e.id}/${received.receivedAt}'
-          : generated != null
-          ? 'totp/${e.id}/${generated.periodStartMs}'
-          : null;
+          : local != null
+          ? 'local/${e.id}/${local.receivedAt}'
+          : generated == null
+          ? null
+          : 'totp/${e.id}/${generated.periodStartMs}';
       Future<bool> copy() async {
-        if (e.totp && !arrival) return await batch?.copy(e.id) ?? false;
+        if (local != null) return _copyWorkspaceLocal(local, displayedLocal);
+        if (e.totp && !arrival) {
+          return await batch?.copy(e.id, serverOnly: _serverOnlyBatchTiles) ??
+              false;
+        }
         if (received == null || !widget.controller.canCopyAssigned(received)) {
           return false;
         }
@@ -1072,19 +1276,28 @@ class _ProductShellState extends State<ProductShell>
         e.service,
         e.account,
         value,
-        generated != null && !generated.copyable ? null : copy,
+        local == null && generated != null && !generated.copyable ? null : copy,
         true,
         arrival,
         null,
         e.catalogId,
         e.issuer,
-        generated?.remainingMs,
-        generated == null ? null : generated.period * 1000,
-        generated == null ? null : '${e.id}/${generated.periodStartMs}',
-        e.totp && !arrival && (batch?.awaitingBoundary(e.id) ?? false),
+        local != null ? local.expiresAt - now : generated?.remainingMs,
+        local != null
+            ? local.expiresAt - local.receivedAt
+            : generated == null
+            ? null
+            : generated.period * 1000,
+        local != null
+            ? 'local/${e.id}/${local.receivedAt}'
+            : generated == null
+            ? null
+            : '${e.id}/${generated.periodStartMs}',
+        local == null && e.totp && !arrival &&
+            (batch?.awaitingBoundary(e.id) ?? false),
         copyId,
-        generated != null && !generated.copyable,
-        generated?.early ?? false,
+        local == null && generated != null && !generated.copyable,
+        local == null && (generated?.early ?? false),
         batch?.expectedDigits(e.id) ?? e.expectedDigits,
         tagRow,
         selection,

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../session_contract.dart';
+import '../local_codes_display.dart';
 import 'durable_workspace_edits.dart';
 import 'durable_workspace_sync_store.dart';
 import 'native_seed_custody.dart';
@@ -617,6 +618,36 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  /// The expiry display uses a fresh, single-period read, never a saved code
+  /// or the mixed local/server batch route. Its result cannot outlive the
+  /// exact mounted snapshot or unlock lifetime that authorized the read.
+  Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
+    final saved = snapshot, custody = _custody, generation = _generation;
+    if (saved == null || custody == null || owner != saved.ownerId) return null;
+    bool current() =>
+        !_disposed &&
+        generation == _generation &&
+        identical(snapshot, saved) &&
+        !_localDenied(owner, saved.epoch);
+    if (!current()) return null;
+    final reader = NativeWorkspaceCodeReader(
+      custody: custody,
+      owner: owner,
+      epoch: saved.epoch,
+      stillUnlocked: current,
+      clock: clock,
+    );
+    try {
+      final codes = await reader.read(saved.entries.where((e) => e.manage));
+      if (!current()) return null;
+      return (codes: _eligibleLocalCodes(saved, codes), current: current);
+    } catch (_) {
+      return null;
+    } finally {
+      reader.close();
     }
   }
 

@@ -330,7 +330,8 @@ class MainPageBatchController extends ChangeNotifier {
 
   BatchCode? current(String id) => _readable ? store.current(id) : null;
   int? expectedDigits(String id) => store.expectedDigits(id);
-  BatchCode? tileCurrent(String id) => _readable ? store.tileCurrent(id) : null;
+  BatchCode? tileCurrent(String id, {bool serverOnly = false}) =>
+      _readable ? store.tileCurrent(id, serverOnly: serverOnly) : null;
   bool awaitingBoundary(String id) => _readable && store.awaitingBoundary(id);
   int? get nextBoundaryDelayMs {
     if (!_readable) return null;
@@ -342,11 +343,11 @@ class MainPageBatchController extends ChangeNotifier {
     return next;
   }
 
-  Future<bool> copy(String id) async {
+  Future<bool> copy(String id, {bool serverOnly = false}) async {
     // Copy writes the clipboard: an action, foreground-only like the network
     // scheduling gate, unlike the display reads above.
     if (!_safe) return false;
-    final code = tileCurrent(id);
+    final code = tileCurrent(id, serverOnly: serverOnly);
     if (code == null || !code.copyable) return false;
     await Clipboard.setData(ClipboardData(text: code.value));
     return true;

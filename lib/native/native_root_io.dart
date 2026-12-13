@@ -815,6 +815,24 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
+                localWorkspaceCodes: (owner) async {
+                  bool current() =>
+                      mounted &&
+                      (controller.phase == NativeSessionPhase.signedIn ||
+                          controller.phase == NativeSessionPhase.offline) &&
+                      session != null &&
+                      controller.session?.deviceId == session.deviceId &&
+                      controller.identityEpoch == identityEpoch;
+                  if (!current()) return null;
+                  final answer = await workspace.readLocalDisplay(owner);
+                  if (answer == null || !current() || !answer.current()) {
+                    return null;
+                  }
+                  return (
+                    codes: answer.codes,
+                    current: () => current() && answer.current(),
+                  );
+                },
                 onWorkspaceReady: workspace.bind,
                 onWorkspaceClosed: workspace.unbind,
                 localDeviceUnlockSetting: LocalLockSetting(

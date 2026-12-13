@@ -284,6 +284,9 @@ class _Held {
           ) !=
           false;
 
+  bool serverAuthorized(int i) =>
+      i >= 0 && i < retired.length && retired[i] == null;
+
   int usableUntil(int high) {
     final start = entry.validFrom * 1000, period = entry.period * 1000;
     var i = high < start ? 0 : (high - start) ~/ period;
@@ -548,7 +551,7 @@ final class BatchCodeStore {
 
   /// The code for [entryId] if it is valid at every server time the clock
   /// allows, else null. Also the only value a copy action may use.
-  BatchCode? current(String entryId) {
+  BatchCode? current(String entryId, {bool serverOnly = false}) {
     final int t;
     try {
       t = _tick();
@@ -564,7 +567,11 @@ final class BatchCodeStore {
     if (low < startMs) return null;
     final iLow = (low - startMs) ~/ periodMs,
         iHigh = (high - startMs) ~/ periodMs;
-    if (iLow != iHigh || !h.allowed(iHigh)) return null;
+    if (iLow != iHigh ||
+        !h.allowed(iHigh) ||
+        (serverOnly && !h.serverAuthorized(iHigh))) {
+      return null;
+    }
     return BatchCode._(
       entryId,
       e.codes[iHigh],
@@ -580,7 +587,7 @@ final class BatchCodeStore {
   /// most two seconds before its start, measured against the EARLIEST possible
   /// server time. Does not alter strict current() or authorize missing codes.
   /// If no usable successor is held, old digits remain visible but uncopyable.
-  BatchCode? tileCurrent(String id) {
+  BatchCode? tileCurrent(String id, {bool serverOnly = false}) {
     try {
       final h = _held[id];
       if (h == null) return null;
@@ -589,7 +596,7 @@ final class BatchCodeStore {
       final low = t + h.loOffset, high = t + h.hiOffset;
       if (low < start) return null;
       final wanted = (low + 2000 - start) ~/ period;
-      if (h.allowed(wanted)) {
+      if (h.allowed(wanted) && (!serverOnly || h.serverAuthorized(wanted))) {
         final from = start + wanted * period, until = from + period;
         if (high < until && high < h.coverageUntil) {
           return BatchCode._(
@@ -605,13 +612,17 @@ final class BatchCodeStore {
       }
       // Without a held successor, keep the existing valid code usable until
       // its conservative expiry. Only then retain disabled stale digits.
-      final strict = current(id);
+      final strict = current(id, serverOnly: serverOnly);
       if (strict != null) return strict;
       final old = ((low - start) ~/ period).clamp(0, e.codes.length - 1);
       final end = start + (old + 1) * period;
       // Keep stale digits only for a brief transition, never indefinitely
       // after any held period or the whole coverage is exhausted.
-      if (high > end + 2000 || !h.allowed(old)) return null;
+      if (high > end + 2000 ||
+          !h.allowed(old) ||
+          (serverOnly && !h.serverAuthorized(old))) {
+        return null;
+      }
       return BatchCode._(
         id,
         e.codes[old],

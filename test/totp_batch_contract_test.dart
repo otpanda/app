@@ -515,6 +515,7 @@ void main() {
             ),
             isTrue,
           );
+          expect(store.tileCurrent('a', serverOnly: true) != null, !firstLocal);
           suspended = true;
           expect(store.tileCurrent('a') != null, !firstLocal);
           suspended = false;
@@ -522,6 +523,7 @@ void main() {
           expect(store.tileCurrent('a') != null, !firstLocal);
           tick += 15001;
           expect(store.tileCurrent('a') != null, firstLocal);
+          expect(store.tileCurrent('a', serverOnly: true) != null, firstLocal);
         },
       );
     }
