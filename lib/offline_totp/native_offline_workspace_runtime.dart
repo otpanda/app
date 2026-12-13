@@ -199,8 +199,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       return false;
     }
     if (_disposed || _session != session) return true;
-    _snapshot = next;
-    notifyListeners();
+    _adoptProjection(next);
     await refreshLocalCodes();
     return true;
   }
@@ -323,8 +322,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       }
     }
     if (_disposed || _session != session) return;
-    _snapshot = next;
-    notifyListeners();
+    _adoptProjection(next);
     await refreshLocalCodes();
   }
 
@@ -637,7 +635,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
           _localDenied(saved.ownerId, saved.epoch)) {
         return;
       }
-      _local = codes;
+      _local = _eligibleLocalCodes(saved, codes);
     } catch (_) {
       if (_disposed || generation != _generation) return;
       _local = const [];
@@ -664,14 +662,44 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   /// After a local edit was committed together with its pending intent, show it.
   void adoptLocalSnapshot(NativeWorkspaceSnapshot saved) {
+    final database = _session?.database;
     if (_disposed ||
-        _session == null ||
+        database == null ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       throw StateError('Local workspace unavailable');
     }
+    if (saved.ownerId != database.owner ||
+        saved.installId != database.install ||
+        saved.epoch != database.epoch) {
+      throw StateError('Local workspace projection scope mismatch');
+    }
+    _adoptProjection(saved);
+  }
+
+  void _adoptProjection(NativeWorkspaceSnapshot saved) {
+    // A metadata-only edit keeps eligible codes, but a removal or a changed
+    // digit policy must never let a previous period return on reappearance.
+    _local = _eligibleLocalCodes(saved, _local);
     _snapshot = saved;
     notifyListeners();
+  }
+
+  static List<ReceivedCode> _eligibleLocalCodes(
+    NativeWorkspaceSnapshot saved,
+    Iterable<ReceivedCode> codes,
+  ) {
+    final authorized = {
+      for (final entry in saved.entries)
+        if (entry.manage && entry.totp) entry.id: entry.expectedDigits,
+    };
+    return List.unmodifiable(
+      codes.where((code) {
+        if (!authorized.containsKey(code.entryId)) return false;
+        final expected = authorized[code.entryId];
+        return expected == null || expected == code.value.length;
+      }),
+    );
   }
 
   void lock() {
