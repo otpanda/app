@@ -505,7 +505,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.organizationObserved = workspaceSync.observeOrganization;
     bridge.offlineOrganizationBody = workspaceSync.savedOrganizationBody;
     bridge.offlineAddTotp = workspaceSync.addOneKeyOffline;
-    bridge.localTotpBatch = workspaceSync.localCodes;
+    bridge.localTotpBatch = (ids, windowSeconds, fromSeconds) =>
+        workspace.localCodesAfterReopen(
+          () => workspaceSync.localCodes(ids, windowSeconds, fromSeconds),
+        );
     bridge.offlineOrganizationSave = workspaceSync.saveOrganizationOffline;
     bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
