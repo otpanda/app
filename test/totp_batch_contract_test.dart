@@ -488,7 +488,7 @@ void main() {
       test(
         'retirement preserves only server periods in a joined window: firstLocal=$firstLocal',
         () {
-          var retired = false;
+          var retired = false, suspended = false;
           bool scopeRetired() => retired;
           final initial = body({'a': (30, 6)}, now: 45000, window: 15);
           expect(
@@ -497,6 +497,7 @@ void main() {
               initial,
               policy: policy,
               localRetired: firstLocal ? scopeRetired : null,
+              localSuspended: firstLocal ? () => suspended : null,
             ),
             isTrue,
           );
@@ -510,9 +511,13 @@ void main() {
               next,
               policy: policy,
               localRetired: firstLocal ? null : scopeRetired,
+              localSuspended: firstLocal ? null : () => suspended,
             ),
             isTrue,
           );
+          suspended = true;
+          expect(store.tileCurrent('a') != null, !firstLocal);
+          suspended = false;
           retired = true;
           expect(store.tileCurrent('a') != null, !firstLocal);
           tick += 15001;
@@ -521,7 +526,7 @@ void main() {
       );
     }
     test('matching overlap retains replacement authorization after delayed retirement', () {
-      var retiredThrough = -1;
+      var retiredThrough = -1, suspendedThrough = -1;
       final initial = body({'a': (30, 6)}, now: 40000, window: 15);
       expect(
         store.accept(
@@ -529,6 +534,7 @@ void main() {
           initial,
           policy: policy,
           localRetired: () => retiredThrough >= 0,
+          localSuspended: () => suspendedThrough >= 0,
         ),
         isTrue,
       );
@@ -542,11 +548,14 @@ void main() {
           replacement,
           policy: policy,
           localRetired: () => retiredThrough >= 1,
+          localSuspended: () => suspendedThrough >= 1,
         ),
         isTrue,
       );
 
       // The original receipt only arrives after the replacement overlaps it.
+      suspendedThrough = 0;
+      expect(store.tileCurrent('a')?.copyable, isTrue);
       retiredThrough = 0;
       expect(store.current('a')?.value, code('a', 0, 6));
       expect(store.tileCurrent('a')?.copyable, isTrue);

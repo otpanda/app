@@ -75,9 +75,17 @@ final class SeedEnrollmentJournal {
 }
 
 final class SeedEraseResult {
-  const SeedEraseResult(this.seedsPurged, this.keyDeleted, this.epoch);
+  const SeedEraseResult(
+    this.seedsPurged,
+    this.keyDeleted,
+    this.epoch,
+    this.retiredThrough,
+  );
   final bool seedsPurged, keyDeleted;
   final int epoch;
+
+  /// Exact epoch bound applied to custody, even if physical cleanup is owed.
+  final int retiredThrough;
   bool get complete => seedsPurged && keyDeleted;
 }
 
@@ -479,13 +487,16 @@ final class SeedSyncChannel {
           'epoch': epoch,
           'trigger': trigger,
         }, mutation: true),
-        {'seedsPurged', 'keyDeleted', 'epoch'},
+        {'seedsPurged', 'keyDeleted', 'epoch', 'retiredThrough'},
       );
       final e = _num(m['epoch']);
+      final through = _num(m['retiredThrough']);
+      if (through < epoch || through >= e) _bad();
       return SeedEraseResult(
         _bool(m['seedsPurged']),
         _bool(m['keyDeleted']),
         e,
+        through,
       );
     });
   }

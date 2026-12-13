@@ -263,6 +263,8 @@ final class BatchRequest {
   final int fromSeconds;
 }
 
+typedef _LocalProof = ({bool Function() retired, bool Function()? suspended});
+
 class _Held {
   _Held(
     this.entry,
@@ -273,11 +275,14 @@ class _Held {
   );
   // Null means a server authorization. A local period can be confirmed by
   // more than one custody scope when equal digits overlap in a future batch.
-  final List<List<bool Function()>?> retired;
+  final List<List<_LocalProof>?> retired;
   bool allowed(int i) =>
       i >= 0 &&
       i < retired.length &&
-      retired[i]?.every((isRetired) => isRetired()) != true;
+      retired[i]?.any(
+            (proof) => !proof.retired() && proof.suspended?.call() != true,
+          ) !=
+          false;
 
   int usableUntil(int high) {
     final start = entry.validFrom * 1000, period = entry.period * 1000;
@@ -406,10 +411,12 @@ final class BatchCodeStore {
     Object? json, {
     required BatchPolicy policy,
     bool Function()? localRetired,
+    bool Function()? localSuspended,
   }) {
     if (request._generation != _generation ||
         request._sequence <= _accepted ||
-        localRetired?.call() == true) {
+        localRetired?.call() == true ||
+        localSuspended?.call() == true) {
       return false;
     }
     try {
@@ -428,7 +435,9 @@ final class BatchCodeStore {
       if (c != null && c - (now + hi) < 1) {
         throw const FormatException('Expired on arrival');
       }
-      final localProof = localRetired == null ? null : [localRetired];
+      final localProof = localRetired == null
+          ? null
+          : [(retired: localRetired, suspended: localSuspended)];
       final incoming = <String, _Held>{};
       for (final e in batch.entries) {
         var h = _Held(
@@ -473,7 +482,7 @@ final class BatchCodeStore {
               final previous = provenance[index + i];
               // Disagreeing digits cannot inherit an older authorization.
               if (codes[index + i] != e.codes[i]) {
-                if (previous?.every((isRetired) => isRetired()) != true) {
+                if (previous?.every((proof) => proof.retired()) != true) {
                   throw const FormatException('Conflicting held code');
                 }
                 codes[index + i] = e.codes[i];
@@ -486,7 +495,7 @@ final class BatchCodeStore {
                 provenance[index + i] = [
                   ...{
                     for (final proof in previous)
-                      if (!proof()) proof,
+                      if (!proof.retired()) proof,
                     localProof.single,
                   },
                 ];

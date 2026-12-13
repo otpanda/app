@@ -34,6 +34,26 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   NativeSeedCustody? _custody;
   int _epoch = 0;
   final _retiredThrough = <String, int>{};
+  final _checkingErase = <String, int>{};
+
+  /// A presentation fence only. Do not treat an in-flight or unreadable
+  /// opt-out as a confirmed retirement, and do not suspend newer epochs.
+  void setEraseCheck(String owner, int? through) {
+    if (_disposed || _checkingErase[owner] == through) return;
+    if (through == null) {
+      _checkingErase.remove(owner);
+    } else {
+      _checkingErase[owner] = through;
+    }
+    notifyListeners();
+  }
+
+  bool _localDenied(String owner, int epoch) =>
+      epoch <= (_retiredThrough[owner] ?? -1) ||
+      _eraseCheckPending(owner, epoch);
+
+  bool _eraseCheckPending(String owner, int epoch) =>
+      epoch <= (_checkingErase[owner] ?? -1);
 
   void retireLocalCodesThrough(String owner, int epoch) {
     if (_disposed || epoch <= (_retiredThrough[owner] ?? -1)) return;
@@ -373,7 +393,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         if (!totp.contains(c.entryId)) c.entryId: c,
     };
     for (final code in _local) {
-      if (code.active(clock())) current[code.entryId] = code;
+      if (!_localDenied(saved.ownerId, saved.epoch) && code.active(clock())) {
+        current[code.entryId] = code;
+      }
     }
     return List.unmodifiable(current.values);
   }
@@ -470,11 +492,13 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
     final epoch = saved.epoch, owner = saved.ownerId;
     bool retired() => epoch <= (_retiredThrough[owner] ?? -1);
+    bool suspended() => _eraseCheckPending(owner, epoch);
     bool alive() =>
         !_disposed &&
         generation == _generation &&
         _unlocked?.call() == true &&
-        !retired();
+        !retired() &&
+        !suspended();
     try {
       final nowMs = clock();
       if (nowMs < 0) return null;
@@ -568,6 +592,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
           'omitted': omitted,
         }),
         retired,
+        suspended: suspended,
       );
     } catch (_) {
       return null;
@@ -578,7 +603,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     final reader = _codes, saved = snapshot, generation = _generation;
     if (reader == null ||
         saved == null ||
-        saved.epoch <= (_retiredThrough[saved.ownerId] ?? -1)) {
+        _localDenied(saved.ownerId, saved.epoch)) {
       return;
     }
     try {
@@ -586,7 +611,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       if (_disposed ||
           generation != _generation ||
           snapshot != saved ||
-          saved.epoch <= (_retiredThrough[saved.ownerId] ?? -1)) {
+          _localDenied(saved.ownerId, saved.epoch)) {
         return;
       }
       _local = codes;

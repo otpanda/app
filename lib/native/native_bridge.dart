@@ -1348,7 +1348,7 @@ class NativeSessionBridge
         result = await local(entryIds, windowSeconds, fromSeconds);
       } catch (_) {}
     }
-    if (result != null && !result.retired()) {
+    if (result != null && !result.blocked) {
       // When every key is stored here the codes never need the server.
       final doc = jsonDecode(result.body) as Map<String, dynamic>;
       if ((doc['omitted'] as List).isEmpty) return result;
@@ -1362,7 +1362,7 @@ class NativeSessionBridge
         if (r.status == 200) return r;
         failed = r;
       } catch (_) {}
-      return result.retired()
+      return result.blocked
           ? failed ?? const SessionResponse(503, '{}')
           : result;
     }

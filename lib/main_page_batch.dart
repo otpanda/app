@@ -291,6 +291,9 @@ class MainPageBatchController extends ChangeNotifier {
         localRetired: response is LocalTotpBatchResponse
             ? response.retired
             : null,
+        localSuspended: response is LocalTotpBatchResponse
+            ? response.suspended
+            : null,
       )) {
         return;
       }

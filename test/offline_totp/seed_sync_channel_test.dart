@@ -36,7 +36,12 @@ void main() {
         'ephemeralPublic': base64UrlEncode(pub).replaceAll('=', ''),
       },
       'syncBatchOpen' || 'syncBatchSkip' => {'pending': <String>[]},
-      'syncErase' => {'seedsPurged': true, 'keyDeleted': true, 'epoch': 2},
+      'syncErase' => {
+        'seedsPurged': true,
+        'keyDeleted': true,
+        'epoch': 2,
+        'retiredThrough': 1,
+      },
       'syncSignEnrollProof' ||
       'syncSignSnapshotProof' ||
       'syncSignRevokeProof' ||
@@ -188,6 +193,7 @@ void main() {
         'seedsPurged': false,
         'keyDeleted': true,
         'epoch': 2,
+        'retiredThrough': 1,
       };
       expect(
         (await a.erase(
@@ -200,23 +206,47 @@ void main() {
     },
   );
   test(
-    'erase returns native effective epoch without guessed monotonic comparison',
+    'erase distinguishes the applied retirement bound from effective epoch',
     () async {
       handler = (_) async => {
         'seedsPurged': true,
         'keyDeleted': true,
-        'epoch': 0,
+        'epoch': 4,
+        'retiredThrough': 2,
       };
       expect(
         (await adapter().erase(
           owner: 'owner',
           epoch: 1,
           reason: SeedEraseReason.signOut,
-        )).epoch,
-        0,
+        )).retiredThrough,
+        2,
       );
     },
   );
+  test('erase refuses a missing or impossible retirement bound', () async {
+    for (final fields in <Map<String, Object?>>[
+      {},
+      {'retiredThrough': 0}, // Well-typed, but below the requested epoch.
+      {'retiredThrough': 2},
+      {'retiredThrough': -1},
+    ]) {
+      handler = (_) async => {
+        'seedsPurged': false,
+        'keyDeleted': false,
+        'epoch': 2,
+        ...fields,
+      };
+      await expectLater(
+        adapter().erase(
+          owner: 'owner',
+          epoch: 1,
+          reason: SeedEraseReason.disable,
+        ),
+        failure(SeedSyncFailureKind.unknownOutcome),
+      );
+    }
+  });
   test(
     'proofs forward only native contract fields and validate raw signature',
     () async {

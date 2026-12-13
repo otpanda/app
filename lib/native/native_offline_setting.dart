@@ -53,22 +53,29 @@ class NativeOfflineSetting extends StatelessWidget {
               padding: const EdgeInsets.only(top: 8),
               child: Text(enrollment.message!),
             ),
-          SwitchListTile(
-            key: const Key('offline-setting-toggle'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Offline codes on this device'),
-            subtitle: enrollment.busy ? const Text('Working...') : null,
-            // The state is local knowledge: confirmed enrollment with stored
-            // keys. On starts setup (a fresh verification inside), off asks
-            // once and then deletes every offline key.
-            value: enrollment.confirmed,
-            onChanged:
-                enrollment.owner == null ||
-                    enrollment.busy ||
-                    !enrollment.enabled
-                ? null
-                : (on) => on ? enrollment.setUp() : _confirmDisable(context),
-          ),
+          if (enrollment.eraseUnknown && !enrollment.busy)
+            TextButton(
+              onPressed: enrollment.refresh,
+              child: const Text('Check offline status'),
+            ),
+          if (!enrollment.eraseUnknown || enrollment.busy)
+            SwitchListTile(
+              key: const Key('offline-setting-toggle'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Offline codes on this device'),
+              subtitle: enrollment.busy ? const Text('Working...') : null,
+              // The state is local knowledge: confirmed enrollment with stored
+              // keys. On starts setup (a fresh verification inside), off asks
+              // once and then deletes every offline key.
+              value: enrollment.confirmed,
+              onChanged:
+                  enrollment.owner == null ||
+                      enrollment.busy ||
+                      enrollment.eraseUnknown ||
+                      !enrollment.enabled
+                  ? null
+                  : (on) => on ? enrollment.setUp() : _confirmDisable(context),
+            ),
         ],
       ),
     ),
