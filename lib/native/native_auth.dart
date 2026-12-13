@@ -83,7 +83,7 @@ class NativeSession {
     this.grantAtMs,
     this.seedGrant,
     this.seedSecret,
-    this.seedGrantAtMs,
+    this._seedGrantIsFresh,
   });
   final String deviceId;
   final String access;
@@ -102,19 +102,30 @@ class NativeSession {
   /// whose hash the sign-in carried. Together they enroll this phone's offline
   /// key with no passkey prompt. Memory only: never persist or log them.
   final String? seedGrant, seedSecret;
-  final int? seedGrantAtMs;
+  final bool Function()? _seedGrantIsFresh;
+  bool get hasFreshSeedGrant =>
+      seedGrant != null && seedSecret != null && _seedGrantIsFresh?.call() == true;
 
-  NativeSession withSeedGrant(String grant, String secret, int atMs) =>
-      NativeSession(
-        deviceId,
-        access,
-        accessExpiresAt,
-        enrollGrant: enrollGrant,
-        grantAtMs: grantAtMs,
-        seedGrant: grant,
-        seedSecret: secret,
-        seedGrantAtMs: atMs,
-      );
+  NativeSession _withSeedGrant(
+    String grant,
+    String secret,
+    bool Function() isFresh,
+  ) => NativeSession(
+    deviceId,
+    access,
+    accessExpiresAt,
+    enrollGrant: enrollGrant,
+    grantAtMs: grantAtMs,
+    seedGrant: grant,
+    seedSecret: secret,
+    seedGrantIsFresh: isFresh,
+  );
+
+  /// Copy the existing deadline with the grant; renewal never starts a new one.
+  NativeSession keepFreshSeedGrantFrom(NativeSession from) =>
+      deviceId == from.deviceId && seedGrant == null && from.hasFreshSeedGrant
+      ? _withSeedGrant(from.seedGrant!, from.seedSecret!, from._seedGrantIsFresh!)
+      : this;
 }
 
 /// JSON POST transport. Must send no cookies and no Origin header.
@@ -136,7 +147,24 @@ class NativeAuth {
     this.recognition,
     this.deviceLabel,
     int Function()? now,
-  }) : _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
+    int Function()? elapsedMilliseconds,
+  }) : _now = now ?? (() => DateTime.now().millisecondsSinceEpoch),
+       _elapsedMilliseconds = elapsedMilliseconds ?? _elapsedClock();
+
+  static int Function() _elapsedClock() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsedMilliseconds;
+  }
+
+  final int Function() _elapsedMilliseconds;
+
+  NativeSession _captureSeedGrant(NativeSession session, String grant, String secret) {
+    final issued = _elapsedMilliseconds();
+    return session._withSeedGrant(grant, secret, () {
+      final age = _elapsedMilliseconds() - issued;
+      return age >= 0 && age < 100000;
+    });
+  }
 
   final JsonPost post;
   final NativeKeystore keystore;
@@ -683,7 +711,7 @@ class NativeAuth {
       // the 'existing' recovery above cannot (its first response was lost).
       final g = r.body?['seed_enroll_grant'], secret = _gvSecret;
       if (secret != null && g is String && _seedGrantShape.hasMatch(g)) {
-        session = session.withSeedGrant(g, secret, _now());
+        session = _captureSeedGrant(session, g, secret);
       }
     }
     final n = r.body?['recognition'];
@@ -858,7 +886,7 @@ class NativeAuth {
         // is well formed. Anything else leaves enrollment to settings.
         final g = r.body?['seed_enroll_grant'], secret = _seedSecret;
         if (secret != null && g is String && _seedGrantShape.hasMatch(g)) {
-          s = s.withSeedGrant(g, secret, _now());
+          s = _captureSeedGrant(s, g, secret);
         }
         accepted = true;
         // Device id first, then commit: a crash in between leaves a pending

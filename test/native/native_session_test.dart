@@ -5,6 +5,7 @@ import 'package:otpanda_client/offline_totp/otp_account.dart';
 
 import '../transfer/batch_import_saver_test.dart' show Journal;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -68,6 +69,9 @@ void main() {
   late _St st;
   late Map<String, ({int status, Map<String, dynamic>? body})> routes;
   late List<String> paths;
+  Future<void>? renewalGate;
+  Completer<void>? renewalEntered;
+  int elapsed = 0;
   var now = DateTime.fromMillisecondsSinceEpoch(1000000);
 
   NativeSessionController make({
@@ -76,6 +80,10 @@ void main() {
     NativeAuth(
       post: (p, b) async {
         paths.add(p);
+        if (p == '/auth/native/renew') {
+          renewalEntered?.complete();
+          await renewalGate;
+        }
         return routes[p] ?? (status: 404, body: null);
       },
       keystore: ks,
@@ -83,6 +91,8 @@ void main() {
       google: _G(),
       store: st,
       apiOrigin: 'https://api.example',
+      now: () => now.millisecondsSinceEpoch,
+      elapsedMilliseconds: () => elapsed,
       launchUrl: (c, s) => Uri.parse('https://x/#$c$s'),
     ),
     clock: () => now,
@@ -93,6 +103,10 @@ void main() {
     ks = _Ks();
     st = _St();
     paths = [];
+    renewalGate = null;
+    renewalEntered = null;
+    elapsed = 0;
+    now = DateTime.fromMillisecondsSinceEpoch(1000000);
     routes = {
       '/auth/native/challenge': (
         status: 200,
@@ -211,6 +225,148 @@ void main() {
       expect(c.lastError, 'cancelled'); // browser path reached, user cancelled
     },
   );
+
+  Future<NativeSessionController> signInWithBothGrants() async {
+    routes['/auth/native/google/begin'] = (
+      status: 200,
+      body: {'nonce': 'N', 'expires_at': 9},
+    );
+    routes['/auth/native/google/complete'] = (
+      status: 200,
+      body: {
+        'device_id': 'DEV',
+        'access': 'A1',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+        'enroll_grant': 'otpda_${'e' * 55}',
+        'seed_enroll_grant': 'otpda_${'s' * 55}',
+      },
+    );
+    final c = make();
+    addTearDown(c.dispose);
+    await c.signInWithGoogle();
+    expect(c.session?.enrollGrant, isNotNull);
+    expect(c.session?.seedGrant, isNotNull);
+    expect(c.session?.seedSecret, isNotNull);
+    return c;
+  }
+
+  void renewed({String? device}) {
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'device_id': ?device,
+        'access': 'A2',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+  }
+
+  test(
+    'consuming first enrollment leaves the separate seed grant intact',
+    () async {
+      final c = await signInWithBothGrants();
+      final initial = c.session!;
+      c.consumeEnrollGrant();
+      expect(c.session!.enrollGrant, isNull);
+      expect(c.session!.grantAtMs, isNull);
+      expect(c.session!.seedGrant, initial.seedGrant);
+      expect(c.session!.seedSecret, initial.seedSecret);
+      expect(c.session!.hasFreshSeedGrant, isTrue);
+    },
+  );
+
+  test(
+    'same-device renewal carries the seed grant but not first enrollment',
+    () async {
+      final c = await signInWithBothGrants();
+      final initial = c.session!;
+      elapsed = 99000;
+      renewed();
+      await c.forceRenew();
+      expect(c.session!.access, 'A2');
+      expect(c.session!.enrollGrant, isNull);
+      expect(c.session!.seedGrant, initial.seedGrant);
+      expect(c.session!.seedSecret, initial.seedSecret);
+      expect(c.session!.hasFreshSeedGrant, isTrue);
+    },
+  );
+
+  for (final (label, age, device) in [
+    ('expired', 100, null),
+    ('negative elapsed age', -1, null),
+    ('other device', 1, 'OTHER'),
+  ]) {
+    test('renewal drops the seed grant for $label', () async {
+      final c = await signInWithBothGrants();
+      elapsed = age * 1000;
+      renewed(device: device);
+      await c.forceRenew();
+      expect(c.session!.access, 'A2');
+      expect(c.session!.seedGrant, isNull);
+      expect(c.session!.seedSecret, isNull);
+      expect(c.session!.hasFreshSeedGrant, isFalse);
+    });
+  }
+
+  test('renewal cannot revive a grant consumed during the request', () async {
+    final c = await signInWithBothGrants();
+    final gate = Completer<void>();
+    renewalGate = gate.future;
+    final entered = renewalEntered = Completer<void>();
+    renewed();
+    final pending = c.forceRenew();
+    await entered.future;
+    c.consumeSeedGrant();
+    gate.complete();
+    await pending;
+    expect(c.session!.access, 'A2');
+    expect(c.session!.seedGrant, isNull);
+  });
+
+  for (final rollback in [false, true]) {
+    test('first enrollment drops an elapsed-stale seed, rollback=$rollback', () async {
+      final c = await signInWithBothGrants();
+      elapsed = 100000;
+      if (rollback) now = now.subtract(const Duration(hours: 1));
+      c.consumeEnrollGrant();
+      expect(c.session!.seedGrant, isNull);
+      expect(c.session!.seedSecret, isNull);
+      expect(c.session!.hasFreshSeedGrant, isFalse);
+    });
+  }
+
+  test('wall rollback cannot extend the original grant even after both copies', () async {
+    final c = await signInWithBothGrants();
+    elapsed = 99000;
+    now = now.subtract(const Duration(hours: 1));
+    c.consumeEnrollGrant();
+    renewed();
+    await c.forceRenew();
+    expect(c.session!.hasFreshSeedGrant, isTrue);
+    elapsed = 100000;
+    expect(c.session!.hasFreshSeedGrant, isFalse);
+  });
+
+  test('same device after an identity epoch change does not inherit a seed grant', () async {
+    final c = await signInWithBothGrants();
+    final epoch = c.identityEpoch;
+    final gate = Completer<void>();
+    renewalGate = gate.future;
+    final entered = renewalEntered = Completer<void>();
+    renewed();
+    final pending = c.forceRenew();
+    await entered.future;
+    routes['/auth/native/logout'] = (status: 204, body: null);
+    await c.signOut();
+    expect(c.phase, NativeSessionPhase.signedOut);
+    await c.signInWithGoogle();
+    expect(c.identityEpoch, isNot(epoch));
+    expect(c.session!.deviceId, 'DEV');
+    expect(c.session!.hasFreshSeedGrant, isTrue);
+    gate.complete();
+    await pending;
+    expect(c.session!.seedGrant, isNull);
+  });
 
   test('signOut: failure keeps signedIn state; 204 signs out', () async {
     st.id = 'DEV';
