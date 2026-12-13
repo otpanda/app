@@ -462,7 +462,7 @@ void main() {
       expect(s!.seedGrant, grant);
       expect(s.seedSecret, isNot(first['secretHash']));
       expect(s.seedSecret, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
-      expect(s.seedGrantAtMs, isNotNull);
+      expect(s.hasFreshSeedGrant, isTrue);
     },
   );
 

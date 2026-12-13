@@ -258,10 +258,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         // stale, it is dropped; settings still offer setup.
         final held = controller.session;
         final seed = held?.seedGrant, secret = held?.seedSecret;
-        final at = held?.seedGrantAtMs;
-        if (seed != null && secret != null && at != null) {
-          if (offlineEnrollment.confirmed ||
-              DateTime.now().millisecondsSinceEpoch - at >= 100000) {
+        if (seed != null && secret != null && held != null) {
+          if (offlineEnrollment.confirmed || !held.hasFreshSeedGrant) {
             if (!offlineEnrollment.confirmed) {
               debugPrint(
                 'otpanda: offline sign-in grant went stale unspent; settings setup remains',

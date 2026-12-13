@@ -122,8 +122,15 @@ class NativeSessionController extends ChangeNotifier {
   Future<void> forceRenew() => _renew();
 
   Future<void> _renew() async {
+    final epoch = _identityEpoch;
     try {
-      final s = await auth.renew();
+      var s = await auth.renew();
+      // Read the held grant after the await: enrollment may have consumed it
+      // while renewal was in flight. Keep its original age and device scope.
+      final held = _session;
+      if (s != null && held != null && _identityEpoch == epoch) {
+        s = s.keepFreshSeedGrantFrom(held);
+      }
       s == null
           ? _set(NativeSessionPhase.signedOut)
           : _set(NativeSessionPhase.signedIn, s);
@@ -193,7 +200,8 @@ class NativeSessionController extends ChangeNotifier {
   void consumeEnrollGrant() {
     final s = _session;
     if (s == null || s.enrollGrant == null) return;
-    _session = NativeSession(s.deviceId, s.access, s.accessExpiresAt);
+    _session = NativeSession(s.deviceId, s.access, s.accessExpiresAt)
+        .keepFreshSeedGrantFrom(s);
     notifyListeners();
   }
 
