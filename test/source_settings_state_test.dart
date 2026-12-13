@@ -104,7 +104,10 @@ void main() {
       await t.pump();
       expect(b.sourceReads, 2);
       expect(c.suspended, isTrue);
-      expect(find.textContaining('No sources connected'), findsOneWidget);
+      expect(
+        find.text('No sources connected.'),
+        findsOneWidget,
+      );
       await t.pump(const Duration(seconds: 60));
       expect(b.sourceReads, 2, reason: 'success starts no polling');
       b.response = 503;

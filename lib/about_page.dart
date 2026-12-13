@@ -100,7 +100,7 @@ class AboutPage extends StatelessWidget {
             key: const Key('about-service-credit'),
             icon: Icons.apps_outlined,
             title: 'Service names and logos',
-            subtitle: 'Data sourced from 2FA Directory by 2factorauth, MIT',
+            subtitle: '2FA Directory by 2factorauth (MIT)',
             trailing: Icons.open_in_new,
             onTap: () => open(Uri.parse('https://2fa.directory')),
           ),
@@ -110,7 +110,7 @@ class AboutPage extends StatelessWidget {
             key: const Key('settings-licenses'),
             icon: Icons.description_outlined,
             title: 'Open-source licenses',
-            subtitle: 'Fonts, icons and libraries OTPanda uses',
+            subtitle: 'Fonts, icons and libraries',
             onTap: () =>
                 showLicensePage(context: context, applicationName: 'OTPanda'),
           ),
