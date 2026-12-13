@@ -32,6 +32,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   int _savedRevision = -1;
   String? _admittedOwner;
   Future<void> _operations = Future.value();
+  ({int generation, Future<void> done})? _discovery;
   Future<void> _serial(Future<void> Function() action) {
     final next = _operations.catchError((_) {}).then((_) => action());
     _operations = next;
@@ -47,7 +48,28 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   Future<void> discover() {
     final generation = _generation;
-    return _serial(() => _discover(generation));
+    final done = _serial(() => _discover(generation));
+    _discovery = (generation: generation, done: done);
+    return done;
+  }
+
+  /// Give already-queued discovery a brief chance to reopen before the
+  /// regular batch path falls back. Never start admission or change backoff.
+  Future<String?> localCodesAfterReopen(Future<String?> Function() read) async {
+    final generation = _generation;
+    if (!active(generation)) return null;
+    final discovery = _discovery;
+    if (!hasLocalView &&
+        discovery != null &&
+        discovery.generation == generation) {
+      try {
+        await discovery.done.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // The existing local read and normal fallback decide what is usable.
+      }
+    }
+    if (!active(generation)) return null;
+    return read();
   }
 
   Future<void> _discover(int generation) async {
@@ -221,6 +243,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   void lock() {
     ++_generation;
+    _discovery = null;
     scope = null;
     _savedRevision = -1;
     runtime.lock();

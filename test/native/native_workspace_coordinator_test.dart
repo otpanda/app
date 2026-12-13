@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:otpanda_client/native/native_workspace_admission.dart';
 import 'package:otpanda_client/native/native_workspace_coordinator.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/offline_totp/secret_store.dart';
 import 'package:otpanda_client/session_contract.dart';
 
@@ -17,7 +19,8 @@ void main() {
   test('authenticated admission creates once, confirms, cold discovers independently and logout invalidates', () async {
     final dir = Directory.systemTemp.createTempSync('workspace-coordinator-');
     final keys = FakeSecretStore(), custody = FakeSeedCustody();
-    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    var now = 59000;
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => now);
     final scope = {
       'owner': 'owner',
       'install': 'A' * 43,
@@ -26,6 +29,7 @@ void main() {
       'path': '${dir.path}/db',
     };
     var ready = false, active = false, unlocked = true, creates = 0;
+    Completer<void>? discoveryGate;
     var openings = 0;
     runtime.addListener(() {
       if (runtime.phase == NativeOfflineWorkspacePhase.opening) openings++;
@@ -42,6 +46,7 @@ void main() {
               ready = true;
               return {'scope': scope};
             case 'discover':
+              await discoveryGate?.future;
               return {
                 'status': active && ready ? 'ready' : 'absent',
                 'scope': active && ready ? scope : null,
@@ -65,6 +70,30 @@ void main() {
       await c.admitAuthenticated('owner');
       expect(ready, true);
       expect(creates, 1);
+      await custody.provision(
+        ownerId: 'owner',
+        entryId: 'entry',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 8,
+        period: 30,
+        seed: Uint8List.fromList(List<int>.generate(20, (i) => i + 1)),
+        epoch: 0,
+      );
+      Future<({int start, String value})?> localBatch() async {
+        final body = await runtime.localBatchBody(
+          const ['entry'],
+          windowSeconds: 30,
+          fromSeconds: 0,
+        );
+        if (body == null) return null;
+        final doc = jsonDecode(body) as Map<String, dynamic>;
+        final entry = (doc['entries'] as List).single as Map<String, dynamic>;
+        return (
+          start: entry['validFrom'] as int,
+          value: (entry['codes'] as List).first as String,
+        );
+      }
       runtime.publishAuthenticated(
         NativeWorkspaceSnapshot(
           ownerId: 'owner',
@@ -79,9 +108,27 @@ void main() {
           unassigned: [],
         ),
       );
+      final before = (await localBatch())!;
+      expect(before.start, 30);
+      final began = Completer<void>(), finish = Completer<void>();
+      custody.afterGenerate = () async {
+        began.complete();
+        await finish.future;
+      };
+      final pending = localBatch();
+      await began.future;
       unlocked = false;
       c.localLockChanged();
       expect(runtime.snapshot, isNull);
+      expect(await localBatch(), isNull);
+      finish.complete();
+      expect(
+        await pending,
+        isNull,
+        reason: 'a response from before lock must be discarded',
+      );
+      custody.afterGenerate = null;
+      now += 90000;
       unlocked = true;
       // Root lifecycle and local-unlock callbacks can ask to discover in
       // the same unlocked generation. Wait for both queued operations.
@@ -89,6 +136,9 @@ void main() {
       await c.discover();
       expect(openings, 2); // Initial admission and one reopen.
       expect(c.hasLocalView, true);
+      final after = (await localBatch())!;
+      expect(after.start, 120);
+      expect(after.value, isNot(before.value));
       unlocked = false;
       c.localLockChanged();
       expect(c.hasLocalView, false);
@@ -97,6 +147,22 @@ void main() {
       expect(openings, 3); // A new unlock must still reopen.
       expect(runtime.snapshot!.entries.single.service, 'Saved service');
       expect(creates, 1);
+      unlocked = false;
+      c.localLockChanged();
+      unlocked = true;
+      discoveryGate = Completer<void>();
+      final reopen = c.discover();
+      var reads = 0;
+      final waitingBatch = c.localCodesAfterReopen(() async {
+        reads++;
+        return 'unexpected';
+      });
+      unlocked = false;
+      c.localLockChanged();
+      discoveryGate.complete();
+      await reopen;
+      expect(await waitingBatch, isNull);
+      expect(reads, 0);
       await c.invalidate();
       expect(active, false);
       await c.discover();
