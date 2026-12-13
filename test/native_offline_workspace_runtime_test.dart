@@ -131,6 +131,130 @@ void main() {
     expect(File('${dir.path}/db').readAsBytesSync(), before);
     expect(keys.creates, 1);
   });
+  test(
+    'a projected snapshot cannot change the mounted custody scope',
+    () async {
+      await open(fresh: true);
+      final prior = saved();
+      runtime.publishAuthenticated(prior);
+      await runtime.refreshLocalCodes();
+      for (final (owner, install, epoch) in [
+        ('other', prior.installId, prior.epoch),
+        (prior.ownerId, 'other', prior.epoch),
+        (prior.ownerId, prior.installId, prior.epoch + 1),
+      ]) {
+        final altered = NativeWorkspaceSnapshot(
+          ownerId: owner,
+          installId: install,
+          epoch: epoch,
+          savedAtMs: prior.savedAtMs,
+          entries: prior.entries,
+          codes: prior.codes,
+          sources: prior.sources,
+          unassigned: prior.unassigned,
+        );
+        expect(() => runtime.adoptLocalSnapshot(altered), throwsStateError);
+        expect(identical(runtime.snapshot, prior), isTrue);
+      }
+    },
+  );
+
+  test(
+    'held local digits follow current entry eligibility after projection',
+    () async {
+      await open(fresh: true);
+      final prior = saved();
+      runtime.publishAuthenticated(prior);
+      await runtime.refreshLocalCodes();
+      expect(runtime.visibleCodes.map((c) => c.entryId), contains('entry'));
+      void project(List<ManagedEntry> entries) => runtime.adoptLocalSnapshot(
+        NativeWorkspaceSnapshot(
+          ownerId: prior.ownerId,
+          installId: prior.installId,
+          epoch: prior.epoch,
+          savedAtMs: prior.savedAtMs,
+          entries: entries,
+          codes: prior.codes.where(
+            (c) => entries.any((e) => e.id == c.entryId),
+          ),
+          sources: prior.sources,
+          unassigned: prior.unassigned,
+        ),
+      );
+      project([
+        const ManagedEntry('entry', 'Renamed', 'me', true, true),
+        prior.entries.last,
+      ]);
+      expect(runtime.visibleCodes.map((c) => c.entryId), contains('entry'));
+      project([prior.entries.last]);
+      expect(runtime.visibleCodes.map((c) => c.entryId), ['shared']);
+      project(prior.entries.take(1).toList());
+      expect(runtime.visibleCodes, isEmpty);
+    },
+  );
+
+  test(
+    'projection digit policy still holds after a fresh local refresh',
+    () async {
+      await open(fresh: true);
+      await custody.provision(
+        ownerId: 'owner',
+        entryId: 'neighbor',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 8,
+        period: 30,
+        seed: Uint8List.fromList('09876543210987654321'.codeUnits),
+        epoch: 0,
+      );
+      final prior = saved();
+      const neighbor = ManagedEntry(
+        'neighbor',
+        'Neighbor',
+        'me',
+        true,
+        true,
+        null,
+        null,
+        8,
+      );
+      NativeWorkspaceSnapshot project(int digits) => NativeWorkspaceSnapshot(
+        ownerId: prior.ownerId,
+        installId: prior.installId,
+        epoch: prior.epoch,
+        savedAtMs: prior.savedAtMs,
+        entries: [
+          ManagedEntry(
+            'entry',
+            'Local service',
+            'me',
+            true,
+            true,
+            null,
+            null,
+            digits,
+          ),
+          neighbor,
+        ],
+        codes: [],
+        sources: [],
+        unassigned: [],
+      );
+      runtime.publishAuthenticated(project(8));
+      await runtime.refreshLocalCodes();
+      expect(
+        runtime.visibleCodes.map((c) => c.entryId),
+        unorderedEquals(['entry', 'neighbor']),
+      );
+      runtime.adoptLocalSnapshot(project(6));
+      expect(runtime.visibleCodes.map((c) => c.entryId), ['neighbor']);
+      final count = custody.generateBatchCalls;
+      await runtime.refreshLocalCodes();
+      expect(custody.generateBatchCalls, count + 1);
+      expect(runtime.visibleCodes.map((c) => c.entryId), ['neighbor']);
+    },
+  );
+
   test('missing key on established workspace remains unavailable', () async {
     await open(fresh: true);
     runtime.publishAuthenticated(saved());
