@@ -10,6 +10,8 @@ import 'package:otpanda_client/native/native_realtime.dart';
 import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/main_page_batch.dart';
+import 'package:otpanda_client/totp_batch_contract.dart';
 
 class _Ks implements NativeKeystore {
   @override
@@ -121,6 +123,109 @@ void main() {
     renewStatus = 200;
     seenBearers = [];
     apiStatuses = [];
+  });
+
+  String batchDoc(
+    int now,
+    Map<String, List<String>> rows,
+    List<String> omitted,
+  ) => jsonEncode({
+    'serverNow': now,
+    'coverageUntil': rows.isEmpty
+        ? null
+        : rows.values
+              .map((codes) => (now ~/ 30000 + codes.length) * 30000)
+              .reduce((a, b) => a < b ? a : b),
+    'totalCodes': rows.values.fold(0, (a, codes) => a + codes.length),
+    'entries': [
+      for (final row in rows.entries)
+        {
+          'entryId': row.key,
+          'period': 30,
+          'digits': 6,
+          'validFrom': now ~/ 30000 * 30,
+          'codes': row.value,
+        },
+    ],
+    'omitted': [
+      for (final id in omitted) {'entryId': id, 'reason': 'unavailable'},
+    ],
+  });
+
+  test('Codes consumer retains a server tile and refuses held and late retired local tiles', () async {
+    final session = await signedIn();
+    addTearDown(session.dispose);
+    var t = 0, scope = 0, retiredThrough = -1;
+    final enteredFallback = Completer<void>();
+    final releaseFallback = Completer<void>();
+    final bridge = NativeSessionBridge(session, (
+      m,
+      p, {
+      body,
+      query,
+      required bearer,
+    }) async {
+      expect(p, startsWith('/v1/manage/totp-codes?'));
+      expect(bearer, 'tok1');
+      if (p.contains('entry=late')) {
+        enteredFallback.complete();
+        await releaseFallback.future;
+        return const SessionResponse(503, '{}');
+      }
+      return SessionResponse(
+        200,
+        batchDoc(45000 + t, {
+          'server': ['123456', '234567'],
+        }, []),
+      );
+    });
+    bridge.localTotpBatch = (ids, window, from) async {
+      if (ids.contains('server')) return null;
+      final epoch = scope;
+      final codes = [epoch == 0 ? '987654' : '876543', '765432'];
+      return LocalTotpBatchResponse(
+        batchDoc(45000 + t, {ids.first: codes}, ids.skip(1).toList()),
+        () => epoch <= retiredThrough,
+      );
+    };
+    final batch = MainPageBatchController(
+      bridge: bridge,
+      policy: const BatchPolicy(
+        maxEntries: 3,
+        maxTotalCodes: 30,
+        minPeriodSeconds: 20,
+        maxPeriodSeconds: 86400,
+        maxWindowSeconds: 60,
+        minRemainingMs: 1,
+      ),
+      active: () => session.phase == NativeSessionPhase.signedIn,
+      wallMilliseconds: () => 1000000 + t,
+      monotonicMilliseconds: () => t,
+    );
+    addTearDown(batch.dispose);
+    batch.retainAuthorized({'local', 'server', 'late', 'missing'});
+    batch.select(['server']);
+    await Future<void>.delayed(Duration.zero);
+    expect(batch.tileCurrent('server')?.value, '123456');
+    batch.select(['local']);
+    await Future<void>.delayed(Duration.zero);
+    expect(batch.tileCurrent('local')?.value, '987654');
+    batch.select(['late', 'missing']);
+    await enteredFallback.future;
+    retiredThrough = 0;
+    scope = 1;
+    expect(batch.tileCurrent('local'), isNull);
+    expect(await batch.copy('local'), isFalse);
+    expect(batch.tileCurrent('server')?.value, '123456');
+    releaseFallback.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(batch.tileCurrent('late'), isNull);
+    expect(batch.tileCurrent('server')?.value, '123456');
+    expect(session.phase, NativeSessionPhase.signedIn);
+    t += 16000; // Respect ordinary backoff and per-entry spacing.
+    batch.select(['local']);
+    await Future<void>.delayed(Duration.zero);
+    expect(batch.tileCurrent('local')?.value, '876543');
   });
 
   test(

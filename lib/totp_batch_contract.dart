@@ -264,7 +264,31 @@ final class BatchRequest {
 }
 
 class _Held {
-  _Held(this.entry, this.loOffset, this.hiOffset, this.coverageUntil);
+  _Held(
+    this.entry,
+    this.loOffset,
+    this.hiOffset,
+    this.coverageUntil,
+    this.retired,
+  );
+  // Null means a server authorization. A local period can be confirmed by
+  // more than one custody scope when equal digits overlap in a future batch.
+  final List<List<bool Function()>?> retired;
+  bool allowed(int i) =>
+      i >= 0 &&
+      i < retired.length &&
+      retired[i]?.every((isRetired) => isRetired()) != true;
+
+  int usableUntil(int high) {
+    final start = entry.validFrom * 1000, period = entry.period * 1000;
+    var i = high < start ? 0 : (high - start) ~/ period;
+    while (allowed(i)) {
+      i++;
+    }
+    final end = start + i * period;
+    return end < coverageUntil ? end : coverageUntil;
+  }
+
   final BatchEntry entry;
 
   /// Server time at monotonic tick t is within [t + loOffset, t + hiOffset]:
@@ -302,7 +326,9 @@ final class BatchCodeStore {
   int entryCoverageRemainingMs(String id) {
     try {
       final h = _held[id];
-      return h == null ? 0 : h.coverageUntil - (_tick() + h.hiOffset);
+      if (h == null) return 0;
+      final high = _tick() + h.hiOffset;
+      return h.usableUntil(high) - high;
     } catch (_) {
       clear();
       return 0;
@@ -313,7 +339,8 @@ final class BatchCodeStore {
     final h = _held[id];
     if (h == null) return false;
     try {
-      return h.coverageUntil > _tick() + h.hiOffset;
+      final high = _tick() + h.hiOffset;
+      return h.usableUntil(high) > high;
     } catch (_) {
       clear();
       return false;
@@ -378,8 +405,11 @@ final class BatchCodeStore {
     BatchRequest request,
     Object? json, {
     required BatchPolicy policy,
+    bool Function()? localRetired,
   }) {
-    if (request._generation != _generation || request._sequence <= _accepted) {
+    if (request._generation != _generation ||
+        request._sequence <= _accepted ||
+        localRetired?.call() == true) {
       return false;
     }
     try {
@@ -398,9 +428,16 @@ final class BatchCodeStore {
       if (c != null && c - (now + hi) < 1) {
         throw const FormatException('Expired on arrival');
       }
+      final localProof = localRetired == null ? null : [localRetired];
       final incoming = <String, _Held>{};
       for (final e in batch.entries) {
-        var h = _Held(e, lo, hi, batch.coverageUntil!);
+        var h = _Held(
+          e,
+          lo,
+          hi,
+          batch.coverageUntil!,
+          List.filled(e.codes.length, localProof),
+        );
         final old = _held[e.entryId];
         if (request.fromSeconds > 0 && old != null) {
           final original = old.entry;
@@ -427,13 +464,36 @@ final class BatchCodeStore {
           }
           final index = (e.validFrom - a.validFrom) ~/ a.period;
           final codes = List<String>.of(a.codes.take(index + e.codes.length));
+          final provenance = old.retired
+              .skip(elapsed)
+              .take(codes.length)
+              .toList();
           for (var i = 0; i < e.codes.length; i++) {
             if (index + i < codes.length) {
+              final previous = provenance[index + i];
+              // Disagreeing digits cannot inherit an older authorization.
               if (codes[index + i] != e.codes[i]) {
-                throw const FormatException('Conflicting held code');
+                if (previous?.every((isRetired) => isRetired()) != true) {
+                  throw const FormatException('Conflicting held code');
+                }
+                codes[index + i] = e.codes[i];
+                provenance[index + i] = localProof;
+              } else if (localProof == null || previous == null) {
+                // Either response can independently confirm this period as
+                // server-authorized. Local retirement cannot take that away.
+                provenance[index + i] = null;
+              } else {
+                provenance[index + i] = [
+                  ...{
+                    for (final proof in previous)
+                      if (!proof()) proof,
+                    localProof.single,
+                  },
+                ];
               }
             } else {
               codes.add(e.codes[i]);
+              provenance.add(localProof);
             }
           }
           h = _Held(
@@ -447,6 +507,7 @@ final class BatchCodeStore {
             lo < old.loOffset ? lo : old.loOffset,
             hi > old.hiOffset ? hi : old.hiOffset,
             batch.coverageUntil!,
+            List.unmodifiable(provenance),
           );
         } else if (request.fromSeconds > 0 && old == null) {
           throw const FormatException('Future batch requires held coverage');
@@ -494,7 +555,7 @@ final class BatchCodeStore {
     if (low < startMs) return null;
     final iLow = (low - startMs) ~/ periodMs,
         iHigh = (high - startMs) ~/ periodMs;
-    if (iLow != iHigh || iHigh >= e.codes.length) return null;
+    if (iLow != iHigh || !h.allowed(iHigh)) return null;
     return BatchCode._(
       entryId,
       e.codes[iHigh],
@@ -519,7 +580,7 @@ final class BatchCodeStore {
       final low = t + h.loOffset, high = t + h.hiOffset;
       if (low < start) return null;
       final wanted = (low + 2000 - start) ~/ period;
-      if (wanted >= 0 && wanted < e.codes.length) {
+      if (h.allowed(wanted)) {
         final from = start + wanted * period, until = from + period;
         if (high < until && high < h.coverageUntil) {
           return BatchCode._(
@@ -541,7 +602,7 @@ final class BatchCodeStore {
       final end = start + (old + 1) * period;
       // Keep stale digits only for a brief transition, never indefinitely
       // after any held period or the whole coverage is exhausted.
-      if (high > end + 2000) return null;
+      if (high > end + 2000 || !h.allowed(old)) return null;
       return BatchCode._(
         id,
         e.codes[old],
@@ -593,7 +654,7 @@ final class BatchCodeStore {
       final low = t + h.loOffset, high = t + h.hiOffset;
       if (low < start || high >= h.coverageUntil) return false;
       final first = (low - start) ~/ period, last = (high - start) ~/ period;
-      return first != last && first >= 0 && last < e.codes.length;
+      return first != last && h.allowed(first) && h.allowed(last);
     } catch (_) {
       clear();
       return false;
@@ -609,7 +670,7 @@ final class BatchCodeStore {
       final e = h.entry;
       final startMs = e.validFrom * 1000, periodMs = e.period * 1000;
       final i = (_tick() + h.hiOffset - startMs) ~/ periodMs;
-      return i >= 0 && i + 1 < e.codes.length;
+      return h.allowed(i) && h.allowed(i + 1);
     } catch (_) {
       clear();
       return false;
@@ -629,9 +690,7 @@ final class BatchCodeStore {
       final t = _tick();
       int? minimum;
       for (final h in _held.values) {
-        final tail =
-            (h.entry.validFrom + h.entry.codes.length * h.entry.period) * 1000;
-        final end = tail < h.coverageUntil ? tail : h.coverageUntil;
+        final end = h.usableUntil(t + h.hiOffset);
         final remaining = end - (t + h.hiOffset);
         // Expired retained entries must not force a loop for a newer selection.
         if (remaining > 0 && (minimum == null || remaining < minimum)) {

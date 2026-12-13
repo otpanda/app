@@ -95,20 +95,24 @@ final class SeedStatusChannel implements SeedStatusNative {
   }
 
   @override
-  Future<String> applyStatus({
+  Future<({String outcome, int? retiredThrough})> applyStatus({
     required String owner,
     required String askedKeyId,
     required String state,
   }) async {
-    final m = _map(
-      await channel.invokeMethod<Object?>('syncStatusApply', {
-        'owner': owner,
-        'keyId': askedKeyId,
-        'state': state,
-      }),
-      {'outcome'},
-    );
-    return switch (m['outcome']) {
+    final raw = await channel.invokeMethod<Object?>('syncStatusApply', {
+      'owner': owner,
+      'keyId': askedKeyId,
+      'state': state,
+    });
+    final purged = raw is Map && raw['outcome'] == 'purged';
+    final m = _map(raw, {'outcome', if (purged) 'retiredThrough'});
+    final through = m['retiredThrough'];
+    if (purged &&
+        (through is! int || through < 0 || through >= 9007199254740991)) {
+      throw const FormatException('invalid retired epoch');
+    }
+    final outcome = switch (m['outcome']) {
       'kept' => 'KEPT',
       'purged' => 'PURGED',
       'noop' => 'NOOP',
@@ -116,5 +120,6 @@ final class SeedStatusChannel implements SeedStatusNative {
       'unreadable' => 'UNREADABLE',
       _ => 'UNKNOWN',
     };
+    return (outcome: outcome, retiredThrough: through as int?);
   }
 }

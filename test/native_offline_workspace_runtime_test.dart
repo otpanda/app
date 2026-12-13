@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -137,10 +138,11 @@ void main() {
     await open(fresh: true);
     runtime.publishAuthenticated(saved());
     final before = custody.generateBatchCalls;
-    final body = await runtime.localBatchBody(const [
-      'entry',
-      'shared',
-    ], windowSeconds: 60, fromSeconds: 0);
+    final body = await runtime.localBatchBody(
+      const ['entry', 'shared'],
+      windowSeconds: 60,
+      fromSeconds: 0,
+    );
     expect(custody.generateBatchCalls - before, 1);
     final doc = jsonDecode(body!) as Map<String, Object?>;
     final entries = doc['entries']! as List<Object?>;
@@ -152,14 +154,93 @@ void main() {
       {'entryId': 'shared', 'reason': 'unavailable'},
     ]);
   });
+  test('confirmed epoch retirement clears a visible result and fences entered generation', () async {
+    await open(fresh: true);
+    runtime.publishAuthenticated(saved());
+    await runtime.refreshLocalCodes();
+    final held = await runtime.localBatch(
+      ['entry'],
+      windowSeconds: 30,
+      fromSeconds: 0,
+    );
+    expect(held?.retired(), isFalse);
+    final entered = Completer<void>(), release = Completer<void>();
+    custody.afterGenerate = () {
+      if (!entered.isCompleted) entered.complete();
+      return release.future;
+    };
+    final pending = runtime.refreshLocalCodes();
+    await entered.future;
+    runtime.retireLocalCodesThrough('other', 0);
+    expect(held?.retired(), isFalse);
+    await custody.purgeOwner('owner', epoch: 0);
+    runtime.retireLocalCodesThrough('owner', 0);
+    expect(held?.retired(), isTrue);
+    expect(runtime.visibleCodes.map((c) => c.entryId), ['shared']);
+    release.complete();
+    await pending;
+    expect(runtime.visibleCodes.map((c) => c.entryId), ['shared']);
+  });
+  test(
+    'late retirement does not clear the same owner replacement epoch',
+    () async {
+      await custody.purgeOwner('owner', epoch: 0);
+      await custody.provision(
+        ownerId: 'owner',
+        entryId: 'entry',
+        seedVersion: 2,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 8,
+        period: 30,
+        seed: Uint8List.fromList('12345678901234567890'.codeUnits),
+        epoch: 1,
+      );
+      await runtime.open(
+        keys: keys,
+        custody: custody,
+        namespace: 'replacement',
+        path: '${dir.path}/replacement',
+        owner: 'owner',
+        install: 'install',
+        epoch: 1,
+        admittedFreshWorkspace: true,
+        stillLocallyUnlocked: () => unlocked,
+      );
+      final prior = saved();
+      runtime.publishAuthenticated(
+        NativeWorkspaceSnapshot(
+          ownerId: prior.ownerId,
+          installId: prior.installId,
+          epoch: 1,
+          savedAtMs: prior.savedAtMs,
+          entries: prior.entries,
+          codes: prior.codes,
+          sources: prior.sources,
+          unassigned: prior.unassigned,
+        ),
+      );
+      await runtime.refreshLocalCodes();
+      final held = await runtime.localBatch(
+        ['entry'],
+        windowSeconds: 30,
+        fromSeconds: 0,
+      );
+      expect(held?.retired(), isFalse);
+      runtime.retireLocalCodesThrough('owner', 0);
+      expect(held?.retired(), isFalse);
+      expect(runtime.visibleCodes.any((c) => c.entryId == 'entry'), isTrue);
+    },
+  );
   test('local batch body fails closed when the store locks', () async {
     await open(fresh: true);
     runtime.publishAuthenticated(saved());
     custody.locked = true;
     expect(
-      await runtime.localBatchBody(const [
-        'entry',
-      ], windowSeconds: 60, fromSeconds: 0),
+      await runtime.localBatchBody(
+        const ['entry'],
+        windowSeconds: 60,
+        fromSeconds: 0,
+      ),
       isNull,
     );
   });

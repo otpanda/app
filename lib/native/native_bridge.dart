@@ -1342,18 +1342,17 @@ class NativeSessionBridge
     required int fromSeconds,
   }) async {
     final local = localTotpBatch;
-    String? body;
+    LocalTotpBatchResponse? result;
     if (local != null) {
       try {
-        body = await local(entryIds, windowSeconds, fromSeconds);
-      } catch (_) {
-        body = null;
-      }
+        result = await local(entryIds, windowSeconds, fromSeconds);
+      } catch (_) {}
     }
-    if (body != null) {
+    if (result != null && !result.retired()) {
       // When every key is stored here the codes never need the server.
-      final doc = jsonDecode(body) as Map<String, dynamic>;
-      if ((doc['omitted'] as List).isEmpty) return SessionResponse(200, body);
+      final doc = jsonDecode(result.body) as Map<String, dynamic>;
+      if ((doc['omitted'] as List).isEmpty) return result;
+      SessionResponse? failed;
       try {
         final r = await _totpBatchServer(
           entryIds,
@@ -1361,8 +1360,11 @@ class NativeSessionBridge
           fromSeconds: fromSeconds,
         );
         if (r.status == 200) return r;
+        failed = r;
       } catch (_) {}
-      return SessionResponse(200, body);
+      return result.retired()
+          ? failed ?? const SessionResponse(503, '{}')
+          : result;
     }
     return _totpBatchServer(
       entryIds,
@@ -1372,7 +1374,7 @@ class NativeSessionBridge
   }
 
   /// Codes from keys stored on this device (batch document), or null.
-  Future<String?> Function(
+  Future<LocalTotpBatchResponse?> Function(
     List<String> ids,
     int windowSeconds,
     int fromSeconds,

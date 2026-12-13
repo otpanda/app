@@ -16,6 +16,13 @@ class SessionResponse {
   String toString() => 'SessionResponse($status, redacted)';
 }
 
+/// A local response carries its original custody scope through async fallback
+/// and into memory-only display. No wire response can supply this provenance.
+final class LocalTotpBatchResponse extends SessionResponse {
+  const LocalTotpBatchResponse(String body, this.retired) : super(200, body);
+  final bool Function() retired;
+}
+
 class ClientFailure implements Exception {
   final int? status;
   final int? retryAfterSeconds;

@@ -36,7 +36,7 @@ class Native implements SeedStatusNative {
   }
 
   @override
-  Future<String> applyStatus({
+  Future<({String outcome, int? retiredThrough})> applyStatus({
     required String owner,
     required String askedKeyId,
     required String state,
@@ -45,7 +45,8 @@ class Native implements SeedStatusNative {
     applies++;
     asked = askedKeyId;
     appliedState = state;
-    return key == askedKeyId ? outcome : 'NOOP';
+    final applied = key == askedKeyId ? outcome : 'NOOP';
+    return (outcome: applied, retiredThrough: applied == 'PURGED' ? 0 : null);
   }
 }
 

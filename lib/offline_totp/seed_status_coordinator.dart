@@ -36,9 +36,10 @@ abstract interface class SeedStatusNative {
   });
 
   /// Native atomically compares askedKeyId with current enrollment before erase.
-  /// Returns KEPT, PURGED, NOOP, PENDING or UNREADABLE. NOOP means only
+  /// Returns KEPT, PURGED (with the exact retired epoch bound), NOOP,
+  /// PENDING or UNREADABLE. NOOP means only
   /// the asked key is superseded or gone, never proof of a purge.
-  Future<String> applyStatus({
+  Future<({String outcome, int? retiredThrough})> applyStatus({
     required String owner,
     required String askedKeyId,
     required String state,
@@ -65,10 +66,12 @@ final class SeedStatusCoordinator {
     this.native, {
     DateTime Function()? clock,
     double Function()? jitter,
+    this.onRetired,
   }) : _clock = clock ?? DateTime.now,
        _jitter = jitter ?? Random.secure().nextDouble;
   final SeedStatusTransport transport;
   final SeedStatusNative native;
+  final void Function(String owner, int epoch)? onRetired;
   final DateTime Function() _clock;
   final double Function() _jitter;
   final _failures = <String, int>{};
@@ -197,9 +200,14 @@ final class SeedStatusCoordinator {
         askedKeyId: asked,
         state: state as String,
       );
-      return switch (result) {
+      final through = result.retiredThrough;
+      if (result.outcome == 'PURGED' && state != 'active' && through != null) {
+        onRetired?.call(owner, through);
+      }
+      return switch (result.outcome) {
         'KEPT' when state == 'active' => SeedStatusResult.kept,
-        'PURGED' when state != 'active' => SeedStatusResult.purged,
+        'PURGED' when state != 'active' && through != null =>
+          SeedStatusResult.purged,
         'NOOP' => SeedStatusResult.superseded,
         _ => SeedStatusResult.retry,
       };

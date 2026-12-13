@@ -55,7 +55,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   /// Give already-queued discovery a brief chance to reopen before the
   /// regular batch path falls back. Never start admission or change backoff.
-  Future<String?> localCodesAfterReopen(Future<String?> Function() read) async {
+  Future<T?> localCodesAfterReopen<T>(Future<T?> Function() read) async {
     final generation = _generation;
     if (!active(generation)) return null;
     final discovery = _discovery;

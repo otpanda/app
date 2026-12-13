@@ -456,7 +456,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final seedNative = SeedSyncChannel(seedChannel);
     final statusNative = SeedStatusChannel(seedChannel);
     final statusTransport = SeedStatusHttp();
-    offlineStatus = SeedStatusCoordinator(statusTransport, statusNative);
+    offlineStatus = SeedStatusCoordinator(
+      statusTransport,
+      statusNative,
+      onRetired: offlineRuntime.retireLocalCodesThrough,
+    );
     final seedApi = SeedEnrollmentHttp(
       post: bridge.seedEnrollmentPost,
       statusTransport: statusTransport,
