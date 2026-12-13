@@ -26,6 +26,10 @@ void main() {
       'path': '${dir.path}/db',
     };
     var ready = false, active = false, unlocked = true, creates = 0;
+    var openings = 0;
+    runtime.addListener(() {
+      if (runtime.phase == NativeOfflineWorkspacePhase.opening) openings++;
+    });
     const channel = MethodChannel('test/admission');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
@@ -79,7 +83,18 @@ void main() {
       c.localLockChanged();
       expect(runtime.snapshot, isNull);
       unlocked = true;
+      // Root lifecycle and local-unlock callbacks can ask to discover in
+      // the same unlocked generation. Wait for both queued operations.
+      c.localLockChanged();
       await c.discover();
+      expect(openings, 2); // Initial admission and one reopen.
+      expect(c.hasLocalView, true);
+      unlocked = false;
+      c.localLockChanged();
+      expect(c.hasLocalView, false);
+      unlocked = true;
+      await c.discover();
+      expect(openings, 3); // A new unlock must still reopen.
       expect(runtime.snapshot!.entries.single.service, 'Saved service');
       expect(creates, 1);
       await c.invalidate();

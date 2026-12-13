@@ -56,6 +56,13 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     try {
       final found = await admission.discover();
       if (!active(generation) || found == null) return;
+      // The root and lock listener can both request discovery on resume.
+      // Recheck native admission, but do not close a ready workspace to
+      // reopen the exact same scope during the same unlocked generation.
+      if (scope?.same(found) == true &&
+          runtime.phase == NativeOfflineWorkspacePhase.ready) {
+        return;
+      }
       await _open(found, false, generation);
     } catch (_) {
       if (active(generation)) {
