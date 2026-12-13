@@ -83,7 +83,7 @@ class _SourceSettingsState extends State<SourceSettings>
                 child: RedactedText('Connected source'),
               ),
               SizedBox(height: 8),
-              RedactedText('No sources connected.'),
+              RedactedText('Connected mailboxes'),
             ]),
           if (controller.sourcesMessage.isNotEmpty)
             settingsCard('Sources', [OtpNotice(message: controller.sourcesMessage, dismiss: OtpNoticeDismiss.manual)]),
