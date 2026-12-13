@@ -304,6 +304,38 @@ void main() {
     },
   );
 
+  testWidgets('device sign-out warns about unsynced changes without a count', (
+    t,
+  ) async {
+    final f = FakeRecovery(st());
+    await panel(t, f);
+    final action = find.byTooltip('Sign out this device');
+    await t.tap(action);
+    await t.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(find.text('Sign out this device?'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text(
+          'Synced data stays in your account. '
+          "Changes that haven't synced from this device may be lost.",
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(f.log, isEmpty);
+    await t.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await t.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(f.log, isEmpty);
+    await t.tap(action);
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, 'Sign out'));
+    await t.pumpAndSettle();
+    expect(f.log, ['change:session-revoke:d2:false']);
+  });
+
   testWidgets('device sign-out feedback stays in Devices and sessions', (
     t,
   ) async {
