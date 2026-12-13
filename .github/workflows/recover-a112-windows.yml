@@ -1,0 +1,239 @@
+name: Recover Windows asset for v1.0.0a1.12
+on: workflow_dispatch
+permissions: {}
+concurrency:
+  # Serialize with release.yml for this tag. Do not rerun its Windows leg
+  # after recovery: its uploader can replace assets.
+  group: app-release-refs/tags/v1.0.0a1.12
+  cancel-in-progress: false
+env:
+  RELEASE_TAG: v1.0.0a1.12
+  RELEASE_ID: '480874100'
+  SOURCE_SHA: fe2ac60a6edfbc3e4baf88ffada9a25cc548dace
+  SOURCE_TREE: 60a0aef38df47cfa13813604aec5ba1fb0b1220c
+  ORIGINAL_RUN: '49173277895'
+  ORIGINAL_VERIFY_JOB: '151268827407'
+  ORIGINAL_WINDOWS_JOB: '151268870403'
+  ORIGINAL_BUILD_NUMBER: '80'
+  ZIP_NAME: otpanda-windows-v1.0.0a1.12-x64.zip
+jobs:
+  build:
+    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify original release, direct tag target and exact checkout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/git/ref/tags/$RELEASE_TAG" | jq -e --arg sha "$SOURCE_SHA" --arg tag "refs/tags/$RELEASE_TAG" '.ref == $tag and .object.type == "commit" and .object.sha == $sha'
+          gh api "$repo/commits/$SOURCE_SHA" | jq -e --arg sha "$SOURCE_SHA" --arg tree "$SOURCE_TREE" '.sha == $sha and .commit.tree.sha == $tree and .commit.verification.verified and .commit.verification.reason == "valid"'
+          gh api "$repo/releases/$RELEASE_ID" | jq -e --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" '.tag_name == $tag and .target_commitish == $sha and .prerelease and (.draft | not)'
+          gh api "$repo/actions/runs/$ORIGINAL_RUN" | jq -e --arg sha "$SOURCE_SHA" --arg tag "$RELEASE_TAG" --argjson number "$ORIGINAL_BUILD_NUMBER" '.head_sha == $sha and .head_branch == $tag and .event == "release" and .path == ".github/workflows/release.yml" and .run_number == $number and .run_attempt == 1 and .status == "completed" and .conclusion == "failure"'
+          gh api "$repo/actions/jobs/$ORIGINAL_VERIFY_JOB" | jq -e --arg sha "$SOURCE_SHA" --argjson run "$ORIGINAL_RUN" '.head_sha == $sha and .run_id == $run and .name == "verify" and .run_attempt == 1 and .status == "completed" and .conclusion == "success"'
+          gh api "$repo/actions/jobs/$ORIGINAL_WINDOWS_JOB" | jq -e --arg sha "$SOURCE_SHA" --argjson run "$ORIGINAL_RUN" '
+            .head_sha == $sha and .run_id == $run and .name == "desktop (windows-latest, windows)" and .run_attempt == 1 and .status == "completed" and .conclusion == "failure"
+            and any(.steps[]; .name == "Run subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2" and .conclusion == "failure")
+            and any(.steps[]; .name == "Run python tool/desktop/bootstrap.py" and .conclusion == "skipped")
+            and any(.steps[]; .name == "Build and package" and .conclusion == "skipped")
+            and any(.steps[]; .name == "Checksums and attach to the release" and .conclusion == "skipped")'
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git cat-file commit HEAD | git hash-object -t commit --stdin)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          git diff --quiet HEAD --
+          printf 'Recovery workflow SHA: %s\nSource commit: %s\nSource tree: %s\nTag: %s\nOriginal release run: %s\n' "$GITHUB_SHA" "$SOURCE_SHA" "$SOURCE_TREE" "$RELEASE_TAG" "$ORIGINAL_RUN"
+      - name: Install the pinned Windows Flutter SDK using 7-Zip
+        shell: pwsh
+        env:
+          FLUTTER_SHA256: 33c1e3d4dd08f1136ddb9c7976cfd2b0ab20296f1565b78ba176a4cbb4e140eb
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-3.50.1-windows.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'otpanda-recovery-sdk'
+          $seven = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop).Source
+          Invoke-WebRequest -Uri 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip' -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne $env:FLUTTER_SHA256) { throw 'Flutter archive checksum mismatch' }
+          & $seven x -y "-o$sdk" $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter archive extraction failed' }
+          $flutter = Join-Path $sdk 'flutter\bin'
+          if (-not (Test-Path (Join-Path $flutter 'flutter.bat'))) { throw 'Flutter executable missing' }
+          $flutter | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Output "Verified official Flutter 3.50.1 x64 archive SHA-256: $hash"
+      - name: Build and package with the original release version and build number
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --disable-analytics
+          flutter --version --machine | jq -e '.frameworkVersion == "3.50.1" and .frameworkRevision == "ae9b586f34a8443573f82ef57c3bf914a908cbf7"'
+          python tool/desktop/bootstrap.py
+          version="${RELEASE_TAG#v}"
+          flutter build windows --release --build-name "${version%%[!0-9.]*}" --build-number "$ORIGINAL_BUILD_NUMBER" --dart-define="APP_VERSION=$version"
+          mkdir dist
+          (cd build/windows/x64/runner/Release && 7z a -tzip "$GITHUB_WORKSPACE/dist/$ZIP_NAME" .)
+          cd dist
+          7z t "$ZIP_NAME"
+          python - "$ZIP_NAME" <<'PYZIP'
+          import sys, zipfile
+          required = {
+              "otpanda_client.exe", "flutter_windows.dll", "data/app.so",
+              "data/icudtl.dat", "data/flutter_assets/AssetManifest.bin",
+          }
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = archive.namelist()
+              for name in sorted(required):
+                  if entries.count(name) != 1 or archive.getinfo(name).file_size <= 0:
+                      raise SystemExit(f"Missing, empty or duplicate Windows bundle member: {name}")
+          PYZIP
+          sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
+          sha256sum -c "$ZIP_NAME.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-windows-recovery
+          path: |
+            dist/otpanda-windows-v1.0.0a1.12-x64.zip
+            dist/otpanda-windows-v1.0.0a1.12-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+  attach:
+    needs: build
+    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-windows-recovery
+          path: dist
+      - name: Recheck tag, release and exact files before upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          cd dist
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
+          test -s "$ZIP_NAME" && test -s "$ZIP_NAME.sha256"
+          test "$(cat "$ZIP_NAME.sha256")" = "$(sha256sum "$ZIP_NAME")"
+          sha256sum -c "$ZIP_NAME.sha256"
+          gh api "$repo/git/ref/tags/$RELEASE_TAG" | jq -e --arg sha "$SOURCE_SHA" --arg tag "refs/tags/$RELEASE_TAG" '.ref == $tag and .object.type == "commit" and .object.sha == $sha'
+          python - <<'PYUPLOAD'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          repo, tag, sha, run, release_id, zip_name = (
+              os.environ[name] for name in (
+                  'GITHUB_REPOSITORY', 'RELEASE_TAG', 'SOURCE_SHA',
+                  'ORIGINAL_RUN', 'RELEASE_ID', 'ZIP_NAME',
+              )
+          )
+          base = f'https://api.github.com/repos/{repo}'
+          release = f'{base}/releases/{release_id}'
+          upload = f'https://uploads.github.com/repos/{repo}/releases/{release_id}/assets'
+          opener = build_opener(NoRedirect)
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                     'Accept': 'application/vnd.github+json',
+                     'X-GitHub-Api-Version': '2022-11-28'}
+          names = (zip_name, zip_name + '.sha256')
+
+          def require(condition, description):
+              if not condition:
+                  raise RuntimeError(description)
+
+          def call(url, data=None, content_type=None):
+              extra = {} if content_type is None else {'Content-Type': content_type}
+              request = Request(url, data=data, headers=headers | extra)
+              with opener.open(request, timeout=90) as response:
+                  require(response.status == (201 if data is not None else 200),
+                          'Unexpected GitHub status')
+                  return json.load(response)
+
+          def binding():
+              r = call(release)
+              require(r['id'] == int(release_id) and r['tag_name'] == tag
+                      and r['target_commitish'] == sha and r['prerelease'] is True
+                      and r['draft'] is False and r['immutable'] is False
+                      and r['upload_url'] == upload + '{?name,label}',
+                      'Wrong, draft, immutable or otherwise unexpected release')
+              ref = call(f'{base}/git/ref/tags/{tag}')
+              require(ref['ref'] == f'refs/tags/{tag}'
+                      and ref['object']['type'] == 'commit'
+                      and ref['object']['sha'] == sha, 'Tag target changed')
+              original = call(f'{base}/actions/runs/{run}')
+              require(original['run_attempt'] == 1 and original['status'] == 'completed'
+                      and original['conclusion'] == 'failure'
+                      and original['head_sha'] == sha and original['head_branch'] == tag,
+                      'Original run changed or was rerun; do not upload in parallel')
+              return [a for a in r['assets'] if a['name'] in names]
+
+          def verified(asset, name, size, digest, asset_id):
+              return (asset['id'] == asset_id and asset['name'] == name
+                      and asset['state'] == 'uploaded' and asset['size'] == size
+                      and asset.get('digest') == digest)
+
+          sent = {}
+          attempted = False
+          try:
+              require(not binding(), 'A recovery filename already exists; no clobber')
+              for name in names:
+                  seen = binding()
+                  require(len(seen) == len(sent) and {a['id'] for a in seen} == set(sent),
+                          'Release assets changed before upload')
+                  data = Path(name).read_bytes()
+                  require(bool(data), 'Empty local asset')
+                  digest = 'sha256:' + hashlib.sha256(data).hexdigest()
+                  attempted = True
+                  asset = call(f'{upload}?{urlencode({"name": name})}', data,
+                               'application/zip' if name == zip_name else 'text/plain')
+                  asset_id = asset['id']
+                  require(type(asset_id) is int and asset_id > 0 and asset_id not in sent
+                          and verified(asset, name, len(data), digest, asset_id),
+                          'Upload metadata mismatch')
+                  saved = call(f'{base}/releases/assets/{asset_id}')
+                  require(verified(saved, name, len(data), digest, asset_id),
+                          'Asset readback mismatch')
+                  sent[asset_id] = (name, len(data), digest, asset_id)
+                  print(f'Verified asset {asset_id}: {name}, {len(data)} bytes, {digest}', flush=True)
+              final = binding()
+              require(len(final) == len(names) and all(
+                  a['id'] in sent and verified(a, *sent[a['id']]) for a in final),
+                  'Final release asset verification failed')
+              print(f'Release {release_id}; source {sha}; workflow {os.environ["GITHUB_SHA"]}; recovery run {os.environ["GITHUB_RUN_ID"]}', flush=True)
+          except Exception as error:
+              if attempted:
+                  print('::error::The two uploads are not atomic. One or both assets may exist. Inspect the exact release before any retry; no cleanup or overwrite was attempted.', flush=True)
+                  try:
+                      observed = call(release)
+                      print('Observed recovery assets:', [(a['id'], a['name'], a['state'])
+                            for a in observed.get('assets', []) if a['name'] in names], flush=True)
+                  except Exception:
+                      print('Readback unavailable; partial upload state is unknown.', flush=True)
+              if isinstance(error, HTTPError):
+                  raise SystemExit(f'GitHub HTTP {error.code}')
+              if isinstance(error, RuntimeError):
+                  raise SystemExit(str(error))
+              raise SystemExit(f'Recovery verification failed: {type(error).__name__}')
+          PYUPLOAD
