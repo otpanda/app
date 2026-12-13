@@ -641,9 +641,20 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       clock: clock,
     );
     try {
-      final codes = await reader.read(saved.entries.where((e) => e.manage));
+      final entries = saved.entries.where((e) => e.manage && e.totp);
+      final read = await reader.readWithRouting(entries);
       if (!current()) return null;
-      return (codes: _eligibleLocalCodes(saved, codes), current: current);
+      return (
+        codes: _eligibleLocalCodes(saved, read.codes),
+        routing: Map<String, int>.unmodifiable({
+          for (final entry in entries)
+            if (read.routing[entry.id] case final int digits
+                when entry.expectedDigits == null ||
+                    entry.expectedDigits == digits)
+              entry.id: digits,
+        }),
+        current: current,
+      );
     } catch (_) {
       return null;
     } finally {

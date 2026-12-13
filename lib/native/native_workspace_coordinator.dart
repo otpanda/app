@@ -103,7 +103,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (answer == null || !await stillAdmitted() || !answer.current()) {
       return null;
     }
-    return (codes: answer.codes, current: () => current() && answer.current());
+    return (
+      codes: answer.codes,
+      routing: answer.routing,
+      current: () => current() && answer.current(),
+    );
   }
 
   Future<void> discover() {
