@@ -555,11 +555,34 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
           ? const <BatchCodeResult>[]
           : await custody.generateBatch(saved.ownerId, requests);
       if (!alive()) return null;
+      // Custody may change while generation is in flight. Match each returned
+      // row to the current catalog before exposing its digits, as the local
+      // current-code reader does. Unchanged rows keep their normal coverage.
+      final currentCatalog = await custody.readCatalog(owner);
+      if (!alive() ||
+          !currentCatalog.enabled ||
+          currentCatalog.epoch != epoch) {
+        return null;
+      }
+      final currentById = {
+        for (final e in currentCatalog.entries) e.entryId: e,
+      };
+      final pending = currentCatalog.pendingPurge.toSet();
       var at = 0;
       for (final (id, e, start, times) in planned) {
         final items = generated.sublist(at, at + times.length);
         at += times.length;
-        if (items.any((item) => item.value == null)) {
+        final current = currentById[id];
+        if (current == null ||
+            pending.contains(id) ||
+            current.epoch != epoch ||
+            current.seedVersion != e.seedVersion ||
+            current.seedVersion < current.floor ||
+            current.seedVersion < current.minAcceptedVersion ||
+            current.algorithm != e.algorithm ||
+            current.digits != e.digits ||
+            current.period != e.period ||
+            items.any((item) => item.value == null)) {
           omitted.add({'entryId': id, 'reason': 'unavailable'});
           continue;
         }
