@@ -1838,6 +1838,58 @@ void main() {
     expect(find.byTooltip('Pin'), findsOneWidget);
   });
 
+  testWidgets('a failed pin save does not undo reloaded org changes', (t) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    final tr = ManagedFake(routes(entries: [
+      {'entry_id': 'a', 'service_name': 'Alpha', 'capabilities': {'manage': true}},
+    ]));
+    await pump(t, tr, organization: org, save: () async {
+      expect(org.preferencesFor('a').pinned, isTrue);
+      org.restore({
+        'revision': 2,
+        'tags': [{'id': 'other', 'label': 'Other device'}],
+        'entries': [{'entryId': 'a', 'pinned': false, 'tagIds': ['other']}],
+        'ranking': [],
+      }, ['a']);
+      return false;
+    });
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Pin'));
+    await t.pumpAndSettle();
+    expect(org.preferencesFor('a').pinned, isFalse);
+    expect(org.tags.map((tag) => tag.label), ['Other device']);
+    expect(org.preferencesFor('a').tagIds, {'other'});
+    expect(org.revision, 2);
+  });
+
+  testWidgets('a refused tag delete preserves concurrent organization edits', (
+    t,
+  ) async {
+    final org = OrganizationStore()..reconcileEntries(['a']);
+    org.createTag('work', 'Work');
+    org.setTags('a', ['work']);
+    var saves = 0;
+    await openDelete(t, org, () async {
+      saves++;
+      org.restore({
+        'revision': 1,
+        'tags': [
+          {'id': 'work', 'label': 'Work'},
+          {'id': 'other', 'label': 'Other device'},
+        ],
+        'entries': [{'entryId': 'a', 'pinned': true, 'tagIds': ['work', 'other']}],
+        'ranking': [],
+      }, ['a']);
+      return 'The server did not accept the change';
+    });
+    expect(saves, 2);
+    expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+    expect(org.tags.map((tag) => tag.label), ['Work', 'Other device']);
+    expect(org.preferencesFor('a').pinned, isTrue);
+    expect(org.preferencesFor('a').tagIds, {'work', 'other'});
+  });
+
   testWidgets('a confirmed pin save keeps the toggle', (t) async {
     final org = OrganizationStore()..reconcileEntries(['a']);
     final tr = ManagedFake(

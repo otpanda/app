@@ -1279,17 +1279,11 @@ class _ProductShellState extends State<ProductShell>
           widget.onOrganizationChanged?.call();
           return null;
         }
+        final undo = org.rollbackIfUnchanged(saved);
         detail = await save();
         if (detail == null) return null;
+        if (mounted && widget.controller.store.ownerId == owner) undo();
         if (!current()) return detail;
-        // Roll the eager change back locally. The save already tried to
-        // reload the server state; when the store still shows this failed
-        // change (the reload could not reach the server either), restore the
-        // pre-change snapshot so the UI never keeps what was not saved. A
-        // successful reload replaced the store, and the CAS then keeps the
-        // fresh server state instead.
-        final failed = org.document();
-        org.applyDraft(failed, saved);
       }
       return detail;
     }
@@ -2115,15 +2109,15 @@ class _ProductShellState extends State<ProductShell>
         widget.onOrganizationChanged?.call();
         return;
       }
+      final owner = widget.controller.store.ownerId;
+      final undo = store.rollbackIfUnchanged(before);
       unawaited(() async {
         final saved = await save().catchError((Object _) => false);
-        if (!saved && mounted) {
-          // Undo the eager toggle when the save failed and the post-failure
-          // reload could not replace the store; the CAS keeps fresh server
-          // state when it could.
-          if (store.applyDraft(store.document(), before)) {
-            setState(() {});
-          }
+        if (!saved &&
+            mounted &&
+            widget.controller.store.ownerId == owner &&
+            undo()) {
+          setState(() {});
         }
       }());
     }

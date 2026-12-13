@@ -51,6 +51,8 @@ class Bridge
   Completer<SessionResponse>? pendingReceipt, pendingSession;
   bool conflict = false, organizationDenied = false, organizationThrows = false;
   int attemptedOrganizationWrites = 0;
+  bool organizationReloadFailsAfterWrite = false;
+  int rejectedPostWriteOrganizationReads = 0;
   Map<String, dynamic> cloud = {
     'revision': 0,
     'tags': [],
@@ -86,7 +88,13 @@ class Bridge
   @override
   Future<SessionResponse> organize(String method, String body) async {
     if (organizationDenied) return const SessionResponse(401, '{}');
-    if (method == 'GET') organizationReads++;
+    if (method == 'GET') {
+      organizationReads++;
+      if (organizationReloadFailsAfterWrite && organizationWrites != 0) {
+        rejectedPostWriteOrganizationReads++;
+        return const SessionResponse(503, '{}');
+      }
+    }
     if (method == 'PUT') {
       attemptedOrganizationWrites++;
       if (organizationThrows) throw StateError('lost response after dispatch');
@@ -501,7 +509,7 @@ void main() {
         await t.tap(find.byKey(const Key('entry-save')));
         await t.pumpAndSettle();
         if (fails) {
-          expect(find.textContaining('Tags were not saved.'), findsOneWidget);
+          expect(find.textContaining('Could not confirm tags.'), findsOneWidget);
           expect(b.organizationWrites, 0);
           expect((b.cloud['entries'] as List).single['tagIds'], ['work']);
         } else {
@@ -511,6 +519,54 @@ void main() {
       },
     );
   }
+  testWidgets('Details reports unconfirmed tags when a successful PUT cannot reload', (
+    t,
+  ) async {
+    final b = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..organizationReloadFailsAfterWrite = true
+      ..entries = [
+        {
+          'entry_id': 'a',
+          'service_name': 'Account',
+          'capabilities': {'manage': true},
+        },
+      ]
+      ..cloud = {
+        'revision': 0,
+        'tags': [{'id': 'work', 'label': 'Work'}],
+        'entries': [{'entryId': 'a', 'pinned': false, 'tagIds': ['work']}],
+        'ranking': [],
+      };
+    await t.pumpWidget(MaterialApp(
+      home: BrowserAccountPage(
+        bridge: b,
+        accountOnly: true,
+        workspaceEnabled: true,
+        entryEditEnabled: true,
+        clock: () => 100000,
+        navigation: 'accounts/YQ',
+      ),
+    ));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('entry-edit')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('entry-name')), 'New title');
+    await t.tap(find.byTooltip('Remove Work'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('entry-save')));
+    await t.pumpAndSettle();
+    expect(b.attemptedOrganizationWrites, 1);
+    expect(b.organizationWrites, 1);
+    expect(b.rejectedPostWriteOrganizationReads, greaterThanOrEqualTo(1));
+    expect((b.cloud['entries'] as List).single['tagIds'], isEmpty);
+    expect(find.textContaining('Tags were not saved.'), findsNothing);
+    expect(
+      find.textContaining('Title saved. Could not confirm tags. The local tag change was undone.'),
+      findsOneWidget,
+    );
+  });
   testWidgets('a pending extension intent needs one explicit Connect press', (
     t,
   ) async {

@@ -163,29 +163,32 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           tagConflict();
           return;
         }
-        final submitted = widget.organization!.document();
-        // Undoes the eager tag change when the save did not go through. The
-        // CAS keeps fresh server state when the post-failure reload could
-        // replace the store; otherwise the local snapshot is restored so the
-        // page never shows what was not saved.
-        void undoTags() =>
-            widget.organization!.applyDraft(submitted, openingOrganization!);
+        final undoTags = widget.organization!.rollbackIfUnchanged(
+          openingOrganization!,
+        );
+        void tagSaveFailed() {
+          final undone = undoTags();
+          final prior = confirmed.isEmpty
+              ? ''
+              : '${confirmed.join(' and ')} saved. ';
+          final local = undone
+              ? 'The local tag change was undone.'
+              : 'Newer tags were kept.';
+          error =
+              '${prior}Could not confirm tags. $local Cancel and reopen Edit to check your tags.';
+        }
         bool saved;
         try {
           saved = await widget.onOrganizationSaved?.call() ?? false;
         } catch (_) {
           if (!widget.isCurrent()) return;
-          undoTags();
           uncertain = true;
-          error =
-              '${confirmed.isEmpty ? '' : '${confirmed.join(' and ')} saved. '}Could not confirm tags. The tag change was undone; check your saved tags before editing again.';
+          tagSaveFailed();
           return;
         }
         if (!widget.isCurrent()) return;
         if (!saved) {
-          undoTags();
-          error =
-              '${confirmed.isEmpty ? '' : '${confirmed.join(' and ')} saved. '}Tags were not saved. The tag change was undone; cancel and reopen Edit to check your saved tags.';
+          tagSaveFailed();
           return;
         }
       }

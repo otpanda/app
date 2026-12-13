@@ -151,6 +151,57 @@ void main() {
       expect(saves, 1);
     },
   );
+  for (final reload in [false, true]) {
+    for (final throws in [false, true]) {
+      testWidgets('Details reports rollback outcome reload=$reload throws=$throws', (
+        t,
+      ) async {
+        final org = OrganizationStore()..reconcileEntries(['a']);
+        final save = Completer<bool>();
+        await t.pumpWidget(
+          MaterialApp(
+            home: AccountDetailsPage(
+              entry: const ManagedEntry('a', 'Name', 'login', true),
+              bridge: ManagedFake(routes()),
+              organization: org,
+              isCurrent: () => true,
+              onClose: () {},
+              onOrganizationSaved: () => save.future,
+              editTags: (draft) async {
+                draft.createTag('new', 'New');
+                draft.setTags('a', ['new']);
+              },
+            ),
+          ),
+        );
+        await t.tap(find.byKey(const Key('entry-edit')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('entry-tags')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('entry-save')));
+        await t.pump();
+        expect(org.preferencesFor('a').tagIds, {'new'});
+        if (reload) {
+          org.restore({
+            'revision': org.revision,
+            ...org.document(),
+            'ranking': [],
+          }, ['a']);
+        }
+        if (throws) {
+          save.completeError(StateError('Synthetic response lost'));
+        } else {
+          save.complete(false);
+        }
+        await t.pumpAndSettle();
+        expect(find.textContaining('Newer tags were kept.'),
+            reload ? findsOneWidget : findsNothing);
+        expect(find.textContaining('The local tag change was undone.'),
+            reload ? findsNothing : findsOneWidget);
+        expect(org.preferencesFor('a').tagIds, reload ? {'new'} : isEmpty);
+      });
+    }
+  }
   testWidgets(
     'pinned bottom actions survive large text keyboard inset and scrolling',
     (t) async {

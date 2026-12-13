@@ -45,6 +45,10 @@ final class OrganizationStore {
       _identifier(id);
     }
     final known = ids.toSet();
+    if (_entries.length != known.length ||
+        _entries.keys.any((id) => !known.contains(id))) {
+      _mutationVersion++;
+    }
     _entries.removeWhere((id, _) => !known.contains(id));
     for (final id in ids) {
       _entries.putIfAbsent(id, _Preferences.new);
@@ -59,18 +63,22 @@ final class OrganizationStore {
     }
     _uniqueLabel(clean);
     _tags[tagId] = PersonalTag._(tagId, clean);
+    _mutationVersion++;
   }
 
   void renameTag(String tagId, String label) {
     _tag(tagId);
     final clean = _label(label);
     _uniqueLabel(clean, except: tagId);
+    if (_tags[tagId]!.label == clean) return;
     _tags[tagId] = PersonalTag._(tagId, clean);
+    _mutationVersion++;
   }
 
   void deleteTag(String tagId) {
     _tag(tagId);
     _tags.remove(tagId);
+    _mutationVersion++;
     for (final entry in _entries.values) {
       entry.tags.remove(tagId);
     }
@@ -82,11 +90,21 @@ final class OrganizationStore {
     for (final id in ids) {
       _tag(id);
     }
+    final existing = entry.tags.iterator;
+    if (entry.tags.length == ids.length &&
+        ids.every((id) => existing.moveNext() && existing.current == id)) {
+      return;
+    }
     entry.tags = ids;
+    _mutationVersion++;
   }
 
-  void setPinned(String entryId, bool pinned) =>
-      _entry(entryId).pinned = pinned;
+  void setPinned(String entryId, bool pinned) {
+    final entry = _entry(entryId);
+    if (entry.pinned == pinned) return;
+    entry.pinned = pinned;
+    _mutationVersion++;
+  }
 
   EntryOrganization preferencesFor(String entryId) {
     final entry = _entry(entryId);
@@ -100,6 +118,19 @@ final class OrganizationStore {
   /// UTC day start only, bounded by the server's 90-day history.
   int? lastUsedDayFor(String id) => _lastUsedDays[id];
   int revision = 0;
+  int _mutationVersion = 0;
+
+  /// Capture immediately after applying an optimistic edit. Only undo that
+  /// exact edit, never an intervening change, even if its contents match.
+  bool Function() rollbackIfUnchanged(Map<String, dynamic> before) {
+    final submitted = document();
+    final generation = _mutationVersion, submittedRevision = revision;
+    return () =>
+        _mutationVersion == generation &&
+        revision == submittedRevision &&
+        applyDraft(submitted, before);
+  }
+
   Map<String, dynamic> document() => {
     'tags': [
       for (final t in tags) {'id': t.id, 'label': t.label},
@@ -255,6 +286,7 @@ final class OrganizationStore {
 
   /// Clear before publishing another viewer's catalog.
   void clear() {
+    _mutationVersion++;
     _tags.clear();
     _entries.clear();
     _scores.clear();
