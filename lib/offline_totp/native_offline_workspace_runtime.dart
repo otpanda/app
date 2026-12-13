@@ -33,6 +33,18 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   List<ReceivedCode> _local = const [];
   NativeSeedCustody? _custody;
   int _epoch = 0;
+  final _retiredThrough = <String, int>{};
+
+  void retireLocalCodesThrough(String owner, int epoch) {
+    if (_disposed || epoch <= (_retiredThrough[owner] ?? -1)) return;
+    _retiredThrough[owner] = epoch;
+    if (_snapshot?.ownerId == owner && _epoch <= epoch) {
+      _codes?.close();
+      _codes = null;
+      _local = const [];
+    }
+    notifyListeners();
+  }
 
   NativeWorkspaceSnapshot? get snapshot =>
       phase == NativeOfflineWorkspacePhase.ready && _unlocked?.call() == true
@@ -439,13 +451,30 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     required int windowSeconds,
     required int fromSeconds,
     int minPeriodSeconds = 20,
+  }) async => (await localBatch(
+    ids,
+    windowSeconds: windowSeconds,
+    fromSeconds: fromSeconds,
+    minPeriodSeconds: minPeriodSeconds,
+  ))?.body;
+
+  Future<LocalTotpBatchResponse?> localBatch(
+    List<String> ids, {
+    required int windowSeconds,
+    required int fromSeconds,
+    int minPeriodSeconds = 20,
   }) async {
     final custody = _custody, saved = snapshot, generation = _generation;
     if (custody == null || saved == null || _unlocked?.call() != true) {
       return null;
     }
+    final epoch = saved.epoch, owner = saved.ownerId;
+    bool retired() => epoch <= (_retiredThrough[owner] ?? -1);
     bool alive() =>
-        !_disposed && generation == _generation && _unlocked?.call() == true;
+        !_disposed &&
+        generation == _generation &&
+        _unlocked?.call() == true &&
+        !retired();
     try {
       final nowMs = clock();
       if (nowMs < 0) return null;
@@ -482,9 +511,12 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
           continue;
         }
         final start = (reference ~/ (e.period * 1000)) * e.period;
-        planned.add((id, e, start, [
-          for (var t = start; t * 1000 < horizon; t += e.period) t,
-        ]));
+        planned.add((
+          id,
+          e,
+          start,
+          [for (var t = start; t * 1000 < horizon; t += e.period) t],
+        ));
       }
       final requests = [
         for (final (id, e, _, times) in planned)
@@ -527,13 +559,16 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         if (end < coverage) coverage = end;
       }
       if (coverage - reference < 1) return null;
-      return jsonEncode({
-        'serverNow': nowMs,
-        'coverageUntil': coverage,
-        'totalCodes': total,
-        'entries': entries,
-        'omitted': omitted,
-      });
+      return LocalTotpBatchResponse(
+        jsonEncode({
+          'serverNow': nowMs,
+          'coverageUntil': coverage,
+          'totalCodes': total,
+          'entries': entries,
+          'omitted': omitted,
+        }),
+        retired,
+      );
     } catch (_) {
       return null;
     }
@@ -541,10 +576,19 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   Future<void> refreshLocalCodes() async {
     final reader = _codes, saved = snapshot, generation = _generation;
-    if (reader == null || saved == null) return;
+    if (reader == null ||
+        saved == null ||
+        saved.epoch <= (_retiredThrough[saved.ownerId] ?? -1)) {
+      return;
+    }
     try {
       final codes = await reader.read(saved.entries.where((e) => e.manage));
-      if (_disposed || generation != _generation || snapshot != saved) return;
+      if (_disposed ||
+          generation != _generation ||
+          snapshot != saved ||
+          saved.epoch <= (_retiredThrough[saved.ownerId] ?? -1)) {
+        return;
+      }
       _local = codes;
     } catch (_) {
       if (_disposed || generation != _generation) return;

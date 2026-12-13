@@ -174,14 +174,19 @@ object SeedSyncWire {
      * anything is read or changed (caller: change nothing, retry later). "active" keeps everything. A purge state erases ONLY if [askedKeyId] is still the active
      * key (core.eraseIfActive): a re-enrolled key, an already erased key gives NOOP (terminal, never retried); an erase intent, owed purge or unresolved key delete gives PENDING (retryPending owns it, no new request); an unreadable document gives UNREADABLE (nothing changed). A custody failure inside the erase is rethrown after the
      * deny-first steps as for any erase, and retryPending continues it. */
-    fun applyStatus(core: SeedSyncKeyCore, owner: String, askedKeyId: String, state: String?): StatusOutcome {
-        val trigger = when (statusAction(state)) { StatusAction.KEEP -> return StatusOutcome.KEPT; StatusAction.PURGE -> statusEraseTrigger(state) }
-        return when (core.eraseIfActive(owner, askedKeyId, trigger)) {
+    fun applyStatus(core: SeedSyncKeyCore, owner: String, askedKeyId: String, state: String?): StatusOutcome =
+        applyStatusScoped(core, owner, askedKeyId, state).first
+
+    fun applyStatusScoped(core: SeedSyncKeyCore, owner: String, askedKeyId: String, state: String?): Pair<StatusOutcome, Long?> {
+        val trigger = when (statusAction(state)) { StatusAction.KEEP -> return StatusOutcome.KEPT to null; StatusAction.PURGE -> statusEraseTrigger(state) }
+        val applied = core.eraseIfActive(owner, askedKeyId, trigger)
+        val outcome = when (applied.outcome) {
             SeedSyncKeyCore.StatusErase.ERASED -> StatusOutcome.PURGED
             SeedSyncKeyCore.StatusErase.SUPERSEDED -> StatusOutcome.NOOP
             SeedSyncKeyCore.StatusErase.PENDING -> StatusOutcome.PENDING
             SeedSyncKeyCore.StatusErase.UNREADABLE -> StatusOutcome.UNREADABLE
         }
+        return outcome to applied.retiredThrough
     }
 
     /** Batch proof with ephemeralDigest and entriesDigest computed here from the native handle and the exact requested entry set. */

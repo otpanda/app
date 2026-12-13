@@ -463,7 +463,82 @@ MainPageBatchController _controller(
   monotonicMilliseconds: time,
 );
 
+class _JoinedReplacementBridge extends FakeTransport
+    implements FutureTotpBatchBridge {
+  _JoinedReplacementBridge(this.clock) : super({});
+  final int Function() clock;
+  int epoch = 0, retired = -1;
+  final offsets = <int>[];
+  @override
+  Future<SessionResponse> totpBatch(
+    List<String> ids, {
+    required int windowSeconds,
+  }) => totpBatchFrom(ids, windowSeconds: windowSeconds, fromSeconds: 0);
+  @override
+  Future<SessionResponse> totpBatchFrom(
+    List<String> ids, {
+    required int windowSeconds,
+    required int fromSeconds,
+  }) async {
+    offsets.add(fromSeconds);
+    final source = epoch, now = 45000 + clock();
+    return LocalTotpBatchResponse(
+      jsonEncode({
+        'serverNow': now,
+        'coverageUntil': source == 0 ? 55000 : 60000,
+        'totalCodes': 1,
+        'entries': [
+          {
+            'entryId': 'local',
+            'period': 30,
+            'digits': 6,
+            'validFrom': 30,
+            'codes': ['123456'],
+          },
+        ],
+        'omitted': [],
+      }),
+      () => source <= retired,
+    );
+  }
+}
+
 void main() {
+  testWidgets(
+    'joined replacement period remains copyable after the old receipt',
+    (tester) async {
+      var tick = 0;
+      final bridge = _JoinedReplacementBridge(() => tick);
+      final copied = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final batch = _controller(bridge, () => tick);
+      addTearDown(batch.dispose);
+      batch.retainAuthorized({'local'});
+      batch.select(['local']);
+      await tester.pump();
+      expect(batch.tileCurrent('local')?.value, '123456');
+      bridge.epoch = 1;
+      tick = 3000;
+      await batch.refresh();
+      expect(bridge.offsets, [0, 7]);
+      bridge.retired = 0;
+      expect(batch.tileCurrent('local')?.value, '123456');
+      expect(await batch.copy('local'), isTrue);
+      bridge.retired = 1;
+      expect(batch.tileCurrent('local'), isNull);
+      expect(await batch.copy('local'), isFalse);
+      expect(copied, ['123456']);
+    },
+  );
   batchLoadingTests();
   test(
     'unchanged authoritative entries preserve pending initial request',

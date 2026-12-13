@@ -28,7 +28,7 @@ import java.security.SecureRandom
 //   syncDiscoverOwners {} -> {owners:[{owner, keyId or null, pending:Boolean}], unreadable:Long, complete:Boolean}   (durable, no session or bearer needed)
 //   syncStatusKeyId {owner} -> keyId or null (null: nothing to ask; make no status request)
 //   syncStatusSign {owner, keyId, challenge, expiresAt} -> signature
-//   syncStatusApply {owner, keyId, state} -> {outcome:"kept"|"purged"|"noop"|"pending"|"unreadable"}
+//   syncStatusApply {owner, keyId, state} -> {outcome:"kept"|"purged"|"noop"|"pending"|"unreadable", retiredThrough:Long only for purged}
 //   syncErase {owner, epoch, trigger:"sign_out"|"disable"|"owner_switch"} -> {seedsPurged, keyDeleted, epoch}   (remote triggers exist only through syncStatusApply)
 //   syncRetryPending {} -> {keyDeletesPending, purgesOwed, unreadableOwners}
 // syncBatchOpen and a failed syncBatchSign discard the whole handle. syncBatchFinish ONLY discards: it never signs, opens or provisions.
@@ -158,10 +158,10 @@ class SeedSyncChannelHandler(
                     ChannelReply.Ok(SeedSyncWire.signStatusProof(core, a.str("owner"), a.str("challenge"), a.long("expiresAt"), now, a.str("keyId"))) }
                 "syncStatusApply" -> { a.exact("owner", "keyId", "state"); val owner = a.str("owner")
                     synchronized(lock) {
-                        val outcome = try { SeedSyncWire.applyStatus(core, owner, a.str("keyId"), a["state"] as? String ?: throw Bad()) }
+                        val (outcome, retiredThrough) = try { SeedSyncWire.applyStatusScoped(core, owner, a.str("keyId"), a["state"] as? String ?: throw Bad()) }
                             catch (e: WireException) { throw e } catch (e: Bad) { throw e } catch (e: Throwable) { discardOwner(owner); throw e } // a failure after the deny step still ended the key
                         if (outcome == SeedSyncWire.StatusOutcome.PURGED) { discardOwner(owner); enrolled.remove(owner) }
-                        ChannelReply.Ok(mapOf("outcome" to outcome.name.lowercase()))
+                        ChannelReply.Ok(if (retiredThrough == null) mapOf("outcome" to outcome.name.lowercase()) else mapOf("outcome" to outcome.name.lowercase(), "retiredThrough" to retiredThrough))
                     } }
                 "syncErase" -> { a.exact("owner", "epoch", "trigger"); val owner = a.str("owner"); val tr = trigger(a.str("trigger"))
                     synchronized(lock) {

@@ -180,11 +180,11 @@ final class NativeWorkspaceSyncMount {
   }
 
   /// Codes made from keys stored on this device, in the server's batch format.
-  Future<String?> localCodes(
+  Future<LocalTotpBatchResponse?> localCodes(
     List<String> ids,
     int windowSeconds,
     int fromSeconds,
-  ) => runtime.localBatchBody(
+  ) => runtime.localBatch(
     ids,
     windowSeconds: windowSeconds,
     fromSeconds: fromSeconds,

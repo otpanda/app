@@ -53,7 +53,7 @@ interface SyncStateStore {
 enum class EraseTrigger { SIGN_OUT, DISABLE, OWNER_SWITCH, REMOTE_KEY_REVOKED, REMOTE_DEVICE_REVOKED, REMOTE_SESSION_REVOKED, GENERATION_CHANGED }
 
 /** [seedsPurged] false means a physical seed delete or the custody step is still pending. [keyDeleted] false means the deny record is retained for retry. */
-data class EraseOutcome(val seedsPurged: Boolean, val keyDeleted: Boolean, val epoch: Long)
+data class EraseOutcome(val seedsPurged: Boolean, val keyDeleted: Boolean, val epoch: Long, val retiredThrough: Long)
 
 /** [keyDeletesPending] deny records still unresolved; [purgesOwed] owners whose seed purge or opt-out is still owed; [unreadableOwners] documents that could not be used
  * (left untouched). Each owner is handled independently: one failure never stops the others. */
@@ -319,22 +319,23 @@ class SeedSyncKeyCore(
      * with nothing pending): nothing changed and nothing is owed, so the caller must not retry. PENDING: an erase intent, owed purge or unresolved key delete exists:
      * retryPending owns it, no new purge is started. UNREADABLE: the durable document cannot be read: nothing changed. */
     internal enum class StatusErase { ERASED, SUPERSEDED, PENDING, UNREADABLE }
+    internal data class StatusEraseResult(val outcome: StatusErase, val retiredThrough: Long? = null)
 
     /** Erase for a purge decided by a STATUS answer about key [expectKeyId]: under the core lock, acts only if that exact key is STILL the active key with no erase
      * pending or owed. Otherwise returns a typed no-op result. Runs the same erase sequence with the REAL native epoch read here (never a caller value); an unreadable
      * epoch throws METADATA_UNAVAILABLE with nothing changed, so the caller retries later. INTERNAL: SeedSyncWire.applyStatus is the only caller. */
-    internal fun eraseIfActive(owner: String, expectKeyId: String, trigger: EraseTrigger): StatusErase = synchronized(lock) {
+    internal fun eraseIfActive(owner: String, expectKeyId: String, trigger: EraseTrigger): StatusEraseResult = synchronized(lock) {
         noReentry()
         checkOwner(owner)
-        if (owner in intents) return StatusErase.PENDING
-        val st = try { load(owner) } catch (_: SyncKeyFailure) { return StatusErase.UNREADABLE }
-        if (st.owed != Owed.NONE) return StatusErase.PENDING
+        if (owner in intents) return StatusEraseResult(StatusErase.PENDING)
+        val st = try { load(owner) } catch (_: SyncKeyFailure) { return StatusEraseResult(StatusErase.UNREADABLE) }
+        if (st.owed != Owed.NONE) return StatusEraseResult(StatusErase.PENDING)
         val act = st.active
-        if (act == null) return if (st.deny.isNotEmpty()) StatusErase.PENDING else StatusErase.SUPERSEDED
-        if (act.keyId != expectKeyId) return StatusErase.SUPERSEDED
+        if (act == null) return if (st.deny.isNotEmpty()) StatusEraseResult(StatusErase.PENDING) else StatusEraseResult(StatusErase.SUPERSEDED)
+        if (act.keyId != expectKeyId) return StatusEraseResult(StatusErase.SUPERSEDED)
         val real = nativeEpochOrNull(owner) ?: fail(SyncKeyError.METADATA_UNAVAILABLE)
-        eraseLocked(owner, real, trigger)
-        StatusErase.ERASED
+        val erase = eraseLocked(owner, real, trigger)
+        StatusEraseResult(StatusErase.ERASED, erase.retiredThrough)
     }
 
     /** Install id recorded in the ACTIVE enrollment, or null (not enrolled, erase pending, unreadable). Public data. INTERNAL: the channel uses it to refuse a changed
@@ -379,13 +380,14 @@ class SeedSyncKeyCore(
         }
         if (!commitFailed) intents.remove(owner)
         var custodyFailure: Exception? = null
-        var purged = false; var effective = epoch
+        var purged = false; var effective = epoch; var retiredThrough = epoch
         var keyDeleted = false
         try {
             // b. seeds. Whatever it throws, step c still runs (finally).
             try {
                 if (!commitFailed && state.owedEpoch == null) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
                 val useEpoch = if (realEpoch != null && epoch > realEpoch) epoch else state.owedEpoch ?: epoch
+                retiredThrough = useEpoch
                 val o = attemptOwed(owner, useEpoch, wantOwed)
                 purged = o.first; effective = o.second
                 if (purged && !commitFailed) clearOwed(state, wantOwed) // a failed clear only repeats an idempotent purge
@@ -396,7 +398,7 @@ class SeedSyncKeyCore(
         }
         if (commitFailed) fail(SyncKeyError.ERASE_INCOMPLETE)
         custodyFailure?.let { throw it }
-        return EraseOutcome(purged, keyDeleted, effective)
+        return EraseOutcome(purged, keyDeleted, effective, retiredThrough)
     }
 
     /** Persists owed=NONE. The in-memory value is restored if the write does not complete (exception or death), so a later write of this state never drops

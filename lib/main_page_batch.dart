@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'browser_session_contract.dart';
+import 'session_contract.dart';
 import 'totp_batch_contract.dart';
 
 /// Owns only memory-held generated codes. The workspace owns session and entry
@@ -283,7 +284,16 @@ class MainPageBatchController extends ChangeNotifier {
       if (utf8.encode(response.body).length > 131072) {
         throw const FormatException();
       }
-      store.accept(request, jsonDecode(response.body), policy: policy);
+      if (!store.accept(
+        request,
+        jsonDecode(response.body),
+        policy: policy,
+        localRetired: response is LocalTotpBatchResponse
+            ? response.retired
+            : null,
+      )) {
+        return;
+      }
       _futureFallback.removeAll(selected);
       error = null;
       _retryAt = 0;

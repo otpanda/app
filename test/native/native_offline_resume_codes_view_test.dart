@@ -1,3 +1,7 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -58,17 +62,63 @@ class _LocalFixtureBridge extends FakeTransport
   }) async {
     batches++;
     final body = await coordinator!.localCodesAfterReopen(
-      () => runtime.localBatchBody(
-        ids,
-        windowSeconds: windowSeconds,
-        fromSeconds: 0,
-      ),
+      () =>
+          runtime.localBatch(ids, windowSeconds: windowSeconds, fromSeconds: 0),
     );
     if (body == null) misses++;
-    return body == null
-        ? const SessionResponse(503, '{}')
-        : SessionResponse(200, body);
+    return body ?? const SessionResponse(503, '{}');
   }
+}
+
+const _screenshots = String.fromEnvironment('RETIREMENT_SCREENSHOTS');
+
+Future<void> _loadScreenshotFonts() async {
+  for (final (family, files) in [
+    (
+      'Figtree',
+      [
+        for (final w in [400, 500, 600, 700]) 'assets/fonts/Figtree-$w.ttf',
+      ],
+    ),
+    (
+      'BricolageGrotesque',
+      [
+        for (final w in [700, 800]) 'assets/fonts/BricolageGrotesque-$w.ttf',
+      ],
+    ),
+    ('CodeMono', ['assets/fonts/CodeMono-Regular.ttf']),
+    (
+      'MaterialIcons',
+      [
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+      ],
+    ),
+  ]) {
+    final loader = FontLoader(family);
+    for (final file in files) {
+      loader.addFont(
+        Future.value(ByteData.sublistView(File(file).readAsBytesSync())),
+      );
+    }
+    await loader.load();
+  }
+}
+
+Future<void> captureRetirementFrame(WidgetTester tester, String label) async {
+  if (_screenshots.isEmpty) return;
+  final boundary = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(const Key('codes-frame')),
+  );
+  await tester.runAsync(() async {
+    final frame = await boundary.toImage();
+    try {
+      final data = await frame.toByteData(format: ui.ImageByteFormat.png);
+      File('$_screenshots/$label.png')
+          .writeAsBytesSync(data!.buffer.asUint8List());
+    } finally {
+      frame.dispose();
+    }
+  });
 }
 
 void main() {
@@ -76,6 +126,9 @@ void main() {
     testWidgets(
       'kept Codes view after delayed offline reopen: access expired=$expired',
       (t) async {
+        if (!expired && _screenshots.isNotEmpty) {
+          await t.runAsync(_loadScreenshotFonts);
+        }
         final dir = Directory.systemTemp.createTempSync('offline-resume-view-');
         addTearDown(() => dir.deleteSync(recursive: true));
         var now = 59000, unlocked = true;
@@ -172,23 +225,30 @@ void main() {
         await controller.refresh();
         coordinator.bind(controller);
         await t.pumpWidget(
-          MaterialApp(
-            theme: otpandaTheme(),
-            home: ProductShell(
-              controller: controller,
-              copyHintStore: TestCopyHint(),
-              batchClock: () => now - 59000,
-              onCopyAssigned: (_) async {},
-              onCopyPrivate: (_) async {},
-              clock: () => now,
-              onSignedOut: () {},
-              batchPolicy: const BatchPolicy(
-                maxEntries: 1,
-                maxTotalCodes: 32,
-                minPeriodSeconds: 20,
-                maxPeriodSeconds: 86400,
-                maxWindowSeconds: 30,
-                minRemainingMs: 1,
+          RepaintBoundary(
+            key: const Key('codes-frame'),
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: otpandaTheme(),
+              home: ListenableBuilder(
+                listenable: runtime,
+                builder: (_, _) => ProductShell(
+                  controller: controller,
+                  copyHintStore: TestCopyHint(),
+                  batchClock: () => now - 59000,
+                  onCopyAssigned: (_) async {},
+                  onCopyPrivate: (_) async {},
+                  clock: () => now,
+                  onSignedOut: () {},
+                  batchPolicy: const BatchPolicy(
+                    maxEntries: 1,
+                    maxTotalCodes: 32,
+                    minPeriodSeconds: 20,
+                    maxPeriodSeconds: 86400,
+                    maxWindowSeconds: 30,
+                    minRemainingMs: 1,
+                  ),
+                ),
               ),
             ),
           ),
@@ -255,7 +315,17 @@ void main() {
             reason: 'the ready batch should not incur a network backoff',
           );
           expect(bridge.batches, afterResume);
-          expect(find.textContaining(RegExp(r'^\d{4} \d{4}$')), findsOneWidget);
+          final digits = find.textContaining(RegExp(r'^\d{4} \d{4}$'));
+          expect(digits, findsOneWidget);
+          await captureRetirementFrame(t, 'otpanda-541-before-retirement');
+          await custody.purgeOwner('owner', epoch: 0);
+          runtime.retireLocalCodesThrough('owner', 0);
+          await t.pump();
+          expect(controller.signedIn, isTrue);
+          expect(controller.store.sessionExpired(now), isFalse);
+          expect(find.text('Local service'), findsOneWidget);
+          expect(digits, findsNothing);
+          await captureRetirementFrame(t, 'otpanda-541-after-retirement');
         }
         await t.pumpWidget(const SizedBox.shrink());
       },
