@@ -41,6 +41,54 @@ void main() {
     expect(s.preferencesFor('a').tagIds, {'first'});
   });
 
+  test('rollback restores only the pending local edit', () {
+    final s = OrganizationStore()..reconcileEntries(['a']);
+    final before = s.document();
+    s.setPinned('a', true);
+    expect(s.rollbackIfUnchanged(before)(), true);
+    expect(s.preferencesFor('a').pinned, false);
+
+    s.setPinned('a', true);
+    final undo = s.rollbackIfUnchanged(before);
+    // Same revision and preferences may be returned by a fresh read. That
+    // authoritative read must still supersede the optimistic edit.
+    s.restore({
+      'revision': 0,
+      ...s.document(),
+      'ranking': [{'entryId': 'a', 'score': 5}],
+    }, ['a']);
+    expect(undo(), false);
+    expect(s.preferencesFor('a').pinned, true);
+    expect(s.scoreFor('a'), 5);
+
+    final undoAfterClear = s.rollbackIfUnchanged(before);
+    s.clear();
+    s.reconcileEntries(['a']);
+    s.setPinned('a', true);
+    expect(undoAfterClear(), false);
+    expect(s.preferencesFor('a').pinned, true);
+  });
+
+  test('local edits returning to the same document block an old rollback', () {
+    final s = OrganizationStore()..reconcileEntries(['a']);
+    final before = s.document();
+    s.setPinned('a', true);
+    final submitted = s.document();
+    final undo = s.rollbackIfUnchanged(before);
+    s.setPinned('a', false);
+    s.setPinned('a', true);
+    expect(s.document(), submitted);
+    expect(s.revision, 0);
+    expect(undo(), false);
+    expect(s.preferencesFor('a').pinned, true);
+
+    final catalogUndo = s.rollbackIfUnchanged(before);
+    s.reconcileEntries(['a', 'b']);
+    s.reconcileEntries(['a']);
+    expect(s.document(), submitted);
+    expect(catalogUndo(), false);
+  });
+
   test('cloud snapshot restore is atomic and ranks pins then recent score', () {
     final s = OrganizationStore();
     s.restore(
