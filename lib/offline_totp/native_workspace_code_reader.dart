@@ -1,6 +1,8 @@
 import '../session_contract.dart';
 import 'native_seed_custody.dart';
 
+typedef LocalCodeRead = ({List<ReceivedCode> codes, Map<String, int> routing});
+
 /// Generates only codes for entries already visible in an unlocked workspace.
 /// No network, seed extraction, session restoration or capability changes.
 final class NativeWorkspaceCodeReader {
@@ -20,20 +22,24 @@ final class NativeWorkspaceCodeReader {
   int? _lastClock;
   int _readGeneration = 0;
 
-  Future<List<ReceivedCode>> read(Iterable<ManagedEntry> visible) async {
+  Future<List<ReceivedCode>> read(Iterable<ManagedEntry> visible) async =>
+      (await readWithRouting(visible)).codes;
+
+  Future<LocalCodeRead> readWithRouting(Iterable<ManagedEntry> visible) async {
+    const empty = (codes: <ReceivedCode>[], routing: <String, int>{});
     final generation = ++_readGeneration;
     bool alive() =>
         !_closed && generation == _readGeneration && stillUnlocked();
-    if (!alive()) return const [];
+    if (!alive()) return empty;
     final now = clock();
-    if (now < 0 || (_lastClock != null && now < _lastClock!)) return const [];
+    if (now < 0 || (_lastClock != null && now < _lastClock!)) return empty;
     _lastClock = now;
     final entries = {
       for (final e in visible)
         if (e.totp) e.id,
     };
     final catalog = await custody.readCatalog(owner);
-    if (!alive() || !catalog.enabled || catalog.epoch != epoch) return const [];
+    if (!alive() || !catalog.enabled || catalog.epoch != epoch) return empty;
     final eligible = [
       for (final entry in catalog.entries)
         if (entries.contains(entry.entryId) &&
@@ -59,8 +65,9 @@ final class NativeWorkspaceCodeReader {
               ),
           ]);
     final after = clock();
-    if (!alive() || after < now) return const [];
+    if (!alive() || after < now) return empty;
     final result = <ReceivedCode>[];
+    final generatedEntries = <String, CustodyCatalogEntry>{};
     for (var i = 0; i < eligible.length; i++) {
       final entry = eligible[i], item = generated[i];
       // A failed item never yields a code: locked/missing/tamper/revoked state
@@ -69,10 +76,11 @@ final class NativeWorkspaceCodeReader {
       if (value == null) continue;
       final start = (now ~/ (entry.period * 1000)) * entry.period * 1000;
       final end = start + entry.period * 1000;
-      if (after >= end ||
-          !RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) {
+      if (!RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) {
         continue;
       }
+      generatedEntries[entry.entryId] = entry;
+      if (after >= end) continue;
       result.add(
         ReceivedCode.fromJson({
           'entryId': entry.entryId,
@@ -88,27 +96,32 @@ final class NativeWorkspaceCodeReader {
         finish < now ||
         !finalCatalog.enabled ||
         finalCatalog.epoch != epoch) {
-      return const [];
+      return empty;
     }
     _lastClock = finish;
     final current = {for (final e in finalCatalog.entries) e.entryId: e};
-    return List.unmodifiable(
-      result.where((code) {
-        final before = catalog.entries
-            .where((e) => e.entryId == code.entryId)
-            .single;
-        final after = current[code.entryId];
-        return code.active(finish) &&
-            after != null &&
-            !finalCatalog.pendingPurge.contains(code.entryId) &&
-            after.epoch == epoch &&
-            after.seedVersion == before.seedVersion &&
-            after.seedVersion >= after.floor &&
-            after.seedVersion >= after.minAcceptedVersion &&
-            after.period == before.period &&
-            after.digits == before.digits &&
-            after.algorithm == before.algorithm;
-      }),
+    final routing = <String, int>{};
+    for (final before in generatedEntries.values) {
+      final after = current[before.entryId];
+      if (after != null &&
+          !finalCatalog.pendingPurge.contains(before.entryId) &&
+          after.epoch == epoch &&
+          after.seedVersion == before.seedVersion &&
+          after.seedVersion >= after.floor &&
+          after.seedVersion >= after.minAcceptedVersion &&
+          after.period == before.period &&
+          after.digits == before.digits &&
+          after.algorithm == before.algorithm) {
+        routing[after.entryId] = after.digits;
+      }
+    }
+    return (
+      codes: List<ReceivedCode>.unmodifiable(
+        result.where(
+          (code) => code.active(finish) && routing.containsKey(code.entryId),
+        ),
+      ),
+      routing: Map<String, int>.unmodifiable(routing),
     );
   }
 

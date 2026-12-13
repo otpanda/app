@@ -163,6 +163,7 @@ class _ProductShellState extends State<ProductShell>
       _localProofTimer?.cancel();
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
+      _localRouting = null;
       _localReadGeneration++;
     }
     queueBatchSelection();
@@ -170,6 +171,18 @@ class _ProductShellState extends State<ProductShell>
 
   static const _localReadTimeout = Duration(seconds: 2);
   LocalDisplayResult? _workspaceLocal;
+  // Routing retains IDs and metadata only, not the prior digits or their
+  // display deadline. The read's scope fence still expires on invalidation.
+  ({Map<String, int> ids, bool Function() current})? _localRouting;
+
+  void _setLocalRouting(LocalDisplayResult? result) {
+    _localRouting = result == null
+        ? null
+        : (ids: result.routing, current: result.current);
+    queueBatchSelection();
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   Future<LocalDisplayResult?>? _localReadInFlight;
   final _localReadClock = Stopwatch()..start();
   int _nextLocalAttempt = 0;
@@ -275,7 +288,7 @@ class _ProductShellState extends State<ProductShell>
     LocalDisplayResult? result;
     try {
       final found = await _readWorkspaceLocal(read, owner);
-      if (found != null && found.current() && found.codes.isNotEmpty) {
+      if (found != null && found.current()) {
         result = found;
       }
     } catch (_) {
@@ -284,6 +297,7 @@ class _ProductShellState extends State<ProductShell>
     if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
       return;
     }
+    _setLocalRouting(result);
     if (result == null) {
       _nextLocalAttempt = _localTick + 3000;
     } else {
@@ -311,16 +325,19 @@ class _ProductShellState extends State<ProductShell>
     // read still blocks other refresh/copy reads until it has settled.
     _nextLocalAttempt = _localTick;
     setState(() => _workspaceLocal = null);
+    LocalDisplayResult? answer;
     try {
-      final answer = await _readWorkspaceLocal(read, owner);
-      if (!mounted ||
-          generation != _localReadGeneration ||
-          _localOwner != owner ||
-          displayed?.current() != true ||
-          answer == null ||
-          !answer.current()) {
-        return false;
-      }
+      answer = await _readWorkspaceLocal(read, owner);
+    } catch (_) {
+      // Timeout or read failure clears routing as well as digit proof.
+    }
+    if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
+      return false;
+    }
+    if (answer != null && !answer.current()) answer = null;
+    _setLocalRouting(answer);
+    if (answer == null || displayed?.current() != true) return false;
+    try {
       final entry = widget.controller.store.entries
           .where((e) => e.id == shown.entryId)
           .firstOrNull;
@@ -595,9 +612,18 @@ class _ProductShellState extends State<ProductShell>
     }
     _batchKeys.removeWhere((id, _) => !validIds.contains(id));
     final q = query.trim().toLowerCase();
+    final demand = _localRouting;
+    final localIds = _localOwner != null && demand != null && demand.current()
+        ? demand.ids
+        : const <String, int>{};
     final ids = [
       for (final e in widget.controller.store.entries)
-        if (e.totp && ('${e.service} ${e.account}'.toLowerCase().contains(q)))
+        if (e.totp &&
+            ('${e.service} ${e.account}'.toLowerCase().contains(q)) &&
+            (!e.manage ||
+                localIds[e.id] == null ||
+                (e.expectedDigits != null &&
+                    e.expectedDigits != localIds[e.id])))
           e.id,
     ];
     final height = MediaQuery.sizeOf(context).height;
@@ -679,6 +705,7 @@ class _ProductShellState extends State<ProductShell>
       _localProofTimer?.cancel();
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
+      _localRouting = null;
       _localReadGeneration++;
     }
     if (widget.navigation != oldWidget.navigation) {
@@ -704,6 +731,7 @@ class _ProductShellState extends State<ProductShell>
       _localProofTimer?.cancel();
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
+      _localRouting = null;
       _localReadGeneration++;
     }
     scheduleBoundaryRepaint();

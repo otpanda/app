@@ -511,10 +511,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.organizationObserved = workspaceSync.observeOrganization;
     bridge.offlineOrganizationBody = workspaceSync.savedOrganizationBody;
     bridge.offlineAddTotp = workspaceSync.addOneKeyOffline;
-    bridge.localTotpBatch = (ids, windowSeconds, fromSeconds) =>
-        workspace.localCodesAfterReopen(
-          () => workspaceSync.localCodes(ids, windowSeconds, fromSeconds),
-        );
+    // The mounted Codes view already owns its fresh local-only proof lane.
+    // Its ordinary batch bridge must not generate those keys a second time.
     bridge.offlineOrganizationSave = workspaceSync.saveOrganizationOffline;
     bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
@@ -830,6 +828,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   }
                   return (
                     codes: answer.codes,
+                    routing: answer.routing,
                     current: () => current() && answer.current(),
                   );
                 },

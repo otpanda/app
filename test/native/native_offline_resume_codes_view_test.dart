@@ -67,6 +67,7 @@ class _LocalFixtureBridge extends FakeTransport
   final int accessExpiresAt;
   int batches = 0, misses = 0, copyReports = 0;
   Completer<SessionResponse>? blockedBatch;
+  final requestedIds = <List<String>>[];
   @override
   Future<SessionResponse> copied(String id, int at) async {
     copyReports++;
@@ -83,6 +84,7 @@ class _LocalFixtureBridge extends FakeTransport
     required int windowSeconds,
   }) async {
     batches++;
+    requestedIds.add(List.of(ids));
     if (blockedBatch != null) return blockedBatch!.future;
     final body = await coordinator!.localCodesAfterReopen(
       () =>
@@ -163,6 +165,9 @@ void main() {
     'local-period-refresh',
     'local-online-transport-pending',
     'local-online-fallback-source',
+    'local-online-dedup',
+    'local-online-dedup-denied',
+    'local-online-dedup-timeout',
     'local-lock-during-copy',
     'committed',
     'committed-malformed',
@@ -172,7 +177,8 @@ void main() {
     final prototype = mode.startsWith('local-');
     final onlinePending = mode == 'local-online-transport-pending';
     final sourceFallback = mode == 'local-online-fallback-source';
-    final online = onlinePending || sourceFallback;
+    final dedup = mode.startsWith('local-online-dedup');
+    final online = onlinePending || sourceFallback || dedup;
     final expired = mode == 'expired' || (prototype && !online);
     final malformed = mode == 'committed-malformed';
     final committed = mode == 'committed' || malformed;
@@ -208,7 +214,7 @@ void main() {
                   'capabilities': {'manage': true},
                   'account_name': 'fixture',
                 },
-                if (sourceFallback)
+                if (sourceFallback || dedup)
                   {
                     'entry_id': 'server',
                     'label': 'Server-only service',
@@ -380,7 +386,9 @@ void main() {
       );
       expect(find.text('Local service'), findsOneWidget);
       final afterResume = bridge.batches;
-      if (!sourceFallback) expect(afterResume, expired ? before : before + 1);
+      if (!sourceFallback && !dedup) {
+        expect(afterResume, expired ? before : before + 1);
+      }
       for (var i = 0; i < (prototype ? 5 : 2); i++) {
         now += 1000;
         await t.pump(const Duration(seconds: 1));
@@ -395,7 +403,7 @@ void main() {
         );
         expect(localGlyphs, findsOneWidget);
         expect(controller.store.sessionExpired(now), expired);
-        if (!sourceFallback) {
+        if (!sourceFallback && !dedup) {
           expect(bridge.batches, onlinePending ? before + 1 : before);
         }
         final reads = bridge.calls;
@@ -468,7 +476,73 @@ void main() {
           case 'local-native-admission-unreadable':
             admission.unreadable = true;
         }
-        if (sourceFallback) {
+        if (dedup) {
+          final batch = slot.controller!;
+          bridge.blockedBatch = Completer<SessionResponse>();
+          batch.invalidate(clockReset: true);
+          bridge.requestedIds.clear();
+          await t.pump();
+          await t.pump();
+          expect(bridge.requestedIds, [
+            ['server'],
+          ]);
+          expect(localGlyphs, findsOneWidget);
+          bridge.blockedBatch!.complete(const SessionResponse(503, '{}'));
+          await t.pump();
+          bridge.blockedBatch = null;
+          final gate = Completer<void>();
+          admission.hold = gate.future;
+          final readsBeforeGate = admission.reads;
+          now = 180001;
+          await t.pump(const Duration(seconds: 2));
+          expect(admission.reads, readsBeforeGate + 1);
+          batch.invalidate(clockReset: true);
+          bridge.requestedIds.clear();
+          await t.pump();
+          await t.pump();
+          expect(bridge.requestedIds, [
+            ['server'],
+          ], reason: 'routing survives a pending code rollover');
+          expect(localGlyphs, findsNothing);
+          tap();
+          await t.pump();
+          expect(copied, [shown]);
+          if (mode.endsWith('denied')) {
+            admission.absent = true;
+            gate.complete();
+          } else if (mode.endsWith('timeout')) {
+            now += 2100;
+            await t.pump(const Duration(milliseconds: 2100));
+          } else {
+            gate.complete();
+          }
+          await t.pump();
+          batch.invalidate(clockReset: true);
+          bridge.requestedIds.clear();
+          await t.pump();
+          await t.pump();
+          expect(
+            bridge.requestedIds.first,
+            mode == 'local-online-dedup' ? ['server'] : ['entry'],
+          );
+          if (!gate.isCompleted) gate.complete();
+          admission.hold = null;
+          await t.pump();
+          expect(copied, [shown]);
+          if (mode == 'local-online-dedup') {
+            final newCode = (await coordinator.readLocalDisplay('owner'))!
+                .codes
+                .single
+                .value;
+            expect(newCode, isNot(shown));
+            expect(
+              find.text('${newCode.substring(0, 4)} ${newCode.substring(4)}'),
+              findsOneWidget,
+            );
+          } else {
+            expect(localGlyphs, findsNothing);
+          }
+        } else if (sourceFallback) {
           final batch = slot.controller!;
           // Keep ordinary transport from replacing either independently held
           // response while the mounted view switches its local admission.
@@ -610,7 +684,7 @@ void main() {
           expect(copied, [shown]);
           expect(localGlyphs, findsNothing);
         }
-        if (!sourceFallback) {
+        if (!sourceFallback && !dedup) {
           expect(bridge.batches, onlinePending ? before + 1 : before);
         }
         expect(bridge.calls, reads);
