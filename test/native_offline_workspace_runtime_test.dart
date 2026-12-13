@@ -160,6 +160,99 @@ void main() {
       {'entryId': 'shared', 'reason': 'unavailable'},
     ]);
   });
+  for (final change in ['removal', 'replacement', 'pending removal']) {
+    test(
+      'only unchanged custody rows survive a pending local batch: $change',
+      () async {
+        await open(fresh: true);
+        runtime.publishAuthenticated(saved());
+        await custody.provision(
+          ownerId: 'owner',
+          entryId: 'unchanged',
+          seedVersion: 1,
+          algorithm: OtpAlgorithm.sha1,
+          digits: 8,
+          period: 30,
+          seed: Uint8List.fromList('12345678901234567890'.codeUnits),
+          epoch: 0,
+        );
+        final entered = Completer<void>(), release = Completer<void>();
+        custody.afterGenerate = () {
+          if (!entered.isCompleted) entered.complete();
+          return release.future;
+        };
+        final batch = runtime.localBatchBody(
+          ['entry', 'unchanged'],
+          windowSeconds: 1,
+          fromSeconds: 0,
+        );
+        await entered.future;
+        if (change == 'replacement') {
+          await custody.provision(
+            ownerId: 'owner',
+            entryId: 'entry',
+            seedVersion: 2,
+            algorithm: OtpAlgorithm.sha1,
+            digits: 8,
+            period: 30,
+            seed: Uint8List.fromList('09876543210987654321'.codeUnits),
+            epoch: 0,
+          );
+          final catalog = await custody.readCatalog('owner');
+          expect(
+            catalog.entries
+                .singleWhere((e) => e.entryId == 'entry')
+                .seedVersion,
+            2,
+          );
+        } else {
+          custody.locked = change == 'pending removal';
+          await custody.delete('owner', 'entry', seedVersion: 1);
+          final catalog = await custody.readCatalog('owner');
+          expect(
+            catalog.pendingPurge.contains('entry'),
+            change == 'pending removal',
+          );
+          custody.locked = false;
+        }
+        release.complete();
+        final doc = jsonDecode((await batch)!) as Map<String, Object?>;
+        expect((doc['entries'] as List).map((e) => e['entryId']), [
+          'unchanged',
+        ]);
+        expect(doc['omitted'], [
+          {'entryId': 'entry', 'reason': 'unavailable'},
+        ]);
+      },
+    );
+  }
+  for (final unreadable in [false, true]) {
+    test(
+      'pending local batch refuses changed or unreadable owner state: $unreadable',
+      () async {
+        await open(fresh: true);
+        runtime.publishAuthenticated(saved());
+        final entered = Completer<void>(), release = Completer<void>();
+        custody.afterGenerate = () {
+          if (!entered.isCompleted) entered.complete();
+          return release.future;
+        };
+        final batch = runtime.localBatchBody(
+          ['entry'],
+          windowSeconds: 1,
+          fromSeconds: 0,
+        );
+        await entered.future;
+        if (unreadable) {
+          custody.metadataDown = true;
+        } else {
+          await custody.purgeOwner('owner', epoch: 0);
+        }
+        release.complete();
+        expect(await batch, isNull);
+      },
+    );
+  }
   test('confirmed epoch retirement clears a visible result and fences entered generation', () async {
     await open(fresh: true);
     runtime.publishAuthenticated(saved());
