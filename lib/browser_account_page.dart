@@ -5,7 +5,7 @@ import 'otp_notice.dart';
 import 'native/native_contacts.dart';
 
 import 'package:flutter/foundation.dart'
-    show Listenable, kIsWeb, defaultTargetPlatform, TargetPlatform;
+    show Listenable, ValueNotifier, kIsWeb, defaultTargetPlatform, TargetPlatform;
 
 import 'transfer/export_catalogue.dart';
 import 'transfer/export_selection_page.dart';
@@ -392,6 +392,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void didUpdateWidget(BrowserAccountPage old) {
     super.didUpdateWidget(old);
+    if (old.sharingIdentity != widget.sharingIdentity) {
+      retireOrganizationScope();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !organizationReady) unawaited(loadOrganizationSection());
+      });
+    }
     if (widget.navigation != null &&
         widget.navigation != old.navigation &&
         status == 'restored') {
@@ -459,6 +465,31 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   final organization = OrganizationStore();
   bool organizationReady = false, organizationBusy = false;
   int organizationEpoch = 0, organizationSnapshot = 0, organizationRequest = 0;
+  final tagDialogEpoch = ValueNotifier(0);
+  bool disposingOrganization = false;
+  // Account-scoped in-memory state outlives the dialog and any pending write.
+  // A check started before the write failed cannot clear its later marker.
+  final tagWritesInFlight = <String>{};
+  final tagChecksNeeded = <String, ({int submittedRevision})>{};
+  String? get tagOwner => workspace.store.ownerId ?? sessionOwner;
+  bool get tagCheckNeeded => tagChecksNeeded.containsKey(tagOwner);
+  bool get tagWriteInFlight => tagWritesInFlight.contains(tagOwner);
+
+  void retireOrganizationScope() {
+    organizationEpoch++;
+    organizationRequest++;
+    // Native identity can change while an ancestor is building. Dialogs live
+    // in the overlay, so mark them dirty after that build, not inside it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !disposingOrganization) {
+        tagDialogEpoch.value = organizationEpoch;
+      }
+    });
+    organization.clear();
+    organizationReady = false;
+    organizationBusy = false;
+  }
+
   bool maintaining = false;
   Future<void> maintainSession() async {
     if (maintaining ||
@@ -685,8 +716,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   bool _wasSettingsOffline = false;
 
+  String? seenWorkspaceOwner;
   void workspaceChanged() {
     if (!mounted) return;
+    final owner = workspace.store.ownerId;
+    if (seenWorkspaceOwner != null && seenWorkspaceOwner != owner) {
+      retireOrganizationScope();
+    }
+    seenWorkspaceOwner = owner;
     if (workspace.sessionEnded) {
       status = 'sign-in-required';
     } else if (!workspace.signedIn) {
@@ -1075,6 +1112,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           sid = v['sessionId'] as String;
         }
       } catch (_) {}
+    }
+    if (sessionOwner != null && (sessionOwner != owner || (sessionKey != null && sid != null && sessionKey != sid))) {
+      retireOrganizationScope();
     }
     if (sessionOwner != owner || sessionKey != sid) {
       // Another account or another sign-in: nothing from before may show.
@@ -1521,21 +1561,20 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     securityFailed = false;
     stopSecurityListening();
     settingChange = null;
-    organizationEpoch++;
-    organizationRequest++;
-    organization.clear();
-    organizationReady = false;
-    organizationBusy = false;
+    retireOrganizationScope();
   }
 
-  Future<void> loadOrganization() async {
+  Future<bool> loadOrganization({bool checkOnly = false}) async {
     final epoch = organizationEpoch;
     final request = ++organizationRequest;
+    final owner = tagOwner;
+    final needsCheck = tagChecksNeeded[owner];
     final response = await bridge.organize('GET', '');
     if (!mounted ||
         epoch != organizationEpoch ||
-        request != organizationRequest) {
-      return;
+        request != organizationRequest ||
+        owner != tagOwner) {
+      return false;
     }
     if (response.status == 401) {
       workspace.clear();
@@ -1543,12 +1582,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       clearOrganization();
       store.clear();
       status = 'sign-in-required';
-      return;
+      return false;
     }
     if (response.status != 200) {
-      organizationReady = false;
-      return;
+      if (!checkOnly) organizationReady = false;
+      return false;
     }
+    if (checkOnly && response is CachedOrganizationResponse) return false;
     try {
       final document = jsonDecode(response.body) as Map<String, dynamic>;
       // Keep preferences for ids absent from the current entry snapshot.
@@ -1565,49 +1605,139 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       });
       organizationSnapshot++;
       organizationReady = true;
+      final authoritative = response is! CachedOrganizationResponse;
+      if (authoritative &&
+          needsCheck != null &&
+          needsCheck == tagChecksNeeded[owner] &&
+          organization.revision > needsCheck.submittedRevision) {
+        tagChecksNeeded.remove(owner);
+      }
+      return authoritative;
     } catch (_) {
-      organizationReady = false;
+      if (!checkOnly) organizationReady = false;
+      return false;
     }
   }
 
-  /// Saves tags for the tags dialog. Never sets the page banner: returns null
-  /// when saved, else a short plain detail the dialog shows itself. Always
-  /// reloads so the local store matches the server, which rolls back a refused
-  /// change.
-  Future<String?> saveOrganizationQuietly() async {
-    if (!organizationReady) return 'Tags are still loading';
-    if (organizationBusy || status != 'restored') return 'Another save is running';
+  Future<void> checkTagChanges() async {
+    if (!tagCheckNeeded ||
+        organizationBusy ||
+        tagWriteInFlight ||
+        status != 'restored') {
+      return;
+    }
     final epoch = organizationEpoch;
     setState(() => organizationBusy = true);
-    String? detail;
     try {
-      final response = await bridge.organize(
-        'PUT',
-        jsonEncode({
-          'revision': organization.revision,
-          'document': organization.document(),
-        }),
-      );
-      if (!mounted || epoch != organizationEpoch) return 'Session changed';
-      if (response.status != 200) detail = "The server didn't accept the change";
-      await loadOrganization();
-      if (detail == null && !organizationReady) detail = 'Tags are still loading';
+      await loadOrganization(checkOnly: true);
     } catch (_) {
-      if (!mounted || epoch != organizationEpoch) return 'Session changed';
-      detail = 'No answer from the server';
-      try {
-        await loadOrganization();
-      } catch (_) {}
+      // Keep the advisory even if the server is still unavailable.
     } finally {
       if (mounted && epoch == organizationEpoch) {
         setState(() => organizationBusy = false);
       }
     }
-    return detail;
+  }
+
+  Future<TagSaveResult> saveOrganizationQuietly() async {
+    final owner = tagOwner;
+    if (owner == null ||
+        !organizationReady ||
+        organizationBusy ||
+        tagWriteInFlight ||
+        status != 'restored') {
+      return const TagSaveResult(
+        TagSaveState.rejected,
+        'Tags are not ready to save',
+      );
+    }
+    final epoch = organizationEpoch;
+    final sentRevision = organization.revision;
+    // If an earlier save is still unconfirmed, don't silently rebase this
+    // new edit if it loses the revision check. Show the refreshed list instead.
+    final priorUnconfirmed = tagCheckNeeded;
+    bool current() =>
+        mounted && epoch == organizationEpoch && owner == tagOwner;
+    setState(() {
+      organizationBusy = true;
+      tagWritesInFlight.add(owner);
+    });
+    try {
+      SessionResponse? response;
+      try {
+        final b = bridge;
+        final body = jsonEncode({
+          'revision': sentRevision,
+          'document': organization.document(),
+        });
+        response = b is SingleDispatchTagBridge
+            ? await (b as SingleDispatchTagBridge).writeTagsOnce(body)
+            : await b.organize('PUT', body);
+      } catch (_) {
+        // The write may still be in flight or have applied before reply loss.
+      }
+      final code = response?.status;
+      if (code == null || code == 401 || code >= 500) {
+        if (mounted) {
+          final earlierRevision = tagChecksNeeded[owner]?.submittedRevision;
+          if (earlierRevision == null || sentRevision >= earlierRevision) {
+            tagChecksNeeded[owner] = (submittedRevision: sentRevision);
+          }
+        }
+        return const TagSaveResult(
+          TagSaveState.unconfirmed,
+          'No confirmation from the server',
+        );
+      }
+      if (response is QueuedTagWriteResponse) {
+        return const TagSaveResult(TagSaveState.queued);
+      }
+      if (current() && (code == 200 || code == 409)) {
+        var serverRead = false;
+        try {
+          serverRead = await loadOrganization();
+        } catch (_) {
+          if (current()) organizationReady = false;
+        }
+        if (code == 409 &&
+            !priorUnconfirmed &&
+            serverRead &&
+            current() &&
+            organizationReady &&
+            organization.revision > sentRevision) {
+          return const TagSaveResult(
+            TagSaveState.refreshedConflict,
+            "The server didn't accept the change",
+          );
+        }
+      }
+      if (code == 409 && priorUnconfirmed) {
+        return const TagSaveResult(
+          TagSaveState.rejected,
+          'Tags changed on the server. Check the current tags before trying again.',
+        );
+      }
+      return code == 200
+          ? const TagSaveResult(TagSaveState.saved)
+          : const TagSaveResult(
+              TagSaveState.rejected,
+              "The server didn't accept the change",
+            );
+    } finally {
+      tagWritesInFlight.remove(owner);
+      if (mounted) {
+        setState(() {
+          if (current()) organizationBusy = false;
+        });
+      }
+    }
   }
 
   Future<bool> saveOrganization() async {
-    if (!organizationReady || organizationBusy || status != 'restored') {
+    if (!organizationReady ||
+        organizationBusy ||
+        tagWriteInFlight ||
+        status != 'restored') {
       return false;
     }
     final epoch = organizationEpoch;
@@ -1667,7 +1797,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     batchSlot.dispose();
     expiryTick?.cancel();
     stopSecurityListening();
+    disposingOrganization = true;
     clearOrganization();
+    tagDialogEpoch.dispose();
     store.clear();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -2712,7 +2844,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
         organization: organizationReady ? organization : null,
-        organizationBusy: organizationBusy,
+        organizationBusy: organizationBusy || tagWriteInFlight,
+        tagDialogEpoch: tagDialogEpoch,
+        organizationEpoch: organizationEpoch,
+        readOrganizationEpoch: () => organizationEpoch,
+        tagCheckNeeded: tagCheckNeeded,
+        onCheckTagChanges:
+            status == 'restored' && !organizationBusy && !tagWriteInFlight
+            ? checkTagChanges
+            : null,
         organizationMessage: message,
         organizationMessageIsError: messageIsError,
         onOrganizationMessageDismissed: () => setState(() => message = ''),

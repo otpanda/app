@@ -293,7 +293,14 @@ HeaderRequest androidHeaderRequest(
   final http = client ?? HttpClient();
   return (method, path, {body, required bearer, required headers}) => () async {
     final uri = Uri.parse('$apiOrigin$path');
-    final req = await http.openUrl(method, uri);
+    final HttpClientRequest req;
+    try {
+      req = await http.openUrl(method, uri);
+    } on SocketException {
+      // No request body has reached the socket. After openUrl succeeds,
+      // however, a failed send or read is not proof of non-delivery.
+      throw const RequestNotDispatched();
+    }
     req.followRedirects = false;
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
     req.headers.set(HttpHeaders.acceptHeader, 'application/json');
