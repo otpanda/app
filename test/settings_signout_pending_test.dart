@@ -1,18 +1,34 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 
+import 'package:otpanda_client/native/native_workspace_sync_mount.dart';
+import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
+import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/secret_store.dart';
+import 'package:otpanda_client/offline_totp/workspace_bootstrap.dart';
+import 'package:otpanda_client/offline_totp/workspace_metadata_transport.dart';
+import 'package:otpanda_client/session_contract.dart';
+
+import 'offline_totp/fake_seed_custody.dart';
 import 'settings_hub_test.dart' show AccountBridge, pump;
 
 class _PendingBridge extends AccountBridge
     implements UnsyncedWorkBridge, ConfirmedLogoutBridge {
-  _PendingBridge(this.unsyncedCount, {this.confirmed = true}) {
+  _PendingBridge(int count, {bool confirmed = true})
+    : this.fromQueue(() => count, confirmed: confirmed);
+
+  _PendingBridge.fromQueue(this.readCount, {this.confirmed = true}) {
     status = 'restored';
     clockNow = 100000;
   }
 
   @override
-  final int unsyncedCount;
+  int get unsyncedCount => readCount();
+  final int Function() readCount;
   final bool confirmed;
   int attempts = 0;
 
@@ -41,6 +57,90 @@ Future<void> _signOut(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('counts a queued edit and a queued key through the real mount', (
+    t,
+  ) async {
+    // Production runtime, encrypted queue and mount. Only the native custody,
+    // server, and account bridge are fixtures; this never signs out a device.
+    final dir = Directory.systemTemp.createTempSync('signout-pending-');
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    final mount = NativeWorkspaceSyncMount(
+      runtime: runtime,
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    addTearDown(() {
+      mount.dispose();
+      runtime.dispose();
+      dir.deleteSync(recursive: true);
+    });
+    await t.runAsync(() async {
+      await runtime.open(
+        keys: FakeSecretStore(),
+        custody: FakeSeedCustody(),
+        namespace: 'workspace',
+        path: '${dir.path}/db',
+        owner: 'owner',
+        install: 'A' * 43,
+        epoch: 0,
+        admittedFreshWorkspace: true,
+        stillLocallyUnlocked: () => true,
+      );
+      runtime.publishAuthenticated(
+        NativeWorkspaceSnapshot(
+          ownerId: 'owner',
+          installId: 'A' * 43,
+          epoch: 0,
+          savedAtMs: 59000,
+          entries: [const ManagedEntry('owned', 'Mail', 'fixture', true, true)],
+          codes: [],
+          sources: [],
+          unassigned: [],
+        ),
+      );
+      runtime.syncStore!.applyBootstrap(
+        WorkspaceBootstrap.parse(
+          jsonEncode({
+            'revision': 'r1',
+            'serverTime': 1,
+            'complete': true,
+            'tags': [],
+            'entries': [
+              {
+                'entry': 'owned',
+                'role': 'owner',
+                'incarnation': 'inc1',
+                'winners': [],
+              },
+            ],
+          }),
+          viewerId: 'owner',
+        ),
+      );
+      expect(mount.queueTextEdit('owned', 'label', 'Work mail'), isTrue);
+      expect(
+        await mount.addKeysFromText(
+          'otpauth://totp/Fixture:synthetic@example.test?'
+          'secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Fixture',
+        ),
+        isNull,
+      );
+      expect(runtime.syncStore!.pending(), hasLength(1));
+      expect(runtime.pendingAddIds, hasLength(1));
+    });
+    final bridge = _PendingBridge.fromQueue(mount.pendingCount);
+    await pump(t, bridge, navigation: 'settings');
+    await _signOut(t);
+    expect(
+      find.textContaining('2 changes made on this device'),
+      findsOneWidget,
+    );
+    expect(bridge.attempts, 0);
+    await t.tap(find.text('Stay signed in'));
+    await t.pumpAndSettle();
+    expect(bridge.attempts, 0);
+    expect(mount.pendingCount(), 2);
+  });
+
   testWidgets('one pending change warns before logout and can cancel', (
     t,
   ) async {
