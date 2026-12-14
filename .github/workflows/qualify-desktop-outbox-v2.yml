@@ -1,0 +1,61 @@
+name: Qualify witnessed outbox fixtures on desktop
+on:
+  push:
+    branches: [verify-desktop-outbox-v2-exact]
+permissions:
+  contents: read
+jobs:
+  focus:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact parent and fixture-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-list --parents -n1 HEAD) == "$(git rev-parse HEAD) 3fa257c735e948bc38e48e51075552e109ce1141" ]]
+          diff -u <(printf '%s\n' .github/workflows/qualify-desktop-outbox-v2.yml test/offline_totp/durable_workspace_sync_store_test.dart test/offline_totp/support/outbox_child.dart test/offline_totp/support/outbox_process.dart test/offline_totp/support/outbox_support.dart test/offline_totp/workspace_sync_pause_test.dart) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          git rev-parse HEAD^ HEAD HEAD:test/offline_totp/support/outbox_process.dart
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        if: runner.os == 'macOS'
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Install the pinned Windows Flutter SDK using 7-Zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FLUTTER_VERSION: '3.50.1'
+          FLUTTER_SHA256: 33c1e3d4dd08f1136ddb9c7976cfd2b0ab20296f1565b78ba176a4cbb4e140eb
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:FLUTTER_VERSION -cne '3.50.1') { throw 'Update the pinned Windows Flutter archive and hash with FLUTTER_VERSION' }
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-3.50.1-windows.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'otpanda-release-sdk'
+          $seven = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop).Source
+          Invoke-WebRequest -Uri 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip' -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne $env:FLUTTER_SHA256) { throw 'Flutter archive checksum mismatch' }
+          & $seven x -y "-o$sdk" $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter archive extraction failed' }
+          $flutter = Join-Path $sdk 'flutter\bin'
+          if (-not (Test-Path (Join-Path $flutter 'flutter.bat'))) { throw 'Flutter executable missing' }
+          $flutter | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Output "Verified official Flutter 3.50.1 x64 archive SHA-256: $hash"
+      - name: Run both patched outbox and pause suites without filters
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version
+          dart --version
+          flutter pub get --enforce-lockfile
+          flutter test --no-pub --concurrency=1 -r expanded test/offline_totp/durable_workspace_sync_store_test.dart test/offline_totp/workspace_sync_pause_test.dart

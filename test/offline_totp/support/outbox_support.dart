@@ -60,12 +60,6 @@ DurableWorkspaceSyncStore store(
   crashPoint: crashPoint,
 );
 
-void killSelf() {
-  // Real SIGKILL: no finally blocks, no close(), no flush by this process.
-  Process.killPid(pid, ProcessSignal.sigkill);
-  sleep(const Duration(seconds: 5));
-}
-
 /// Read-only helpers for assertions.
 final class DurableAccess {
   static WorkspaceEditJournal journal(EncryptedWorkspaceDatabase db) =>
@@ -92,9 +86,14 @@ String resolveDartExecutable({
   final candidates = <String>[
     if ((e['OTPANDA_DART'] ?? '').isNotEmpty) e['OTPANDA_DART']!,
     if (flutterRoot != null && flutterRoot.isNotEmpty)
-      [flutterRoot, 'bin', 'cache', 'dart-sdk', 'bin', exe].join(
-        Platform.pathSeparator,
-      ),
+      [
+        flutterRoot,
+        'bin',
+        'cache',
+        'dart-sdk',
+        'bin',
+        exe,
+      ].join(Platform.pathSeparator),
     exe,
   ];
   bool isDart(String c) {
