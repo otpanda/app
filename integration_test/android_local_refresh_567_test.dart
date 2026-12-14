@@ -232,6 +232,7 @@ void main() {
       final firstRead = Completer<void>(), refreshRead = Completer<void>();
       final copyRead = Completer<void>();
       final pending = Completer<void>(), afterTap = Completer<void>();
+      final freshLatency = Stopwatch();
       final controller = ReadWorkspaceController(
         bridge: bridge,
         clock: () => 45000 + tick,
@@ -251,8 +252,10 @@ void main() {
           await pending.future;
         }
         if (ordinal == 3) {
+          freshLatency.start();
           copyRead.complete();
-          await afterTap.future;
+          if (outcome != 'success') await afterTap.future;
+          freshLatency.stop();
         }
         return (
           codes: [sample],
@@ -330,14 +333,17 @@ void main() {
             await clipboardIs(sentinel);
             pending.complete();
             await copyRead.future.timeout(const Duration(milliseconds: 520));
-            await frames();
             expect(
               reads,
               3,
               reason: 'copy must issue its own read after the pending one',
             );
-            await clipboardIs(sentinel);
-            afterTap.complete();
+            // The callback returned its result without a test-side gate. The
+            // separate copy-timeout case still checks the sentinel while this
+            // same read is held and proves the late result cannot write.
+            debugPrint(
+              'COPY567_READ freshCallbackMs=${freshLatency.elapsedMilliseconds}',
+            );
           }, clipboardIs);
           return;
         }
