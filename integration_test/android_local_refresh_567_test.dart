@@ -40,9 +40,41 @@ Future<void> capture(WidgetTester t, GlobalKey key, String name) async {
   }
 }
 
+const _focusProbe = MethodChannel('otpanda/fixture567');
+
+Future<bool> _nativeWindowHasFocus() async =>
+    await _focusProbe
+        .invokeMethod<bool>('hasFocus')
+        .timeout(const Duration(seconds: 2)) ??
+    false;
+
+Future<void> _clipboardPreflight(WidgetTester t, String sentinel) async {
+  await t.pumpWidget(const SizedBox());
+  final expires = DateTime.now().add(const Duration(seconds: 10));
+  while (!await _nativeWindowHasFocus()) {
+    if (!DateTime.now().isBefore(expires)) {
+      fail(
+        'HARNESS FOCUS: Android app window did not gain focus; park clipboard qualification',
+      );
+    }
+    await t.pump(const Duration(milliseconds: 200));
+  }
+  await Clipboard.setData(ClipboardData(text: sentinel))
+      .timeout(const Duration(seconds: 2));
+  final value = await Clipboard.getData('text/plain')
+      .timeout(const Duration(seconds: 2));
+  expect(
+    value?.text,
+    sentinel,
+    reason: 'HARNESS BASELINE: focused Android clipboard sentinel did not round-trip; park clipboard qualification',
+  );
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  var clipboardUnavailable = false;
   for (final outcome in [
+    'render-only',
     'success',
     'deadline',
     'timeout',
@@ -51,7 +83,31 @@ void main() {
   ]) {
     testWidgets('synthetic Android local refresh / $outcome', (t) async {
       const sentinel = 'otpanda-567-synthetic-no-copy';
-      await Clipboard.setData(const ClipboardData(text: sentinel));
+      final rendering = outcome == 'render-only';
+      if (!rendering) {
+        if (clipboardUnavailable) {
+          markTestSkipped(
+            'Clipboard qualification parked after failed native preflight',
+          );
+          return;
+        }
+        try {
+          await _clipboardPreflight(t, sentinel);
+        } catch (_) {
+          clipboardUnavailable = true;
+          rethrow;
+        }
+      }
+      Future<void> clipboardIs(String expected) async {
+        final value = await Clipboard.getData('text/plain')
+            .timeout(const Duration(seconds: 2));
+        if (value?.text == null && !await _nativeWindowHasFocus()) {
+          clipboardUnavailable = true;
+          fail('HARNESS FOCUS: Android window lost focus at clipboard check');
+        }
+        expect(value?.text, expected);
+      }
+
       SessionResponse ok(Object body) => SessionResponse(200, jsonEncode(body));
       final bridge = FakeTransport({
         '/v1/manage/session': ok({
@@ -157,11 +213,20 @@ void main() {
         await frames();
         expect(reads, 2);
         expect(glyphs, findsOneWidget);
-        await capture(t, key, '$outcome-pending');
+        if (rendering) {
+          await capture(t, key, 'render-pending');
+          tick = proofPublishedAt + 2000;
+          await t.pump(const Duration(milliseconds: 500));
+          await frames();
+          expect(glyphs, findsNothing);
+          await capture(t, key, 'render-expired');
+          return;
+        }
+        // No screenshot or serialization anywhere in the copy scenarios.
         await t.tap(glyphs);
         await frames();
         expect(reads, 2);
-        expect((await Clipboard.getData('text/plain'))?.text, sentinel);
+        await clipboardIs(sentinel);
         if (outcome == 'success' || outcome == 'copy-timeout') {
           pending.complete();
           await copyRead.future.timeout(const Duration(milliseconds: 520));
@@ -171,7 +236,7 @@ void main() {
             3,
             reason: 'copy must issue its own read after the pending one',
           );
-          expect((await Clipboard.getData('text/plain'))?.text, sentinel);
+          await clipboardIs(sentinel);
           if (outcome == 'copy-timeout') {
             tick = proofPublishedAt + 2000;
             await t.pump(const Duration(milliseconds: 500));
@@ -181,18 +246,16 @@ void main() {
               find.text("Couldn't copy this code. Try again."),
               findsOneWidget,
             );
-            expect((await Clipboard.getData('text/plain'))?.text, sentinel);
-            await capture(t, key, 'copy-timeout-cleared');
+            await clipboardIs(sentinel);
             afterTap.complete();
             await frames();
             expect(reads, 3);
-            expect((await Clipboard.getData('text/plain'))?.text, sentinel);
+            await clipboardIs(sentinel);
           } else {
             afterTap.complete();
             await frames();
-            expect((await Clipboard.getData('text/plain'))?.text, '00000001');
+            await clipboardIs('00000001');
             expect(find.text('Copied'), findsOneWidget);
-            await capture(t, key, 'success-copied');
           }
         } else {
           if (outcome == 'scope') scopeCurrent = false;
@@ -201,8 +264,7 @@ void main() {
             await t.pump(const Duration(milliseconds: 500));
             await frames();
             expect(glyphs, findsNothing);
-            expect((await Clipboard.getData('text/plain'))?.text, sentinel);
-            await capture(t, key, '$outcome-cleared');
+            await clipboardIs(sentinel);
           }
           if (outcome == 'timeout') {
             tick = proofPublishedAt + 3500;
@@ -222,10 +284,7 @@ void main() {
             reason: 'the expired or invalid tap never issued a copy read',
           );
           expect(glyphs, outcome == 'deadline' ? findsOneWidget : findsNothing);
-          expect((await Clipboard.getData('text/plain'))?.text, sentinel);
-          if (outcome == 'deadline') {
-            await capture(t, key, 'deadline-new-proof-no-copy');
-          }
+          await clipboardIs(sentinel);
           if (outcome == 'scope') {
             expect(
               find.text("Couldn't copy this code. Try again."),
@@ -238,7 +297,9 @@ void main() {
         if (!afterTap.isCompleted) afterTap.complete();
         await t.pumpWidget(const SizedBox());
         controller.dispose();
-        await Clipboard.setData(const ClipboardData(text: ''));
+        if (!rendering && !clipboardUnavailable) {
+          await Clipboard.setData(const ClipboardData(text: ''));
+        }
       }
     });
   }
