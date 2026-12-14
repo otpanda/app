@@ -1,0 +1,120 @@
+name: Verify v1.0.0a1.12 installed Android acceptance
+# One-off verification, manual only: runs the hardened installed-acceptance
+# script (tool/release-apk-acceptance.sh) from main against the exact APKs
+# built and signed by the tagged v1.0.0a1.12 release run 49173277895. It
+# rebuilds nothing and never touches the v1.0.0a1.12 tag, release, or assets.
+# The evidence binds to a1.12 through the pinned run head commit, artifact
+# IDs, and artifact ZIP sha256s below; the gate that runs is the unchanged
+# 12-upgrade + negative-control + exact-installed-apk-sha256 acceptance.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-a112-installed
+  cancel-in-progress: false
+env:
+  TOOLING_SHA: f22edf37645f3bbfc55b307da4448bde0f45582f
+  # Blob of tool/release-apk-acceptance.sh at TOOLING_SHA (the reviewed,
+  # hardened gate); asserted below so the proof is bound to that exact script.
+  EXPECTED_SCRIPT_BLOB: 4567c349c8b232ab3b833f95aa792422cf00b026
+  EXPECTED_RUN: '49173277895'
+  EXPECTED_SHA: fe2ac60a6edfbc3e4baf88ffada9a25cc548dace
+  GOOGLE_ARTIFACT_ID: '16701341098'
+  GOOGLE_ARTIFACT_SHA256: c28224ee5b9da228030ee34c71f0bad723ba3cb4f24b6bc317aa5c41f11879fc
+  FDROID_ARTIFACT_ID: '16700868667'
+  FDROID_ARTIFACT_SHA256: a54ad1f61a3172518afa9db4123b9a5674fabbeef7f7617c3d337485cec371f9
+jobs:
+  installed:
+    # Manual verification of otpanda/app's own release only, dispatched from
+    # main; tooling is the immutable reviewed commit pinned at checkout.
+    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TOOLING_SHA }}
+          persist-credentials: false
+      - name: Record tooling provenance in the proof
+        run: |
+          set -euo pipefail
+          mkdir -p repair-out
+          test "$(git rev-parse HEAD)" = "$TOOLING_SHA"
+          test "$(git rev-parse HEAD:tool/release-apk-acceptance.sh)" = "$EXPECTED_SCRIPT_BLOB"
+          {
+            printf 'tooling commit: %s\n' "$(git rev-parse HEAD)"
+            printf 'release-apk-acceptance.sh blob: %s\n' "$(git rev-parse HEAD:tool/release-apk-acceptance.sh)"
+            printf 'test-release-apk-acceptance.sh blob: %s\n' "$(git rev-parse HEAD:tool/test-release-apk-acceptance.sh)"
+          } > repair-out/tooling-provenance.txt
+          cat repair-out/tooling-provenance.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Require the tagged release run and its artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN" --jq .head_sha)" = "$EXPECTED_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN/artifacts" --jq '.artifacts[] | [.id, .name] | @tsv' > artifacts.txt
+          grep -Fqx "$GOOGLE_ARTIFACT_ID	release-android-google" artifacts.txt
+          grep -Fqx "$FDROID_ARTIFACT_ID	release-android-fdroid" artifacts.txt
+      - name: Download the exact signed candidate artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$GOOGLE_ARTIFACT_ID/zip" > google.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$FDROID_ARTIFACT_ID/zip" > fdroid.zip
+          printf '%s  %s\n' "$GOOGLE_ARTIFACT_SHA256" google.zip "$FDROID_ARTIFACT_SHA256" fdroid.zip | sha256sum -c -
+          unzip -o google.zip -d candidate
+          unzip -o fdroid.zip -d candidate
+          rm google.zip fdroid.zip
+          test -f candidate/otpanda-android-v1.0.0a1.12.apk
+          test -f candidate/otpanda-android-nogoogle-v1.0.0a1.12.apk
+      - name: Download immutable pinned upgrade fixtures
+        run: |
+          mkdir -p repair-out original-alpha6 previous-alpha12 previous-alpha13 previous-alpha14 previous-alpha15
+          base=https://github.com/otpanda/app/releases/download/qualification-fixtures-2026-11-26
+          curl -fLsS "$base/original-alpha6-google.apk" -o original-alpha6/otpanda-android-google-native-candidate.apk
+          curl -fLsS "$base/original-alpha6-fdroid.apk" -o original-alpha6/otpanda-android-fdroid-native-candidate.apk
+          curl -fLsS "$base/broken-alpha7-google.apk" -o broken-alpha7.apk
+          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.12
+          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.12.apk" -o previous-alpha12/google.apk
+          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.12.apk" -o previous-alpha12/fdroid.apk
+          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.13
+          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.13.apk" -o previous-alpha13/google.apk
+          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.13.apk" -o previous-alpha13/fdroid.apk
+          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.14
+          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.14.apk" -o previous-alpha14/google.apk
+          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.14.apk" -o previous-alpha14/fdroid.apk
+          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.15
+          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.15.apk" -o previous-alpha15/google.apk
+          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.15.apk" -o previous-alpha15/fdroid.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          # The ref is main; the acceptance script needs the release tag name
+          # for the candidate file names and expected versionName.
+          script: GITHUB_REF_NAME=v1.0.0a1.12 bash tool/release-apk-acceptance.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-a112-installed-proof
+          path: repair-out
