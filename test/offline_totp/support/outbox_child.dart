@@ -1,4 +1,4 @@
-// Child process for the process-death tests. Args: path phase
+// Direct child for synthetic process-death tests. Args: path phase.
 import 'dart:io';
 
 import 'package:otpanda_client/offline_totp/workspace_sync_pause.dart';
@@ -6,13 +6,23 @@ import 'package:otpanda_client/offline_totp/workspace_sync_pause.dart';
 import 'outbox_support.dart';
 
 void main(List<String> args) {
+  if (args.length != 2) exit(64);
   final path = args[0], phase = args[1];
+  Never boundary() {
+    stdout.writeln('READY $phase $pid');
+    // The parent keeps stdin open and writes nothing. Do not leave the
+    // checkpoint or close the DB. Even unexpected EOF is a fixture failure.
+    stdin.readByteSync();
+    stderr.writeln('Unexpected return from $phase boundary');
+    exit(65);
+  }
+
   switch (phase) {
     case 'local-kill-before-commit':
       final s = store(
         openDb(path, create: false),
         crashPoint: (p) {
-          if (p == 'local-before-commit') killSelf();
+          if (p == 'local-before-commit') boundary();
         },
       );
       s.applyLocal(snapshot(label: 'NEW'), [
@@ -23,12 +33,12 @@ void main(List<String> args) {
       s.applyLocal(snapshot(label: 'NEW'), [
         edit('label', 'NEW', 20, op: 'op2'),
       ]);
-      killSelf(); // committed, never closed, never acknowledged
+      boundary(); // committed, never closed, never acknowledged
     case 'confirm-kill-before-commit':
       final s = store(
         openDb(path, create: false),
         crashPoint: (p) {
-          if (p == 'confirm-before-commit') killSelf();
+          if (p == 'confirm-before-commit') boundary();
         },
       );
       final e = s.pending().single;
@@ -37,7 +47,7 @@ void main(List<String> args) {
       final s = store(openDb(path, create: false));
       final e = s.pending().single;
       s.confirm([e], e);
-      killSelf();
+      boundary();
     case 'pause-kill-after-commit':
       final s = store(openDb(path, create: false));
       s.pause(
@@ -45,10 +55,11 @@ void main(List<String> args) {
         WorkspacePauseCause.authority,
         const WorkspaceRevisions(session: 's1', bootstrap: 'b1', client: 'c1'),
       );
-      killSelf();
+      boundary();
     default:
       stderr.writeln('unknown phase');
       exit(64);
   }
-  exit(0);
+  stderr.writeln('Intended boundary not reached: $phase');
+  exit(66);
 }
