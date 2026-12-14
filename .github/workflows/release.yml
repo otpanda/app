@@ -218,10 +218,31 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
+        if: runner.os != 'Windows'
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: false
+      - name: Install the pinned Windows Flutter SDK using 7-Zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FLUTTER_SHA256: 33c1e3d4dd08f1136ddb9c7976cfd2b0ab20296f1565b78ba176a4cbb4e140eb
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:FLUTTER_VERSION -cne '3.50.1') { throw 'Update the pinned Windows Flutter archive and hash with FLUTTER_VERSION' }
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-3.50.1-windows.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'otpanda-release-sdk'
+          $seven = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop).Source
+          Invoke-WebRequest -Uri 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.1-stable.zip' -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne $env:FLUTTER_SHA256) { throw 'Flutter archive checksum mismatch' }
+          & $seven x -y "-o$sdk" $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter archive extraction failed' }
+          $flutter = Join-Path $sdk 'flutter\bin'
+          if (-not (Test-Path (Join-Path $flutter 'flutter.bat'))) { throw 'Flutter executable missing' }
+          $flutter | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Output "Verified official Flutter 3.50.1 x64 archive SHA-256: $hash"
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update -y && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev
