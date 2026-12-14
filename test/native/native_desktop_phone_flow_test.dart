@@ -64,6 +64,7 @@ class FakeApi {
   int signaturesChecked = 0;
   int phoneSigs = 0, desktopSigs = 0;
   String? claimKind;
+  Object? claimPlatform;
   bool badSignature = false;
   int n = 0;
 
@@ -140,6 +141,7 @@ class FakeApi {
       }
       if (purpose == 'claim') {
         claimKind = b['kind'] as String?;
+        claimPlatform = b['platform'];
         adoptedPub = requestPub;
         return (
           status: 200,
@@ -353,6 +355,11 @@ void main() {
       await settle();
       expect(api.posts, contains('/auth/phone-signin/claim'));
       expect(api.claimKind, 'desktop');
+      expect(api.claimPlatform, {
+        'browser': null,
+        'os': 'linux',
+        'name': null,
+      });
       expect(await custody.store.readDeviceId(), api.device);
       expect(await custody.keystore.ensureKey(), api.adoptedPub);
       expect(find.byType(NativeNavigation), findsOneWidget);
@@ -424,6 +431,11 @@ void main() {
       expect(api.posts, contains('/auth/phone-signin/status'));
       expect(api.posts, contains('/auth/phone-signin/claim'));
       expect(api.claimKind, 'desktop');
+      expect(api.claimPlatform, {
+        'browser': null,
+        'os': 'linux',
+        'name': null,
+      });
       expect(api.phoneSigs, greaterThanOrEqualTo(2));
       expect(await custody.store.readDeviceId(), api.device);
       expect(await custody.keystore.ensureKey(), api.adoptedPub);

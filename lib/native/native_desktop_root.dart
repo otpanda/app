@@ -173,6 +173,12 @@ class _DesktopBootState extends State<_DesktopBoot>
         deviceStore: p.store,
         adopt: custody.adoptPhone,
         clientKind: 'desktop',
+        // Display only; do not probe the machine or send a host name.
+        platform: () async => {
+          'browser': null,
+          'os': p.os.describeName,
+          'name': null,
+        },
       );
     }
     _bearer = widget.transport.bearer;
