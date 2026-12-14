@@ -128,7 +128,19 @@ jobs:
           cd dist
           test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
           test -s "$ZIP_NAME" && test -s "$ZIP_NAME.sha256"
-          test "$(cat "$ZIP_NAME.sha256")" = "$(sha256sum "$ZIP_NAME")"
+          python - "$ZIP_NAME" <<'PYCHECKSUM'
+          import hashlib
+          from pathlib import Path
+          import sys
+
+          basename = sys.argv[1].encode('ascii')
+          archive = Path(sys.argv[1]).read_bytes()
+          digest = hashlib.sha256(archive).hexdigest().encode('ascii')
+          record = Path(sys.argv[1] + '.sha256').read_bytes()
+          if record not in (digest + b'  ' + basename + b'\n',
+                            digest + b' *' + basename + b'\n'):
+              raise SystemExit('Checksum must name the exact ZIP and match its SHA-256')
+          PYCHECKSUM
           sha256sum -c "$ZIP_NAME.sha256"
           gh api "$repo/git/ref/tags/$RELEASE_TAG" | jq -e --arg sha "$SOURCE_SHA" --arg tag "refs/tags/$RELEASE_TAG" '.ref == $tag and .object.type == "commit" and .object.sha == $sha'
           python - <<'PYUPLOAD'
