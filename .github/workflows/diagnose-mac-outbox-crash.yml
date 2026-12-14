@@ -1,0 +1,36 @@
+name: macOS outbox crash diagnostic
+on:
+  push:
+    branches: [verify-macos-outbox-crash-exact]
+permissions:
+  contents: read
+concurrency:
+  group: macos-outbox-crash-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  outbox-crash:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check exact parent and diagnostic-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-list --parents -n1 HEAD) == "$(git rev-parse HEAD) 3fa257c735e948bc38e48e51075552e109ce1141" ]]
+          diff -u <(printf '%s\n' .github/workflows/diagnose-mac-outbox-crash.yml tool/diagnostics/build-outbox-process-death.py tool/diagnostics/outbox_process_death.dart) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          printf 'candidate=%s diagnostic=%s\n' "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Compile fixture once and verify all four process-death boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          dart --version
+          python3 -u tool/diagnostics/build-outbox-process-death.py
