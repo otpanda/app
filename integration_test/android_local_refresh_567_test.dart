@@ -64,10 +64,105 @@ Future<void> _clipboardPreflight(WidgetTester t, String sentinel) async {
   final value = await Clipboard.getData('text/plain')
       .timeout(const Duration(seconds: 2));
   expect(
-    value?.text,
-    sentinel,
+    value?.text == sentinel,
+    isTrue,
     reason: 'HARNESS BASELINE: focused Android clipboard sentinel did not round-trip; park clipboard qualification',
   );
+}
+
+/// Observe only, then pass the original bytes and reply through unchanged.
+/// The Flutter engine still performs the real clipboard write and readback.
+Future<void> _diagnoseSuccessfulCopy(
+  WidgetTester t,
+  Future<void> Function() runSingleTap,
+  Future<void> Function(String expected) clipboardIs,
+) async {
+  final messenger = t.binding.defaultBinaryMessenger;
+  final prior = messenger.allMessagesHandler;
+  var sendsStarted = 0, repliesSucceeded = 0, repliesFailed = 0;
+  var missingReplyFutures = 0, syncSendErrors = 0, pendingReplies = 0;
+  const noResult = 'none';
+  var ui = noResult;
+  final watch = Stopwatch()..start();
+  int? startedAt, finishedAt;
+  messenger.allMessagesHandler = (channel, handler, data) {
+    final call = channel == SystemChannels.platform.name && data != null
+        ? SystemChannels.platform.codec.decodeMethodCall(data)
+        : null;
+    final observe = call?.method == 'Clipboard.setData';
+    if (observe) {
+      sendsStarted++;
+      startedAt = watch.elapsedMilliseconds;
+    }
+    Future<ByteData?>? raw;
+    try {
+      raw = prior != null
+          ? prior(channel, handler, data)
+          : handler != null
+          ? handler(data)
+          : messenger.delegate.send(channel, data);
+    } catch (_) {
+      if (observe) {
+        syncSendErrors++;
+        finishedAt = watch.elapsedMilliseconds;
+      }
+      rethrow;
+    }
+    if (!observe) return raw;
+    if (raw == null) {
+      missingReplyFutures++;
+      finishedAt = watch.elapsedMilliseconds;
+      return null;
+    }
+    pendingReplies++;
+    return raw.then(
+      (reply) {
+        pendingReplies--;
+        try {
+          if (reply == null) {
+            repliesFailed++;
+          } else {
+            SystemChannels.platform.codec.decodeEnvelope(reply);
+            repliesSucceeded++;
+          }
+        } catch (_) {
+          repliesFailed++;
+        }
+        finishedAt = watch.elapsedMilliseconds;
+        return reply;
+      },
+      onError: (Object error, StackTrace stack) {
+        pendingReplies--;
+        repliesFailed++;
+        finishedAt = watch.elapsedMilliseconds;
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
+  };
+  try {
+    // Observe only. No second tap and no changes to the injected code clock
+    // or to the product's proof timer while waiting for an outcome.
+    await runSingleTap();
+    final deadline = DateTime.now().add(const Duration(milliseconds: 750));
+    final copied = find.text('Copied');
+    final retry = find.text("Couldn't copy this code. Try again.");
+    do {
+      await t.pump(const Duration(milliseconds: 25));
+      if (copied.evaluate().isNotEmpty) {
+        ui = 'copied';
+      } else if (retry.evaluate().isNotEmpty) {
+        ui = 'retry';
+      }
+    } while (ui == noResult && DateTime.now().isBefore(deadline));
+    await clipboardIs('00000001');
+    expect(copied, findsOneWidget);
+  } finally {
+    // Keep evidence even when an early assertion throws; never log values.
+    debugPrint(
+      'COPY567_DIAG sendsStarted=$sendsStarted pendingReplies=$pendingReplies missingReplyFutures=$missingReplyFutures syncSendErrors=$syncSendErrors repliesSucceeded=$repliesSucceeded repliesFailed=$repliesFailed writeStartMs=$startedAt writeEndMs=$finishedAt ui=$ui',
+    );
+    messenger.allMessagesHandler = prior;
+  }
 }
 
 void main() {
@@ -105,7 +200,11 @@ void main() {
           clipboardUnavailable = true;
           fail('HARNESS FOCUS: Android window lost focus at clipboard check');
         }
-        expect(value?.text, expected);
+        expect(
+          value?.text == expected,
+          isTrue,
+          reason: 'Synthetic clipboard did not match the required state',
+        );
       }
 
       SessionResponse ok(Object body) => SessionResponse(200, jsonEncode(body));
@@ -223,11 +322,30 @@ void main() {
           return;
         }
         // No screenshot or serialization anywhere in the copy scenarios.
+        if (outcome == 'success') {
+          await _diagnoseSuccessfulCopy(t, () async {
+            await t.tap(glyphs);
+            await frames();
+            expect(reads, 2);
+            await clipboardIs(sentinel);
+            pending.complete();
+            await copyRead.future.timeout(const Duration(milliseconds: 520));
+            await frames();
+            expect(
+              reads,
+              3,
+              reason: 'copy must issue its own read after the pending one',
+            );
+            await clipboardIs(sentinel);
+            afterTap.complete();
+          }, clipboardIs);
+          return;
+        }
         await t.tap(glyphs);
         await frames();
         expect(reads, 2);
         await clipboardIs(sentinel);
-        if (outcome == 'success' || outcome == 'copy-timeout') {
+        if (outcome == 'copy-timeout') {
           pending.complete();
           await copyRead.future.timeout(const Duration(milliseconds: 520));
           await frames();
@@ -237,26 +355,19 @@ void main() {
             reason: 'copy must issue its own read after the pending one',
           );
           await clipboardIs(sentinel);
-          if (outcome == 'copy-timeout') {
-            tick = proofPublishedAt + 2000;
-            await t.pump(const Duration(milliseconds: 500));
-            await frames();
-            expect(glyphs, findsNothing);
-            expect(
-              find.text("Couldn't copy this code. Try again."),
-              findsOneWidget,
-            );
-            await clipboardIs(sentinel);
-            afterTap.complete();
-            await frames();
-            expect(reads, 3);
-            await clipboardIs(sentinel);
-          } else {
-            afterTap.complete();
-            await frames();
-            await clipboardIs('00000001');
-            expect(find.text('Copied'), findsOneWidget);
-          }
+          tick = proofPublishedAt + 2000;
+          await t.pump(const Duration(milliseconds: 500));
+          await frames();
+          expect(glyphs, findsNothing);
+          expect(
+            find.text("Couldn't copy this code. Try again."),
+            findsOneWidget,
+          );
+          await clipboardIs(sentinel);
+          afterTap.complete();
+          await frames();
+          expect(reads, 3);
+          await clipboardIs(sentinel);
         } else {
           if (outcome == 'scope') scopeCurrent = false;
           if (outcome != 'scope') {
