@@ -9,7 +9,7 @@ import 'recovery_contract.dart';
 import 'settings_hub.dart' show RedactedText, settingsDialogConstraints;
 
 const _emailCopy =
-    'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies.';
+    'If enabled, request recovery and verify your email. The 7-day wait starts after verification.';
 
 String recoveryDate(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
@@ -508,7 +508,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         const Padding(
           padding: EdgeInsets.only(top: 4),
           child: Text(
-            'Approving a change from another enrolled device is not available yet.',
+            'Approval from another enrolled device is unavailable.',
             style: TextStyle(fontSize: 12),
           ),
         ),
@@ -593,7 +593,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                   const Padding(
                     padding: EdgeInsets.only(top: 4),
                     child: Text(
-                      'Approving a change from another enrolled device is not available yet.',
+                      'Approval from another enrolled device is unavailable.',
                       style: TextStyle(fontSize: 12),
                     ),
                   ),

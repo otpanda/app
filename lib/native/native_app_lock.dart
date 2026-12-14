@@ -573,7 +573,7 @@ class LocalLockSetting extends StatelessWidget {
           contentPadding: EdgeInsets.zero,
           title: const Text('Device unlock'),
           subtitle: const Text(
-            'Ask for your fingerprint, face or screen lock when OTPanda opens, or when you return after more than a minute away. Hides app-switcher contents and blocks screenshots while on.',
+            'While on, OTPanda asks you to unlock when opening it or returning after more than a minute. It hides app previews and blocks screenshots.',
           ),
           value: controller.enabled,
           onChanged: controller.ready && !controller.busy

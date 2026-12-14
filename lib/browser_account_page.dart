@@ -69,7 +69,7 @@ import 'offline_gate.dart';
 // skeletonized and never reserves height for a longer variant. Only the
 // toggle state itself loads.
 const _verificationCopy =
-    'On new devices, also require a passkey or a number match on another signed-in device. Remembered devices skip this. Changing this setting needs a passkey.';
+    'New devices need a passkey or number match on another eligible signed-in device. Remembered devices skip this extra check.';
 
 /// The read-back kept being overtaken by newer changes and hit its cap.
 class _SecurityUnconfirmed implements Exception {
