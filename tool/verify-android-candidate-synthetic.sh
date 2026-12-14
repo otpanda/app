@@ -38,6 +38,9 @@ result=${PIPESTATUS[0]}
 adb -s emulator-5554 shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|isKeyguardShowing' > verify-android-candidate-out/focus.txt || true
 python3 tool/extract-shots.py verify-android-candidate-out/test.log verify-android-candidate-out/shots || exit 1
 if (( result != 0 )); then exit "$result"; fi
+for gate in android-natural-expiry android-native-clipboard android-tile-bounds android-cached-pins; do
+  test "$(grep -c "OTP_GATE:$gate:pass" verify-android-candidate-out/test.log)" -eq 1 || exit 1
+done
 grep -q "ANDROID_TILE_BOUNDS" verify-android-candidate-out/test.log || exit 1
 for name in render-pending render-expired layout-code layout-dashes layout-loading paused-cached-pin; do
   test -s "verify-android-candidate-out/shots/$name.png" || exit 1

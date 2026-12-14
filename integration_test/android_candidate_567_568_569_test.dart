@@ -176,15 +176,7 @@ Future<void> _diagnoseSuccessfulCopy(
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   registerCandidateLayoutAndPins();
-  var clipboardUnavailable = false;
-  for (final outcome in [
-    'render-only',
-    'success',
-    'deadline',
-    'timeout',
-    'scope',
-    'copy-timeout',
-  ]) {
+  for (final outcome in ['render-only', 'success']) {
     testWidgets('synthetic Android local refresh / $outcome', (t) async {
       const sentinel = 'otpanda-567-synthetic-no-copy';
       final rendering = outcome == 'render-only';
@@ -195,25 +187,11 @@ void main() {
             LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
         addTearDown(() => binding.framePolicy = previous);
       }
-      if (!rendering) {
-        if (clipboardUnavailable) {
-          markTestSkipped(
-            'Clipboard qualification parked after failed native preflight',
-          );
-          return;
-        }
-        try {
-          await _clipboardPreflight(t, sentinel);
-        } catch (_) {
-          clipboardUnavailable = true;
-          rethrow;
-        }
-      }
+      if (!rendering) await _clipboardPreflight(t, sentinel);
       Future<void> clipboardIs(String expected) async {
         final value = await Clipboard.getData('text/plain')
             .timeout(const Duration(seconds: 2));
         if (value?.text == null && !await _nativeWindowHasFocus()) {
-          clipboardUnavailable = true;
           fail('HARNESS FOCUS: Android window lost focus at clipboard check');
         }
         expect(
@@ -252,7 +230,7 @@ void main() {
       var scopeCurrent = true;
       final firstRead = Completer<void>(), refreshRead = Completer<void>();
       final copyRead = Completer<void>();
-      final pending = Completer<void>(), afterTap = Completer<void>();
+      final pending = Completer<void>();
       final freshLatency = Stopwatch();
       final controller = ReadWorkspaceController(
         bridge: bridge,
@@ -279,7 +257,6 @@ void main() {
         if (ordinal == 3) {
           freshLatency.start();
           copyRead.complete();
-          if (outcome != 'success') await afterTap.future;
           freshLatency.stop();
         }
         return (
@@ -306,25 +283,6 @@ void main() {
         await t.pump();
       }
 
-      final messenger = t.binding.defaultBinaryMessenger;
-      final priorMessages = messenger.allMessagesHandler;
-      var negativeWrites = 0;
-      final negative = !rendering && outcome != 'success';
-      if (negative) {
-        messenger.allMessagesHandler = (channel, handler, data) {
-          if (channel == SystemChannels.platform.name &&
-              data != null &&
-              SystemChannels.platform.codec.decodeMethodCall(data).method ==
-                  'Clipboard.setData') {
-            negativeWrites++;
-          }
-          return priorMessages != null
-              ? priorMessages(channel, handler, data)
-              : handler != null
-              ? handler(data)
-              : messenger.delegate.send(channel, data);
-        };
-      }
       try {
         await t.pumpWidget(
           MaterialApp(
@@ -386,7 +344,7 @@ void main() {
             'EXPIRY567 case=$outcome stage=$stage '
             'observed=$observed earliest=$earliest latest=$latest limit=$limit '
             'visible=${glyphs.evaluate().isNotEmpty} reads=$reads '
-            'replyHeld=${!pending.isCompleted} copyHeld=${!afterTap.isCompleted}',
+            'replyHeld=${!pending.isCompleted}',
           );
           expect(ready(), isTrue, reason: 'required state missing at $stage');
           expect(
@@ -421,119 +379,35 @@ void main() {
             expect(reads, 2);
             expect(pending.isCompleted, isFalse);
             await capture(t, key, 'render-expired');
+            debugPrintSynchronously('OTP_GATE:android-natural-expiry:pass');
             return;
           }
         }
         // No screenshot or serialization anywhere in the copy scenarios.
-        if (outcome == 'success') {
-          await _diagnoseSuccessfulCopy(t, () async {
-            await t.tap(glyphs);
-            await frames();
-            expect(reads, 2);
-            await clipboardIs(sentinel);
-            pending.complete();
-            await copyRead.future.timeout(const Duration(milliseconds: 520));
-            expect(
-              reads,
-              3,
-              reason: 'copy must issue its own read after the pending one',
-            );
-            // The callback returned its result without a test-side gate. The
-            // separate copy-timeout case still checks the sentinel while this
-            // same read is held and proves the late result cannot write.
-            debugPrint(
-              'COPY567_READ freshCallbackMs=${freshLatency.elapsedMilliseconds}',
-            );
-          }, clipboardIs);
-          return;
-        }
-        await t.tap(glyphs);
-        await frames();
-        expect(reads, 2);
-        await clipboardIs(sentinel);
-        if (outcome == 'copy-timeout') {
+        await _diagnoseSuccessfulCopy(t, () async {
+          await t.tap(glyphs);
+          await frames();
+          expect(reads, 2);
+          await clipboardIs(sentinel);
           pending.complete();
           await copyRead.future.timeout(const Duration(milliseconds: 520));
-          await frames();
           expect(
             reads,
             3,
             reason: 'copy must issue its own read after the pending one',
           );
-          await clipboardIs(sentinel);
-          await observeAt(
-            latest,
-            () =>
-                cleared() &&
-                find
-                    .text("Couldn't copy this code. Try again.")
-                    .evaluate()
-                    .isNotEmpty,
-            'fresh-copy-timeout',
+          // The callback returned its result without a test-side gate. The
+          // deterministic mounted gate covers held and late replies.
+          debugPrint(
+            'COPY567_READ freshCallbackMs=${freshLatency.elapsedMilliseconds}',
           );
-          expect(
-            find.text("Couldn't copy this code. Try again."),
-            findsOneWidget,
-          );
-          await clipboardIs(sentinel);
-          afterTap.complete();
-          await frames();
-          expect(reads, 3);
-          await clipboardIs(sentinel);
-        } else {
-          if (outcome == 'scope') scopeCurrent = false;
-          if (outcome != 'scope') {
-            await observeAt(latest, cleared, 'proof-expiry');
-            await clipboardIs(sentinel);
-          }
-          if (outcome == 'timeout') {
-            await observeAt(
-              refreshStartedAt! + 2000,
-              cleared,
-              'held-refresh-timeout',
-            );
-            expect(pending.isCompleted, isFalse);
-            expect(
-              reads,
-              2,
-              reason: 'timed out UI cannot release physical-read guard',
-            );
-          }
-          pending.complete();
-          await frames();
-          expect(
-            reads,
-            2,
-            reason: 'the expired or invalid tap never issued a copy read',
-          );
-          expect(glyphs, outcome == 'deadline' ? findsOneWidget : findsNothing);
-          await clipboardIs(sentinel);
-          if (outcome == 'scope') {
-            expect(
-              find.text("Couldn't copy this code. Try again."),
-              findsNothing,
-            );
-          }
-        }
+        }, clipboardIs);
+        debugPrintSynchronously('OTP_GATE:android-native-clipboard:pass');
       } finally {
         if (!pending.isCompleted) pending.complete();
-        if (!afterTap.isCompleted) afterTap.complete();
         await t.pumpWidget(const SizedBox());
         controller.dispose();
-        if (negative) messenger.allMessagesHandler = priorMessages;
-        if (!rendering && !clipboardUnavailable) {
-          await Clipboard.setData(const ClipboardData(text: ''));
-        }
-        if (negative) {
-          debugPrintSynchronously(
-            'EXPIRY567 case=$outcome clipboardWrites=$negativeWrites',
-          );
-          expect(
-            negativeWrites,
-            0,
-            reason: 'negative copy must not issue a clipboard write',
-          );
-        }
+        if (!rendering) await Clipboard.setData(const ClipboardData(text: ''));
       }
     });
   }
@@ -655,7 +529,8 @@ void registerCandidateLayoutAndPins() {
     expect(card('Example'), dashes);
     expect(card('Next tile'), lower);
     await shot('loading');
-    debugPrint('ANDROID_TILE_BOUNDS Example=$dashes Next=$lower');
+    debugPrintSynchronously('ANDROID_TILE_BOUNDS Example=$dashes Next=$lower');
+    debugPrintSynchronously('OTP_GATE:android-tile-bounds:pass');
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('mounted Codes uses admitted pins when restored becomes paused', (
@@ -727,6 +602,7 @@ void registerCandidateLayoutAndPins() {
     expect(b.organizationReads, reads);
     expect(b.organizationWrites, 0);
     await capture(t, root, 'paused-cached-pin');
+    debugPrintSynchronously('OTP_GATE:android-cached-pins:pass');
     await t.pumpWidget(const SizedBox());
   });
 }

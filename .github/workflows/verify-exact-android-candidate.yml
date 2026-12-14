@@ -33,20 +33,28 @@ jobs:
           flutter-version: '3.50.1'
           channel: stable
           cache: false
-      - name: Prepare exact candidate and copy only the two fixture files
+      - name: Prepare exact candidate and copy only qualification files
         run: |
           test "$EXPECTED_CANDIDATE" = "$(git -C candidate rev-parse HEAD)"
           cp harness/integration_test/android_candidate_567_568_569_test.dart candidate/integration_test/
+          cp harness/test/otp567_mounted_copy_timing_test.dart candidate/test/
           cp harness/tool/verify-android-candidate-synthetic.sh candidate/tool/
           cd candidate
           bash tool/bootstrap.sh
+          git diff --exit-code HEAD
+      - name: Gate 1 - deterministic mounted copy timing and offline resume
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          flutter test --no-pub -r expanded test/otp567_mounted_copy_timing_test.dart test/native/native_offline_resume_codes_view_test.dart
           git diff --exit-code HEAD
       - name: Enable KVM on disposable runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+      - name: Gate 2 - Android natural expiry, native clipboard, tile bounds and cached pins
+        uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
