@@ -15,6 +15,8 @@ class RefreshBar extends StatelessWidget {
     required this.periodMs,
     this.color,
   });
+  static const double height = 3;
+
   final int remainingMs, periodMs;
 
   /// Defaults to the theme's brand accent.
@@ -35,7 +37,7 @@ class RefreshBar extends StatelessWidget {
         widthFactor: f,
         child: ColoredBox(
           color: color ?? context.pal.accent,
-          child: const SizedBox(height: 3),
+          child: const SizedBox(height: height),
         ),
       ),
     );
@@ -44,7 +46,7 @@ class RefreshBar extends StatelessWidget {
       child: ExcludeSemantics(
         child: RepaintBoundary(
           child: SizedBox(
-            height: 3,
+            height: height,
             child: still || remaining == 0
                 ? bar((_fraction(0) * 100).floorToDouble() / 100)
                 : TweenAnimationBuilder<double>(
