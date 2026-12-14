@@ -1,0 +1,56 @@
+name: Disposable exact-source Android candidate qualification
+on:
+  push:
+    branches: [verify-exact-android-candidate-synthetic]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/verify-exact-android-candidate-synthetic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_CANDIDATE: 3fa257c735e948bc38e48e51075552e109ce1141
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 3fa257c735e948bc38e48e51075552e109ce1141
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Prepare exact candidate and copy only the two fixture files
+        run: |
+          test "$EXPECTED_CANDIDATE" = "$(git -C candidate rev-parse HEAD)"
+          cp harness/integration_test/android_candidate_567_568_569_test.dart candidate/integration_test/
+          cp harness/tool/verify-android-candidate-synthetic.sh candidate/tool/
+          cd candidate
+          bash tool/bootstrap.sh
+          git diff --exit-code HEAD
+      - name: Enable KVM on disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: cd candidate && bash tool/verify-android-candidate-synthetic.sh
