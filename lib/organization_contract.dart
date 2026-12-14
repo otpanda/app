@@ -9,6 +9,14 @@ enum OrganizationOrder { original, copyFrequency }
 
 enum TagMatch { any, all }
 
+enum TagSaveState { saved, queued, rejected, refreshedConflict, unconfirmed }
+
+final class TagSaveResult {
+  const TagSaveResult(this.state, [this.detail]);
+  final TagSaveState state;
+  final String? detail;
+}
+
 final class PersonalTag {
   final String id, label;
   const PersonalTag._(this.id, this.label);

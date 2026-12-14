@@ -153,7 +153,7 @@ Future<void> pump(
   ValueChanged<String>? onNavigate,
   ValueChanged<Set<String>>? onShareEntries,
   Widget Function(Set<String>, VoidCallback)? sharePanelBuilder,
-  Future<String?> Function()? saveQuietly,
+  Future<TagSaveResult> Function()? saveQuietly,
   Future<bool> Function()? save,
   bool panelScope = false,
 }) async {
@@ -1741,8 +1741,11 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  Future<void> openDelete(WidgetTester t, OrganizationStore org,
-      Future<String?> Function() save) async {
+  Future<void> openDelete(
+    WidgetTester t,
+    OrganizationStore org,
+    Future<TagSaveResult> Function() save,
+  ) async {
     final tr = ManagedFake(
       routes(
         entries: [
@@ -1775,8 +1778,14 @@ void main() {
     final restored = org.document();
     await openDelete(t, org, () async {
       saves++;
-      org.restore({'revision': org.revision, ...restored, 'ranking': <Object>[]}, ['a']);
-      return "The server didn't accept the change";
+      org.restore(
+        {'revision': org.revision, ...restored, 'ranking': <Object>[]},
+        ['a'],
+      );
+      return const TagSaveResult(
+        TagSaveState.refreshedConflict,
+        "The server didn't accept the change",
+      );
     });
     expect(saves, 2, reason: 'retried once on the reloaded tags');
     expect(find.byKey(const Key('tags-failure')), findsOneWidget);
@@ -1784,10 +1793,16 @@ void main() {
     // The server detail sits behind the error card's Details expansion.
     await t.tap(find.text('Details'));
     await t.pumpAndSettle();
-    expect(find.textContaining("The server didn't accept the change"), findsOneWidget);
+    expect(
+      find.textContaining("The server didn't accept the change"),
+      findsOneWidget,
+    );
     expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
     expect(org.tags.map((x) => x.label), ['Work']);
-    expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
+    expect(
+      find.textContaining("Couldn't save your pins and tags"),
+      findsNothing,
+    );
   });
 
   testWidgets('an offline tag delete rolls back locally and the card closes', (
@@ -1799,9 +1814,19 @@ void main() {
     // The save fails and the post-failure reload cannot reach the server
     // either, so the store still holds the failed change: the dialog itself
     // must restore the pre-change snapshot.
-    await openDelete(t, org, () async => 'No answer from the server');
+    await openDelete(
+      t,
+      org,
+      () async => const TagSaveResult(
+        TagSaveState.unconfirmed,
+        'No confirmation from the server',
+      ),
+    );
     expect(find.byKey(const Key('tags-failure')), findsOneWidget);
-    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
+    expect(
+      find.textContaining("Couldn't confirm the tag change"),
+      findsOneWidget,
+    );
     expect(org.tags.map((x) => x.label), ['Work'], reason: 'rolled back');
     expect(org.preferencesFor('a').tagIds, {'work'});
     expect(find.text('Work'), findsWidgets, reason: 'tag is back, not hidden');
@@ -1872,16 +1897,28 @@ void main() {
     var saves = 0;
     await openDelete(t, org, () async {
       saves++;
-      org.restore({
-        'revision': 1,
-        'tags': [
-          {'id': 'work', 'label': 'Work'},
-          {'id': 'other', 'label': 'Other device'},
-        ],
-        'entries': [{'entryId': 'a', 'pinned': true, 'tagIds': ['work', 'other']}],
-        'ranking': [],
-      }, ['a']);
-      return 'The server did not accept the change';
+      org.restore(
+        {
+          'revision': 1,
+          'tags': [
+            {'id': 'work', 'label': 'Work'},
+            {'id': 'other', 'label': 'Other device'},
+          ],
+          'entries': [
+            {
+              'entryId': 'a',
+              'pinned': true,
+              'tagIds': ['work', 'other'],
+            },
+          ],
+          'ranking': [],
+        },
+        ['a'],
+      );
+      return const TagSaveResult(
+        TagSaveState.refreshedConflict,
+        'The server did not accept the change',
+      );
     });
     expect(saves, 2);
     expect(find.byKey(const Key('tags-failure')), findsOneWidget);
@@ -1931,7 +1968,15 @@ void main() {
         ],
       ),
     );
-    await pump(t, tr, organization: org, saveQuietly: () async => 'No answer from the server');
+    await pump(
+      t,
+      tr,
+      organization: org,
+      saveQuietly: () async => const TagSaveResult(
+        TagSaveState.unconfirmed,
+        'No confirmation from the server',
+      ),
+    );
     await t.longPress(find.text('Alpha'));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Tags'));
@@ -1941,7 +1986,14 @@ void main() {
     await t.tap(find.byTooltip('Create tag'));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('tags-failure')), findsOneWidget);
-    expect(find.textContaining("Couldn't create the tag Work"), findsOneWidget);
+    expect(
+      find.textContaining("Couldn't confirm the tag change"),
+      findsOneWidget,
+    );
+    expect(
+      t.widget<IconButton>(find.byWidgetPredicate((w) => w is IconButton && w.tooltip == 'Create tag')).onPressed,
+      isNull,
+    );
     expect(org.tags, isEmpty, reason: 'rolled back');
     // No tag row was added; the typed name stays in the input for a retry.
     expect(find.widgetWithText(CheckboxListTile, 'Work'), findsNothing);
@@ -1958,10 +2010,16 @@ void main() {
     await openDelete(t, org, () async {
       saves++;
       if (saves == 1) {
-        org.restore({'revision': org.revision + 1, ...restored, 'ranking': <Object>[]}, ['a']);
-        return "The server didn't accept the change";
+        org.restore(
+          {'revision': org.revision + 1, ...restored, 'ranking': <Object>[]},
+          ['a'],
+        );
+        return const TagSaveResult(
+          TagSaveState.refreshedConflict,
+          "The server didn't accept the change",
+        );
       }
-      return null;
+      return const TagSaveResult(TagSaveState.saved);
     });
     expect(saves, 2);
     expect(find.byKey(const Key('tags-failure')), findsNothing);

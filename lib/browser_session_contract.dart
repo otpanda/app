@@ -13,6 +13,12 @@ abstract interface class BrowserSessionBridge {
   Future<SessionResponse> copied(String entryId, int createdAt);
 }
 
+/// Native organization writes ordinarily retry after authorization failure.
+/// The Tags dialog cannot assume a late 401 means the write was refused.
+abstract interface class SingleDispatchTagBridge {
+  Future<SessionResponse> writeTagsOnce(String body);
+}
+
 /// Separate capability, not inferred from an ordinary signed-in bridge.
 abstract interface class AssignmentBridge {
   Future<String> assignmentPrepare(String target);

@@ -67,6 +67,7 @@ class NativeSessionBridge
     implements
         UnsyncedWorkBridge,
         BrowserSessionBridge,
+        SingleDispatchTagBridge,
         ClientApprovalBridge,
         ProtectionWatchBridge,
         ProtectionPasskeyCapability,
@@ -1252,6 +1253,44 @@ class NativeSessionBridge
   }
 
   @override
+  Future<SessionResponse> writeTagsOnce(String body) async {
+    if (utf8.encode(body).length > 131072) {
+      return const SessionResponse(413, '{}');
+    }
+    final epoch = controller.identityEpoch;
+    bool current() => epoch == controller.identityEpoch;
+    SessionResponse offline() {
+      if (!current() ||
+          controller.phase == NativeSessionPhase.signedOut ||
+          controller.phase == NativeSessionPhase.signInRequired) {
+        return const SessionResponse(401, '{}');
+      }
+      return (offlineOrganizationSave?.call(body) ?? false)
+          ? const QueuedTagWriteResponse()
+          : const SessionResponse(422, '{}');
+    }
+
+    final token = await controller.accessToken();
+    if (!current()) return const SessionResponse(401, '{}');
+    if (token == null) {
+      return controller.phase == NativeSessionPhase.offline
+          ? offline()
+          : const SessionResponse(401, '{}');
+    }
+    try {
+      final result = await _request(
+        'PUT',
+        '/v1/manage/organization',
+        body: body,
+        bearer: token,
+      );
+      return current() ? result : const SessionResponse(401, '{}');
+    } on RequestNotDispatched {
+      return offline();
+    }
+  }
+
+  @override
   Future<SessionResponse> organize(String method, String body) async {
     if (!{'GET', 'PUT'}.contains(method) ||
         utf8.encode(body).length > 131072 ||
@@ -1278,7 +1317,7 @@ class NativeSessionBridge
       // copy saved on this device, and a pin or tag change waits in the queue.
       if (method == 'GET') {
         final saved = offlineOrganizationBody?.call();
-        if (saved != null) return SessionResponse(200, saved);
+        if (saved != null) return CachedOrganizationResponse(saved);
       } else if (offlineOrganizationSave?.call(body) ?? false) {
         return const SessionResponse(200, '{"ok":true}');
       }

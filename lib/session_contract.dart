@@ -16,6 +16,21 @@ class SessionResponse {
   String toString() => 'SessionResponse($status, redacted)';
 }
 
+/// A saved organization document read from the device, not the server.
+final class CachedOrganizationResponse extends SessionResponse {
+  const CachedOrganizationResponse(String body) : super(200, body);
+}
+
+/// The device kept this change for sync. No server acknowledgement yet.
+final class QueuedTagWriteResponse extends SessionResponse {
+  const QueuedTagWriteResponse() : super(200, '{}');
+}
+
+/// The HTTP adapter could not open a connection to send the request.
+final class RequestNotDispatched implements Exception {
+  const RequestNotDispatched();
+}
+
 /// A local response carries its original custody scope through async fallback
 /// and into memory-only display. No wire response can supply this provenance.
 final class LocalTotpBatchResponse extends SessionResponse {

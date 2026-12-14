@@ -714,6 +714,45 @@ void main() {
     },
   );
 
+  test('a late tag 401 is neither renewed/replayed nor enqueued', () async {
+    final c = await signedIn();
+    addTearDown(c.dispose);
+    var queued = 0;
+    final b = bridgeFor(c)
+      ..offlineOrganizationSave = (_) {
+        queued++;
+        return true;
+      };
+    apiStatuses = [401, 200];
+    final renewCount = renews;
+    expect((await b.writeTagsOnce('{}')).status, 401);
+    expect(seenBearers, ['PUT /v1/manage/organization tok1']);
+    expect(renews, renewCount);
+    expect(queued, 0);
+  });
+
+  test('only a proved pre-dispatch failure can queue a tag write', () async {
+    final c = await signedIn();
+    addTearDown(c.dispose);
+    var queued = 0, writes = 0;
+    Object failure = StateError('reply lost');
+    final b =
+        NativeSessionBridge(c, (m, p, {body, query, required bearer}) async {
+            writes++;
+            throw failure;
+          })
+          ..offlineOrganizationSave = (_) {
+            queued++;
+            return true;
+          };
+    await expectLater(b.writeTagsOnce('{}'), throwsStateError);
+    expect(queued, 0);
+    failure = const RequestNotDispatched();
+    expect(await b.writeTagsOnce('{}'), isA<QueuedTagWriteResponse>());
+    expect(writes, 2);
+    expect(queued, 1);
+  });
+
   test(
     'signed out gives 401 without any API call; offline gives 503',
     () async {
