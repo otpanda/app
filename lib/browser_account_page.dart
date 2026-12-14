@@ -102,6 +102,10 @@ class BrowserAccountPage extends StatefulWidget {
   final Widget? localSecuritySetting, pendingSignIns;
   final Widget? localDeviceUnlockSetting;
   final LocalCodesDisplay? localWorkspaceCodes;
+  final String? Function(String owner)? cachedOrganizationRead;
+  final Listenable? cachedOrganizationChanges;
+  final Listenable? organizationAdmissionChanges;
+  final ({String owner, Object token})? Function()? organizationAdmission;
 
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
@@ -143,6 +147,10 @@ class BrowserAccountPage extends StatefulWidget {
     this.localSecuritySetting,
     this.localDeviceUnlockSetting,
     this.localWorkspaceCodes,
+    this.cachedOrganizationRead,
+    this.cachedOrganizationChanges,
+    this.organizationAdmissionChanges,
+    this.organizationAdmission,
     this.pendingSignIns,
     this.statusRefreshListenable,
     this.phoneSignIn,
@@ -392,10 +400,30 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void didUpdateWidget(BrowserAccountPage old) {
     super.didUpdateWidget(old);
+    if (!identical(
+      old.organizationAdmissionChanges,
+      widget.organizationAdmissionChanges,
+    )) {
+      old.organizationAdmissionChanges?.removeListener(
+        _organizationAdmissionChanged,
+      );
+      widget.organizationAdmissionChanges?.addListener(
+        _organizationAdmissionChanged,
+      );
+    }
+    if (!identical(
+      old.cachedOrganizationChanges,
+      widget.cachedOrganizationChanges,
+    )) {
+      old.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
+      widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
+    }
     if (old.sharingIdentity != widget.sharingIdentity) {
       retireOrganizationScope();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !organizationReady) unawaited(loadOrganizationSection());
+        if (!mounted) return;
+        _updateCachedOrganization();
+        if (!organizationReady) unawaited(loadOrganizationSection());
       });
     }
     if (widget.navigation != null &&
@@ -464,6 +492,74 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool securityOpen = false;
   final organization = OrganizationStore();
   bool organizationReady = false, organizationBusy = false;
+  bool _organizationReadOnly = false;
+  OrganizationStore? _offlineOrganization;
+
+  void _updateCachedOrganization() {
+    final owner = workspace.store.ownerId;
+    final source = widget.cachedOrganizationRead;
+    final wasVisible = _offlineOrganization != null;
+    _offlineOrganization = null;
+    if (owner == null ||
+        source == null ||
+        !workspace.hasLoaded ||
+        !workspace.signedIn) {
+      if (wasVisible && mounted) setState(() {});
+      return;
+    }
+    try {
+      final body = source(owner);
+      if (body != null) {
+        final ids = workspace.store.entries.map((entry) => entry.id);
+        _offlineOrganization = OrganizationStore()
+          ..restore(jsonDecode(body) as Map<String, dynamic>, ids);
+      }
+    } catch (_) {
+      // The persisted document is a fallback, not a grant for writes.
+    }
+    if (mounted && (wasVisible || _offlineOrganization != null)) {
+      setState(() {});
+    }
+  }
+
+  Object? _requestedOrganizationAdmission;
+  bool _checkingOrganizationAdmission = false;
+
+  void _organizationAdmissionChanged() {
+    if (!mounted ||
+        _checkingOrganizationAdmission ||
+        organizationBusy ||
+        status != 'restored' ||
+        bridge.status != 'restored') {
+      return;
+    }
+    final expected = widget.organizationAdmission?.call();
+    if (expected == null ||
+        expected.owner != workspace.store.ownerId ||
+        identical(expected.token, _requestedOrganizationAdmission)) {
+      return;
+    }
+    _checkingOrganizationAdmission = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkingOrganizationAdmission = false;
+      if (!mounted ||
+          organizationBusy ||
+          status != 'restored' ||
+          bridge.status != 'restored') {
+        return;
+      }
+      final current = widget.organizationAdmission?.call();
+      if (current == null ||
+          current.owner != workspace.store.ownerId ||
+          identical(current.token, _requestedOrganizationAdmission)) {
+        return;
+      }
+      // Never keep a pre-admission response as the cache seed.
+      unawaited(loadOrganizationSection());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   int organizationEpoch = 0, organizationSnapshot = 0, organizationRequest = 0;
   final tagDialogEpoch = ValueNotifier(0);
   bool disposingOrganization = false;
@@ -486,6 +582,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     });
     organization.clear();
+    _offlineOrganization = null;
+    _requestedOrganizationAdmission = null;
+    _organizationReadOnly = false;
     organizationReady = false;
     organizationBusy = false;
   }
@@ -512,16 +611,36 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       final expiry = (bridge as SessionContinuityBridge).accessExpiresAt;
       store.updateSessionExpiry(expiry, now());
       if (accountExpiresAt != null && expiry > now()) accountExpiresAt = expiry;
-      if (bridge.status == 'restored' && status == 'session-paused') {
-        status = 'restored';
-      }
-      if (['session-paused', 'restoring'].contains(bridge.status)) {
-        status = bridge.status;
-      }
+      _updateOrganizationSessionStatus();
     } catch (_) {
       /* The existing session remains authoritative. */
     } finally {
       maintaining = false;
+    }
+  }
+
+  void _updateOrganizationSessionStatus() {
+    final next = bridge.status;
+    if (widget.cachedOrganizationRead == null) {
+      if ((next == 'restored' && status == 'session-paused') ||
+          ['session-paused', 'restoring'].contains(next)) {
+        status = next;
+      }
+      return;
+    }
+    if (next == status ||
+        !['restored', 'session-paused', 'restoring'].contains(next)) {
+      return;
+    }
+    if (next == 'restored' && !workspace.hasLoaded) return;
+    setState(() => status = next);
+    if (next != 'restored') {
+      // Drop the online display and pending page reply; only the admitted
+      // cache remains visible while paused.
+      retireOrganizationScope();
+      _updateCachedOrganization();
+    } else if (!organizationReady) {
+      unawaited(loadOrganizationSection());
     }
   }
 
@@ -542,6 +661,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     store = CodeStore(_ReadTransport(bridge));
     workspace = ReadWorkspaceController(bridge: bridge, clock: now);
     workspace.addListener(workspaceChanged);
+    widget.organizationAdmissionChanges?.addListener(
+      _organizationAdmissionChanged,
+    );
+    widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onWorkspaceReady?.call(workspace);
     });
@@ -724,6 +847,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       retireOrganizationScope();
     }
     seenWorkspaceOwner = owner;
+    _organizationAdmissionChanged();
+    _updateCachedOrganization();
+    _updateOrganizationSessionStatus();
     if (workspace.sessionEnded) {
       status = 'sign-in-required';
     } else if (!workspace.signedIn) {
@@ -1180,7 +1306,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// while a reload is about to replace it.
   Future<void> loadOrganizationSection([int? attempt]) async {
     final mine = attempt ?? revision;
-    if (!mounted || status != 'restored' || organizationBusy) return;
+    if (!mounted ||
+        status != 'restored' ||
+        bridge.status != 'restored' ||
+        organizationBusy) {
+      return;
+    }
     // No editable copy while the live one loads: edits made on a copy that
     // is about to be replaced would be lost.
     setState(() {
@@ -1197,7 +1328,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     } catch (_) {
       organizationReady = false;
     } finally {
-      if (mounted) setState(() => organizationBusy = false);
+      if (mounted) {
+        setState(() => organizationBusy = false);
+        _organizationAdmissionChanged();
+      }
     }
   }
 
@@ -1565,14 +1699,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   Future<bool> loadOrganization({bool checkOnly = false}) async {
+    if (widget.cachedOrganizationRead != null && bridge.status != 'restored') {
+      return false;
+    }
     final epoch = organizationEpoch;
     final request = ++organizationRequest;
     final owner = tagOwner;
+    final scope = widget.sharingIdentity;
+    final admission = widget.organizationAdmission?.call();
+    if (admission != null && admission.owner == owner) {
+      _requestedOrganizationAdmission = admission.token;
+    }
     final needsCheck = tagChecksNeeded[owner];
     final response = await bridge.organize('GET', '');
     if (!mounted ||
         epoch != organizationEpoch ||
         request != organizationRequest ||
+        scope != widget.sharingIdentity ||
         owner != tagOwner) {
       return false;
     }
@@ -1606,6 +1749,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       organizationSnapshot++;
       organizationReady = true;
       final authoritative = response is! CachedOrganizationResponse;
+      _organizationReadOnly = !authoritative;
       if (authoritative &&
           needsCheck != null &&
           needsCheck == tagChecksNeeded[owner] &&
@@ -1643,6 +1787,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final owner = tagOwner;
     if (owner == null ||
         !organizationReady ||
+        _organizationReadOnly ||
         organizationBusy ||
         tagWriteInFlight ||
         status != 'restored') {
@@ -1735,6 +1880,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   Future<bool> saveOrganization() async {
     if (!organizationReady ||
+        _organizationReadOnly ||
         organizationBusy ||
         tagWriteInFlight ||
         status != 'restored') {
@@ -1793,6 +1939,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     stopIdentityRetry();
     widget.onWorkspaceClosed?.call(workspace);
     workspace.removeListener(workspaceChanged);
+    widget.organizationAdmissionChanges?.removeListener(
+      _organizationAdmissionChanged,
+    );
+    widget.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
     workspace.dispose();
     batchSlot.dispose();
     expiryTick?.cancel();
@@ -2844,8 +2994,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
-        organization: organizationReady ? organization : null,
-        organizationBusy: organizationBusy || tagWriteInFlight,
+        organization:
+            status != 'restored' && widget.cachedOrganizationRead != null
+            ? _offlineOrganization
+            : organizationReady
+            ? organization
+            : _offlineOrganization,
+        organizationBusy:
+            !organizationReady ||
+            _organizationReadOnly ||
+            organizationBusy ||
+            tagWriteInFlight ||
+            status != 'restored',
         tagDialogEpoch: tagDialogEpoch,
         organizationEpoch: organizationEpoch,
         readOrganizationEpoch: () => organizationEpoch,
