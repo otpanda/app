@@ -154,7 +154,7 @@ void main() {
     // Static copy is never skeletonized and nothing reserves height for a
     // longer variant: the description is visible while the state loads.
     expect(
-      find.textContaining('number match on another signed-in device'),
+      find.textContaining('number match on another eligible signed-in device'),
       findsOneWidget,
     );
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -193,7 +193,7 @@ void main() {
     expect(sw.onChanged, isNull);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(
-      find.textContaining('number match on another signed-in device'),
+      find.textContaining('number match on another eligible signed-in device'),
       findsOneWidget,
     );
     b.holds.single.complete('');

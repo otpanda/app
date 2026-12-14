@@ -134,10 +134,10 @@ void main() {
     expectPersistentProtectionNotice();
     expect(find.text('Email-only recovery'), findsOneWidget);
     expect(
-      find.textContaining('regain access with only your email'),
+      find.textContaining('The 7-day wait starts after verification.'),
       findsOneWidget,
     );
-    expect(find.textContaining('not available yet'), findsOneWidget);
+    expect(find.text('Approval from another enrolled device is unavailable.'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     expect(
       find.widgetWithText(SwitchListTile, 'Email-only recovery'),
@@ -252,10 +252,13 @@ void main() {
     (t) async {
       await panel(t, FakeRecovery(st(on: true)));
       expect(
-        find.textContaining('Extra verification protects normal sign-in'),
+        find.textContaining('If Email-only recovery is on'),
         findsOneWidget,
       );
-      expect(find.textContaining('7-day wait'), findsOneWidget);
+      expect(find.textContaining('without a passkey or signed-in device'), findsOneWidget);
+      expect(find.textContaining('anyone with access to your email can request recovery'), findsOneWidget);
+      expect(find.textContaining('After the 7-day wait'), findsOneWidget);
+      expect(find.textContaining('regain access by creating a new passkey'), findsOneWidget);
     },
   );
 
@@ -410,7 +413,7 @@ void main() {
       );
       await panel(t, f);
       expect(find.byKey(const Key('recovery-request')), findsOneWidget);
-      expect(find.textContaining('not available yet'), findsOneWidget);
+      expect(find.text('Approval from another enrolled device is unavailable.'), findsOneWidget);
       await t.tap(find.text('Cancel recovery request'));
       await t.pumpAndSettle();
       expect(f.log, ['cancel:rq']);

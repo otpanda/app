@@ -4,6 +4,35 @@ import 'app_theme.dart';
 
 import 'profile_header.dart';
 
+/// Keeps the same trailing bounds as a SwitchListTile while its value loads.
+class SettingsSwitchLoading extends StatelessWidget {
+  const SettingsSwitchLoading({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Stack(
+    alignment: Alignment.center,
+    children: [
+      ExcludeSemantics(
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: 0,
+            child: Switch(
+              value: false,
+              onChanged: null,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        ),
+      ),
+      SizedBox(
+        width: 24,
+        height: 24,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      ),
+    ],
+  );
+}
+
 /// The settings categories and the route ids primary's router allow-lists.
 enum SettingsCategory {
   account(
