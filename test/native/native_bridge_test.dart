@@ -85,6 +85,7 @@ void main() {
               body: {'device_id': 'DEV', 'nonce': 'n', 'expires_at': 5},
             );
           }
+          if (p == '/auth/native/logout') return (status: 204, body: null);
           if (p == '/auth/native/renew') {
             renews++;
             return renewStatus == 200
@@ -730,6 +731,106 @@ void main() {
     expect(renews, renewCount);
     expect(queued, 0);
   });
+
+  for (final boundary in ['lock reopen', 'owner replacement']) {
+    test(
+      'held organization GET cannot populate the new $boundary cache',
+      () async {
+        final c = await signedIn();
+        addTearDown(c.dispose);
+        final requested = Completer<void>(),
+            reply = Completer<SessionResponse>();
+        var generation = 0;
+        final stored = {0: 'old-pin', 1: 'new-pin'};
+        final b =
+            NativeSessionBridge(c, (
+                m,
+                p, {
+                body,
+                query,
+                required bearer,
+              }) async {
+                requested.complete();
+                return reply.future;
+              })
+              ..organizationReadScope = () {
+                final started = generation;
+                return (
+                  current: () => generation == started,
+                  cached: () => stored[generation],
+                  observe: (body) => stored[generation] = body,
+                );
+              };
+        final pending = b.organize('GET', '');
+        await requested.future;
+        if (boundary == 'owner replacement') {
+          final startingIdentity = c.identityEpoch;
+          await c.signOut();
+          c.adoptPhoneSession(
+            const NativeSession('replacement', 'synthetic', 9999999999999),
+          );
+          expect(c.identityEpoch, isNot(startingIdentity));
+        } else {
+          generation++;
+        }
+        reply.complete(const SessionResponse(200, 'stale-pin'));
+        expect((await pending).status, 409);
+        expect(stored, {0: 'old-pin', 1: 'new-pin'});
+      },
+    );
+  }
+
+  test('organization GET stops before dispatch when scope changes during token lookup', () async {
+    final initial = await signedIn();
+    final c = _TokenBoundaryController(initial.auth);
+    addTearDown(initial.dispose);
+    addTearDown(c.dispose);
+    await c.start();
+    var live = true;
+    c.boundary = () async {
+      live = false;
+    };
+    final b = bridgeFor(c)
+      ..organizationReadScope = () => (
+        current: () => live,
+        cached: () => throw StateError('stale fallback'),
+        observe: (_) => throw StateError('stale observation'),
+      );
+    expect((await b.organize('GET', '')).status, 409);
+    expect(seenBearers, isEmpty);
+  });
+
+  test(
+    'organization GET does not renew or retry a held 401 after pause',
+    () async {
+      final c = await signedIn();
+      addTearDown(c.dispose);
+      final entered = Completer<void>(), release = Completer<void>();
+      var calls = 0;
+      final b = NativeSessionBridge(c, (
+        m,
+        p, {
+        body,
+        query,
+        required bearer,
+      }) async {
+        calls++;
+        entered.complete();
+        await release.future;
+        return const SessionResponse(401, '{}');
+      });
+      final pending = b.organize('GET', '');
+      await entered.future;
+      renewStatus = 503;
+      await c.forceRenew();
+      expect(b.status, 'session-paused');
+      final before = renews;
+      release.complete();
+      expect((await pending).status, 409);
+      expect(renews, before);
+      expect(calls, 1);
+    },
+  );
 
   test('only a proved pre-dispatch failure can queue a tag write', () async {
     final c = await signedIn();

@@ -794,9 +794,13 @@ class NativeSessionBridge
     String? body,
     Map<String, String>? query,
     Map<String, String>? headers,
+    bool Function()? canDispatch,
   }) async {
+    const retiredRead = SessionResponse(409, '{}');
     for (var attempt = 0; attempt < 2; attempt++) {
+      if (canDispatch?.call() == false) return retiredRead;
       final token = await controller.accessToken();
+      if (canDispatch?.call() == false) return retiredRead;
       if (token == null) {
         return controller.phase == NativeSessionPhase.offline
             ? _paused
@@ -821,6 +825,7 @@ class NativeSessionBridge
               headers: h,
             );
       if (r.status != 401) return r;
+      if (canDispatch?.call() == false) return retiredRead;
       await controller.forceRenew();
     }
     return _paused;
@@ -1297,6 +1302,11 @@ class NativeSessionBridge
         (method == 'GET' && body.isNotEmpty)) {
       throw StateError('Organization request required');
     }
+    final identity = controller.identityEpoch;
+    final readScope = method == 'GET' ? organizationReadScope?.call() : null;
+    bool current() =>
+        identity == controller.identityEpoch && readScope?.current() != false;
+    bool canReadLive() => current() && status == 'restored';
     SessionResponse r;
     var unreachable = false;
     try {
@@ -1304,6 +1314,7 @@ class NativeSessionBridge
         method,
         '/v1/manage/organization',
         body: method == 'PUT' ? body : null,
+        canDispatch: method == 'GET' ? canReadLive : null,
       );
       unreachable = r.status >= 500;
     } on StateError {
@@ -1312,18 +1323,22 @@ class NativeSessionBridge
       unreachable = true;
       r = _paused;
     }
+    if (method == 'GET' && !canReadLive()) {
+      // An earlier owner or lock generation cannot update or read the cache.
+      return const SessionResponse(409, '{}');
+    }
     if (unreachable) {
       // The server cannot be reached: the same screen keeps working from the
       // copy saved on this device, and a pin or tag change waits in the queue.
       if (method == 'GET') {
-        final saved = offlineOrganizationBody?.call();
+        final saved = readScope?.cached();
         if (saved != null) return CachedOrganizationResponse(saved);
       } else if (offlineOrganizationSave?.call(body) ?? false) {
         return const SessionResponse(200, '{"ok":true}');
       }
       return r;
     }
-    if (method == 'GET' && r.status == 200) organizationObserved?.call(r.body);
+    if (method == 'GET' && r.status == 200) readScope?.observe(r.body);
     return r;
   }
 
@@ -1337,16 +1352,17 @@ class NativeSessionBridge
   )?
   offlineAddTotp;
 
-  /// The saved pins and tags document, served when the server cannot be
-  /// reached. Null in builds without an offline workspace.
-  String? Function()? offlineOrganizationBody;
+  /// Cache callbacks bound to the owner, admission, and lock at GET start.
+  ({
+    bool Function() current,
+    String? Function() cached,
+    void Function(String) observe,
+  })?
+  Function()?
+  organizationReadScope;
 
   /// Keeps a pins and tags save for later when the server cannot be reached.
   bool Function(String body)? offlineOrganizationSave;
-
-  /// Told each organization document the server returns, so an offline copy
-  /// can keep it. Must not throw.
-  void Function(String body)? organizationObserved;
 
   @override
   Future<SessionResponse> copied(String entryId, int createdAt) {

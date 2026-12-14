@@ -14,7 +14,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_connect.dart';
+import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 
 class Bridge
@@ -149,6 +151,28 @@ class Bridge
       }),
     );
   }
+}
+
+class _OrganizationContinuityFixture extends Bridge
+    implements SessionContinuityBridge {
+  Completer<SessionResponse>? firstOrganization;
+  VoidCallback? onOrganizationGet;
+  @override
+  Future<SessionResponse> organize(String method, String body) {
+    if (method == 'GET') onOrganizationGet?.call();
+    if (method == 'GET' &&
+        organizationReads == 0 &&
+        firstOrganization != null) {
+      organizationReads++;
+      return firstOrganization!.future;
+    }
+    return super.organize(method, body);
+  }
+
+  @override
+  Future<void> maintain() async {}
+  @override
+  int get accessExpiresAt => 999999;
 }
 
 class ExtensionBridge extends Bridge implements ExtensionConnectBridge {
@@ -1220,6 +1244,278 @@ void main() {
       );
     },
   );
+  testWidgets(
+    'admitted offline pins are visible without unlocking organization edits',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final b = Bridge()..status = 'session-paused';
+      final changes = ValueNotifier<bool>(true);
+      addTearDown(changes.dispose);
+      final snapshot = NativeWorkspaceSnapshot(
+        ownerId: 'synthetic',
+        installId: 'install',
+        epoch: 2,
+        savedAtMs: 100000,
+        entries: [
+          ManagedEntry('a', 'Alpha', 'one', true),
+          ManagedEntry('z', 'Zulu', 'two', true),
+        ],
+        codes: [],
+        sources: [],
+        unassigned: [],
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            clock: () => 100000,
+            cachedOrganizationChanges: changes,
+            cachedOrganizationRead: (owner) =>
+                owner == 'synthetic' && changes.value
+                ? jsonEncode({
+                    'revision': 4,
+                    'tags': [],
+                    'ranking': [],
+                    'entries': [
+                      {'entryId': 'z', 'pinned': true, 'tagIds': []},
+                    ],
+                  })
+                : null,
+            onWorkspaceReady: (c) {
+              Future<void>.microtask(
+                () => c.hydrateUnlocked(
+                  snapshot,
+                  owner: 'synthetic',
+                  install: 'install',
+                  epoch: 2,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        readingOrder(t, find.text('Zulu')),
+        lessThan(readingOrder(t, find.text('Alpha'))),
+      );
+      expect(find.byIcon(Icons.push_pin), findsOneWidget);
+      await t.longPress(find.text('Zulu'));
+      await t.pumpAndSettle();
+      IconButton action(String tooltip) => t.widget<IconButton>(
+        find.byWidgetPredicate((w) => w is IconButton && w.tooltip == tooltip),
+      );
+      expect(action('Unpin').onPressed, isNull);
+      expect(action('Tags').onPressed, isNull);
+      expect(b.organizationReads, 0);
+      expect(b.organizationWrites, 0);
+      changes.value = false;
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.push_pin), findsNothing);
+      expect(
+        readingOrder(t, find.text('Alpha')),
+        lessThan(readingOrder(t, find.text('Zulu'))),
+      );
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets('mounted Codes uses admitted pins when restored becomes paused', (
+    t,
+  ) async {
+    final b = _OrganizationContinuityFixture()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        {
+          'entry_id': 'a',
+          'service_name': 'Alpha',
+          'capabilities': {'manage': true},
+        },
+        {
+          'entry_id': 'z',
+          'service_name': 'Zulu',
+          'capabilities': {'manage': true},
+        },
+      ]
+      ..cloud = {
+        'revision': 4,
+        'tags': [],
+        'ranking': [],
+        'entries': [
+          {'entryId': 'a', 'pinned': true, 'tagIds': []},
+        ],
+      };
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: b,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          cachedOrganizationRead: (owner) => owner == 'synthetic'
+              ? jsonEncode({
+                  'revision': 3,
+                  'tags': [],
+                  'ranking': [],
+                  'entries': [
+                    {'entryId': 'z', 'pinned': true, 'tagIds': []},
+                  ],
+                })
+              : null,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final reads = b.organizationReads;
+    expect(reads, greaterThan(0));
+    expect(
+      readingOrder(t, find.text('Alpha')),
+      lessThan(readingOrder(t, find.text('Zulu'))),
+    );
+    b.status = 'session-paused';
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(
+      readingOrder(t, find.text('Zulu')),
+      lessThan(readingOrder(t, find.text('Alpha'))),
+    );
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    final shell = t.widget<ProductShell>(find.byType(ProductShell));
+    expect(shell.organizationBusy, isTrue);
+    expect(b.organizationReads, reads);
+    expect(b.organizationWrites, 0);
+    await t.pumpWidget(const SizedBox());
+  });
+  for (final startsAdmitted in [true, false]) {
+    testWidgets(
+      'matching first admission gets one fresh scoped GET admitted=$startsAdmitted',
+      (t) async {
+        final first = Completer<SessionResponse>();
+        final b = _OrganizationContinuityFixture()
+          ..status = 'restored'
+          ..clockNow = 100000
+          ..firstOrganization = startsAdmitted ? null : first
+          ..entries = [
+            {
+              'entry_id': 'z',
+              'service_name': 'Zulu',
+              'capabilities': {'manage': true},
+            },
+          ]
+          ..cloud = {
+            'revision': 4,
+            'tags': [],
+            'ranking': [],
+            'entries': [
+              {'entryId': 'z', 'pinned': true, 'tagIds': []},
+            ],
+          };
+        final admission = ValueNotifier<Object?>(
+          startsAdmitted ? Object() : null,
+        );
+        await t.pumpWidget(
+          MaterialApp(
+            home: BrowserAccountPage(
+              bridge: b,
+              workspaceEnabled: true,
+              clock: () => 100000,
+              organizationAdmissionChanges: admission,
+              organizationAdmission: () {
+                final token = admission.value;
+                return token == null
+                    ? null
+                    : (owner: 'synthetic', token: token);
+              },
+            ),
+          ),
+        );
+        await t.pump();
+        await t.pump();
+        expect(b.organizationReads, 1);
+        if (!startsAdmitted) {
+          admission.value = Object();
+          first.complete(const SessionResponse(409, '{}'));
+        }
+        await t.pumpAndSettle();
+        expect(b.organizationReads, startsAdmitted ? 1 : 2);
+        expect(find.byIcon(Icons.push_pin), findsOneWidget);
+        await t.pumpWidget(const SizedBox());
+        admission.dispose();
+      },
+    );
+  }
+  for (final replaceWhileQueued in [false, true]) {
+    testWidgets(
+      'completed pre-admission GET is replaced with fresh pins replace=$replaceWhileQueued',
+      (t) async {
+        Map<String, dynamic> document(int revision, String pin) => {
+          'revision': revision,
+          'tags': [],
+          'ranking': [],
+          'entries': [
+            {'entryId': pin, 'pinned': true, 'tagIds': []},
+          ],
+        };
+        final b = _OrganizationContinuityFixture()
+          ..status = 'restored'
+          ..clockNow = 100000
+          ..entries = [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'capabilities': {'manage': true},
+            },
+            {
+              'entry_id': 'z',
+              'service_name': 'Zulu',
+              'capabilities': {'manage': true},
+            },
+          ]
+          ..cloud = document(3, 'a');
+        final admission = ValueNotifier<Object?>(null);
+        final queriedTokens = <Object?>[];
+        b.onOrganizationGet = () => queriedTokens.add(admission.value);
+        await t.pumpWidget(
+          MaterialApp(
+            home: BrowserAccountPage(
+              bridge: b,
+              workspaceEnabled: true,
+              clock: () => 100000,
+              organizationAdmissionChanges: admission,
+              organizationAdmission: () {
+                final token = admission.value;
+                return token == null
+                    ? null
+                    : (owner: 'synthetic', token: token);
+              },
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(queriedTokens, [null]);
+        expect(
+          readingOrder(t, find.text('Alpha')),
+          lessThan(readingOrder(t, find.text('Zulu'))),
+        );
+        b.cloud = document(4, 'z');
+        final original = Object();
+        admission.value = original;
+        if (replaceWhileQueued) admission.value = Object();
+        final current = admission.value;
+        await t.pumpAndSettle();
+        expect(queriedTokens, [null, current]);
+        expect(identical(current, original), !replaceWhileQueued);
+        expect(
+          readingOrder(t, find.text('Zulu')),
+          lessThan(readingOrder(t, find.text('Alpha'))),
+        );
+        expect(find.byIcon(Icons.push_pin), findsOneWidget);
+        await t.pumpWidget(const SizedBox());
+        admission.dispose();
+      },
+    );
+  }
   testWidgets(
     'cloud organization restores private tags pins and automatic recent ranking without controls',
     (t) async {

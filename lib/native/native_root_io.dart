@@ -506,8 +506,37 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       upload: bridge.transferPost,
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
-    bridge.organizationObserved = workspaceSync.observeOrganization;
-    bridge.offlineOrganizationBody = workspaceSync.savedOrganizationBody;
+    bridge.organizationReadScope = () {
+      final identity = controller.identityEpoch;
+      final generation = localLock.lockGeneration;
+      final scope = workspace.scope;
+      final owner = scope?.owner;
+      final hadSnapshot =
+          owner != null && offlineRuntime.snapshot?.ownerId == owner;
+      bool stillSameGeneration() =>
+          mounted &&
+          controller.identityEpoch == identity &&
+          localLock.lockGeneration == generation &&
+          identical(workspace.scope, scope);
+      if (!hadSnapshot) {
+        return (
+          current: stillSameGeneration,
+          cached: () => null,
+          observe: (_) {},
+        );
+      }
+      bool current() =>
+          stillSameGeneration() && offlineRuntime.snapshot?.ownerId == owner;
+      return (
+        current: current,
+        cached: () => current() ? workspaceSync.savedOrganizationBody() : null,
+        observe: (body) {
+          if (current() && _onlineOwner == owner) {
+            workspaceSync.observeOrganization(body);
+          }
+        },
+      );
+    };
     bridge.offlineAddTotp = workspaceSync.addOneKeyOffline;
     // The mounted Codes view already owns its fresh local-only proof lane.
     // Its ordinary batch bridge must not generate those keys a second time.
@@ -829,6 +858,28 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     routing: answer.routing,
                     current: () => current() && answer.current(),
                   );
+                },
+                cachedOrganizationChanges: offlineRuntime,
+                organizationAdmissionChanges: workspace,
+                organizationAdmission: () {
+                  final scope = workspace.scope;
+                  final owner = scope?.owner;
+                  if (controller.identityEpoch != identityEpoch ||
+                      localLock.lockGeneration != lockGeneration ||
+                      owner == null ||
+                      offlineRuntime.snapshot?.ownerId != owner) {
+                    return null;
+                  }
+                  return (owner: owner, token: scope!);
+                },
+                cachedOrganizationRead: (owner) {
+                  if (controller.identityEpoch != identityEpoch ||
+                      localLock.lockGeneration != lockGeneration ||
+                      workspace.scope?.owner != owner ||
+                      offlineRuntime.snapshot?.ownerId != owner) {
+                    return null;
+                  }
+                  return workspaceSync.savedOrganizationBody();
                 },
                 onWorkspaceReady: workspace.bind,
                 onWorkspaceClosed: workspace.unbind,
