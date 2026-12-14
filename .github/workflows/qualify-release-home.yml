@@ -1,0 +1,47 @@
+name: Verify release emulator HOME preflight
+on:
+  push:
+    branches: [verify-release-emulator-home-exact]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact reviewed parent and delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-list --parents -n1 HEAD) == "$(git rev-parse HEAD) 3fa257c735e948bc38e48e51075552e109ce1141" ]]
+          diff -u <(printf '%s\n' .github/workflows/qualify-release-home.yml .github/workflows/release.yml tool/release-emulator-home.sh tool/test-release-emulator-home.sh) <(git diff --name-only HEAD^ | LC_ALL=C sort)
+          git rev-parse HEAD^ HEAD HEAD:tool/release-emulator-home.sh
+          bash tool/test-release-emulator-home.sh
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Enable KVM as in release
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: >-
+            bash -ec 'set -o pipefail; [[ ${ANDROID_SERIAL:-} =~ ^emulator-[0-9]+$ ]]; qemu=$(timeout 15s adb shell getprop ro.boot.qemu | tr -d "\r"); [[ $qemu == 1 ]]; booted=$(timeout 15s adb shell getprop sys.boot_completed | tr -d "\r"); [[ $booted == 1 ]]; user=$(timeout 15s adb shell am get-current-user | tr -d "\r"); [[ $user == 0 ]]; mkdir -p repair-out; home=$(bash tool/release-emulator-home.sh repair-out/emulator-home-observed.txt); launcher=${home%%/*}; printf "serial=%s\ninitial_home=%s\n" "$ANDROID_SERIAL" "$home" > repair-out/emulator-setup.txt; timeout 15s adb shell pm disable-user --user 0 "$launcher"; timeout 15s adb shell am force-stop --user 0 "$launcher"; disabled=$(timeout 15s adb shell pm list packages -d --user 0 "$launcher" | tr -d "\r"); grep -Fxq "package:$launcher" <<< "$disabled"; printf "disabled_launcher_user_0=%s\n" "$launcher" | tee -a repair-out/emulator-setup.txt'
+      - name: Print bounded HOME evidence
+        if: always()
+        shell: bash
+        run: |
+          for f in repair-out/emulator-home-observed.txt repair-out/emulator-setup.txt; do
+            if [[ -f "$f" ]]; then cat "$f"; fi
+          done
