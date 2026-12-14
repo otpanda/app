@@ -805,6 +805,7 @@ class _ProductShellState extends State<ProductShell>
     VoidCallback? onHold,
     VoidCallback? onSelect,
     bool selected = false,
+    bool reserveRefreshBar = false,
   ]) => Card(
     clipBehavior: Clip.antiAlias,
     key: fresh ? Key('fresh-$title-${code ?? ''}') : null,
@@ -1009,7 +1010,9 @@ class _ProductShellState extends State<ProductShell>
               key: ValueKey(barId ?? 'refresh-$title'),
               remainingMs: remainingMs,
               periodMs: periodMs,
-            ),
+            )
+          else if (reserveRefreshBar)
+            const SizedBox(height: RefreshBar.height),
         ],
       ),
     ),
@@ -1355,6 +1358,7 @@ class _ProductShellState extends State<ProductShell>
               )
             : null,
         selectedAccounts.contains(e.id),
+        e.totp && !arrival,
       );
       return tile;
     }
