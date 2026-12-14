@@ -312,7 +312,26 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash tool/release-apk-acceptance.sh
+          # The direct activity launch in the unchanged gate does not use Home.
+          # Disable only the verified Home package on this disposable emulator:
+          # Proven with the full installed gate in run 49211592017 (Ref #492).
+          # Fold to one shell command; the gate runs only if setup succeeds.
+          script: >-
+            bash -ec 'set -o pipefail;
+            [[ ${ANDROID_SERIAL:-} =~ ^emulator-[0-9]+$ ]];
+            qemu=$(timeout 15s adb shell getprop ro.boot.qemu | tr -d "\r"); [[ $qemu == 1 ]];
+            booted=$(timeout 15s adb shell getprop sys.boot_completed | tr -d "\r"); [[ $booted == 1 ]];
+            user=$(timeout 15s adb shell am get-current-user | tr -d "\r"); [[ $user == 0 ]];
+            home=$(timeout 15s adb shell cmd package resolve-activity --components --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d "\r");
+            case "$home" in com.google.android.apps.nexuslauncher/*|com.android.launcher3/*) ;; *) printf "Unexpected Home component: %s\n" "$home" >&2; exit 1;; esac;
+            launcher=${home%%/*};
+            printf "serial=%s\ninitial_home=%s\n" "$ANDROID_SERIAL" "$home" > repair-out/emulator-setup.txt;
+            timeout 15s adb shell pm disable-user --user 0 "$launcher";
+            timeout 15s adb shell am force-stop --user 0 "$launcher";
+            disabled=$(timeout 15s adb shell pm list packages -d --user 0 "$launcher" | tr -d "\r");
+            grep -Fxq "package:$launcher" <<< "$disabled";
+            printf "disabled_launcher_user_0=%s\n" "$launcher" | tee -a repair-out/emulator-setup.txt' &&
+            bash tool/release-apk-acceptance.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
