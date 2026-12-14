@@ -6,10 +6,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'device_brand_icon.dart';
 import 'recovery_contract.dart';
-import 'settings_hub.dart' show RedactedText, settingsDialogConstraints;
+import 'settings_hub.dart' show RedactedText, SettingsSwitchLoading, settingsDialogConstraints;
 
 const _emailCopy =
-    'If you lose every passkey and device, you can regain access with only your email. A waiting period always applies.';
+    'If enabled, request recovery and verify your email. The 7-day wait starts after verification.';
 
 String recoveryDate(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
@@ -508,7 +508,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
         const Padding(
           padding: EdgeInsets.only(top: 4),
           child: Text(
-            'Approving a change from another enrolled device is not available yet.',
+            'Approval from another enrolled device is unavailable.',
             style: TextStyle(fontSize: 12),
           ),
         ),
@@ -576,14 +576,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                   // animate forever in both cases.
                   trailing: failed || widget.offline
                       ? null
-                      : const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
+                      : const SettingsSwitchLoading(),
                 ),
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
@@ -593,7 +586,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                   const Padding(
                     padding: EdgeInsets.only(top: 4),
                     child: Text(
-                      'Approving a change from another enrolled device is not available yet.',
+                      'Approval from another enrolled device is unavailable.',
                       style: TextStyle(fontSize: 12),
                     ),
                   ),

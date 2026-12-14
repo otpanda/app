@@ -25,9 +25,9 @@ class OtpError extends StatelessWidget {
 }
 
 const recoveryProtectionNotice =
-    'Extra verification protects normal sign-in. If Email-only recovery is on, '
-    'anyone who controls your email can still recover the account after the 7-day wait, '
-    'without an existing passkey or signed-in device.';
+    'If Email-only recovery is on, anyone with access to your email can request '
+    'recovery without a passkey or signed-in device. After the 7-day wait, they can '
+    'verify your email again and regain access by creating a new passkey.';
 
 /// Static guidance about how the two protection settings work together.
 class RecoveryProtectionNotice extends StatelessWidget {

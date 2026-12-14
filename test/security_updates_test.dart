@@ -134,6 +134,10 @@ void main() {
       expect(find.text('Extra verification on new devices'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.text('Verification settings could not load.'), findsNothing);
+      expect(
+        find.textContaining('Remembered devices skip this extra check'),
+        findsOneWidget,
+      );
       // No read starts while offline; the tick starts one once restored.
       expect(b.checks, 0);
       // Server-backed controls stay blocked; local controls may use separate
