@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,7 +39,7 @@ Future<void> capture(WidgetTester t, GlobalKey key, String name) async {
     const size = 800;
     final parts = (encoded.length / size).ceil();
     for (var i = 0; i < parts; i++) {
-      debugPrint(
+      debugPrintSynchronously(
         'SHOTPART:$name:$i:$parts:${encoded.substring(i * size, ((i + 1) * size).clamp(0, encoded.length))}',
       );
     }
@@ -173,7 +174,7 @@ Future<void> _diagnoseSuccessfulCopy(
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   registerCandidateLayoutAndPins();
   var clipboardUnavailable = false;
   for (final outcome in [
@@ -187,6 +188,12 @@ void main() {
     testWidgets('synthetic Android local refresh / $outcome', (t) async {
       const sentinel = 'otpanda-567-synthetic-no-copy';
       final rendering = outcome == 'render-only';
+      if (rendering) {
+        final previous = binding.framePolicy;
+        binding.framePolicy =
+            LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+        addTearDown(() => binding.framePolicy = previous);
+      }
       if (!rendering) {
         if (clipboardUnavailable) {
           markTestSkipped(
@@ -236,6 +243,11 @@ void main() {
         '/v1/manage/unassigned': ok({'records': []}),
       });
       var tick = 0, reads = 0;
+      final advancing = Stopwatch()..start();
+      int displayTick() => rendering ? advancing.elapsedMilliseconds : tick;
+      int? firstRequestAt, refreshStartedAt;
+      const renderProofMs = 2000;
+      const frameAllowanceMs = 120;
       var scopeCurrent = true;
       final firstRead = Completer<void>(), refreshRead = Completer<void>();
       final copyRead = Completer<void>();
@@ -243,7 +255,7 @@ void main() {
       final freshLatency = Stopwatch();
       final controller = ReadWorkspaceController(
         bridge: bridge,
-        clock: () => 45000 + tick,
+        clock: () => 45000 + displayTick(),
       );
       final sample = ReceivedCode.fromJson({
         'entryId': 'entry',
@@ -254,8 +266,12 @@ void main() {
       Future<LocalDisplayResult?> read(String owner) async {
         expect(owner, 'synthetic-owner');
         final ordinal = ++reads;
-        if (ordinal == 1) firstRead.complete();
+        if (ordinal == 1) {
+          firstRequestAt = displayTick();
+          firstRead.complete();
+        }
         if (ordinal == 2) {
+          refreshStartedAt = displayTick();
           refreshRead.complete();
           await pending.future;
         }
@@ -297,8 +313,8 @@ void main() {
               key: key,
               child: ProductShell(
                 controller: controller,
-                clock: () => 45000 + tick,
-                batchClock: () => tick,
+                clock: () => 45000 + displayTick(),
+                batchClock: displayTick,
                 localWorkspaceCodes: read,
                 copyHintStore: TestCopyHint()..seen = true,
                 onCopyAssigned: (_) async {},
@@ -314,21 +330,80 @@ void main() {
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         expect(t.binding.lifecycleState, AppLifecycleState.resumed);
         await firstRead.future.timeout(const Duration(seconds: 4));
-        await frames();
+        if (rendering) {
+          // Do not widen the proof publication bracket by demanding two
+          // test-driven frames. Observe the first natural frame instead.
+          final firstFrameLimit = firstRequestAt! + 150;
+          while (glyphs.evaluate().isEmpty && displayTick() < firstFrameLimit) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        } else {
+          await frames();
+        }
         expect(reads, 1);
         expect(glyphs, findsOneWidget);
+        final firstVisibleAt = displayTick();
         final proofPublishedAt = tick;
-        tick = proofPublishedAt + 1500;
+        if (!rendering) tick = proofPublishedAt + 1500;
         await refreshRead.future.timeout(const Duration(seconds: 4));
         await frames();
         expect(reads, 2);
         expect(glyphs, findsOneWidget);
         if (rendering) {
+          // Proof was published between first read and the first frame that
+          // showed it. Bound that interval rather than treating callback or
+          // frame time as exact. The production timer and both product clock
+          // callbacks now advance together; do not force a frame after expiry.
+          final earliest = firstRequestAt! + renderProofMs;
+          final latest = firstVisibleAt + renderProofMs;
+          debugPrint(
+            'EXPIRY567 firstRequest=$firstRequestAt '
+            'firstVisible=$firstVisibleAt bracket=${latest - earliest}',
+          );
+          expect(
+            latest - earliest,
+            lessThanOrEqualTo(150),
+            reason: 'fixture must locate the first proof within 150ms',
+          );
+          final pendingAt = displayTick();
+          expect(pendingAt, lessThan(earliest));
           await capture(t, key, 'render-pending');
-          tick = proofPublishedAt + 2000;
-          await t.pump(const Duration(milliseconds: 500));
-          await frames();
-          expect(glyphs, findsNothing);
+          final beforeAt = displayTick();
+          debugPrintSynchronously(
+            'EXPIRY567 firstRequest=$firstRequestAt firstVisible=$firstVisibleAt '
+            'refresh=$refreshStartedAt pending=$pendingAt before=$beforeAt '
+            'earliest=$earliest latest=$latest',
+          );
+          expect(
+            beforeAt,
+            lessThan(earliest),
+            reason: 'pending screenshot must finish before the proof boundary',
+          );
+          expect(glyphs, findsOneWidget);
+          int observed = displayTick();
+          while (observed < latest ||
+              (glyphs.evaluate().isNotEmpty &&
+                  observed < latest + frameAllowanceMs)) {
+            await Future<void>.delayed(const Duration(milliseconds: 8));
+            observed = displayTick();
+          }
+          debugPrintSynchronously(
+            'EXPIRY567 observed=$observed latest=$latest '
+            'allowance=$frameAllowanceMs visible=${glyphs.evaluate().isNotEmpty} '
+            'reads=$reads replyHeld=${!pending.isCompleted}',
+          );
+          expect(
+            glyphs,
+            findsNothing,
+            reason: 'digits must clear by the proof deadline plus bounded frame allowance',
+          );
+          expect(
+            observed,
+            lessThanOrEqualTo(latest + frameAllowanceMs),
+            reason: 'delayed observation is not clearance evidence',
+          );
+          expect(reads, 2);
+          expect(pending.isCompleted, isFalse);
           await capture(t, key, 'render-expired');
           return;
         }
