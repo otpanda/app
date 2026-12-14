@@ -1,0 +1,41 @@
+name: Windows outbox crash diagnostic
+on:
+  push:
+    branches: [verify-windows-outbox-crash-exact]
+permissions:
+  contents: read
+concurrency:
+  group: windows-outbox-crash-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  outbox-crash:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check exact parent and diagnostic-only delta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-list --parents -n 1 HEAD).Split(' ')
+          if ($LASTEXITCODE -ne 0 -or $head.Count -ne 2 -or $head[1] -cne '3fa257c735e948bc38e48e51075552e109ce1141') { throw 'Diagnostic must have exactly the approved parent' }
+          $expected = @('.github/workflows/diagnose-win-outbox-crash.yml', 'tool/diagnostics/build-outbox-process-death.py', 'tool/diagnostics/outbox_process_death.dart')
+          $changed = @(git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($changed | Sort-Object) ($expected | Sort-Object)).Count -ne 0) { throw 'Unexpected diagnostic delta' }
+          Write-Output "candidate=$($head[1]) diagnostic=$($head[0])"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Compile fixture once and verify all four process-death boundaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dart --version
+          if ($LASTEXITCODE -ne 0) { throw 'Missing pinned Dart' }
+          python -u tool/diagnostics/build-outbox-process-death.py
+          if ($LASTEXITCODE -ne 0) { throw 'Process-death diagnostic failed' }
