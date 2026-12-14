@@ -1,0 +1,48 @@
+name: Isolated 567 Android display and copy qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify-567-android-synthetic]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.ref == 'refs/heads/verify-567-android-synthetic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: bash tool/bootstrap.sh
+      - name: Enable KVM on the disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash tool/verify-567-android-synthetic.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-567-pixels-and-test-log
+          path: verify-567-out/
+          retention-days: 7

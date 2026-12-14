@@ -6,6 +6,7 @@ import 'rule_action_dialog.dart';
 import 'rules_capability.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'copy_hint.dart';
 import 'organization_contract.dart';
@@ -170,6 +171,7 @@ class _ProductShellState extends State<ProductShell>
     } else {
       batch?.foreground(false);
       _localProofTimer?.cancel();
+      _localProofExpiryTimer?.cancel();
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
       _localRouting = null;
@@ -179,6 +181,8 @@ class _ProductShellState extends State<ProductShell>
   }
 
   static const _localReadTimeout = Duration(seconds: 2);
+  static const _localProofLifetimeMs = 2000;
+  static const _localProofRefreshLeadMs = 500;
   LocalDisplayResult? _workspaceLocal;
   // Routing retains IDs and metadata only, not the prior digits or their
   // display deadline. The read's scope fence still expires on invalidation.
@@ -196,30 +200,48 @@ class _ProductShellState extends State<ProductShell>
   final _localReadClock = Stopwatch()..start();
   int _nextLocalAttempt = 0;
   int _localDisplayUntil = 0;
-  Timer? _localProofTimer;
+  Timer? _localProofTimer, _localProofExpiryTimer;
 
   void _publishLocalProof(LocalDisplayResult result) {
     final now = widget.clock();
     final tick = _localTick;
     final active = result.codes.where((c) => c.active(now));
-    var delay = 2000;
+    var delay = _localProofLifetimeMs - _localProofRefreshLeadMs;
     for (final code in active) {
       final remaining = code.expiresAt - now;
       if (remaining < delay) delay = remaining;
-    }
-    if (active.isEmpty) {
-      _nextLocalAttempt = tick + 3000;
-      return;
     }
     _nextLocalAttempt = tick + delay;
     _localProofTimer?.cancel();
     _localProofTimer = Timer(Duration(milliseconds: delay), () {
       if (mounted) unawaited(_refreshWorkspaceLocal());
     });
+    _localProofExpiryTimer?.cancel();
+    void scheduleExpiry() {
+      final wall = widget.clock();
+      var remaining = _localDisplayUntil - _localTick;
+      for (final code in result.codes.where((c) => c.active(wall))) {
+        final expiry = code.expiresAt - wall;
+        if (expiry < remaining) remaining = expiry;
+      }
+      _localProofExpiryTimer = Timer(Duration(milliseconds: remaining), () {
+        if (!mounted || !identical(_workspaceLocal, result)) return;
+        if (_localTick >= _localDisplayUntil || !result.current()) {
+          setState(() => _workspaceLocal = null);
+          return;
+        }
+        // Repaint for the entry that expired, then honor the next entry's
+        // independent boundary as well as the original proof deadline.
+        setState(() {});
+        scheduleExpiry();
+      });
+    }
+
     setState(() {
       _workspaceLocal = result;
-      _localDisplayUntil = tick + 2000;
+      _localDisplayUntil = tick + _localProofLifetimeMs;
     });
+    scheduleExpiry();
   }
 
   int get _localTick =>
@@ -228,7 +250,8 @@ class _ProductShellState extends State<ProductShell>
   String? get _localOwner {
     final c = widget.controller;
     return widget.localWorkspaceCodes != null &&
-            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed &&
             c.signedIn &&
             c.hasLoaded &&
             !c.suspended
@@ -268,8 +291,9 @@ class _ProductShellState extends State<ProductShell>
 
   Future<LocalDisplayResult?> _readWorkspaceLocal(
     LocalCodesDisplay read,
-    String owner,
-  ) {
+    String owner, {
+    Duration timeout = _localReadTimeout,
+  }) {
     // The UI deadline does not cancel native I/O. Keep one real read in
     // flight until it settles so a stalled worker does not build a queue.
     late final Future<LocalDisplayResult?> attempt;
@@ -277,7 +301,7 @@ class _ProductShellState extends State<ProductShell>
       if (identical(_localReadInFlight, attempt)) _localReadInFlight = null;
     });
     _localReadInFlight = attempt;
-    return attempt.timeout(_localReadTimeout);
+    return attempt.timeout(timeout);
   }
 
   Future<void> _refreshWorkspaceLocal() async {
@@ -288,10 +312,9 @@ class _ProductShellState extends State<ProductShell>
         !mounted) {
       return;
     }
-    // Revalidation starts with no display proof. A result is published only
-    // after both native admission checks and the fresh custody read succeed.
+    // Start early enough to overlap a routine check with the still-valid
+    // display proof. Pending work cannot renew that proof or its deadline.
     _localProofTimer?.cancel();
-    if (_workspaceLocal != null) setState(() => _workspaceLocal = null);
     if (_localReadInFlight != null) return;
     final generation = _localReadGeneration;
     LocalDisplayResult? result;
@@ -303,16 +326,22 @@ class _ProductShellState extends State<ProductShell>
     } catch (_) {
       // Neither a timeout nor an unreadable result is a positive local check.
     }
-    if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
+    if (!mounted ||
+        generation != _localReadGeneration ||
+        _localOwner != owner) {
       return;
     }
     _setLocalRouting(result);
-    if (result == null) {
+    if (result == null || !result.codes.any((c) => c.active(widget.clock()))) {
+      _localProofExpiryTimer?.cancel();
+      if (_workspaceLocal != null) setState(() => _workspaceLocal = null);
       _nextLocalAttempt = _localTick + 3000;
     } else {
       _publishLocalProof(result);
     }
   }
+
+  bool _copyWaitingForLocal = false;
 
   Future<bool> _copyWorkspaceLocal(
     ReceivedCode shown,
@@ -320,41 +349,79 @@ class _ProductShellState extends State<ProductShell>
   ) async {
     final owner = _localOwner, read = widget.localWorkspaceCodes;
     final generation = _localReadGeneration;
-    if (owner == null ||
-        read == null ||
-        _localReadInFlight != null ||
-        !shown.active(widget.clock()) ||
-        !_localResultCurrent(displayed)) {
+    if (owner == null || read == null || !shown.active(widget.clock()) ||
+        !_localResultCurrent(displayed) || _copyWaitingForLocal) {
       return false;
+    }
+    final deadline = _localDisplayUntil;
+    Duration remaining() => Duration(milliseconds: math.min(
+      deadline - _localTick,
+      shown.expiresAt - widget.clock(),
+    ));
+    final pending = _localReadInFlight;
+    if (pending != null) {
+      _copyWaitingForLocal = true;
+      try {
+        // Wait only during the original proof's overlap window. The result
+        // that was already in flight when tapped is never used for copying.
+        await pending.timeout(remaining());
+      } catch (_) {
+        return false;
+      } finally {
+        _copyWaitingForLocal = false;
+      }
+      if (!mounted || generation != _localReadGeneration ||
+          _localOwner != owner || _localTick >= deadline ||
+          _localReadInFlight != null || displayed?.current() != true ||
+          !shown.active(widget.clock())) {
+        return false;
+      }
+      final refreshed = _workspaceLocal;
+      if (!_localResultCurrent(refreshed) || !refreshed!.codes.any((code) =>
+          code.entryId == shown.entryId && code.value == shown.value &&
+          code.receivedAt == shown.receivedAt && code.active(widget.clock()))) {
+        return false;
+      }
     }
     // A copy check is also a local revalidation. Do not leave the held
     // digits visible while waiting for it, even if the next tick is not due.
     _localProofTimer?.cancel();
+    _localProofExpiryTimer?.cancel();
     // Retry on the next routine tick if this check fails. A pending physical
     // read still blocks other refresh/copy reads until it has settled.
     _nextLocalAttempt = _localTick;
     setState(() => _workspaceLocal = null);
     LocalDisplayResult? answer;
     try {
-      answer = await _readWorkspaceLocal(read, owner);
+      final budget = remaining();
+      if (budget <= Duration.zero) return false;
+      answer = await _readWorkspaceLocal(read, owner, timeout: budget);
     } catch (_) {
       // Timeout or read failure clears routing as well as digit proof.
     }
-    if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
+    if (!mounted ||
+        generation != _localReadGeneration ||
+        _localOwner != owner) {
       return false;
     }
     if (answer != null && !answer.current()) answer = null;
     _setLocalRouting(answer);
-    if (answer == null || displayed?.current() != true) return false;
+    if (answer == null || displayed?.current() != true ||
+        remaining() <= Duration.zero) {
+      return false;
+    }
     try {
       final entry = widget.controller.store.entries
           .where((e) => e.id == shown.entryId)
           .firstOrNull;
-      final fresh = entry != null && answer.codes.any(
-        (c) => _eligibleLocalTile(entry, c) &&
-            c.receivedAt == shown.receivedAt &&
-            c.value == shown.value,
-      );
+      final fresh =
+          entry != null &&
+          answer.codes.any(
+            (c) =>
+                _eligibleLocalTile(entry, c) &&
+                c.receivedAt == shown.receivedAt &&
+                c.value == shown.value,
+          );
       if (!fresh) return false;
       _publishLocalProof(answer);
       await Clipboard.setData(ClipboardData(text: shown.value));
@@ -712,6 +779,7 @@ class _ProductShellState extends State<ProductShell>
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.controller, oldWidget.controller)) {
       _localProofTimer?.cancel();
+      _localProofExpiryTimer?.cancel();
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
       _localRouting = null;
@@ -738,6 +806,7 @@ class _ProductShellState extends State<ProductShell>
     }
     if (_localOwner == null) {
       _localProofTimer?.cancel();
+      _localProofExpiryTimer?.cancel();
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
       _localRouting = null;
@@ -752,6 +821,7 @@ class _ProductShellState extends State<ProductShell>
   void dispose() {
     freshTimer?.cancel();
     _localProofTimer?.cancel();
+    _localProofExpiryTimer?.cancel();
     _copiedTimer?.cancel();
     _boundaryTimer?.cancel();
     _batchScroll.dispose();
@@ -1237,7 +1307,25 @@ class _ProductShellState extends State<ProductShell>
           ? null
           : 'totp/${e.id}/${generated.periodStartMs}';
       Future<bool> copy() async {
-        if (local != null) return _copyWorkspaceLocal(local, displayedLocal);
+        if (local != null) {
+          final copyOwner = _localOwner;
+          final copyGeneration = _localReadGeneration;
+          final copyController = widget.controller;
+          final copyStore = copyController.store;
+          final copied = await _copyWorkspaceLocal(local, displayedLocal);
+          if (!copied && mounted && copyOwner != null &&
+              _localOwner == copyOwner && copyGeneration == _localReadGeneration &&
+              identical(widget.controller, copyController) &&
+              identical(copyController.store, copyStore) &&
+              displayedLocal?.current() == true) {
+            OtpNotices.of(context).show(
+              "Couldn't copy this code. Try again.",
+              severity: OtpNoticeSeverity.error,
+              id: 'local-code-copy',
+            );
+          }
+          return copied;
+        }
         if (e.totp && !arrival) {
           return await batch?.copy(e.id, serverOnly: _serverOnlyBatchTiles) ??
               false;

@@ -161,6 +161,8 @@ void main() {
     'local-native-loss-during-copy',
     'local-native-observed-loss',
     'local-native-check-pending',
+    'local-native-check-failed',
+    'local-native-check-expiry-before-reply',
     'local-native-check-timeout',
     'local-period-refresh',
     'local-online-transport-pending',
@@ -634,44 +636,79 @@ void main() {
           expect(copied, [shown, next]);
           if (onlinePending) expect(bridge.blockedBatch!.isCompleted, isFalse);
         } else if (mode == 'local-native-check-pending' ||
-            mode == 'local-native-check-timeout') {
+            mode == 'local-native-check-timeout' ||
+            mode == 'local-native-check-expiry-before-reply' ||
+            mode == 'local-native-check-failed') {
           final release = Completer<void>();
           admission.hold = release.future;
           final beforeProbe = admission.reads;
-          now += 2000;
-          await t.pump(const Duration(seconds: 2));
+          // With the regular scheduler the latest proof started before this
+          // whole-second test tick; wait until the overlap refresh begins.
+          for (var i = 0; i < 15 && admission.reads == beforeProbe; i++) {
+            now += 100;
+            await t.pump(const Duration(milliseconds: 100));
+          }
           expect(admission.reads, beforeProbe + 1);
           expect(coordinator.hasLocalView, isTrue);
-          expect(localGlyphs, findsNothing, reason: 'blank while pending');
-          if (mode == 'local-native-check-pending') {
-            await captureRetirementFrame(
-              t,
-              'otpanda-541-local-refresh-pending',
-            );
-          }
+          expect(
+            localGlyphs,
+            findsOneWidget,
+            reason: 'prior proof is still within its deadline',
+          );
           tap();
           await t.pump();
-          expect(copied, [shown]);
-          if (mode == 'local-native-check-timeout') {
-            now += 2500;
-            await t.pump(const Duration(milliseconds: 2500));
+          expect(copied, [shown], reason: 'copy still needs a fresh check');
+          if (mode == 'local-native-check-pending') {
+            release.complete();
+            await t.pump();
             expect(
-              admission.reads,
-              beforeProbe + 1,
-              reason: 'no second native request while the first is stuck',
+              localGlyphs,
+              findsOneWidget,
+              reason: 'successful recheck stays visible',
             );
-            expect(localGlyphs, findsNothing);
-          }
-          release.complete();
-          await t.pump();
-          if (mode == 'local-native-check-timeout') {
+            expect(
+              copied,
+              [shown, shown],
+              reason: 'tap waits then gets its own fresh read',
+            );
+            expect(admission.reads, beforeProbe + 4);
+            await captureRetirementFrame(
+              t,
+              'otpanda-567-local-refresh-success',
+            );
+          } else if (mode == 'local-native-check-failed') {
+            admission.unreadable = true;
+            release.complete();
+            await t.pump();
             expect(
               localGlyphs,
               findsNothing,
-              reason: 'late success is discarded',
+              reason: 'failed proof clears the held digits before the deadline',
             );
           } else {
-            expect(localGlyphs, findsOneWidget, reason: 'fresh positive check');
+            now += 500;
+            await t.pump(const Duration(milliseconds: 500));
+            expect(
+              localGlyphs,
+              findsNothing,
+              reason: 'an outstanding read cannot extend the old proof',
+            );
+            expect(copied, [shown]);
+            if (mode == 'local-native-check-timeout') {
+              now += 2000;
+              await t.pump(const Duration(seconds: 2));
+              expect(
+                admission.reads,
+                beforeProbe + 1,
+                reason: 'no second read while native is stuck',
+              );
+            }
+            release.complete();
+            await t.pump();
+            expect(copied, [shown], reason: 'expired tap is never revived');
+            final timedOut = mode == 'local-native-check-timeout';
+            expect(admission.reads, beforeProbe + 2);
+            expect(localGlyphs, timedOut ? findsNothing : findsOneWidget);
           }
         } else {
           if (mode.startsWith('local-native-')) {
