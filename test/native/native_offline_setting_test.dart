@@ -59,6 +59,44 @@ void main() {
     ),
   );
 
+  testWidgets('aligns with Protection rows at narrow width and large text', (
+    t,
+  ) async {
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    t.view.physicalSize = const Size(320, 780);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+          child: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                children: [
+                  NativeOfflineSetting(enrollment: c),
+                  const SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Device unlock'),
+                    value: false,
+                    onChanged: null,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final offline = find.text('Offline authenticator codes');
+    final other = find.text('Device unlock');
+    expect(t.getTopLeft(offline).dx, t.getTopLeft(other).dx);
+    expect(t.getRect(setup).right, lessThanOrEqualTo(304));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('confirmed setup shows status but no destructive control', (
     t,
   ) async {
