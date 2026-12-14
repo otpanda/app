@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'device_brand_icon.dart';
 import 'recovery_contract.dart';
-import 'settings_hub.dart' show RedactedText, settingsDialogConstraints;
+import 'settings_hub.dart' show RedactedText, SettingsSwitchLoading, settingsDialogConstraints;
 
 const _emailCopy =
     'If enabled, request recovery and verify your email. The 7-day wait starts after verification.';
@@ -576,14 +576,7 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                   // animate forever in both cases.
                   trailing: failed || widget.offline
                       ? null
-                      : const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
+                      : const SettingsSwitchLoading(),
                 ),
                 const Padding(
                   padding: EdgeInsets.only(top: 8),

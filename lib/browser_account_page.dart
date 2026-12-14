@@ -2272,7 +2272,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               lastExtraVerificationOwner != null &&
                   lastExtraVerificationOwner == sessionOwner &&
                   lastExtraVerification != null
-              ? Switch(value: lastExtraVerification!, onChanged: null)
+              ? Switch(
+                  value: lastExtraVerification!,
+                  onChanged: null,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                )
               : null,
         )
       else if (securityInfo == null && securityFailed)
@@ -2299,15 +2303,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               lastExtraVerificationOwner != null &&
                   lastExtraVerificationOwner == sessionOwner &&
                   lastExtraVerification != null
-              ? Switch(value: lastExtraVerification!, onChanged: null)
-              : const Padding(
-                  padding: EdgeInsets.all(12),
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
+              ? Switch(
+                  value: lastExtraVerification!,
+                  onChanged: null,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                )
+              : const SettingsSwitchLoading(),
         )
       else ...[
         if (securityFailed && !settingsOffline)
