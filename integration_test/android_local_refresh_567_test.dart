@@ -74,6 +74,8 @@ void main() {
       });
       var tick = 0, reads = 0;
       var scopeCurrent = true;
+      final firstRead = Completer<void>(), refreshRead = Completer<void>();
+      final copyRead = Completer<void>();
       final pending = Completer<void>(), afterTap = Completer<void>();
       final controller = ReadWorkspaceController(
         bridge: bridge,
@@ -88,8 +90,15 @@ void main() {
       Future<LocalDisplayResult?> read(String owner) async {
         expect(owner, 'synthetic-owner');
         final ordinal = ++reads;
-        if (ordinal == 2) await pending.future;
-        if (ordinal == 3) await afterTap.future;
+        if (ordinal == 1) firstRead.complete();
+        if (ordinal == 2) {
+          refreshRead.complete();
+          await pending.future;
+        }
+        if (ordinal == 3) {
+          copyRead.complete();
+          await afterTap.future;
+        }
         return (
           codes: [sample],
           routing: {'entry': 8},
@@ -98,6 +107,15 @@ void main() {
       }
 
       await controller.refresh();
+      expect(
+        controller.hasLoaded,
+        isTrue,
+        reason: 'synthetic workspace must hydrate',
+      );
+      expect(controller.signedIn, isTrue);
+      expect(controller.suspended, isFalse);
+      expect(controller.store.ownerId, 'synthetic-owner');
+      expect(controller.store.entries.single.totp, isTrue);
       final key = GlobalKey();
       final glyphs = find.text('0000 0001');
       Future<void> frames() async {
@@ -124,15 +142,18 @@ void main() {
             ),
           ),
         );
-        // ProductShell's first read is driven by its periodic Codes tick.
-        // Advance that tick explicitly, without advancing the injected clock.
-        await t.pump(const Duration(seconds: 1));
+        // Integration tests use real timers. A single pump is not a virtual
+        // advance. Deliver the intended synthetic foreground state, then wait
+        // on the actual callback rather than assuming the timer has fired.
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        expect(t.binding.lifecycleState, AppLifecycleState.resumed);
+        await firstRead.future.timeout(const Duration(seconds: 4));
         await frames();
         expect(reads, 1);
         expect(glyphs, findsOneWidget);
         final proofPublishedAt = tick;
         tick = proofPublishedAt + 1500;
-        await t.pump(const Duration(milliseconds: 1500));
+        await refreshRead.future.timeout(const Duration(seconds: 4));
         await frames();
         expect(reads, 2);
         expect(glyphs, findsOneWidget);
@@ -143,6 +164,7 @@ void main() {
         expect((await Clipboard.getData('text/plain'))?.text, sentinel);
         if (outcome == 'success' || outcome == 'copy-timeout') {
           pending.complete();
+          await copyRead.future.timeout(const Duration(milliseconds: 520));
           await frames();
           expect(
             reads,
