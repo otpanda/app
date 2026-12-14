@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -160,9 +159,10 @@ void main() {
     expect(card('Example'), dashes);
     expect(card('Next tile'), lower);
     await shot('loading');
-    if (evidence.isNotEmpty)
+    if (evidence.isNotEmpty) {
       File('$evidence/otpanda-568-bounds.txt')
           .writeAsStringSync('Example $dashes; Next tile $lower');
+    }
     await t.pumpWidget(const SizedBox());
   });
 }
