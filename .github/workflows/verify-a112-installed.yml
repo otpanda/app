@@ -1,54 +1,33 @@
-name: Verify v1.0.0a1.12 installed Android acceptance
-# One-off verification, manual only: runs the hardened installed-acceptance
-# script (tool/release-apk-acceptance.sh) from main against the exact APKs
-# built and signed by the tagged v1.0.0a1.12 release run 49173277895. It
-# rebuilds nothing and never touches the v1.0.0a1.12 tag, release, or assets.
-# The evidence binds to a1.12 through the pinned run head commit, artifact
-# IDs, and artifact ZIP sha256s below; the gate that runs is the unchanged
-# 12-upgrade + negative-control + exact-installed-apk-sha256 acceptance.
+name: Verify a1.12 to a1.13 Android upgrades
 on:
   workflow_dispatch:
+    inputs:
+      google_sha256:
+        description: Independently verified a1.13 Google APK hash
+        required: true
+        type: string
+      nogoogle_sha256:
+        description: Independently verified a1.13 no-Google APK hash
+        required: true
+        type: string
 permissions:
   contents: read
-  actions: read
 concurrency:
-  group: verify-a112-installed
+  group: verify-a113-from-a112
   cancel-in-progress: false
-env:
-  TOOLING_SHA: f22edf37645f3bbfc55b307da4448bde0f45582f
-  # Blob of tool/release-apk-acceptance.sh at TOOLING_SHA (the reviewed,
-  # hardened gate); asserted below so the proof is bound to that exact script.
-  EXPECTED_SCRIPT_BLOB: 4567c349c8b232ab3b833f95aa792422cf00b026
-  EXPECTED_RUN: '49173277895'
-  EXPECTED_SHA: fe2ac60a6edfbc3e4baf88ffada9a25cc548dace
-  GOOGLE_ARTIFACT_ID: '16701341098'
-  GOOGLE_ARTIFACT_SHA256: c28224ee5b9da228030ee34c71f0bad723ba3cb4f24b6bc317aa5c41f11879fc
-  FDROID_ARTIFACT_ID: '16700868667'
-  FDROID_ARTIFACT_SHA256: a54ad1f61a3172518afa9db4123b9a5674fabbeef7f7617c3d337485cec371f9
 jobs:
   installed:
-    # Manual verification of otpanda/app's own release only, dispatched from
-    # main; tooling is the immutable reviewed commit pinned at checkout.
-    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main'
+    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/verify-a113-from-a112'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
+    env:
+      GOOGLE_SHA: ${{ inputs.google_sha256 }}
+      NOGOOGLE_SHA: ${{ inputs.nogoogle_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TOOLING_SHA }}
           persist-credentials: false
-      - name: Record tooling provenance in the proof
-        run: |
-          set -euo pipefail
-          mkdir -p repair-out
-          test "$(git rev-parse HEAD)" = "$TOOLING_SHA"
-          test "$(git rev-parse HEAD:tool/release-apk-acceptance.sh)" = "$EXPECTED_SCRIPT_BLOB"
-          {
-            printf 'tooling commit: %s\n' "$(git rev-parse HEAD)"
-            printf 'release-apk-acceptance.sh blob: %s\n' "$(git rev-parse HEAD:tool/release-apk-acceptance.sh)"
-            printf 'test-release-apk-acceptance.sh blob: %s\n' "$(git rev-parse HEAD:tool/test-release-apk-acceptance.sh)"
-          } > repair-out/tooling-provenance.txt
-          cat repair-out/tooling-provenance.txt
+          fetch-depth: 2
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -56,48 +35,37 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Require the tagged release run and its artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Download exact public APKs and verify hashes
+        shell: bash
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN" --jq .head_sha)" = "$EXPECTED_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN/artifacts" --jq '.artifacts[] | [.id, .name] | @tsv' > artifacts.txt
-          grep -Fqx "$GOOGLE_ARTIFACT_ID	release-android-google" artifacts.txt
-          grep -Fqx "$FDROID_ARTIFACT_ID	release-android-fdroid" artifacts.txt
-      - name: Download the exact signed candidate artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
+          [[ $GOOGLE_SHA =~ ^[0-9a-f]{64}$ && $NOGOOGLE_SHA =~ ^[0-9a-f]{64}$ ]]
+          test "$(git rev-parse HEAD^)" = cac395046f3013a1612329fa27ca201eaf36e3cd
+          mkdir -p both repair-out
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          {
+            printf 'workflow ref: %s\nworkflow run: %s\n' "$GITHUB_WORKFLOW_REF" "$GITHUB_RUN_ID"
+            printf 'reviewed child: %s\ntag parent: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD^)"
+            git rev-parse HEAD:.github/workflows/verify-a112-installed.yml HEAD:tool/verify-immediately-previous-a113.sh HEAD:tool/release-apk-acceptance.sh HEAD:tool/verify-a113-apk-flavors.py
+          } | tee repair-out/tooling-provenance.txt
+          bash tool/test-verify-immediately-previous-a113.sh
+          for version in v1.0.0a1.12 v1.0.0a1.13; do
+            for suffix in '' -nogoogle; do
+              name="otpanda-android${suffix}-${version}.apk"
+              curl --proto '=https' -fLsS --max-time 90 "https://github.com/otpanda/app/releases/download/$version/$name" -o "both/$name"
+            done
+          done
+          printf '%s  %s\n' \
+            949eb6471e2a1bbdf19836f9a9aaa8501c159fc8aa0a14266b7458ca214bb38c both/otpanda-android-v1.0.0a1.12.apk \
+            fcd57a510f036df5b15066d6758ce3df2856f54dc5e70c1229c260812cb12f0e both/otpanda-android-nogoogle-v1.0.0a1.12.apk \
+            "$GOOGLE_SHA" both/otpanda-android-v1.0.0a1.13.apk \
+            "$NOGOOGLE_SHA" both/otpanda-android-nogoogle-v1.0.0a1.13.apk | tee repair-out/public-apk-sha256.txt | sha256sum -c -
+      - name: Check APK flavor packaging without signing in
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p candidate
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$GOOGLE_ARTIFACT_ID/zip" > google.zip
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$FDROID_ARTIFACT_ID/zip" > fdroid.zip
-          printf '%s  %s\n' "$GOOGLE_ARTIFACT_SHA256" google.zip "$FDROID_ARTIFACT_SHA256" fdroid.zip | sha256sum -c -
-          unzip -o google.zip -d candidate
-          unzip -o fdroid.zip -d candidate
-          rm google.zip fdroid.zip
-          test -f candidate/otpanda-android-v1.0.0a1.12.apk
-          test -f candidate/otpanda-android-nogoogle-v1.0.0a1.12.apk
-      - name: Download immutable pinned upgrade fixtures
-        run: |
-          mkdir -p repair-out original-alpha6 previous-alpha12 previous-alpha13 previous-alpha14 previous-alpha15
-          base=https://github.com/otpanda/app/releases/download/qualification-fixtures-2026-11-26
-          curl -fLsS "$base/original-alpha6-google.apk" -o original-alpha6/otpanda-android-google-native-candidate.apk
-          curl -fLsS "$base/original-alpha6-fdroid.apk" -o original-alpha6/otpanda-android-fdroid-native-candidate.apk
-          curl -fLsS "$base/broken-alpha7-google.apk" -o broken-alpha7.apk
-          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.12
-          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.12.apk" -o previous-alpha12/google.apk
-          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.12.apk" -o previous-alpha12/fdroid.apk
-          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.13
-          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.13.apk" -o previous-alpha13/google.apk
-          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.13.apk" -o previous-alpha13/fdroid.apk
-          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.14
-          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.14.apk" -o previous-alpha14/google.apk
-          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.14.apk" -o previous-alpha14/fdroid.apk
-          previous=https://github.com/otpanda/app/releases/download/v0.1.0-alpha.15
-          curl -fLsS "$previous/otpanda-android-google-v0.1.0-alpha.15.apk" -o previous-alpha15/google.apk
-          curl -fLsS "$previous/otpanda-android-fdroid-v0.1.0-alpha.15.apk" -o previous-alpha15/fdroid.apk
+          python3 tool/verify-a113-apk-flavors.py --self-test
+          python3 tool/verify-a113-apk-flavors.py both | tee repair-out/apk-flavor-proof.txt
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -120,8 +88,7 @@ jobs:
             qemu=$(timeout 15s adb shell getprop ro.boot.qemu | tr -d "\r"); [[ $qemu == 1 ]];
             booted=$(timeout 15s adb shell getprop sys.boot_completed | tr -d "\r"); [[ $booted == 1 ]];
             user=$(timeout 15s adb shell am get-current-user | tr -d "\r"); [[ $user == 0 ]];
-            home=$(timeout 15s adb shell cmd package resolve-activity --components --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d "\r");
-            case "$home" in com.google.android.apps.nexuslauncher/*|com.android.launcher3/*) ;; *) printf "Unexpected Home component: %s\n" "$home" >&2; exit 1;; esac;
+            home=$(bash tool/verify-immediately-previous-a113.sh resolve-home);
             launcher=${home%%/*};
             printf "serial=%s\ninitial_home=%s\n" "$ANDROID_SERIAL" "$home" > repair-out/emulator-setup.txt;
             timeout 15s adb shell pm disable-user --user 0 "$launcher";
@@ -129,9 +96,10 @@ jobs:
             disabled=$(timeout 15s adb shell pm list packages -d --user 0 "$launcher" | tr -d "\r");
             grep -Fxq "package:$launcher" <<< "$disabled";
             printf "disabled_launcher_user_0=%s\n" "$launcher" | tee -a repair-out/emulator-setup.txt' &&
-            GITHUB_REF_NAME=v1.0.0a1.12 bash tool/release-apk-acceptance.sh
+            bash tool/verify-immediately-previous-a113.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: verify-a112-installed-proof
+          name: verify-a113-from-a112-proof
           path: repair-out
+          retention-days: 7
