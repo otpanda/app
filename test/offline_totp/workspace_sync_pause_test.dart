@@ -103,36 +103,22 @@ void main() {
     },
   );
 
-  test(
-    'pause survives close and reopen; a real SIGKILL right after pause too',
-    () async {
-      final db = openDb(path);
-      final s = store(db);
-      s.applyLocal(snapshot(), [edit('label', 'A', 10)]);
-      s.pause(s.pending().single, WorkspacePauseCause.session, r1);
-      db.close();
-      var db2 = openDb(path, create: false);
-      var s2 = store(db2);
+  test('pause survives close and reopen', () {
+    final db = openDb(path);
+    final s = store(db);
+    s.applyLocal(snapshot(), [edit('label', 'A', 10)]);
+    s.pause(s.pending().single, WorkspacePauseCause.session, r1);
+    db.close();
+    final db2 = openDb(path, create: false);
+    try {
+      final s2 = store(db2);
       expect(s2.pending().single.stamp.editedAtMs, 10);
       expect(s2.eligiblePending(), isEmpty);
       expect(s2.paused().values.single, WorkspacePauseCause.session);
+    } finally {
       db2.close();
-
-      final r = await Process.run(resolveDartExecutable(), [
-        'run',
-        'test/offline_totp/support/outbox_child.dart',
-        path,
-        'pause-kill-after-commit',
-      ]);
-      expect(r.exitCode, isNot(0));
-      db2 = openDb(path, create: false);
-      s2 = store(db2);
-      // The killed child replaced the pause with an authority pause for the same op.
-      expect(s2.paused().values.single, WorkspacePauseCause.authority);
-      expect(s2.pending().single.value, 'A');
-      db2.close();
-    },
-  );
+    }
+  });
 
   test('re-arm is cause specific and only on a changed watched revision', () {
     final db = openDb(path);

@@ -1,3 +1,7 @@
+// Leave room for bounded compiler/child diagnostics and cleanup to finish.
+@Timeout(Duration(seconds: 50))
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,7 +10,9 @@ import 'package:otpanda_client/offline_totp/workspace_bootstrap.dart';
 import 'package:otpanda_client/offline_totp/workspace_edit_journal.dart';
 import 'package:otpanda_client/offline_totp/workspace_sync_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/offline_totp/workspace_sync_pause.dart';
 
+import 'support/outbox_process.dart';
 import 'support/outbox_support.dart';
 
 final class _Transport implements WorkspaceSyncTransport {
@@ -23,28 +29,33 @@ final class _Transport implements WorkspaceSyncTransport {
 void main() {
   late Directory dir;
   late String path;
+  var safeToDelete = true;
+  String? crashPhase;
   setUp(() {
+    safeToDelete = true;
+    crashPhase = null;
     dir = Directory.systemTemp.createTempSync('otpanda-outbox-');
-    path = '${dir.path}/db';
+    path = '${dir.path}${Platform.pathSeparator}db';
   });
-  tearDown(() => dir.deleteSync(recursive: true));
-
-  Future<int> child(String phase) async {
-    final r = await Process.run(resolveDartExecutable(), [
-      'run',
-      'test/offline_totp/support/outbox_child.dart',
-      path,
-      phase,
-    ]);
-    if (r.exitCode == 64) fail('child: ${r.stderr}');
-    return r.exitCode;
-  }
+  tearDown(() {
+    if (!safeToDelete) {
+      fail('Outbox child not reaped; retained fixture at ${dir.path}');
+    }
+    dir.deleteSync(recursive: true);
+    expect(dir.existsSync(), isFalse);
+    if (crashPhase case final phase?) {
+      stdout.writeln('$phase fixture cleanup OK');
+    }
+  });
 
   /// Seeds one pending label edit (stamp 10) and closes the database.
   void seed() {
     final db = openDb(path);
-    store(db).applyLocal(snapshot(), [edit('label', 'OLD', 10)]);
-    db.close();
+    try {
+      store(db).applyLocal(snapshot(), [edit('label', 'OLD', 10)]);
+    } finally {
+      db.close();
+    }
   }
 
   test(
@@ -237,18 +248,77 @@ void main() {
     expect(resolveDartExecutable(), isNotEmpty);
   });
 
-  group('process death (real SIGKILL of a child process)', () {
+  group('process death (witnessed abrupt termination)', () {
+    late String executable;
+    var canDeleteBundle = false;
+    setUpAll(() async {
+      final buildDir = Directory.systemTemp.createTempSync(
+        'otpanda-outbox-cli-',
+      );
+      addTearDown(() {
+        if (!canDeleteBundle) {
+          stdout.writeln('Retaining outbox CLI directory at ${buildDir.path}');
+          return;
+        }
+        buildDir.deleteSync(recursive: true);
+        expect(buildDir.existsSync(), isFalse);
+        stdout.writeln('Outbox CLI bundle cleanup OK');
+      });
+      executable = await buildOutboxChild(buildDir.path);
+      // Failed builds cannot prove their tool descendants have released it.
+      canDeleteBundle = true;
+    });
+
+    Future<void> killAt(String phase) {
+      crashPhase = phase;
+      return terminateOutboxAt(
+        executable,
+        path,
+        phase,
+        onUnreaped: () {
+          safeToDelete = false;
+          canDeleteBundle = false;
+        },
+        log: stdout.writeln,
+      );
+    }
+
+    Future<void> reopen(
+      Future<void> Function(EncryptedWorkspaceDatabase db) verify,
+    ) async {
+      final db = openDb(path, create: false);
+      try {
+        await verify(db);
+      } finally {
+        db.close();
+      }
+    }
+
+    test('a child that never reaches its phase cannot pass', () async {
+      seed();
+      await expectLater(
+        killAt('invalid-phase'),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('Child exited before marker'), contains('exit=64')),
+          ),
+        ),
+      );
+    });
+
     test(
-      'killed before the local commit: no pending edit, UI unchanged',
+      'killed before the local commit: old intent and UI unchanged',
       () async {
         seed();
-        final code = await child('local-kill-before-commit');
-        expect(code, isNot(0));
-        final db = openDb(path, create: false);
-        final s = store(db);
-        expect(s.pending().single.value, 'OLD');
-        expect(DurableAccess.snapshotLabel(db), 'svc');
-        db.close();
+        await killAt('local-kill-before-commit');
+        await reopen((db) async {
+          final pending = store(db).pending().single;
+          expect(pending.value, 'OLD');
+          expect(pending.stamp.editedAtMs, 10);
+          expect(DurableAccess.snapshotLabel(db), 'svc');
+        });
       },
     );
 
@@ -256,16 +326,17 @@ void main() {
       'killed after the local commit: both UI and pending survive',
       () async {
         seed();
-        expect(await child('local-kill-after-commit'), isNot(0));
-        final db = openDb(path, create: false);
-        final s = store(db);
-        expect(s.pending().single.value, 'NEW');
-        expect(s.pending().single.stamp.editedAtMs, 20);
-        expect(DurableAccess.snapshotLabel(db), 'NEW');
-        final t = _Transport((e) => [e]);
-        await WorkspaceSyncPump(s, t, admitted: (_) => true).nudge();
-        expect(s.pending(), isEmpty);
-        db.close();
+        await killAt('local-kill-after-commit');
+        await reopen((db) async {
+          final s = store(db);
+          expect(s.pending().single.value, 'NEW');
+          expect(s.pending().single.stamp.editedAtMs, 20);
+          expect(DurableAccess.snapshotLabel(db), 'NEW');
+          final t = _Transport((e) => [e]);
+          await WorkspaceSyncPump(s, t, admitted: (_) => true).nudge();
+          expect(t.submitted, hasLength(1));
+          expect(s.pending(), isEmpty);
+        });
       },
     );
 
@@ -273,15 +344,17 @@ void main() {
       'killed inside confirm before commit: still pending, resubmits once',
       () async {
         seed();
-        expect(await child('confirm-kill-before-commit'), isNot(0));
-        final db = openDb(path, create: false);
-        final s = store(db);
-        expect(s.pending().single.stamp.editedAtMs, 10);
-        final t = _Transport((e) => [e]);
-        await WorkspaceSyncPump(s, t, admitted: (_) => true).nudge();
-        expect(t.submitted.length, 1);
-        expect(s.pending(), isEmpty);
-        db.close();
+        await killAt('confirm-kill-before-commit');
+        await reopen((db) async {
+          final s = store(db);
+          expect(s.pending().single.value, 'OLD');
+          expect(s.pending().single.stamp.editedAtMs, 10);
+          expect(DurableAccess.snapshotLabel(db), 'svc');
+          final t = _Transport((e) => [e]);
+          await WorkspaceSyncPump(s, t, admitted: (_) => true).nudge();
+          expect(t.submitted, hasLength(1));
+          expect(s.pending(), isEmpty);
+        });
       },
     );
 
@@ -289,14 +362,46 @@ void main() {
       'killed after confirm commit: acknowledged, nothing resubmitted',
       () async {
         seed();
-        expect(await child('confirm-kill-after-commit'), isNot(0));
-        final db = openDb(path, create: false);
-        final s = store(db);
-        expect(s.pending(), isEmpty);
-        final t = _Transport((e) => [e]);
-        await WorkspaceSyncPump(s, t, admitted: (_) => true).nudge();
-        expect(t.submitted, isEmpty);
-        db.close();
+        await killAt('confirm-kill-after-commit');
+        await reopen((db) async {
+          final s = store(db);
+          expect(s.pending(), isEmpty);
+          expect(DurableAccess.snapshotLabel(db), 'svc');
+          final t = _Transport((e) => [e]);
+          await WorkspaceSyncPump(s, t, admitted: (_) => true).nudge();
+          expect(t.submitted, isEmpty);
+          expect(s.pending(), isEmpty);
+        });
+      },
+    );
+
+    test(
+      'killed after pause commit: same edit remains paused for authority',
+      () async {
+        final initial = openDb(path);
+        try {
+          final s = store(initial);
+          s.applyLocal(snapshot(), [edit('label', 'A', 10)]);
+          s.pause(
+            s.pending().single,
+            WorkspacePauseCause.session,
+            const WorkspaceRevisions(
+              session: 's1',
+              bootstrap: 'b1',
+              client: 'c1',
+            ),
+          );
+        } finally {
+          initial.close();
+        }
+        await killAt('pause-kill-after-commit');
+        await reopen((db) async {
+          final s = store(db);
+          expect(s.paused().values.single, WorkspacePauseCause.authority);
+          expect(s.pending().single.value, 'A');
+          expect(s.pending().single.stamp.editedAtMs, 10);
+          expect(s.eligiblePending(), isEmpty);
+        });
       },
     );
   });
