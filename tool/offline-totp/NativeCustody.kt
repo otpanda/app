@@ -1,7 +1,11 @@
 package org.otpanda.totp
 
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 
 // Native seed custody v2: the Kotlin side of the Dart NativeSeedCustody contract (owner, entry, seed version, local epoch, version floors,
 // minimum-accepted versions, snapshots, disable/enable, durable metadata). Pure JVM logic over KeyVault (platform key vault) and OwnerStateStore
@@ -250,7 +254,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
             } finally { seed.fill(0) }
         }
 
-    fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String = synchronized(lock) {
+    private fun liveKey(owner: String, entry: String, seedVersion: Long): Pair<Rec, SecretKey> {
         checkIds(owner, entry); checkVersion(seedVersion)
         val state = load(owner)
         val rec = state.records[entry]
@@ -262,10 +266,67 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         } ?: fail(CustodyError.MISSING_KEY)
         if (key.algorithm != rec.algorithm.jcaName) fail(CustodyError.TAMPER)
         if (rec.version != seedVersion) fail(CustodyError.VERSION_CONFLICT)
-        try { TotpCalculator.generate(key, unixSeconds, rec.algorithm, rec.digits, rec.period).code }
-        catch (_: IllegalArgumentException) { fail(CustodyError.INVALID_INPUT) }
-        catch (e: Exception) {
-            fail(when (classifyKeyFailure(e)) { is CodeResult.Locked -> CustodyError.LOCKED; is CodeResult.Invalidated -> CustodyError.MISSING_KEY; else -> CustodyError.UNAVAILABLE })
+        return rec to key
+    }
+
+    private inline fun <T> liveOperation(run: () -> T): T = try { run() }
+    catch (_: IllegalArgumentException) { fail(CustodyError.INVALID_INPUT) }
+    catch (e: Exception) {
+        fail(when (classifyKeyFailure(e)) { is CodeResult.Locked -> CustodyError.LOCKED; is CodeResult.Invalidated -> CustodyError.MISSING_KEY; else -> CustodyError.UNAVAILABLE })
+    }
+
+    fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String = synchronized(lock) {
+        val (rec, key) = liveKey(owner, entry, seedVersion)
+        liveOperation { TotpCalculator.generate(key, unixSeconds, rec.algorithm, rec.digits, rec.period).code }
+    }
+
+    /** A lease is opaque, process-local and period-bound. The caller holds its own code only for its current display scope. */
+    internal sealed interface DisplayCode {
+        class Derived(val code: String, val lease: String) : DisplayCode
+        data object Reused : DisplayCode
+    }
+    private val displayLeaseKey by lazy {
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        try { SecretKeySpec(bytes, "HmacSHA256") } finally { bytes.fill(0) }
+    }
+
+    /** Recheck key *use* rather than just whether its handle/catalog exists, but do not derive a same-period TOTP on a lease hit.
+     * The raw seed-key HMAC never leaves this method; the returned lease is authenticated with a process-local random key.
+     * The live HMAC input cannot be an eight-byte TOTP counter. This pathway never caches digits natively. */
+    internal fun readDisplayCode(owner: String, entry: String, seedVersion: Long, unixSeconds: Long, priorLease: String?): DisplayCode = synchronized(lock) {
+        if (unixSeconds !in 0..CUSTODY_MAX_SAFE_INT || (priorLease != null && !priorLease.matches(Regex("[0-9a-f]{64}")))) fail(CustodyError.INVALID_INPUT)
+        val (rec, key) = liveKey(owner, entry, seedVersion)
+        val probe = "otpanda/display-live-key/v1:${rec.alias}:${unixSeconds / rec.period}".toByteArray(Charsets.UTF_8)
+        val lease = liveOperation {
+            val mac = Mac.getInstance(rec.algorithm.jcaName)
+            mac.init(key)
+            val live = mac.doFinal(probe)
+            try {
+                val local = Mac.getInstance("HmacSHA256")
+                local.init(displayLeaseKey)
+                local.update(probe)
+                val digest = local.doFinal(live)
+                try { hex(digest) } finally { digest.fill(0) }
+            } finally { live.fill(0) }
+        }
+        if (priorLease != null) {
+            if (!MessageDigest.isEqual(priorLease.toByteArray(Charsets.US_ASCII), lease.toByteArray(Charsets.US_ASCII))) fail(CustodyError.DENIED)
+            DisplayCode.Reused
+        } else {
+            val code = liveOperation { TotpCalculator.generate(key, unixSeconds, rec.algorithm, rec.digits, rec.period).code }
+            DisplayCode.Derived(code, lease)
+        }
+    }
+
+    internal data class DisplayRequest(val entry: String, val seedVersion: Long, val unixSeconds: Long, val lease: String?)
+    internal data class DisplayReply(val entry: String, val unixSeconds: Long, val outcome: DisplayCode?, val error: String?)
+
+    internal fun readDisplayBatch(owner: String, items: List<DisplayRequest>): List<DisplayReply> = synchronized(lock) {
+        checkIds(owner)
+        if (items.size > 4096) fail(CustodyError.INVALID_INPUT)
+        items.map { req ->
+            try { DisplayReply(req.entry, req.unixSeconds, readDisplayCode(owner, req.entry, req.seedVersion, req.unixSeconds, req.lease), null) }
+            catch (f: CustodyFailure) { DisplayReply(req.entry, req.unixSeconds, null, f.error.name) }
         }
     }
 
