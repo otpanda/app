@@ -242,6 +242,19 @@ class InviteHostBridge extends Bridge implements SharingInviteBridge {
   }
 }
 
+/// The API answers used, invalid, expired and revoked invites with the same
+/// 404; this stub replies with that status at the bridge boundary.
+class UsedInviteBridge extends InviteHostBridge {
+  UsedInviteBridge(this.replyStatus);
+  final int replyStatus;
+  @override
+  Future<SessionResponse> acceptPendingInvite() async {
+    pending = false;
+    accepts++;
+    return SessionResponse(replyStatus, '{}');
+  }
+}
+
 class OwnerHostBridge extends Bridge implements SharingManagementBridge {
   final transport = ShellSharingTransport();
   @override
@@ -466,6 +479,78 @@ void main() {
       await t.pump(const Duration(seconds: 2));
       expect(b.accepts, 1);
       expect(find.byKey(const Key('accept-success')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'restored invite with a stubbed 404 shows an honest error and never enters codes',
+    (t) async {
+      final b = UsedInviteBridge(404)
+        ..status = 'restored'
+        ..automatic = true;
+      String? route;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            accountOnly: true,
+            navigation: 'invite',
+            onNavigate: (r) => route = r,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(b.accepts, 1);
+      expect(b.pending, false);
+      expect(
+        find.text(
+          'This invite link is invalid, expired or revoked. Ask the owner for a new one.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('accept-retry')), findsNothing);
+      expect(find.byKey(const Key('accept-done')), findsNothing);
+      expect(find.byKey(const Key('accept-success')), findsNothing);
+      await t.pump(const Duration(seconds: 2));
+      expect(b.accepts, 1);
+      expect(route, isNull);
+    },
+  );
+
+  testWidgets(
+    'mounted tokenless invite entry explains the tab no longer holds the link without accepting or navigating',
+    (t) async {
+      final b = UsedInviteBridge(404)
+        ..status = 'restored'
+        ..pending = false;
+      String? route;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: otpandaTheme(),
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            accountOnly: true,
+            navigation: 'invite',
+            onNavigate: (r) => route = r,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(b.accepts, 0);
+      expect(
+        find.text(
+          'Open the original invite link again. This tab no longer holds it. If you already accepted, check your codes.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('accept-done')), findsNothing);
+      expect(find.byKey(const Key('accept-success')), findsNothing);
+      await t.pump(const Duration(seconds: 2));
+      expect(b.accepts, 0);
+      expect(route, isNull);
     },
   );
 
