@@ -81,16 +81,30 @@ void main() {
       final monotonic = Stopwatch()..start();
       final started = <int, int>{};
       final admitted = <int, int>{};
-      final shown = <int, String>{};
-      Future<int> waitForFrame(int at) async {
+      // Value-based period oracle: the production RefreshBar key exists only
+      // when the local tile has an active code for that period. No digits.
+      bool barRendered(int at) => find
+          .byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey<Object> &&
+                (w.key! as ValueKey<Object>).value ==
+                    'local/${entries.first.id}/$at',
+          )
+          .evaluate()
+          .isNotEmpty;
+      // Milliseconds from [baseMs] (boundary or callback start) to the
+      // rendered frame, with stage markers that never name a code.
+      Future<int> waitForFrame(int at, int baseMs) async {
         final wait = Stopwatch()..start();
         while (wait.elapsedMilliseconds < 6500) {
           await t.pump(const Duration(milliseconds: 16));
-          final glyph = shown[at];
-          if (glyph != null && find.text(glyph).evaluate().isNotEmpty) {
-            return monotonic.elapsedMilliseconds - started[at]!;
+          if (barRendered(at)) {
+            return monotonic.elapsedMilliseconds - baseMs;
           }
         }
+        debugPrint(
+          'DISPLAY_STALL at=$at callback_started=${started.containsKey(at)} answer_current=${admitted.containsKey(at)} rendered=false',
+        );
         throw StateError('No matching period rendered inside fixture wait');
       }
 
@@ -171,8 +185,6 @@ void main() {
                       requested,
                       () => monotonic.elapsedMilliseconds - started[requested]!,
                     );
-                    shown[requested] =
-                        '${code.value.substring(0, 4)} ${code.value.substring(4)}';
                   }
                 }
                 return answer;
@@ -185,10 +197,12 @@ void main() {
             ),
           ),
         );
-        final first = await waitForFrame(period);
+        final first = await waitForFrame(period, started[period]!);
+        // Exact boundary jump; boundary-to-frame is the rollover latency.
         now = period + 30000;
-        final rollover = await waitForFrame(now);
-        expect(shown[now], isNot(shown[period]));
+        final boundaryMs = monotonic.elapsedMilliseconds;
+        debugPrint('DISPLAY_MARKER boundary period=$now');
+        final rollover = await waitForFrame(now, boundaryMs);
         expect(first, lessThan(2000));
         expect(rollover, lessThan(2000));
         debugPrint(
