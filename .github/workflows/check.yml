@@ -51,11 +51,9 @@ jobs:
       - name: Check formatting (advisory until a one-time reformat lands after the App53 merge)
         continue-on-error: true
         run: dart format --output=none --set-exit-if-changed lib test
+      # The full default suite already runs the mounted native/web transfer
+      # fixtures with their test-defined flags, under the same job environment.
       - run: flutter test
-      - name: Qualify native transfer composition with synthetic channels
-        run: flutter test test/native/native_export_root_qualification_test.dart test/native/import_current_root_qualification_test.dart test/transfer/native_export_identity_test.dart test/transfer/android_export_saver_test.dart
-      - name: Qualify mounted web transfer with release flags enabled
-        run: flutter test test/browser_import_root_test.dart test/transfer test/sharing_page_test.dart
       - run: flutter build web --base-href /app/ --no-wasm-dry-run --dart-define=APP_VERSION=dev-${{ github.sha }}
       - run: python3 tool/check_generated_web.py
       - uses: actions/upload-artifact@v4
