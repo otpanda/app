@@ -12,6 +12,8 @@ private class V2Vault : KeyVault {
     var deleteDown = false
     var listDown = false
     var wrongAlgorithm = false
+    var keyOverride: SecretKey? = null
+    var onKey: (() -> Unit)? = null
     override fun containsAlias(alias: String) = alias in keys
     override fun aliases(): Set<String> { if (listDown) throw VaultException(VaultException.Kind.UNAVAILABLE, "list"); return keys.keys.toSet() }
     override fun importSeed(alias: String, seed: ByteArray, algorithm: TotpCalculator.Algorithm): ProtectionReport {
@@ -19,7 +21,7 @@ private class V2Vault : KeyVault {
         keys[alias] = SecretKeySpec(seed.copyOf(), if (wrongAlgorithm) "HmacSHA1" else algorithm.jcaName)
         return ProtectionReport(hardware, if (hardware) "secure_hardware" else "software")
     }
-    override fun key(alias: String): SecretKey? { keyError?.let { throw VaultException(it, "key") }; return keys[alias] }
+    override fun key(alias: String): SecretKey? { keyError?.let { throw VaultException(it, "key") }; onKey?.invoke(); return keyOverride ?: keys[alias] }
     override fun delete(alias: String) { if (deleteDown) throw VaultException(VaultException.Kind.UNAVAILABLE, "del"); keys.remove(alias) }
     override fun probe(): ProtectionReport { importError?.let { throw VaultException(it, "probe") }; return ProtectionReport(hardware, "x") }
 }
@@ -28,7 +30,8 @@ private class V2Store : OwnerStateStore {
     val docs = HashMap<String, String>()
     var down = false
     var writeDown = false
-    override fun read(key: String): String? { if (down) throw java.io.IOException("down"); return docs[key] }
+    var reads = 0
+    override fun read(key: String): String? { reads++; if (down) throw java.io.IOException("down"); return docs[key] }
     override fun write(key: String, text: String) { if (down || writeDown) throw java.io.IOException("down"); docs[key] = text }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("down"); return docs.keys.toSet() }
 }
@@ -68,6 +71,74 @@ fun main() {
         want(CustodyError.INVALID_INPUT) { t.c.generateBatch("o", (1..4097).map { NativeSeedCustodyCore.BatchRequest("e", 1, 59) }) }
     }
 
+
+    // Display reuse is conditional on a real key operation, the exact key, scope and period, and current durable admission.
+    run {
+        val t = Env(); t.prov(); t.prov(o = "other"); t.prov(e = "other")
+        fun display(time: Long, lease: String? = null, owner: String = "o", entry: String = "e", version: Long = 1) =
+            t.c.readDisplayCode(owner, entry, version, time, lease)
+        val first = display(31) as NativeSeedCustodyCore.DisplayCode.Derived
+        check(first.code == t.gen(t = 31))
+        check(display(59, first.lease) == NativeSeedCustodyCore.DisplayCode.Reused)
+        want(CustodyError.DENIED) { display(60, first.lease) }
+        want(CustodyError.DENIED) { display(59, first.lease, owner = "other") }
+        want(CustodyError.DENIED) { display(59, first.lease, entry = "other") }
+        want(CustodyError.INVALID_INPUT) { display(59, "not-a-lease") }
+        t.vault.keyError = VaultException.Kind.LOCKED
+        want(CustodyError.LOCKED) { display(59, first.lease) }
+        t.vault.keyError = VaultException.Kind.INVALIDATED
+        want(CustodyError.MISSING_KEY) { display(59, first.lease) }
+        t.vault.keyError = null
+        t.vault.keyOverride = object : SecretKey {
+            override fun getAlgorithm() = SHA1.jcaName
+            override fun getFormat(): String? = null
+            override fun getEncoded(): ByteArray? = null
+        }
+        want(CustodyError.UNAVAILABLE) { display(59, first.lease) } // handle exists but cannot perform the operation
+        t.vault.keyOverride = null
+        val alias = custodyAlias("o", "e", 1, SHA1, 8, 30, 0)
+        val original = t.vault.keys.remove(alias)!!
+        want(CustodyError.MISSING_KEY) { display(59, first.lease) }
+        t.vault.keys[alias] = SecretKeySpec(ByteArray(20) { 1 }, SHA1.jcaName)
+        want(CustodyError.DENIED) { display(59, first.lease) }
+        t.vault.keys[alias] = original
+        val next = display(60) as NativeSeedCustodyCore.DisplayCode.Derived
+        check(next.code == t.gen(t = 60) && next.lease != first.lease)
+        check(display(61, next.lease) == NativeSeedCustodyCore.DisplayCode.Reused)
+        val replacementCore = NativeSeedCustodyCore(t.vault, t.store)
+        want(CustodyError.DENIED) { replacementCore.readDisplayCode("o", "e", 1, 61, next.lease) }
+        t.store.down = true
+        want(CustodyError.METADATA_UNAVAILABLE) { display(61, next.lease) }
+        t.store.down = false
+        t.c.clearOwner("o", 0)
+        want(CustodyError.NOT_FOUND) { display(61, next.lease) }
+        val channel = NativeCustodyChannelHandler(Env().also { it.prov() }.c)
+        fun request(prior: Any?) = mapOf("owner" to "o", "items" to listOf(mapOf("entry" to "e", "seedVersion" to 1, "unixSeconds" to 59, "lease" to prior)))
+        val fresh = ((channel.handle("readDisplayBatch", request(null)) as ChannelReply.Ok).value as List<*>).single() as Map<*, *>
+        check(fresh.keys == setOf("entry", "unixSeconds", "code", "lease") && fresh["code"] == "94287082")
+        val reused = ((channel.handle("readDisplayBatch", request(fresh["lease"])) as ChannelReply.Ok).value as List<*>).single()
+        check(reused == mapOf("entry" to "e", "unixSeconds" to 59L, "reused" to true))
+        check(channel.handle("readDisplayBatch", request(3)) == ChannelReply.Err("INVALID_INPUT"))
+        println("PASS display lease requires fresh key use and exact scope, period and key material")
+    }
+
+    // Bounded metadata reads still fence the whole set; no per-item use of a stale owner document escapes.
+    run {
+        val t = Env(); t.prov(); t.prov(e = "f")
+        fun req(e: String) = NativeSeedCustodyCore.DisplayRequest(e, 1, 59, null)
+        val items = listOf(req("e"), req("f"))
+        t.store.reads = 0
+        check(t.c.readDisplayBatch("o", items).all { it.outcome is NativeSeedCustodyCore.DisplayCode.Derived })
+        check(t.store.reads == 2)
+        val key = ownerKey("o")
+        val original = t.store.docs.getValue(key)
+        t.vault.onKey = { t.store.docs[key] = original.replace("disabled 0", "disabled 1") }
+        check(t.c.readDisplayBatch("o", items).all { it.outcome == null && it.error == CustodyError.DENIED.name })
+        t.store.docs[key] = original
+        t.vault.onKey = { t.store.down = true }
+        check(t.c.readDisplayBatch("o", items).all { it.outcome == null && it.error == CustodyError.METADATA_UNAVAILABLE.name })
+        println("PASS display batch metadata boundary and bounded reads")
+    }
 
     // Sign-out/owner-switch purge versus persistent opt-out; default ON and explicit opt-out are each preserved; durable catalog survives restart.
     run {

@@ -28,6 +28,22 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   NativeWorkspaceSnapshot? _snapshot;
   NativeWorkspaceUnlockSession? _session;
   NativeWorkspaceCodeReader? _codes;
+  ({
+    NativeWorkspaceSnapshot snapshot,
+    LocalCodesDisplayScope mount,
+    Object? admissionScope,
+    NativeWorkspaceCodeReader reader,
+    void Function() unlisten,
+  })?
+  _displayReader;
+
+  void clearDisplayReuse() {
+    final existing = _displayReader;
+    _displayReader = null;
+    existing?.unlisten();
+    existing?.reader.close();
+  }
+
   int _generation = 0;
   bool _disposed = false;
   bool Function()? _unlocked;
@@ -41,6 +57,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// opt-out as a confirmed retirement, and do not suspend newer epochs.
   void setEraseCheck(String owner, int? through) {
     if (_disposed || _checkingErase[owner] == through) return;
+    clearDisplayReuse();
     if (through == null) {
       _checkingErase.remove(owner);
     } else {
@@ -60,6 +77,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     if (_disposed || epoch <= (_retiredThrough[owner] ?? -1)) return;
     _retiredThrough[owner] = epoch;
     if (_snapshot?.ownerId == owner && _epoch <= epoch) {
+      clearDisplayReuse();
       _codes?.close();
       _codes = null;
       _local = const [];
@@ -438,6 +456,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         return;
       }
       _session = opened;
+      clearDisplayReuse();
       _snapshot = saved;
       _codes = NativeWorkspaceCodeReader(
         custody: custody,
@@ -621,29 +640,61 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
-  /// The expiry display uses a fresh, single-period read, never a saved code
-  /// or the mixed local/server batch route. Its result cannot outlive the
-  /// exact mounted snapshot or unlock lifetime that authorized the read.
-  Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
+  /// The expiry display renews a fresh custody proof for a single period,
+  /// never from the mixed local/server batch route or disk. Reuse can only
+  /// happen within the exact admitted mount and native unlock lifetime.
+  Future<LocalDisplayResult?> readLocalDisplay(
+    String owner, {
+    LocalCodesDisplayScope? mount,
+    Object? admissionScope,
+  }) async {
     final saved = snapshot, custody = _custody, generation = _generation;
     if (saved == null || custody == null || owner != saved.ownerId) return null;
     bool current() =>
         !_disposed &&
         generation == _generation &&
+        (mount?.active ?? true) &&
         identical(snapshot, saved) &&
         !_localDenied(owner, saved.epoch);
     if (!current()) return null;
-    final reader = NativeWorkspaceCodeReader(
-      custody: custody,
-      owner: owner,
-      epoch: saved.epoch,
-      stillUnlocked: current,
-      clock: clock,
-    );
+    final old = _displayReader;
+    final caching = mount != null && custody is NativeDisplayCodeCustody;
+    final NativeWorkspaceCodeReader reader;
+    if (caching &&
+        old != null &&
+        identical(old.snapshot, saved) &&
+        identical(old.mount, mount) &&
+        old.admissionScope == admissionScope) {
+      reader = old.reader;
+    } else {
+      if (caching) clearDisplayReuse();
+      reader = NativeWorkspaceCodeReader(
+        custody: custody,
+        owner: owner,
+        epoch: saved.epoch,
+        stillUnlocked: current,
+        clock: clock,
+        reuseWithinPeriod: caching,
+      );
+      if (mount != null && caching) {
+        final unlisten = mount.onClose(() {
+          if (identical(_displayReader?.reader, reader)) clearDisplayReuse();
+        });
+        _displayReader = (
+          snapshot: saved,
+          mount: mount,
+          admissionScope: admissionScope,
+          reader: reader,
+          unlisten: unlisten,
+        );
+      }
+    }
+    bool proofCurrent() =>
+        current() && (!caching || identical(_displayReader?.reader, reader));
     try {
       final entries = saved.entries.where((e) => e.manage && e.totp);
       final read = await reader.readWithRouting(entries);
-      if (!current()) return null;
+      if (!proofCurrent()) return null;
       return (
         codes: _eligibleLocalCodes(saved, read.codes),
         routing: Map<String, int>.unmodifiable({
@@ -653,12 +704,12 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
                     entry.expectedDigits == digits)
               entry.id: digits,
         }),
-        current: current,
+        current: proofCurrent,
       );
     } catch (_) {
       return null;
     } finally {
-      reader.close();
+      if (!caching) reader.close();
     }
   }
 
@@ -697,6 +748,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
     final kept = _keepPending(saved);
     session.cache.save(kept);
+    clearDisplayReuse();
     _snapshot = kept;
     _local = const [];
     notifyListeners();
@@ -723,6 +775,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     // A metadata-only edit keeps eligible codes, but a removal or a changed
     // digit policy must never let a previous period return on reappearance.
     _local = _eligibleLocalCodes(saved, _local);
+    clearDisplayReuse();
     _snapshot = saved;
     notifyListeners();
   }
@@ -746,6 +799,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   void lock() {
     ++_generation;
+    clearDisplayReuse();
     _codes?.close();
     _codes = null;
     _custody = null;

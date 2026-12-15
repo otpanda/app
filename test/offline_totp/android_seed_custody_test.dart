@@ -38,6 +38,79 @@ void main() {
     pending.complete({'epoch': 0, 'enabled': true});
     await t.pump();
   });
+  test(
+    'display channel only accepts reuse for an exact lease request',
+    () async {
+      final lease = List.filled(64, '0').join();
+      const req = BatchCodeRequest(
+        entryId: 'entry',
+        seedVersion: 7,
+        unixSeconds: 59,
+      );
+      Map<String, Object?> result(Map<String, Object?> payload) => {
+        'entry': 'entry',
+        'unixSeconds': 59,
+        ...payload,
+      };
+      Future<DisplayCodeCheck> run(String? previous, Object? reply) async {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'readDisplayBatch');
+          expect(call.arguments, {
+            'owner': 'owner',
+            'items': [
+              {
+                'entry': 'entry',
+                'seedVersion': 7,
+                'unixSeconds': 59,
+                'lease': previous,
+              },
+            ],
+          });
+          return reply;
+        });
+        return (await custody.readDisplayBatch('owner', [
+          (code: req, lease: previous),
+        ])).single;
+      }
+
+      expect(
+        await run(null, [
+          result({'code': '123456', 'lease': lease}),
+        ]),
+        isA<DisplayCodeDerived>(),
+      );
+      expect(
+        await run(lease, [
+          result({'reused': true}),
+        ]),
+        isA<DisplayCodeReused>(),
+      );
+      expect(
+        await run(lease, [
+          result({'error': 'LOCKED'}),
+        ]),
+        isA<DisplayCodeDenied>(),
+      );
+      await expectLater(
+        run(null, [
+          result({'reused': true}),
+        ]),
+        throwsA(isA<CustodyException>()),
+      );
+      await expectLater(
+        run(lease, [
+          result({'reused': true, 'unixSeconds': 60}),
+        ]),
+        throwsA(isA<CustodyException>()),
+      );
+      await expectLater(
+        run(lease, [
+          result({'code': '123456', 'lease': lease}),
+        ]),
+        throwsA(isA<CustodyException>()),
+      );
+    },
+  );
   test('owner state is strict, read-only metadata', () async {
     messenger.setMockMethodCallHandler(channel, (c) async {
       expect(c.method, 'readOwnerState');

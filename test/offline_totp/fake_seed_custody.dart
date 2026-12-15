@@ -14,7 +14,8 @@ import 'package:otpanda_client/offline_totp.dart';
 /// the store unlocked, available and keyed) and non-secret metadata (epochs,
 /// version floors, snapshot order, pending purges), which is always writable
 /// so a logical deny never waits for the store.
-final class FakeSeedCustody implements NativeSeedCustody {
+final class FakeSeedCustody
+    implements NativeSeedCustody, NativeDisplayCodeCustody {
   FakeSeedCustody({
     List<int>? key,
     this.reportedProtection = CustodyProtection.osEncrypted,
@@ -230,13 +231,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
     _floor[k] = seedVersion;
   }
 
-  @override
-  Future<String> generate({
-    required String ownerId,
-    required String entryId,
-    required int seedVersion,
-    required int unixSeconds,
-  }) async {
+  _Record _readLive(String ownerId, String entryId, int seedVersion) {
     if (!validCustodyId(ownerId) ||
         !validCustodyId(entryId) ||
         seedVersion < 1 ||
@@ -257,6 +252,17 @@ final class FakeSeedCustody implements NativeSeedCustody {
     if (r.version != seedVersion) {
       throw const CustodyException(CustodyError.versionConflict);
     }
+    return r;
+  }
+
+  @override
+  Future<String> generate({
+    required String ownerId,
+    required String entryId,
+    required int seedVersion,
+    required int unixSeconds,
+  }) async {
+    final r = _readLive(ownerId, entryId, seedVersion);
     final result = computeTotp(
       seed: r.seed,
       algorithm: r.algorithm,
@@ -266,6 +272,50 @@ final class FakeSeedCustody implements NativeSeedCustody {
     );
     await afterGenerate?.call();
     return result;
+  }
+
+  int displayKeyChecks = 0;
+  int displayDerivations = 0;
+
+  @override
+  Future<List<DisplayCodeCheck>> readDisplayBatch(
+    String ownerId,
+    List<DisplayCodeRequest> items,
+  ) async => [for (final item in items) await _displayItem(ownerId, item)];
+
+  Future<DisplayCodeCheck> _displayItem(
+    String owner,
+    DisplayCodeRequest item,
+  ) async {
+    final req = item.code;
+    displayKeyChecks++;
+    try {
+      final r = _readLive(owner, req.entryId, req.seedVersion);
+      // Simulation only: no claim about real provider identity or crypto.
+      final period = req.unixSeconds ~/ r.period;
+      final lease = sha256.convert([
+        ..._tag(owner, req.entryId, r),
+        ...period.toString().codeUnits,
+      ]).toString();
+      if (item.lease case final prior?) {
+        await afterGenerate?.call();
+        return prior == lease
+            ? const DisplayCodeReused()
+            : const DisplayCodeDenied();
+      }
+      displayDerivations++;
+      return DisplayCodeDerived(
+        await generate(
+          ownerId: owner,
+          entryId: req.entryId,
+          seedVersion: req.seedVersion,
+          unixSeconds: req.unixSeconds,
+        ),
+        lease,
+      );
+    } on CustodyException {
+      return const DisplayCodeDenied();
+    }
   }
 
   /// Store round trips the batch API was asked for; a real adapter turns each
@@ -281,10 +331,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
     if (!validCustodyId(ownerId) || items.length > 4096) {
       throw const CustodyException(CustodyError.invalidInput);
     }
-    return [
-      for (final it in items)
-        await _generateItem(ownerId, it),
-    ];
+    return [for (final it in items) await _generateItem(ownerId, it)];
   }
 
   Future<BatchCodeResult> _generateItem(

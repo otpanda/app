@@ -60,11 +60,15 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         identical(scope, expected) &&
         (found == null || !expected.same(found))) {
       _localDisplayGeneration++;
+      runtime.clearDisplayReuse();
       notifyListeners();
     }
   }
 
-  Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
+  Future<LocalDisplayResult?> readLocalDisplay(
+    String owner, {
+    LocalCodesDisplayScope? mount,
+  }) async {
     final s = scope, saved = runtime.snapshot, generation = _generation;
     final c = _controller;
     if (c == null ||
@@ -79,6 +83,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     final store = c.store, displayGeneration = _localDisplayGeneration;
     bool current() =>
         active(generation) &&
+        (mount?.active ?? true) &&
         _localDisplayGeneration == displayGeneration &&
         identical(c.store, store) &&
         identical(scope, s) &&
@@ -99,7 +104,16 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
 
     if (!await stillAdmitted()) return null;
-    final answer = await runtime.readLocalDisplay(owner);
+    final answer = await runtime.readLocalDisplay(
+      owner,
+      mount: mount,
+      admissionScope: (
+        scope: s,
+        controller: c,
+        store: store,
+        displayGeneration: displayGeneration,
+      ),
+    );
     if (answer == null || !await stillAdmitted() || !answer.current()) {
       return null;
     }

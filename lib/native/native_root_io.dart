@@ -635,9 +635,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       unawaited(offlineStatus.checkAll());
       workspace.localLockChanged();
       unawaited(_admitWorkspace());
-    } else if (state != AppLifecycleState.inactive) {
-      bridge.realtimeSetForeground(false);
-      workspace.lock();
+    } else {
+      offlineRuntime.clearDisplayReuse();
+      if (state != AppLifecycleState.inactive) {
+        bridge.realtimeSetForeground(false);
+        workspace.lock();
+      }
     }
   }
 
@@ -840,16 +843,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
-                localWorkspaceCodes: (owner) async {
+                localWorkspaceCodes: (owner, mount) async {
                   bool current() =>
                       mounted &&
+                      mount.active &&
                       (controller.phase == NativeSessionPhase.signedIn ||
                           controller.phase == NativeSessionPhase.offline) &&
                       session != null &&
                       controller.session?.deviceId == session.deviceId &&
                       controller.identityEpoch == identityEpoch;
                   if (!current()) return null;
-                  final answer = await workspace.readLocalDisplay(owner);
+                  final answer = await workspace.readLocalDisplay(owner, mount: mount);
                   if (answer == null || !current() || !answer.current()) {
                     return null;
                   }

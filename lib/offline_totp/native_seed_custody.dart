@@ -253,6 +253,34 @@ final class BatchCodeResult {
   final CustodyException? error;
 }
 
+/// A period-local lease is opaque and never authorizes display on its own.
+/// Reuse requires the native store to verify live key use and the exact lease.
+typedef DisplayCodeRequest = ({BatchCodeRequest code, String? lease});
+
+sealed class DisplayCodeCheck {
+  const DisplayCodeCheck();
+}
+
+final class DisplayCodeDerived extends DisplayCodeCheck {
+  const DisplayCodeDerived(this.value, this.lease);
+  final String value, lease;
+}
+
+final class DisplayCodeReused extends DisplayCodeCheck {
+  const DisplayCodeReused();
+}
+
+final class DisplayCodeDenied extends DisplayCodeCheck {
+  const DisplayCodeDenied();
+}
+
+abstract interface class NativeDisplayCodeCustody {
+  Future<List<DisplayCodeCheck>> readDisplayBatch(
+    String ownerId,
+    List<DisplayCodeRequest> items,
+  );
+}
+
 abstract interface class NativeSeedCustody {
   /// Read-only. A never-seen owner starts at epoch 0, enabled by default.
   /// Unreadable metadata fails closed; it is never treated as a new owner.

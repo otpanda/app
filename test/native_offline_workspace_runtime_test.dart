@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/native/native_offline_enrollment.dart';
+import 'package:otpanda_client/local_codes_display.dart';
 import 'package:otpanda_client/offline_totp/seed_enrollment_coordinator.dart';
 import 'package:otpanda_client/offline_totp/seed_sync_channel.dart';
 import 'package:otpanda_client/offline_totp.dart';
@@ -84,6 +85,32 @@ void main() {
   tearDown(() {
     runtime.dispose();
     dir.deleteSync(recursive: true);
+  });
+  test('display reuse is fenced by mount, snapshot and lock, not the session transport', () async {
+    await open(fresh: true);
+    runtime.publishAuthenticated(saved());
+    final mountA = LocalCodesDisplayScope(), mountB = LocalCodesDisplayScope();
+    final first = await runtime.readLocalDisplay('owner', mount: mountA);
+    expect(first!.codes.single.value, '94287082');
+    expect(custody.displayDerivations, 1);
+    final repeat = await runtime.readLocalDisplay('owner', mount: mountA);
+    expect(repeat!.codes.single.value, '94287082');
+    expect(custody.displayDerivations, 1);
+    expect(custody.displayKeyChecks, 2);
+    await runtime.readLocalDisplay('owner', mount: mountB);
+    expect(first.current(), isFalse);
+    expect(repeat.current(), isFalse);
+    expect(custody.displayDerivations, 2);
+    runtime.clearDisplayReuse();
+    await runtime.readLocalDisplay('owner', mount: mountB);
+    expect(custody.displayDerivations, 3);
+    runtime.publishAuthenticated(saved());
+    expect(first.current(), isFalse);
+    await runtime.readLocalDisplay('owner', mount: mountB);
+    expect(custody.displayDerivations, 4);
+    runtime.lock();
+    expect(await runtime.readLocalDisplay('owner', mount: mountB), isNull);
+    expect(custody.displayKeyChecks, 5);
   });
   test(
     'cold open without any session restores encrypted metadata and local codes',

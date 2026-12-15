@@ -88,6 +88,79 @@ void main() {
     await custody.clearOwner('owner', epoch: 0);
     expect(await reader.read(entries), isEmpty);
   });
+  test(
+    'display read checks live key use without deriving again in one period',
+    () async {
+      final display = NativeWorkspaceCodeReader(
+        custody: custody,
+        owner: 'owner',
+        epoch: 0,
+        stillUnlocked: () => unlocked,
+        clock: () => now,
+        reuseWithinPeriod: true,
+      );
+      final first = (await display.read(entries)).single;
+      now = 59500;
+      final repeat = (await display.read(entries)).single;
+      expect(repeat.value, first.value);
+      expect(repeat.expiresAt, first.expiresAt);
+      expect(custody.displayDerivations, 1);
+      expect(custody.displayKeyChecks, 2);
+      expect(custody.generateBatchCalls, 0);
+      now = 60000;
+      final next = (await display.read(entries)).single;
+      expect(next.receivedAt, first.expiresAt);
+      expect(next.value, isNot(first.value));
+      expect(custody.displayDerivations, 2);
+      expect(custody.displayKeyChecks, 3);
+    },
+  );
+  test(
+    'readable metadata cannot renew a period after key use is refused',
+    () async {
+      final display = NativeWorkspaceCodeReader(
+        custody: custody,
+        owner: 'owner',
+        epoch: 0,
+        stillUnlocked: () => unlocked,
+        clock: () => now,
+        reuseWithinPeriod: true,
+      );
+      expect(await display.read(entries), hasLength(1));
+      custody.locked = true;
+      expect((await custody.readCatalog('owner')).entries, hasLength(1));
+      now = 59500;
+      final denied = await display.readWithRouting(entries);
+      expect(denied.codes, isEmpty);
+      expect(denied.routing, isEmpty);
+      expect(custody.displayDerivations, 1);
+      expect(custody.displayKeyChecks, 2);
+      custody.locked = false;
+      expect(await display.read(entries), hasLength(1));
+      expect(
+        custody.displayDerivations,
+        2,
+      ); // a refused period lease was discarded
+    },
+  );
+  test('a reuse that crosses expiry does not return the old code', () async {
+    final display = NativeWorkspaceCodeReader(
+      custody: custody,
+      owner: 'owner',
+      epoch: 0,
+      stillUnlocked: () => unlocked,
+      clock: () => now,
+      reuseWithinPeriod: true,
+    );
+    expect(await display.read(entries), hasLength(1));
+    custody.afterGenerate = () async {
+      now = 60000;
+    };
+    expect(await display.read(entries), isEmpty);
+    expect(custody.displayDerivations, 1);
+    expect((await display.read(entries)).single.receivedAt, 60000);
+    expect(custody.displayDerivations, 2);
+  });
   test('clock rollback refuses until prior time recovered', () async {
     expect(await reader.read(entries), hasLength(1));
     now = 58000;

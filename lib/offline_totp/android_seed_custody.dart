@@ -6,7 +6,8 @@ import 'native_seed_custody.dart';
 import 'otp_account.dart';
 
 /// Android native custody channel. No method returns seed bytes.
-final class AndroidSeedCustody implements NativeSeedCustody {
+final class AndroidSeedCustody
+    implements NativeSeedCustody, NativeDisplayCodeCustody {
   AndroidSeedCustody({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('app.otpanda/seed-custody');
 
@@ -284,10 +285,72 @@ final class AndroidSeedCustody implements NativeSeedCustody {
       ],
     });
     if (v is! List || v.length != items.length) _invalid();
+    return [for (var i = 0; i < items.length; i++) _batchItem(items[i], v[i])];
+  }
+
+  static final _displayLease = RegExp(r'^[0-9a-f]{64}$');
+  bool _validDisplayLease(String lease) =>
+      lease.length == 64 && _displayLease.hasMatch(lease);
+
+  @override
+  Future<List<DisplayCodeCheck>> readDisplayBatch(
+    String ownerId,
+    List<DisplayCodeRequest> items,
+  ) async {
+    if (!validCustodyId(ownerId) || items.length > 4096) _invalid();
+    for (final it in items) {
+      final code = it.code, lease = it.lease;
+      if (!validCustodyId(code.entryId) ||
+          code.seedVersion < 1 ||
+          code.seedVersion > custodyMaxSafeInt ||
+          code.unixSeconds < 0 ||
+          code.unixSeconds > custodyMaxSafeInt ||
+          (lease != null && !_validDisplayLease(lease))) {
+        _invalid();
+      }
+    }
+    final reply = await _call('readDisplayBatch', {
+      'owner': ownerId,
+      'items': [
+        for (final it in items)
+          {
+            'entry': it.code.entryId,
+            'seedVersion': it.code.seedVersion,
+            'unixSeconds': it.code.unixSeconds,
+            'lease': it.lease,
+          },
+      ],
+    });
+    if (reply is! List || reply.length != items.length) _invalid();
     return [
-      for (var i = 0; i < items.length; i++)
-        _batchItem(items[i], v[i]),
+      for (var i = 0; i < items.length; i++) _displayItem(items[i], reply[i]),
     ];
+  }
+
+  DisplayCodeCheck _displayItem(DisplayCodeRequest request, Object? item) {
+    if (item is! Map ||
+        item['entry'] != request.code.entryId ||
+        item['unixSeconds'] is! int ||
+        item['unixSeconds'] != request.code.unixSeconds) {
+      _invalid();
+    }
+    if (item.length == 3 &&
+        item['error'] is String &&
+        _errors.containsKey(item['error'])) {
+      return const DisplayCodeDenied();
+    }
+    if (item.length == 3 && item['reused'] == true && request.lease != null) {
+      return const DisplayCodeReused();
+    }
+    final value = item['code'], lease = item['lease'];
+    if (item.length == 4 &&
+        request.lease == null &&
+        value is String &&
+        lease is String &&
+        _validDisplayLease(lease)) {
+      return DisplayCodeDerived(value, lease);
+    }
+    return _invalid();
   }
 
   BatchCodeResult _batchItem(BatchCodeRequest request, Object? v) {

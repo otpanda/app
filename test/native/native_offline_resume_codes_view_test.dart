@@ -166,6 +166,7 @@ void main() {
     'local-native-check-copy-read-timer',
     'local-native-check-timeout',
     'local-period-refresh',
+    'local-mount-boundary',
     'local-online-transport-pending',
     'local-online-fallback-source',
     'local-online-dedup',
@@ -178,6 +179,7 @@ void main() {
     'unreadable',
   ]) {
     final prototype = mode.startsWith('local-');
+    final mountBoundary = mode == 'local-mount-boundary';
     final onlinePending = mode == 'local-online-transport-pending';
     final sourceFallback = mode == 'local-online-fallback-source';
     final dedup = mode.startsWith('local-online-dedup');
@@ -194,7 +196,7 @@ void main() {
       }
       final dir = Directory.systemTemp.createTempSync('offline-resume-view-');
       addTearDown(() => dir.deleteSync(recursive: true));
-      var now = 59000, unlocked = true;
+      var now = mountBoundary ? 61000 : 59000, unlocked = true;
       final runtime = NativeOfflineWorkspaceRuntime(clock: () => now);
       addTearDown(runtime.dispose);
       final custody = FakeSeedCustody();
@@ -305,6 +307,11 @@ void main() {
       coordinator.bind(controller);
       final slot = MainPageBatchSlot();
       addTearDown(slot.dispose);
+      if (mountBoundary) {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      final showCodes = ValueNotifier(true);
+      addTearDown(showCodes.dispose);
       await t.pumpWidget(
         RepaintBoundary(
           key: const Key('codes-frame'),
@@ -312,34 +319,89 @@ void main() {
             debugShowCheckedModeBanner: false,
             theme: otpandaTheme(),
             home: ListenableBuilder(
-              listenable: Listenable.merge([runtime, coordinator]),
-              builder: (_, _) => ProductShell(
-                controller: controller,
-                batchSlot: slot,
-                localWorkspaceCodes: prototype
-                    ? coordinator.readLocalDisplay
-                    : null,
-                copyHintStore: TestCopyHint(),
-                batchClock: () => now - 59000,
-                onCopyAssigned: (_) async {},
-                onCopyPrivate: (_) async {},
-                clock: () => now,
-                onSignedOut: () {},
-                batchPolicy: const BatchPolicy(
-                  maxEntries: 1,
-                  maxTotalCodes: 32,
-                  minPeriodSeconds: 20,
-                  maxPeriodSeconds: 86400,
-                  maxWindowSeconds: 30,
-                  minRemainingMs: 1,
-                ),
-              ),
+              listenable: Listenable.merge([runtime, coordinator, showCodes]),
+              builder: (_, _) => !showCodes.value
+                  ? const Scaffold(body: Text('Account settings'))
+                  : ProductShell(
+                      controller: controller,
+                      batchSlot: slot,
+                      localWorkspaceCodes: prototype
+                          ? (owner, mount) => coordinator.readLocalDisplay(
+                              owner,
+                              mount: mount,
+                            )
+                          : null,
+                      copyHintStore: TestCopyHint(),
+                      batchClock: () => now - 59000,
+                      onCopyAssigned: (_) async {},
+                      onCopyPrivate: (_) async {},
+                      clock: () => now,
+                      onSignedOut: () {},
+                      batchPolicy: const BatchPolicy(
+                        maxEntries: 1,
+                        maxTotalCodes: 32,
+                        minPeriodSeconds: 20,
+                        maxPeriodSeconds: 86400,
+                        maxWindowSeconds: 30,
+                        minRemainingMs: 1,
+                      ),
+                    ),
             ),
           ),
         ),
       );
       await t.pump();
       await t.pump();
+      if (mountBoundary) {
+        final store = controller.store, saved = runtime.snapshot;
+        final mountScope = coordinator.scope;
+        final expected = (await coordinator.readLocalDisplay('owner'))!.codes.single.value;
+        final localGlyphs = find.text('${expected.substring(0, 4)} ${expected.substring(4)}');
+        now += 1000;
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        expect(localGlyphs, findsOneWidget);
+        expect(custody.displayDerivations, 1);
+        // Wait inside the old shell's same-period native check. No owner,
+        // store, admission, snapshot or period changes when Settings opens.
+        final reached = Completer<void>(), release = Completer<void>();
+        custody.afterGenerate = () {
+          if (reached.isCompleted) return Future<void>.value();
+          reached.complete();
+          return release.future;
+        };
+        now += 1500;
+        await t.pump(const Duration(milliseconds: 1500));
+        await t.pump();
+        expect(reached.isCompleted, isTrue);
+        expect(custody.displayDerivations, 1);
+        controller.suspend(preserve: true);
+        showCodes.value = false;
+        await t.pump();
+        expect(find.byType(ProductShell), findsNothing);
+        expect(find.text('Account settings'), findsOneWidget);
+        controller.resume();
+        showCodes.value = true;
+        await t.pump();
+        now += 1000;
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        expect(controller.store, same(store));
+        expect(runtime.snapshot, same(saved));
+        expect(coordinator.scope, same(mountScope));
+        expect(localGlyphs, findsOneWidget);
+        expect(custody.displayDerivations, 2);
+        // Completion from the discarded shell cannot overwrite the new lease.
+        release.complete();
+        await t.pump();
+        now += 1500;
+        await t.pump(const Duration(milliseconds: 1500));
+        await t.pump();
+        expect(localGlyphs, findsOneWidget);
+        expect(custody.displayDerivations, 2);
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
+      }
       if (!prototype) {
         expect(find.textContaining(RegExp(r'3735\s*9152')), findsOneWidget);
       }
@@ -668,11 +730,10 @@ void main() {
               findsOneWidget,
               reason: 'successful recheck stays visible',
             );
-            expect(
-              copied,
-              [shown, shown],
-              reason: 'tap waits then gets its own fresh read',
-            );
+            expect(copied, [
+              shown,
+              shown,
+            ], reason: 'tap waits then gets its own fresh read');
             expect(admission.reads, beforeProbe + 4);
             await captureRetirementFrame(
               t,
@@ -693,7 +754,10 @@ void main() {
             expect(copied, [shown]);
             await t.pump(const Duration(milliseconds: 501));
             await t.pump();
-            expect(find.text("Couldn't copy this code. Try again."), findsOneWidget);
+            expect(
+              find.text("Couldn't copy this code. Try again."),
+              findsOneWidget,
+            );
             expect(copied, [shown]);
             fresh.complete();
             await t.pump();

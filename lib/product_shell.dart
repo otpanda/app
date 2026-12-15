@@ -175,7 +175,7 @@ class _ProductShellState extends State<ProductShell>
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
       _localRouting = null;
-      _localReadGeneration++;
+      _replaceLocalDisplayScope();
     }
     queueBatchSelection();
   }
@@ -247,6 +247,13 @@ class _ProductShellState extends State<ProductShell>
   int get _localTick =>
       widget.batchClock?.call() ?? _localReadClock.elapsedMilliseconds;
   int _localReadGeneration = 0;
+  LocalCodesDisplayScope _localDisplayScope = LocalCodesDisplayScope();
+
+  void _replaceLocalDisplayScope() {
+    _localDisplayScope.close();
+    _localDisplayScope = LocalCodesDisplayScope();
+    _localReadGeneration++;
+  }
   String? get _localOwner {
     final c = widget.controller;
     return widget.localWorkspaceCodes != null &&
@@ -297,7 +304,8 @@ class _ProductShellState extends State<ProductShell>
     // The UI deadline does not cancel native I/O. Keep one real read in
     // flight until it settles so a stalled worker does not build a queue.
     late final Future<LocalDisplayResult?> attempt;
-    attempt = Future.sync(() => read(owner)).whenComplete(() {
+    final mount = _localDisplayScope;
+    attempt = Future.sync(() => read(owner, mount)).whenComplete(() {
       if (identical(_localReadInFlight, attempt)) _localReadInFlight = null;
     });
     _localReadInFlight = attempt;
@@ -783,7 +791,7 @@ class _ProductShellState extends State<ProductShell>
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
       _localRouting = null;
-      _localReadGeneration++;
+      _replaceLocalDisplayScope();
     }
     if (widget.navigation != oldWidget.navigation) {
       scheduledUnavailableRoute = null;
@@ -810,7 +818,7 @@ class _ProductShellState extends State<ProductShell>
       _nextLocalAttempt = 0;
       _workspaceLocal = null;
       _localRouting = null;
-      _localReadGeneration++;
+      _replaceLocalDisplayScope();
     }
     scheduleBoundaryRepaint();
     queueBatchSelection();
@@ -819,6 +827,7 @@ class _ProductShellState extends State<ProductShell>
 
   @override
   void dispose() {
+    _localDisplayScope.close();
     freshTimer?.cancel();
     _localProofTimer?.cancel();
     _localProofExpiryTimer?.cancel();
