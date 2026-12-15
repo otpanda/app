@@ -1,7 +1,7 @@
 name: Temporary Android display lease and Codes mounting qualification
 on:
   push:
-    branches: [test/567-display-lease-full-path]
+    branches: [test/567-display-lease-full-path-bootstrap]
 permissions:
   contents: read
 jobs:

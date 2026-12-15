@@ -1,6 +1,5 @@
 // Disposable qualification only. No production account, session token or API.
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +11,9 @@ import 'package:otpanda_client/offline_totp/android_seed_custody.dart';
 import 'package:otpanda_client/offline_totp/android_wrapping_key_store.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:flutter/services.dart';
+import 'package:otpanda_client/offline_totp/seed_install_id.dart';
+import 'package:otpanda_client/offline_totp/seed_install_id_channel.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
@@ -94,8 +96,27 @@ void main() {
 
       try {
         await t.runAsync(() async {
+          final install = await SeedInstallId(
+            SeedInstallIdChannelStore(
+              const MethodChannel('app.otpanda/seed-custody'),
+            ),
+          ).get();
+          expect(
+            install.isNotEmpty,
+            isTrue,
+            reason: 'durable native install ID initialized',
+          );
           await workspace.admitAuthenticated(owner);
-          final scope = workspace.scope!;
+          final scope =
+              workspace.scope ??
+              (throw StateError(
+                'Synthetic admission and native wrapping/SQLCipher setup did not produce a scope',
+              ));
+          expect(
+            (await admission.discover())?.same(scope),
+            isTrue,
+            reason: 'actual native admission discover matches confirmed scope',
+          );
           for (var i = 0; i < entries.length; i++) {
             await custody.provision(
               ownerId: owner,
