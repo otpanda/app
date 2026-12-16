@@ -1,0 +1,104 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
+import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/otp_account.dart';
+import 'package:otpanda_client/session_contract.dart';
+
+import 'fake_seed_custody.dart';
+
+import 'package:otpanda_client/offline_totp/secret_store.dart';
+
+const owner = 'synthetic';
+const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+// #580 readiness: every managed TOTP entry must have a usable on-device seed
+// before Codes is called offline-ready.
+void main() {
+  Future<NativeOfflineWorkspaceRuntime> open({
+    List<ManagedEntry> entries = const [ManagedEntry('a', 'S', '', true, true)],
+  }) async {
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
+    await runtime.open(
+      keys: FakeSecretStore(),
+      custody: FakeSeedCustody(),
+      namespace: 'fixture',
+      path:
+          '${Directory.systemTemp.path}/has-usable-${identityHashCode(entries)}.db',
+      owner: owner,
+      install: install,
+      epoch: 0,
+      admittedFreshWorkspace: true,
+      stillLocallyUnlocked: () => true,
+    );
+    runtime.publishAuthenticated(
+      NativeWorkspaceSnapshot(
+        ownerId: owner,
+        installId: install,
+        epoch: 0,
+        savedAtMs: 1797400000000,
+        entries: entries,
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      ),
+    );
+    return runtime;
+  }
+
+  test('trivially ready when no managed TOTP entries exist', () async {
+    final runtime = await open(entries: const []);
+    addTearDown(runtime.dispose);
+    expect(await runtime.hasUsableSeeds(owner), true);
+  });
+
+  test(
+    'not ready before seeds arrive, ready after, not ready when disabled',
+    () async {
+      final custody = FakeSeedCustody();
+      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
+      addTearDown(runtime.dispose);
+      await runtime.open(
+        keys: FakeSecretStore(),
+        custody: custody,
+        namespace: 'fixture',
+        path:
+            '${Directory.systemTemp.createTempSync('has-usable-two-').path}/db',
+        owner: owner,
+        install: install,
+        epoch: 0,
+        admittedFreshWorkspace: true,
+        stillLocallyUnlocked: () => true,
+      );
+      runtime.publishAuthenticated(
+        NativeWorkspaceSnapshot(
+          ownerId: owner,
+          installId: install,
+          epoch: 0,
+          savedAtMs: 1797400000000,
+          entries: const [ManagedEntry('a', 'S', '', true, true)],
+          codes: const [],
+          sources: const [],
+          unassigned: const [],
+        ),
+      );
+      expect(await runtime.hasUsableSeeds(owner), false);
+      await custody.enableOwner(owner, epoch: 0);
+      await custody.provision(
+        ownerId: owner,
+        entryId: 'a',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 6,
+        period: 30,
+        seed: Uint8List.fromList(List<int>.generate(20, (i) => i + 7)),
+        epoch: 0,
+      );
+      expect(await runtime.hasUsableSeeds(owner), true);
+      await custody.delete(owner, 'a', seedVersion: 1);
+      expect(await runtime.hasUsableSeeds(owner), false);
+    },
+  );
+}

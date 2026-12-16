@@ -196,6 +196,16 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// True when the mounted workspace can generate every managed TOTP entry
+  /// offline right now: the admitted scope matches the owner, the device is
+  /// locally unlocked, and the seeds are present. Readiness signal for the
+  /// Codes notice; never generates or returns a code.
+  Future<bool> offlineReady(String owner) async {
+    final s = scope;
+    if (s == null || s.owner != owner || !locallyUnlocked()) return false;
+    return runtime.hasUsableSeeds(owner);
+  }
+
   /// Caller has verified this owner from a fresh authenticated session response.
   /// This never enables custody or enrolls a device implicitly.
   Future<void> admitAuthenticated(String owner) {

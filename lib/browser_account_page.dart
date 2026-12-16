@@ -118,6 +118,11 @@ class BrowserAccountPage extends StatefulWidget {
   final Listenable? organizationAdmissionChanges;
   final ({String owner, Object token})? Function()? organizationAdmission;
 
+  /// Reports whether the current owner can generate every managed TOTP entry
+  /// on this device right now. When it answers false, Codes shows one clear
+  /// offline-readiness card instead of unexplained dashes; null never shows.
+  final Future<bool> Function(String owner)? offlineReadiness;
+
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
   /// devices list): the panel re-reads instead of keeping its first snapshot.
@@ -164,6 +169,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.reconciledOrganization,
     this.organizationAdmissionChanges,
     this.organizationAdmission,
+    this.offlineReadiness,
     this.pendingSignIns,
     this.statusRefreshListenable,
     this.phoneSignIn,
@@ -420,8 +426,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       old.organizationAdmissionChanges?.removeListener(
         _organizationAdmissionChanged,
       );
+      old.organizationAdmissionChanges?.removeListener(
+        _offlineReadinessChanged,
+      );
       widget.organizationAdmissionChanges?.addListener(
         _organizationAdmissionChanged,
+      );
+      widget.organizationAdmissionChanges?.addListener(
+        _offlineReadinessChanged,
       );
     }
     if (!identical(
@@ -429,8 +441,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       widget.cachedOrganizationChanges,
     )) {
       old.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
+      old.cachedOrganizationChanges?.removeListener(_offlineReadinessChanged);
       old.organizationRollbacks?.removeListener(_organizationRollbacksChanged);
       widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
+      widget.cachedOrganizationChanges?.addListener(_offlineReadinessChanged);
       widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
     }
     if (!identical(old.reconciledOrganization, widget.reconciledOrganization)) {
@@ -593,6 +607,36 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   Object? _requestedOrganizationAdmission;
   bool _checkingOrganizationAdmission = false;
 
+  // null: not yet evaluated (no card). true/false: last readiness answer.
+  bool? _offlineReady;
+  int _offlineReadyEpoch = 0;
+  bool _offlineReadyBusy = false;
+
+  void _offlineReadinessChanged() {
+    final read = widget.offlineReadiness;
+    final owner = workspace.store.ownerId;
+    if (read == null || owner == null) {
+      if (_offlineReady != null) setState(() => _offlineReady = null);
+      return;
+    }
+    if (_offlineReadyBusy) return;
+    _offlineReadyBusy = true;
+    final epoch = ++_offlineReadyEpoch;
+    unawaited(
+      read(owner)
+          .then((ready) {
+            if (mounted &&
+                epoch == _offlineReadyEpoch &&
+                workspace.store.ownerId == owner &&
+                ready != _offlineReady) {
+              setState(() => _offlineReady = ready);
+            }
+          })
+          .catchError((Object _) {})
+          .whenComplete(() => _offlineReadyBusy = false),
+    );
+  }
+
   void _organizationAdmissionChanged() {
     if (!mounted ||
         _checkingOrganizationAdmission ||
@@ -731,7 +775,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     widget.organizationAdmissionChanges?.addListener(
       _organizationAdmissionChanged,
     );
+    widget.organizationAdmissionChanges?.addListener(_offlineReadinessChanged);
     widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
+    widget.cachedOrganizationChanges?.addListener(_offlineReadinessChanged);
     widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
     widget.reconciledOrganization?.addListener(_acceptReconciledOrganization);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -910,6 +956,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   String? seenWorkspaceOwner;
   void workspaceChanged() {
+    _offlineReadinessChanged();
     if (!mounted) return;
     final owner = workspace.store.ownerId;
     if (seenWorkspaceOwner != null && seenWorkspaceOwner != owner) {
@@ -2027,7 +2074,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     widget.organizationAdmissionChanges?.removeListener(
       _organizationAdmissionChanged,
     );
+    widget.organizationAdmissionChanges?.removeListener(
+      _offlineReadinessChanged,
+    );
     widget.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
+    widget.cachedOrganizationChanges?.removeListener(_offlineReadinessChanged);
     widget.organizationRollbacks?.removeListener(_organizationRollbacksChanged);
     widget.reconciledOrganization?.removeListener(
       _acceptReconciledOrganization,
@@ -3048,6 +3099,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         pendingSignIns: status == 'session-paused' || workspace.offlineView
             ? null
             : widget.pendingSignIns,
+        // One clear readiness card instead of unexplained dashes when this
+        // device cannot generate codes offline; Codes keep working online.
+        statusCard: _offlineReady == false
+            ? const Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: OtpNotice(
+                  key: Key('offline-not-ready'),
+                  severity: OtpNoticeSeverity.info,
+                  message: "Offline codes aren't ready on this device.",
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
+              )
+            : null,
         onShareEntries: sharingClient == null
             ? null
             : (ids) {

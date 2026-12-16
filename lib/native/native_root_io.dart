@@ -891,6 +891,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   );
                 },
                 cachedOrganizationChanges: offlineRuntime,
+                offlineReadiness: (owner) => workspace.offlineReady(owner),
                 organizationRollbacks: _organizationRollbacks,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,

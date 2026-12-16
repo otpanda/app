@@ -105,6 +105,11 @@ class ProductShell extends StatefulWidget {
   final bool entryDomainsEnabled;
 
   /// Web headers retain branding; installed clients use space for search.
+  /// One status card above the codes list (for example offline readiness).
+  /// Matches the single status card pattern in Settings; null when nothing
+  /// applies.
+  final Widget? statusCard;
+
   final bool showHeaderBrand;
 
   /// Pull-down action on the web: reload the whole page. Null on native
@@ -142,6 +147,7 @@ class ProductShell extends StatefulWidget {
     required this.onCopyPrivate,
     required this.clock,
     required this.onSignedOut,
+    this.statusCard,
     this.onOpenAccount,
     this.profileEmail,
     this.profilePicture,
@@ -2827,7 +2833,7 @@ class _ProductShellState extends State<ProductShell>
         const CodeFilterChoice('shared', 'Shared'),
         for (final t in tags) CodeFilterChoice('tag/${t.id}', t.label),
       ];
-      final content = RevealedFilterList(
+      final listContent = RevealedFilterList(
         mobile: !desktop,
         filters: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -2849,6 +2855,16 @@ class _ProductShellState extends State<ProductShell>
         ),
         child: list,
       );
+      // One readiness card above the codes list, matching the single status
+      // card pattern in Settings; null when ready or not applicable.
+      final content = widget.statusCard == null
+          ? listContent
+          : Column(
+              children: [
+                widget.statusCard!,
+                Expanded(child: listContent),
+              ],
+            );
       final accountButton = IconButton(
         tooltip: 'Account & security',
         onPressed: widget.onOpenAccount,
