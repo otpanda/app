@@ -47,8 +47,10 @@ jobs:
         run: bash tool/test-android-release-version-code.sh
       - name: Check diagnostic APK source and version policy
         run: python3 -B -m unittest discover -s tool/diagnostic-apk -p 'check_policy_test.py' -v
-      - name: Check a1.16 diagnostic and clean exit slots
-        run: python3 -B tool/diagnostic-apk/a116_triplet_test.py
+      - name: Check a1.16 slots and installed-proof artifact inputs
+        run: |
+          python3 -B tool/diagnostic-apk/a116_triplet_test.py
+          python3 -B tool/diagnostic-apk/a116_verify_artifacts_test.py
       - id: a116-panel
         name: Check whether this PR changes the a1.16 one-off
         if: github.event_name == 'pull_request'
