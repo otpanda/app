@@ -135,6 +135,30 @@ void main() {
       c.dispose();
     },
   );
+  test('a sign-in grant never reverses an opt-out', () async {
+    final custody = FakeSeedCustody();
+    await custody.clearOwner('owner', epoch: 0);
+    final api = FakeApi();
+    final c = NativeOfflineEnrollment(
+      enrollment: SeedEnrollmentCoordinator(
+        native: FakeNative(),
+        api: api,
+        passkey: FakePasskey(),
+        isCurrent: (_) async => true,
+      ),
+      custody: custody,
+      sync: SeedSyncChannel(const MethodChannel('unused')),
+      isCurrent: (_) async => true,
+      installId: () async => 'I' * 43,
+    )..bindOwner('owner');
+    addTearDown(c.dispose);
+    await c.setUp(grant: const SeedEnrollGrant('grant', 'secret'));
+    final state = await custody.readOwnerState('owner');
+    expect(state.enabled, isFalse, reason: 'the opt-out stands');
+    expect(api.calls, isEmpty, reason: 'no enrollment was attempted');
+    expect(c.confirmed, isFalse);
+  });
+
   test('owner change during install lookup cannot launch enrollment', () async {
     final pending = Completer<String>();
     final native = FakeNative(), api = FakeApi();

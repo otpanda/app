@@ -116,6 +116,14 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
         return;
       }
       if (!state.enabled) {
+        // A sign-in grant never reverses an opt-out: signing in must not
+        // clear it. Only the explicit setup action re-enables.
+        if (grant != null) {
+          debugPrint(
+            'otpanda: offline auto-enrollment skipped: custody off, opt-out kept',
+          );
+          return;
+        }
         // Reversible ON (#526): the owner opted out (OFF erased this
         // device's keys). Re-enable custody at the current post-erase epoch
         // — it never rewinds — then enroll a fresh key below. An uncertain
