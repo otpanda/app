@@ -107,6 +107,7 @@ class BrowserAccountPage extends StatefulWidget {
   final Widget? localSecuritySetting, pendingSignIns;
   final Widget? localDeviceUnlockSetting;
   final LocalCodesDisplay? localWorkspaceCodes;
+  final Widget? codesDiagnostic;
   final String? Function(String owner)? cachedOrganizationRead;
   final Listenable? cachedOrganizationChanges;
 
@@ -158,6 +159,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.localSecuritySetting,
     this.localDeviceUnlockSetting,
     this.localWorkspaceCodes,
+    this.codesDiagnostic,
     this.cachedOrganizationRead,
     this.cachedOrganizationChanges,
     this.organizationRollbacks,
@@ -3048,6 +3050,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         pendingSignIns: status == 'session-paused' || workspace.offlineView
             ? null
             : widget.pendingSignIns,
+        statusCard: widget.codesDiagnostic,
         onShareEntries: sharingClient == null
             ? null
             : (ids) {

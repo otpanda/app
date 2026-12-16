@@ -657,7 +657,10 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// The expiry display uses a fresh, single-period read, never a saved code
   /// or the mixed local/server batch route. Its result cannot outlive the
   /// exact mounted snapshot or unlock lifetime that authorized the read.
-  Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
+  Future<LocalDisplayResult?> readLocalDisplay(
+    String owner, {
+    void Function(bool)? observeSeedEligibility,
+  }) async {
     final saved = snapshot, custody = _custody, generation = _generation;
     if (saved == null || custody == null || owner != saved.ownerId) return null;
     bool current() =>
@@ -675,7 +678,10 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     );
     try {
       final entries = saved.entries.where((e) => e.manage && e.totp);
-      final read = await reader.readWithRouting(entries);
+      final read = await reader.readWithRouting(
+        entries,
+        observeSeedEligibility: observeSeedEligibility,
+      );
       if (!current()) return null;
       return (
         codes: _eligibleLocalCodes(saved, read.codes),

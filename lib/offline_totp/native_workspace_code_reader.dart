@@ -25,7 +25,10 @@ final class NativeWorkspaceCodeReader {
   Future<List<ReceivedCode>> read(Iterable<ManagedEntry> visible) async =>
       (await readWithRouting(visible)).codes;
 
-  Future<LocalCodeRead> readWithRouting(Iterable<ManagedEntry> visible) async {
+  Future<LocalCodeRead> readWithRouting(
+    Iterable<ManagedEntry> visible, {
+    void Function(bool)? observeSeedEligibility,
+  }) async {
     const empty = (codes: <ReceivedCode>[], routing: <String, int>{});
     final generation = ++_readGeneration;
     bool alive() =>
@@ -39,7 +42,11 @@ final class NativeWorkspaceCodeReader {
         if (e.totp) e.id,
     };
     final catalog = await custody.readCatalog(owner);
-    if (!alive() || !catalog.enabled || catalog.epoch != epoch) return empty;
+    if (!alive()) return empty;
+    if (!catalog.enabled || catalog.epoch != epoch) {
+      observeSeedEligibility?.call(false);
+      return empty;
+    }
     final eligible = [
       for (final entry in catalog.entries)
         if (entries.contains(entry.entryId) &&
@@ -52,6 +59,17 @@ final class NativeWorkspaceCodeReader {
             !catalog.pendingPurge.contains(entry.entryId))
           entry,
     ];
+    if (observeSeedEligibility != null) {
+      final digits = {
+        for (final e in visible)
+          if (e.totp) e.id: e.expectedDigits,
+      };
+      observeSeedEligibility(
+        eligible.any(
+          (e) => digits[e.entryId] == null || digits[e.entryId] == e.digits,
+        ),
+      );
+    }
     // One store round trip for every code: per-code channel calls made a cold
     // open take about a second for a full page of entries.
     final generated = eligible.isEmpty

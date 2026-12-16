@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../local_codes_display.dart';
+import '../local_readiness_diagnostic.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
@@ -19,12 +20,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required this.keys,
     required this.runtime,
     required this.locallyUnlocked,
+    this.readinessDiagnostic,
   });
   final NativeWorkspaceAdmission admission;
   final NativeSeedCustody custody;
   final SecretStore keys;
   final NativeOfflineWorkspaceRuntime runtime;
   final bool Function() locallyUnlocked;
+  final LocalReadinessDiagnostic? readinessDiagnostic;
   NativeWorkspaceScope? scope;
   bool unavailable = false;
   bool _disposed = false, _opening = false;
@@ -67,6 +70,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
     final s = scope, saved = runtime.snapshot, generation = _generation;
     final c = _controller;
+    final check =
+        c != null &&
+            active(generation) &&
+            c.signedIn &&
+            !c.suspended &&
+            c.store.ownerId == owner
+        ? readinessDiagnostic?.begin()
+        : null;
     if (c == null ||
         s == null ||
         saved == null ||
@@ -74,6 +85,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         saved.ownerId != owner ||
         saved.installId != s.install ||
         saved.epoch != s.epoch) {
+      check?.update(
+        admission: s != null && s.owner != owner ? false : null,
+        workspace: false,
+      );
       return null;
     }
     final store = c.store, displayGeneration = _localDisplayGeneration;
@@ -87,10 +102,17 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         !c.suspended &&
         c.store.ownerId == owner;
     if (!current()) return null;
+    bool diagnosisCurrent() => current() && identical(runtime.snapshot, saved);
+    check?.update(workspace: true);
     Future<bool> stillAdmitted() async {
       try {
         final found = await admission.discover();
-        if (current()) _observeLocalDisplayAdmission(s, found, generation);
+        if (current()) {
+          if (diagnosisCurrent()) {
+            check?.update(admission: found != null && s.same(found));
+          }
+          _observeLocalDisplayAdmission(s, found, generation);
+        }
         return current() && found != null && s.same(found);
       } catch (_) {
         if (current()) _observeLocalDisplayAdmission(s, null, generation);
@@ -99,10 +121,19 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
 
     if (!await stillAdmitted()) return null;
-    final answer = await runtime.readLocalDisplay(owner);
+    final answer = await runtime.readLocalDisplay(
+      owner,
+      observeSeedEligibility: check == null
+          ? null
+          : (value) {
+              if (diagnosisCurrent()) check.update(seed: value);
+            },
+    );
     if (answer == null || !await stillAdmitted() || !answer.current()) {
+      if (diagnosisCurrent()) check?.update(display: false);
       return null;
     }
+    if (diagnosisCurrent()) check?.update(display: answer.codes.isNotEmpty);
     return (
       codes: answer.codes,
       routing: answer.routing,
@@ -235,6 +266,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   void bind(ReadWorkspaceController controller) {
     if (_controller == controller) return;
     _controller?.removeListener(_published);
+    readinessDiagnostic?.clear();
     _controller = controller;
     _savedRevision = -1;
     controller.addListener(_published);
@@ -245,6 +277,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (_controller != controller) return;
     controller.removeListener(_published);
     _controller = null;
+    readinessDiagnostic?.clear();
   }
 
   /// Shows the copy saved on this device on the regular screen until the
@@ -314,6 +347,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   void lock() {
+    readinessDiagnostic?.clear();
     ++_generation;
     _discovery = null;
     scope = null;

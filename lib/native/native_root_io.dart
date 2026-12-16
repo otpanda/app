@@ -1,5 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kDebugMode, kReleaseMode;
+
+import '../local_readiness_diagnostic.dart';
+import '../local_readiness_release_gate.dart';
+
 import '../transfer/android_export_saver.dart';
 import 'foreground_settle.dart';
 import '../transfer/native_export_flow.dart';
@@ -74,9 +79,11 @@ import 'native_session.dart';
 // Staging switch until the matching server seed-sync routes are deployed and
 // authenticated enrollment is qualified. Local cold storage has its own host.
 
+const String _defaultApiOrigin =
+    'https://otpanda-api.abrahammurciano.workers.dev';
 const String apiOrigin = String.fromEnvironment(
   'OTPANDA_API_ORIGIN',
-  defaultValue: 'https://otpanda-api.abrahammurciano.workers.dev',
+  defaultValue: _defaultApiOrigin,
 );
 
 /// Root file boundary: a document selected across an identity/lock change is
@@ -456,6 +463,22 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       clock: () => DateTime.now().millisecondsSinceEpoch,
     );
     workspace = NativeWorkspaceCoordinator(
+      readinessDiagnostic:
+          (kDebugMode &&
+                  const bool.fromEnvironment(
+                    'OTPANDA_LOCAL_READINESS_DIAGNOSTIC',
+                  ) &&
+                  Uri.tryParse(apiOrigin)?.host == '127.0.0.1') ||
+              allowsStatusOnlyReleaseDiagnostic(
+                release: kReleaseMode,
+                android: Platform.isAndroid,
+                enabled: const bool.fromEnvironment(
+                  'OTPANDA_STATUS_ONLY_DIAGNOSTIC',
+                ),
+                defaultOrigin: apiOrigin == _defaultApiOrigin,
+              )
+          ? LocalReadinessDiagnostic()
+          : null,
       admission: NativeWorkspaceAdmission(),
       custody: AndroidSeedCustody(),
       keys: AndroidWrappingKeyStore(),
@@ -689,6 +712,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     offlineEnrollment.removeListener(_offlineEnrollmentChanged);
     offlineEnrollment.dispose();
     workspace.dispose();
+    workspace.readinessDiagnostic?.dispose();
     offlineRuntime.dispose();
     navigationHistory.dispose();
     localLock.removeListener(_lockChanged);
@@ -890,6 +914,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     current: () => current() && answer.current(),
                   );
                 },
+                codesDiagnostic: workspace.readinessDiagnostic == null
+                    ? null
+                    : LocalReadinessDiagnosticCard(
+                        workspace.readinessDiagnostic!,
+                      ),
                 cachedOrganizationChanges: offlineRuntime,
                 organizationRollbacks: _organizationRollbacks,
                 reconciledOrganization: _reconciledOrganization,

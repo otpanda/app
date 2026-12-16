@@ -22,7 +22,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
 
   final CustodyProtection reportedProtection;
   List<int>? _key;
-  Future<void> Function()? afterGenerate;
+  Future<void> Function()? afterGenerate, beforeCatalog;
   bool unavailable = false, locked = false;
 
   /// Simulates unreadable or unwritable durable metadata.
@@ -281,10 +281,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
     if (!validCustodyId(ownerId) || items.length > 4096) {
       throw const CustodyException(CustodyError.invalidInput);
     }
-    return [
-      for (final it in items)
-        await _generateItem(ownerId, it),
-    ];
+    return [for (final it in items) await _generateItem(ownerId, it)];
   }
 
   Future<BatchCodeResult> _generateItem(
@@ -386,6 +383,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
 
   @override
   Future<CustodyCatalog> readCatalog(String ownerId) async {
+    if (beforeCatalog case final hook?) await hook();
     final state = await readOwnerState(ownerId);
     return CustodyCatalog(
       epoch: state.epoch,
