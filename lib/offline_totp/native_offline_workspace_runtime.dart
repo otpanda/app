@@ -38,6 +38,20 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   final _retiredThrough = <String, int>{};
   final _checkingErase = <String, int>{};
 
+  /// The device key is gone, so stored copies can never be read again. The
+  /// listener deletes them (settled #526 behavior). Only [CustodyError
+  /// .missingKey] reaches here — locked, unavailable or tampered stores never
+  /// do, so a transient or unproven state can never trigger deletion.
+  void Function(String owner)? onKeyLoss;
+
+  void _reportKeyLoss(String owner) {
+    final callback = onKeyLoss;
+    if (callback == null) return;
+    try {
+      callback(owner);
+    } catch (_) {}
+  }
+
   /// A presentation fence only. Do not treat an in-flight or unreadable
   /// opt-out as a confirmed retirement, and do not suspend newer epochs.
   void setEraseCheck(String owner, int? through) {
@@ -747,6 +761,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
             entry.entryId,
       };
       return wanted.keys.every(usable.contains);
+    } on CustodyException catch (e) {
+      if (e.error == CustodyError.missingKey) _reportKeyLoss(owner);
+      return false;
     } catch (_) {
       return false;
     }
@@ -809,6 +826,10 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         return;
       }
       _local = _eligibleLocalCodes(saved, codes);
+    } on CustodyException catch (e) {
+      if (_disposed || generation != _generation) return;
+      if (e.error == CustodyError.missingKey) _reportKeyLoss(saved.ownerId);
+      _local = const [];
     } catch (_) {
       if (_disposed || generation != _generation) return;
       _local = const [];

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'seed_sync_channel.dart';
+
 /// Unregistered seed status coordinator. This transport sends no bearer,
 /// cookies or Origin. It cannot fetch seeds or grant a session.
 abstract interface class SeedStatusTransport {
@@ -67,11 +69,17 @@ final class SeedStatusCoordinator {
     DateTime Function()? clock,
     double Function()? jitter,
     this.onRetired,
+    this.onKeyLoss,
   }) : _clock = clock ?? DateTime.now,
        _jitter = jitter ?? Random.secure().nextDouble;
   final SeedStatusTransport transport;
   final SeedStatusNative native;
   final void Function(String owner, int epoch)? onRetired;
+
+  /// The device key is gone, so this owner's stored copies can never be read
+  /// again. The listener deletes them (settled #526 behavior); transient
+  /// errors never reach here.
+  final void Function(String owner)? onKeyLoss;
   final DateTime Function() _clock;
   final double Function() _jitter;
   final _failures = <String, int>{};
@@ -211,6 +219,16 @@ final class SeedStatusCoordinator {
         'NOOP' => SeedStatusResult.superseded,
         _ => SeedStatusResult.retry,
       };
+    } on SeedSyncFailure catch (e) {
+      if (e.kind == SeedSyncFailureKind.missingKey) {
+        // Positive loss: the wrapping key is gone, the copies are unreadable
+        // forever. Cleanup is the listener's job; nothing here retries.
+        try {
+          onKeyLoss?.call(owner);
+        } catch (_) {}
+        return SeedStatusResult.deferred;
+      }
+      return SeedStatusResult.retry;
     } catch (_) {
       return SeedStatusResult.retry;
     }

@@ -221,6 +221,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   Future<bool> _enrollmentCurrent(String owner) async =>
       await _foreground.settled() && await _currentOfflineOwner(owner);
 
+  /// Positive key loss anywhere (offline reads, the status loop): the copies
+  /// can never be read again, so they are deleted now (settled #526). Local
+  /// only; offline allowed; no questions asked.
+  void eraseUnreadableOfflineCopies(String owner) {
+    unawaited(offlineEnrollment.eraseUnreadable(owner));
+  }
+
   void _workspaceChanged() {
     if (mounted) setState(() {});
   }
@@ -480,6 +487,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       statusTransport,
       statusNative,
       onRetired: offlineRuntime.retireLocalCodesThrough,
+      onKeyLoss: eraseUnreadableOfflineCopies,
     );
     final seedApi = SeedEnrollmentHttp(
       post: bridge.seedEnrollmentPost,
@@ -497,6 +505,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             expiresAt: expiresAt,
           ),
     );
+    offlineRuntime.onKeyLoss = eraseUnreadableOfflineCopies;
     offlineEnrollment = NativeOfflineEnrollment(
       enrollment: SeedEnrollmentCoordinator(
         native: SeedEnrollmentNativeAdapter(seedNative),
@@ -509,6 +518,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       onRetired: offlineRuntime.retireLocalCodesThrough,
       onEraseCheck: offlineRuntime.setEraseCheck,
       isCurrent: _enrollmentCurrent,
+
       installId: () =>
           SeedInstallId(SeedInstallIdChannelStore(seedChannel)).get(),
     );
