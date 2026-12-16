@@ -3,8 +3,7 @@ set -euo pipefail
 previous_tag=$(cat immediate-base/tag.txt)
 current_tag=${GITHUB_REF_NAME:?}
 [[ $previous_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+._-]?[A-Za-z][A-Za-z0-9+._-]*)?$ && $current_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+._-]?[A-Za-z][A-Za-z0-9+._-]*)?$ ]]
-[[ ${GITHUB_RUN_NUMBER:-} =~ ^[1-9][0-9]{0,8}$ ]]
-expected=$((2026112600 + GITHUB_RUN_NUMBER))
+expected=$(bash tool/android-release-version-code.sh "${GITHUB_RUN_NUMBER:-}")
 sdk="${ANDROID_HOME:?}/build-tools/36.0.0"
 cert='Signer #1 certificate SHA-256 digest: 05c62f2d61fbdc150fddda58e7fbc836650a65743ab53f1393ae08d55ca85999'
 prior_code=''

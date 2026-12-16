@@ -179,8 +179,8 @@ jobs:
           EXPECTED_CERT_SHA256=$(sha256sum "$RUNNER_TEMP/expected-cert.der" | cut -d ' ' -f1)
           export EXPECTED_CERT_SHA256
           flavor="${{ matrix.flavor }}"
-          # Preserve upgrade ordering above the dated alpha1-6 candidate codes.
-          android_code=$((2026112600 + GITHUB_RUN_NUMBER))
+          # Leave a gap for numbered diagnostics without changing any old APK.
+          android_code=$(bash tool/android-release-version-code.sh "$GITHUB_RUN_NUMBER")
           flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
           apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
           bash .github/scripts/verify-apk-signature.sh "$apk"
