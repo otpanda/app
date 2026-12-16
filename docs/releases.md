@@ -23,3 +23,9 @@ A client that sends what the deployed API rejects breaks sign-in in the field; t
 1. **Record the minimum compatible API version.** The client PR that introduces the dependency names the lowest API version that accepts it (for example "needs API v0.1.47 or later"), and the release notes of the first client release carrying it repeat that version.
 2. **Confirm that API version is actually deployed to production, by probing production.** A merge to `main`, a tag, or a published API release is not proof: the API deploys only when its release workflow finishes. Probe a production endpoint for the new behavior. If production is behind, deploy the API first or hold the client release.
 3. **Verify both the candidate client and the previous supported client work against production.** Exercise the changed path on the candidate build against production, and check the previous supported client version still works against the same production. Both must pass before publishing.
+
+## Temporary Mac runner policy
+
+Use **Desktop verification verdict** for PR readiness and **Desktop release verdict** for the desktop release outcome. The verdict can warn and pass only when Linux and Windows succeeded and the exact workflow attempt shows the Mac job was canceled without an assigned runner or any steps. This includes manual cancellation before assignment. Failure, post-assignment cancellation, and missing or ambiguous evidence do not pass. A warning does not supply a Mac package. No gate or publish job for the other platforms depends on Mac.
+
+GitHub may still show the raw Mac job and the overall workflow as cancelled or failed. The verdict is a separate check and cannot run when GitHub cancels the entire workflow before scheduling it. There is no change to repository settings. When native desktop validation begins, remove this exception and require Mac success again (Ref #595).
