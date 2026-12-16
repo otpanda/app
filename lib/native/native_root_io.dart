@@ -872,13 +872,32 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         ),
                       ),
                 localWorkspaceCodes: (owner) async {
-                  bool current() =>
-                      mounted &&
-                      (controller.phase == NativeSessionPhase.signedIn ||
-                          controller.phase == NativeSessionPhase.offline) &&
-                      session != null &&
-                      controller.session?.deviceId == session.deviceId &&
-                      controller.identityEpoch == identityEpoch;
+                  // A cold offline renewal has no in-memory server session.
+                  // Only this local-only callback may instead use the
+                  // already-discovered, unlocked workspace for this owner.
+                  final localScope = session == null ? workspace.scope : null;
+                  final localLockGeneration = localLock.lockGeneration;
+                  bool current() {
+                    if (!mounted || controller.identityEpoch != identityEpoch) {
+                      return false;
+                    }
+                    if (session != null) {
+                      return (controller.phase == NativeSessionPhase.signedIn ||
+                              controller.phase == NativeSessionPhase.offline) &&
+                          controller.session?.deviceId == session.deviceId;
+                    }
+                    return controller.phase == NativeSessionPhase.offline &&
+                        controller.session == null &&
+                        localLock.ready &&
+                        !localLock.locked &&
+                        localLock.foreground &&
+                        localLock.lockGeneration == localLockGeneration &&
+                        localScope != null &&
+                        identical(workspace.scope, localScope) &&
+                        localScope.owner == owner &&
+                        offlineRuntime.snapshot?.ownerId == owner;
+                  }
+
                   if (!current()) return null;
                   final answer = await workspace.readLocalDisplay(owner);
                   if (answer == null || !current() || !answer.current()) {
