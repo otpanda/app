@@ -205,17 +205,6 @@ final class NativeWorkspaceSyncMount {
     return EditStamp(DateTime.now().millisecondsSinceEpoch, snap.installId, op);
   }
 
-  /// Codes made from keys stored on this device, in the server's batch format.
-  Future<LocalTotpBatchResponse?> localCodes(
-    List<String> ids,
-    int windowSeconds,
-    int fromSeconds,
-  ) => runtime.localBatch(
-    ids,
-    windowSeconds: windowSeconds,
-    fromSeconds: fromSeconds,
-  );
-
   /// The current pins and tags view as the same document shape the server
   /// sends: confirmed state plus queued offline edits (the optimistic
   /// projection), so the screen shows pending work. Null when unavailable.

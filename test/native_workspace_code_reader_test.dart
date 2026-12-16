@@ -157,7 +157,7 @@ void main() {
   test('result never carries seed diagnostics', () {
     expect(reader.toString(), 'NativeWorkspaceCodeReader(redacted)');
   });
-  test('a full page of entries generates in one store round trip', () async {
+  test('offline entries use individual current-period generation', () async {
     await custody.provision(
       ownerId: 'owner',
       entryId: 'second',
@@ -173,9 +173,53 @@ void main() {
       ManagedEntry('second', 'Other', 'me', true, true),
     ]);
     expect(codes.map((c) => c.entryId), containsAll(['entry', 'second']));
-    expect(custody.generateBatchCalls, 1);
+    expect(custody.generateBatchCalls, 0);
+    expect(custody.generatedRequests, [('entry', 30), ('second', 30)]);
   });
-  test('one failing entry never fails the rest of the batch', () async {
+  test('only an imminent requested entry generates its next period', () async {
+    await custody.provision(
+      ownerId: 'owner',
+      entryId: 'other-period',
+      seedVersion: 1,
+      algorithm: OtpAlgorithm.sha1,
+      digits: 8,
+      period: 45,
+      seed: Uint8List.fromList('12345678901234567890'.codeUnits),
+      epoch: 0,
+    );
+    final visible = [
+      ...entries,
+      const ManagedEntry('other-period', 'Other', 'me', true, true),
+    ];
+    final ahead = await reader.readWithRouting(
+      visible,
+      periodStarts: {'entry': 60000, 'other-period': 90000},
+    );
+    expect(ahead.codes.single.entryId, 'entry');
+    expect(ahead.codes.single.active(now), isFalse);
+    expect(ahead.codes.single.active(60000), isTrue);
+    expect(custody.generatedRequests, [('entry', 60)]);
+    expect(custody.generateBatchCalls, 0);
+    custody.loseKey();
+    final lost = await reader.readWithRouting(
+      visible,
+      periodStarts: {'entry': 60000},
+    );
+    expect(lost.codes, isEmpty);
+    expect(
+      lost.invalidated,
+      isEmpty,
+      reason: 'key-use failure did not report removal',
+    );
+    await custody.delete('owner', 'entry', seedVersion: 1);
+    final removed = await reader.readWithRouting(
+      visible,
+      periodStarts: {'entry': 60000},
+    );
+    expect(removed.codes, isEmpty);
+    expect(removed.invalidated, {'entry'});
+  });
+  test('one failing entry never fails the other entries', () async {
     await custody.provision(
       ownerId: 'owner',
       entryId: 'second',

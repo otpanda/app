@@ -250,7 +250,7 @@ void main() {
       expect(runtime.visibleCodes.map((c) => c.entryId), ['neighbor']);
       final count = custody.generateBatchCalls;
       await runtime.refreshLocalCodes();
-      expect(custody.generateBatchCalls, count + 1);
+      expect(custody.generateBatchCalls, count);
       expect(runtime.visibleCodes.map((c) => c.entryId), ['neighbor']);
     },
   );

@@ -64,7 +64,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
-  Future<LocalDisplayResult?> readLocalDisplay(String owner) async {
+  Future<LocalDisplayResult?> readLocalDisplay(
+    String owner, {
+    Map<String, int>? periodStarts,
+  }) async {
     final s = scope, saved = runtime.snapshot, generation = _generation;
     final c = _controller;
     if (c == null ||
@@ -99,13 +102,16 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
 
     if (!await stillAdmitted()) return null;
-    final answer = await runtime.readLocalDisplay(owner);
+    final answer = await runtime.readLocalDisplay(
+      owner,
+      periodStarts: periodStarts,
+    );
     if (answer == null || !await stillAdmitted() || !answer.current()) {
       return null;
     }
     return (
       codes: answer.codes,
-      routing: answer.routing,
+      invalidated: answer.invalidated,
       current: () => current() && answer.current(),
     );
   }

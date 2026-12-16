@@ -160,11 +160,12 @@ void main() {
     'local-native-admission-unreadable',
     'local-native-loss-during-copy',
     'local-native-observed-loss',
-    'local-native-check-pending',
-    'local-native-check-failed',
-    'local-native-check-expiry-before-reply',
-    'local-native-check-copy-read-timer',
-    'local-native-check-timeout',
+    'local-next-pending',
+    'local-next-admission-failed',
+    'local-next-expiry-before-reply',
+    'local-next-copy-read-timer',
+    'local-next-timeout',
+    'local-next-unannounced-key-loss',
     'local-period-refresh',
     'local-online-transport-pending',
     'local-online-fallback-source',
@@ -436,8 +437,12 @@ void main() {
         final tap = currentTap(localGlyphs);
         expect(bridge.calls, reads);
         expect(bridge.copyReports, 0);
-        if (mode == 'local-lock' && _screenshots.isNotEmpty) {
-          await t.pump(const Duration(milliseconds: 1400));
+        if (mode == 'local-lock') {
+          final before = custody.generatedRequests.length;
+          now = 178500;
+          await t.pump(const Duration(seconds: 1));
+          expect(custody.generatedRequests.sublist(before), [('entry', 180)]);
+          expect(localGlyphs, findsOneWidget);
           await captureRetirementFrame(t, 'otpanda-541-expired-local-visible');
         }
         Completer<void>? releaseCopy;
@@ -496,8 +501,12 @@ void main() {
           final gate = Completer<void>();
           admission.hold = gate.future;
           final readsBeforeGate = admission.reads;
+          now = 178500;
+          await t.pump(const Duration(seconds: 1));
+          // Move the injected wall clock past expiry independently of the
+          // native-read timeout so this request is still pending at rollover.
           now = 180001;
-          await t.pump(const Duration(seconds: 2));
+          await t.pump();
           expect(admission.reads, readsBeforeGate + 1);
           batch.invalidate(clockReset: true);
           bridge.requestedIds.clear();
@@ -526,7 +535,7 @@ void main() {
           await t.pump();
           expect(
             bridge.requestedIds.first,
-            mode == 'local-online-dedup' ? ['server'] : ['entry'],
+            mode.endsWith('denied') ? ['entry'] : ['server'],
           );
           if (!gate.isCompleted) gate.complete();
           admission.hold = null;
@@ -617,8 +626,20 @@ void main() {
           await t.pump();
           expect(copied, [shown]);
         } else if (mode == 'local-period-refresh' || onlinePending) {
-          now = 180001;
+          final beforePrefetch = custody.generatedRequests.length;
+          final localBatches = custody.generateBatchCalls;
+          now = 175000;
+          await t.pump(const Duration(seconds: 3));
+          expect(custody.generatedRequests, hasLength(beforePrefetch));
+          expect(localGlyphs, findsOneWidget);
+          now = 178500;
           await t.pump(const Duration(seconds: 1));
+          expect(custody.generatedRequests.sublist(beforePrefetch), [('entry', 180)]);
+          expect(custody.generateBatchCalls, localBatches);
+          expect(localGlyphs, findsOneWidget);
+          now = 180001;
+          await t.pump(const Duration(milliseconds: 1501));
+          expect(custody.generatedRequests, hasLength(beforePrefetch + 1));
           expect(localGlyphs, findsNothing);
           final next = (await coordinator.readLocalDisplay('owner'))!
               .codes
@@ -636,52 +657,39 @@ void main() {
           await t.pump();
           expect(copied, [shown, next]);
           if (onlinePending) expect(bridge.blockedBatch!.isCompleted, isFalse);
-        } else if (mode == 'local-native-check-pending' ||
-            mode == 'local-native-check-timeout' ||
-            mode == 'local-native-check-expiry-before-reply' ||
-            mode == 'local-native-check-copy-read-timer' ||
-            mode == 'local-native-check-failed') {
+        } else if (mode == 'local-next-unannounced-key-loss') {
+          final before = custody.generatedRequests.length;
+          custody.loseKey();
+          now = 178500;
+          await t.pump(const Duration(seconds: 1));
+          expect(custody.generatedRequests.sublist(before), [('entry', 180)]);
+          expect(localGlyphs, findsOneWidget);
+          now = 180001;
+          await t.pump(const Duration(milliseconds: 1501));
+          expect(localGlyphs, findsNothing);
+          expect(custody.generatedRequests, hasLength(before + 1));
+          tap();
+          await t.pump();
+          expect(copied, [shown]);
+        } else if (mode.startsWith('local-next-')) {
           final release = Completer<void>();
           admission.hold = release.future;
           final beforeProbe = admission.reads;
-          // With the regular scheduler the latest proof started before this
-          // whole-second test tick; wait until the overlap refresh begins.
-          for (var i = 0; i < 15 && admission.reads == beforeProbe; i++) {
-            now += 100;
-            await t.pump(const Duration(milliseconds: 100));
-          }
+          now = 178500;
+          await t.pump(const Duration(seconds: 1));
           expect(admission.reads, beforeProbe + 1);
-          expect(coordinator.hasLocalView, isTrue);
-          expect(
-            localGlyphs,
-            findsOneWidget,
-            reason: 'prior proof is still within its deadline',
-          );
+          expect(localGlyphs, findsOneWidget);
           tap();
           await t.pump();
-          expect(copied, [shown], reason: 'copy still needs a fresh check');
-          if (mode == 'local-native-check-pending') {
+          expect(copied, [shown], reason: 'copy still needs a fresh post-tap read');
+          if (mode == 'local-next-pending') {
             release.complete();
             await t.pump();
-            expect(
-              localGlyphs,
-              findsOneWidget,
-              reason: 'successful recheck stays visible',
-            );
-            expect(
-              copied,
-              [shown, shown],
-              reason: 'tap waits then gets its own fresh read',
-            );
+            expect(localGlyphs, findsOneWidget);
+            expect(copied, [shown, shown]);
             expect(admission.reads, beforeProbe + 4);
-            await captureRetirementFrame(
-              t,
-              'otpanda-567-local-refresh-success',
-            );
-          } else if (mode == 'local-native-check-copy-read-timer') {
-            // The routine read completes, then the distinct post-tap read
-            // blocks inside custody. Keep the injected wall/monotonic clocks
-            // frozen while advancing timers, like a stalled emulator test.
+            await captureRetirementFrame(t, 'otpanda-567-local-refresh-success');
+          } else if (mode == 'local-next-copy-read-timer') {
             final fresh = Completer<void>();
             var generations = 0;
             custody.afterGenerate = () async {
@@ -691,46 +699,31 @@ void main() {
             await t.pump();
             expect(generations, 2);
             expect(copied, [shown]);
-            await t.pump(const Duration(milliseconds: 501));
-            await t.pump();
-            expect(find.text("Couldn't copy this code. Try again."), findsOneWidget);
-            expect(copied, [shown]);
+            now = 180001;
+            await t.pump(const Duration(milliseconds: 1501));
             fresh.complete();
             await t.pump();
-            expect(copied, [shown], reason: 'late fresh result cannot write');
-          } else if (mode == 'local-native-check-failed') {
+            expect(copied, [shown], reason: 'late copy result cannot write');
+          } else if (mode == 'local-next-admission-failed') {
             admission.unreadable = true;
             release.complete();
             await t.pump();
-            expect(
-              localGlyphs,
-              findsNothing,
-              reason: 'failed proof clears the held digits before the deadline',
-            );
+            expect(localGlyphs, findsNothing, reason: 'known admission loss clears now');
           } else {
-            now += 500;
-            await t.pump(const Duration(milliseconds: 500));
-            expect(
-              localGlyphs,
-              findsNothing,
-              reason: 'an outstanding read cannot extend the old proof',
-            );
+            now = 180001;
+            await t.pump(const Duration(milliseconds: 1501));
+            expect(localGlyphs, findsNothing);
             expect(copied, [shown]);
-            if (mode == 'local-native-check-timeout') {
+            if (mode == 'local-next-timeout') {
               now += 2000;
               await t.pump(const Duration(seconds: 2));
-              expect(
-                admission.reads,
-                beforeProbe + 1,
-                reason: 'no second read while native is stuck',
-              );
+              expect(admission.reads, beforeProbe + 1);
             }
             release.complete();
             await t.pump();
             expect(copied, [shown], reason: 'expired tap is never revived');
-            final timedOut = mode == 'local-native-check-timeout';
             expect(admission.reads, beforeProbe + 2);
-            expect(localGlyphs, timedOut ? findsNothing : findsOneWidget);
+            expect(localGlyphs, findsNothing);
           }
         } else {
           if (mode.startsWith('local-native-')) {
