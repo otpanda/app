@@ -2195,8 +2195,9 @@ void main() {
       final closesEarly = scenario == 'closed during save';
       final crossesEpoch = scenario == 'epoch change';
       final changesSelection = scenario == 'selection change';
-      if (closesEarly || crossesEpoch || changesSelection)
+      if (closesEarly || crossesEpoch || changesSelection) {
         b.holdWrite = Completer<void>();
+      }
       await t.tap(find.widgetWithText(FilledButton, 'Save'));
       await t.pumpAndSettle();
       if (closesEarly) {
