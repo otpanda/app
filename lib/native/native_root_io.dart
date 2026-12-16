@@ -263,12 +263,21 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         final held = controller.session;
         final seed = held?.seedGrant, secret = held?.seedSecret;
         if (seed != null && secret != null && held != null) {
-          if (offlineEnrollment.confirmed || !held.hasFreshSeedGrant) {
-            if (!offlineEnrollment.confirmed) {
-              debugPrint(
-                'otpanda: offline sign-in grant went stale unspent; settings setup remains',
-              );
+          if (offlineEnrollment.confirmed) {
+            // Already enrolled: the grant links this new session to the
+            // install's active key, so Devices & sessions shows Works offline
+            // now rather than after the next seed sync. A failed link keeps a
+            // fresh grant for the next admission; the pull is the fallback.
+            final linked = await offlineEnrollment.linkSession(
+              grant: SeedEnrollGrant(seed, secret),
+            );
+            if (linked || !held.hasFreshSeedGrant) {
+              controller.consumeSeedGrant();
             }
+          } else if (!held.hasFreshSeedGrant) {
+            debugPrint(
+              'otpanda: offline sign-in grant went stale unspent; settings setup remains',
+            );
             controller.consumeSeedGrant();
           } else {
             await offlineEnrollment.setUp(grant: SeedEnrollGrant(seed, secret));

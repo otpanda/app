@@ -68,6 +68,31 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
+  /// Already enrolled: spend the sign-in's grant to link this session to the
+  /// install's active key, so Devices & sessions marks it Works offline at
+  /// sign-in time. True only on a confirmed link; the caller keeps a fresh
+  /// grant for a later admission retry, and the next seed sync is the fallback.
+  Future<bool> linkSession({required SeedEnrollGrant grant}) async {
+    final who = owner;
+    if (who == null || busy || eraseUnknown || !confirmed) return false;
+    try {
+      final journal = await sync.enrollmentJournal(who);
+      if (!await isCurrent(who) ||
+          _disposed ||
+          journal == null ||
+          journal.phase != SeedEnrollmentPhase.confirmed) {
+        return false;
+      }
+      return await enrollment.linkSessionWithGrant(
+        owner: who,
+        keyId: journal.keyId,
+        grant: grant,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// [grant]: what this sign-in left, so the key enrolls with no passkey prompt.
   Future<void> setUp({SeedEnrollGrant? grant}) async {
     final who = owner, generation = _generation;
