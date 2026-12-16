@@ -1,0 +1,83 @@
+name: a1.16 unsigned artifact handoff fixture
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: a116-unsigned-artifact-proof
+  cancel-in-progress: false
+jobs:
+  transport_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the sole intended main run and attempt
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == otpanda/app && $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_RUN_NUMBER == 1 && $GITHUB_RUN_ATTEMPT == 1 ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run inert transport tests before any APK build or upload
+        working-directory: tool/diagnostic-apk
+        run: python3 -B -m unittest -v a116_artifact_gate_test
+  status_google:
+    needs: transport_tests
+    uses: ./.github/workflows/a116-unsigned-artifact-producer.yml
+    with:
+      mode: status
+      flavor: google
+  status_fdroid:
+    needs: transport_tests
+    uses: ./.github/workflows/a116-unsigned-artifact-producer.yml
+    with:
+      mode: status
+      flavor: fdroid
+  clean_google:
+    uses: ./.github/workflows/a116-unsigned-artifact-producer.yml
+    needs: [status_google, status_fdroid]
+    with:
+      mode: clean
+      flavor: google
+  clean_fdroid:
+    uses: ./.github/workflows/a116-unsigned-artifact-producer.yml
+    needs: [status_google, status_fdroid]
+    with:
+      mode: clean
+      flavor: fdroid
+  collect:
+    needs: [status_google, status_fdroid, clean_google, clean_fdroid]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - name: Verify exact same-run artifacts and discard locally
+        env:
+          COLLECTOR_TOKEN: ${{ github.token }}
+          STATUS_GOOGLE_ID: ${{ needs.status_google.outputs.id }}
+          STATUS_GOOGLE_ZIP: ${{ needs.status_google.outputs.zip }}
+          STATUS_GOOGLE_APK: ${{ needs.status_google.outputs.apk }}
+          STATUS_FDROID_ID: ${{ needs.status_fdroid.outputs.id }}
+          STATUS_FDROID_ZIP: ${{ needs.status_fdroid.outputs.zip }}
+          STATUS_FDROID_APK: ${{ needs.status_fdroid.outputs.apk }}
+          CLEAN_GOOGLE_ID: ${{ needs.clean_google.outputs.id }}
+          CLEAN_GOOGLE_ZIP: ${{ needs.clean_google.outputs.zip }}
+          CLEAN_GOOGLE_APK: ${{ needs.clean_google.outputs.apk }}
+          CLEAN_FDROID_ID: ${{ needs.clean_fdroid.outputs.id }}
+          CLEAN_FDROID_ZIP: ${{ needs.clean_fdroid.outputs.zip }}
+          CLEAN_FDROID_APK: ${{ needs.clean_fdroid.outputs.apk }}
+        run: python3 -I tool/diagnostic-apk/a116_artifact_gate.py collect
