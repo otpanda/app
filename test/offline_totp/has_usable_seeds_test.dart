@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -99,6 +100,77 @@ void main() {
       expect(await runtime.hasUsableSeeds(owner), true);
       await custody.delete(owner, 'a', seedVersion: 1);
       expect(await runtime.hasUsableSeeds(owner), false);
+    },
+  );
+
+  test(
+    'digit policy and a replacement snapshot fence catalog readiness',
+    () async {
+      final custody = FakeSeedCustody();
+      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
+      addTearDown(runtime.dispose);
+      final dir = Directory.systemTemp.createTempSync('has-usable-policy-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      await runtime.open(
+        keys: FakeSecretStore(),
+        custody: custody,
+        namespace: 'fixture',
+        path: '${dir.path}/db',
+        owner: owner,
+        install: install,
+        epoch: 0,
+        admittedFreshWorkspace: true,
+        stillLocallyUnlocked: () => true,
+      );
+      await custody.enableOwner(owner, epoch: 0);
+      await custody.provision(
+        ownerId: owner,
+        entryId: 'a',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 6,
+        period: 30,
+        seed: Uint8List.fromList(List<int>.generate(20, (i) => i + 7)),
+        epoch: 0,
+      );
+      void publish(int digits) {
+        runtime.publishAuthenticated(
+          NativeWorkspaceSnapshot(
+            ownerId: owner,
+            installId: install,
+            epoch: 0,
+            savedAtMs: 1797400000000,
+            entries: [
+              ManagedEntry('a', 'S', '', true, true, null, null, digits),
+            ],
+            codes: const [],
+            sources: const [],
+            unassigned: const [],
+          ),
+        );
+      }
+
+      publish(8);
+      expect(await runtime.hasUsableSeeds(owner), isFalse);
+      publish(6);
+      expect(await runtime.hasUsableSeeds(owner), isTrue);
+      final started = Completer<void>(), release = Completer<void>();
+      custody.afterReadCatalog = () {
+        started.complete();
+        return release.future;
+      };
+      final pending = runtime.hasUsableSeeds(owner);
+      await started.future;
+      publish(8);
+      custody.afterReadCatalog = null;
+      release.complete();
+      expect(await pending, isFalse);
+      expect(await runtime.hasUsableSeeds(owner), isFalse);
+      expect(
+        custody.generatedRequests,
+        isEmpty,
+        reason: 'readiness never uses keys',
+      );
     },
   );
 }

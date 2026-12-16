@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'native_offline_enrollment.dart';
 
-/// Show the locally known state. Setup stays an explicit action. OFF is
+/// Show setup status, not a claim that every offline code is ready. OFF is
 /// unavailable until the app can safely replace the retired workspace.
 class NativeOfflineSetting extends StatelessWidget {
   const NativeOfflineSetting({super.key, required this.enrollment});
@@ -38,7 +38,7 @@ class NativeOfflineSetting extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
-              'Offline codes are on.',
+              'Offline setup is complete on this device.',
               style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),

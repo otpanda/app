@@ -654,26 +654,31 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
-  /// True when every managed TOTP entry in the mounted snapshot has a seed on
-  /// this device that can generate a code right now. Drives the Codes
-  /// readiness notice; never generates or returns a code. A snapshot with no
-  /// managed TOTP entries is trivially ready: there is nothing to wait for.
+  /// Checks catalog eligibility for the Codes notice, not actual key use.
+  /// It never generates a code or probes Android Keystore. No managed TOTP
+  /// entries means there is nothing to prepare on this device.
   Future<bool> hasUsableSeeds(String owner) async {
-    final saved = snapshot, custody = _custody;
-    if (saved == null ||
-        custody == null ||
-        owner != saved.ownerId ||
-        _localDenied(owner, saved.epoch)) {
+    final saved = snapshot, custody = _custody, generation = _generation;
+    if (saved == null || custody == null || owner != saved.ownerId) {
       return false;
     }
+    bool current() =>
+        !_disposed &&
+        generation == _generation &&
+        identical(snapshot, saved) &&
+        identical(_custody, custody) &&
+        !_localDenied(owner, saved.epoch);
+    if (!current()) return false;
     final wanted = {
       for (final e in saved.entries)
-        if (e.manage && e.totp) e.id,
+        if (e.manage && e.totp) e.id: e.expectedDigits,
     };
     if (wanted.isEmpty) return true;
     try {
       final catalog = await custody.readCatalog(owner);
-      if (!catalog.enabled || catalog.epoch != saved.epoch) return false;
+      if (!current() || !catalog.enabled || catalog.epoch != saved.epoch) {
+        return false;
+      }
       final usable = {
         for (final entry in catalog.entries)
           if (entry.epoch == saved.epoch &&
@@ -682,10 +687,12 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
               entry.period >= 1 &&
               entry.period <= 86400 &&
               [6, 7, 8].contains(entry.digits) &&
+              (wanted[entry.entryId] == null ||
+                  wanted[entry.entryId] == entry.digits) &&
               !catalog.pendingPurge.contains(entry.entryId))
             entry.entryId,
       };
-      return wanted.difference(usable).isEmpty;
+      return wanted.keys.every(usable.contains);
     } catch (_) {
       return false;
     }

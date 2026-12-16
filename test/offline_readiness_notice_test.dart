@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +64,7 @@ void main() {
     Bridge b, {
     Future<bool> Function(String)? readiness,
     bool withReadiness = true,
+    ValueNotifier<int>? readinessChanges,
   }) async {
     await t.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -74,6 +76,7 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           offlineReadiness: withReadiness ? readiness : null,
+          organizationAdmissionChanges: readinessChanges,
           onWorkspaceReady: b.status == 'session-paused'
               ? (controller) => controller.hydrateUnlocked(
                   NativeWorkspaceSnapshot(
@@ -133,6 +136,41 @@ void main() {
     await pump(t, b, readiness: (_) async => true);
     expect(find.byKey(card), findsNothing);
     expect(find.text('123 456'), findsOneWidget);
+  });
+
+  testWidgets('changed readiness during a read is checked once more', (
+    t,
+  ) async {
+    final b = online();
+    final changes = ValueNotifier(0);
+    addTearDown(changes.dispose);
+    final first = Completer<bool>(), latest = Completer<bool>();
+    var calls = 0;
+    await pump(
+      t,
+      b,
+      readinessChanges: changes,
+      readiness: (_) => ++calls == 1 ? first.future : latest.future,
+    );
+    expect(calls, 1);
+    changes.value++;
+    changes.value++;
+    await t.pump();
+    expect(calls, 1, reason: 'do not overlap native catalog reads');
+    first.complete(false);
+    await t.pump();
+    expect(calls, 2);
+    expect(find.byKey(card), findsNothing, reason: 'old answer was discarded');
+    latest.complete(true);
+    await t.pump();
+    expect(calls, 2, reason: 'a completed read does not start another read');
+    expect(find.byKey(card), findsNothing);
+    expect(find.text('123 456'), findsOneWidget);
+    changes.value++;
+    await t.pump();
+    expect(calls, 3, reason: 'a state change starts one new read');
+    await t.pump();
+    expect(calls, 3, reason: 'nothing re-reads without a state change');
   });
 
   testWidgets('no readiness source: no card', (t) async {

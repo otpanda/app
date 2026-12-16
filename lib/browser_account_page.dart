@@ -118,9 +118,8 @@ class BrowserAccountPage extends StatefulWidget {
   final Listenable? organizationAdmissionChanges;
   final ({String owner, Object token})? Function()? organizationAdmission;
 
-  /// Reports whether the current owner can generate every managed TOTP entry
-  /// on this device right now. When it answers false, Codes shows one clear
-  /// offline-readiness card instead of unexplained dashes; null never shows.
+  /// Reports catalog readiness for the current owner's managed TOTP entries.
+  /// False shows one clear offline-readiness card; null means no signal.
   final Future<bool> Function(String owner)? offlineReadiness;
 
   /// Fires when account state the recovery panel shows changed elsewhere on
@@ -419,6 +418,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void didUpdateWidget(BrowserAccountPage old) {
     super.didUpdateWidget(old);
+    final readinessScopeChanged =
+        !identical(old.organizationAdmissionChanges, widget.organizationAdmissionChanges) ||
+        !identical(old.cachedOrganizationChanges, widget.cachedOrganizationChanges) ||
+        (old.offlineReadiness == null) != (widget.offlineReadiness == null);
     if (!identical(
       old.organizationAdmissionChanges,
       widget.organizationAdmissionChanges,
@@ -447,6 +450,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       widget.cachedOrganizationChanges?.addListener(_offlineReadinessChanged);
       widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
     }
+    if (readinessScopeChanged) _offlineReadinessChanged();
     if (!identical(old.reconciledOrganization, widget.reconciledOrganization)) {
       old.reconciledOrganization?.removeListener(_acceptReconciledOrganization);
       widget.reconciledOrganization?.addListener(_acceptReconciledOrganization);
@@ -609,31 +613,53 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   // null: not yet evaluated (no card). true/false: last readiness answer.
   bool? _offlineReady;
+  String? _offlineReadyOwner;
   int _offlineReadyEpoch = 0;
   bool _offlineReadyBusy = false;
 
   void _offlineReadinessChanged() {
+    if (!mounted) return;
+    _offlineReadyEpoch++;
+    _readOfflineReadiness();
+  }
+
+  void _readOfflineReadiness() {
     final read = widget.offlineReadiness;
     final owner = workspace.store.ownerId;
     if (read == null || owner == null) {
-      if (_offlineReady != null) setState(() => _offlineReady = null);
+      if (_offlineReady != null) {
+        setState(() {
+          _offlineReady = null;
+          _offlineReadyOwner = null;
+        });
+      }
       return;
     }
     if (_offlineReadyBusy) return;
     _offlineReadyBusy = true;
-    final epoch = ++_offlineReadyEpoch;
+    final epoch = _offlineReadyEpoch;
     unawaited(
-      read(owner)
+      Future.sync(() => read(owner))
           .then((ready) {
             if (mounted &&
                 epoch == _offlineReadyEpoch &&
                 workspace.store.ownerId == owner &&
-                ready != _offlineReady) {
-              setState(() => _offlineReady = ready);
+                (ready != _offlineReady || owner != _offlineReadyOwner)) {
+              setState(() {
+                _offlineReady = ready;
+                _offlineReadyOwner = owner;
+              });
             }
           })
           .catchError((Object _) {})
-          .whenComplete(() => _offlineReadyBusy = false),
+          .whenComplete(() {
+            _offlineReadyBusy = false;
+            // Coalesce a state change that arrived during this catalog read.
+            // Nothing runs again unless one of the existing signals changed.
+            if (mounted && epoch != _offlineReadyEpoch) {
+              _readOfflineReadiness();
+            }
+          }),
     );
   }
 
@@ -3101,7 +3127,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             : widget.pendingSignIns,
         // One clear readiness card instead of unexplained dashes when this
         // device cannot generate codes offline; Codes keep working online.
-        statusCard: _offlineReady == false
+        statusCard: widget.offlineReadiness != null &&
+                _offlineReadyOwner == workspace.store.ownerId &&
+                _offlineReady == false
             ? const Padding(
                 padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: OtpNotice(
