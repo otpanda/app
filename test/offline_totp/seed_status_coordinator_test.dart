@@ -23,7 +23,6 @@ class Native implements SeedStatusNative {
     retries++;
   }
 
-  @override
   SeedSyncFailure? signFailure;
 
   @override
