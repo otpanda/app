@@ -54,6 +54,7 @@ install_and_read() {
 case ${A116_PAIR:-original} in
   original) status_name=1.0.0a1.16.1; status_code=2026112685; clean_name=1.0.0a1.16.2; clean_code=2026112686;;
   fresh) status_name=1.0.0a1.16.3; status_code=2026112687; clean_name=1.0.0a1.16.4; clean_code=2026112688;;
+  narrow-google) [[ $flavor == google ]]; status_name=1.0.0a1.16.5; status_code=2026112689; clean_name=1.0.0a1.16.6; clean_code=2026112690;;
   *) exit 1;;
 esac
 inspect "$baseline" 1.0.0a1.16 2026112684

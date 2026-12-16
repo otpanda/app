@@ -1,0 +1,98 @@
+name: Build the a1.16 Google diagnostic and clean exit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: a116-google-diagnostic-once
+  cancel-in-progress: false
+jobs:
+  google-diagnostic:
+    if: ${{ github.repository == 'otpanda/app' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FLAVOR: google
+      A116_PAIR: narrow-google
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Guard the sole attempt and version floor
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_RUN_NUMBER == 1 && $GITHUB_RUN_ATTEMPT == 1 ]]
+          (( $(bash tool/android-release-version-code.sh 85) > 2026112690 ))
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e5e29829385e0c5e68c8e994cc40ca7bd165fe2a
+          path: app
+          persist-credentials: false
+      - id: gradle-cache
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: app/pubspec.lock
+      - name: Require the exact main cache before building
+        env:
+          EXACT_CACHE_HIT: ${{ steps.gradle-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [[ $EXACT_CACHE_HIT == true ]] || { echo 'Exact Gradle cache unavailable; no diagnostic was signed.'; exit 1; }
+          home=${GRADLE_USER_HOME:-$HOME/.gradle}
+          test -d "$home/wrapper/dists"
+          install -D -m 0644 tool/diagnostic-apk/a116_gradle_offline_init.txt "$home/init.d/a116-offline.init.gradle"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1d7fd37c2ad6c737d40034c9e2f20ff8f2526c95
+          path: clean
+          persist-credentials: false
+      - name: Build the Google diagnostic and clean exit before using the signer
+        run: |
+          set -euo pipefail
+          cmp app/pubspec.lock clean/pubspec.lock
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/otpanda/app/releases/download/v1.0.0a1.16/otpanda-android-v1.0.0a1.16.apk -o baseline.apk
+          printf '%s  %s\n' 3e459f3fa33845e7a2979269b5f0ad0fbb7bcf0583b029911e6c6e7c807ddccb baseline.apk | sha256sum -c
+          (cd app; EXPECTED_SOURCE=e5e29829385e0c5e68c8e994cc40ca7bd165fe2a DIAGNOSTIC_VERSION=1.0.0a1.16.5 DIAGNOSTIC_CODE=2026112689 STATUS_FLAG=true bash ../tool/diagnostic-apk/a116_build_release.sh)
+          (cd clean; EXPECTED_SOURCE=1d7fd37c2ad6c737d40034c9e2f20ff8f2526c95 DIAGNOSTIC_VERSION=1.0.0a1.16.6 DIAGNOSTIC_CODE=2026112690 STATUS_FLAG=false bash ../tool/diagnostic-apk/a116_build_release.sh)
+      - name: Use the existing release signer for these two Google APKs only
+        env:
+          OLD_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          OLD_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          OLD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          OLD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash tool/diagnostic-apk/a116_sign_narrow_google.sh
+      - name: Enable KVM for the disposable emulator
+        run: |
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prove the exact installed bytes upgrade and clean exit without uninstall
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          APK_CONTROLS: ${{ github.workspace }}/tool/diagnostic-apk
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash tool/diagnostic-apk/a116_start_offline_proof.sh google
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: otpanda-a116-google-diagnostic-and-clean-exit-verified
+          path: artifacts/*/*
+          if-no-files-found: error
+          retention-days: 3
