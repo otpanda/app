@@ -23,3 +23,5 @@ Run the positive and all manifest-negative APK fixture controls before accepting
 ## a1.16 compatibility one-off
 
 The separate manually triggered a1.16 workflow builds only the pinned a1.16 project sources: status-only `.1` and clean panel-off `.2`, both below the reserved next normal code. It makes Actions artifacts only, not releases or tags. These two codes are reserved for one workflow run/attempt and must never be reused for different bytes. A failed or partial first run is not retried with these codes. Use matching flavors and verify both candidate APKs and the exit update on expendable signed-out Android emulators before any delivery. Synthetic enrolled-workspace tests are separate from that signed package check.
+
+The original `.1`/`.2` run failed before signing and is spent. The separately named fresh one-off uses only `.3` (status, code 2026112687) and `.4` (panel-free exit, code 2026112688), both below the next normal floor. It uses the exact same two source commits, the corrected release build helper and both signed-out install checks. Its first run/first attempt guard is independent of the original. Do not rerun either pair.

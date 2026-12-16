@@ -22,6 +22,18 @@ class ArtifactCheck(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_artifact(self.directory, 'google', 1)
 
+    def test_fresh_pair_names_do_not_match_spent_slots(self):
+        for suffix in (3, 4):
+            with self.subTest(suffix=suffix):
+                directory = self.directory / str(suffix)
+                directory.mkdir()
+                apk = directory / f'otpanda-android-1.0.0a1.16.{suffix}-google.apk'
+                apk.write_bytes(self.apk.read_bytes())
+                (directory / (apk.name + '.sha256')).write_text(f'{self.digest}  {apk.name}\n')
+                self.assertEqual(check_artifact(directory, 'google', suffix), apk)
+                with self.assertRaises(ValueError):
+                    check_artifact(directory, 'google', suffix - 2)
+
     def test_refuse_wrong_name_or_extra_entries(self):
         with self.assertRaises(ValueError):
             check_artifact(self.directory, 'fdroid', 1)
