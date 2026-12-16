@@ -86,6 +86,60 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     return DurableWorkspaceSyncStore(DurableWorkspaceEdits(session.database));
   }
 
+  /// The OFF queue choice "Discard": forget every offline change that never
+  /// reached the server, across the edit journal, pending key adds and the
+  /// organization outbox, in one transaction. Server-confirmed state stays;
+  /// the organization projection returns to its confirmed baseline now, and
+  /// the visible snapshot reconciles against the next authenticated read.
+  /// False when the workspace is unavailable: nothing is dropped then.
+  Future<bool> discardPendingLocalWork(String owner) async {
+    final session = _session, saved = snapshot;
+    if (_disposed ||
+        session == null ||
+        saved == null ||
+        saved.ownerId != owner ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return false;
+    }
+    final database = session.database;
+    final store = PendingAddStore(database);
+    final localIds = {for (final p in store.list()) p.localId};
+    // Locally added, never-confirmed entries leave the visible list with
+    // their queue records; their seeds are erased by the same OFF.
+    final next = NativeWorkspaceSnapshot(
+      ownerId: saved.ownerId,
+      installId: saved.installId,
+      epoch: saved.epoch,
+      savedAtMs: saved.savedAtMs,
+      entries: [
+        for (final e in saved.entries)
+          if (!localIds.contains(e.id)) e,
+      ],
+      codes: saved.codes,
+      sources: saved.sources,
+      unassigned: saved.unassigned,
+    );
+    database.transaction(() {
+      DurableWorkspaceEdits(database).dropPendingInTransaction();
+      store.dropAllInTransaction();
+      database.put('snapshot', 'ui', next.toJson());
+      DurableOrganizationOutbox(database).dropAllInTransaction(
+        owned: {
+          for (final e in next.entries)
+            if (e.manage) e.id,
+        },
+        incarnations: DurableWorkspaceSyncStore(DurableWorkspaceEdits(database))
+            .incarnations(),
+      );
+    });
+    if (_disposed || _session != session) return false;
+    _adoptProjection(next);
+    await refreshLocalCodes();
+    notifyListeners();
+    return true;
+  }
+
   /// The durable offline organization outbox for this workspace: queued
   /// pins/tags and the optimistic projection. Null when unavailable.
   DurableOrganizationOutbox? get organizationOutbox {

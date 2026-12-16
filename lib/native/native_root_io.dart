@@ -953,6 +953,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 ),
                 localSecuritySetting: NativeOfflineSetting(
                   enrollment: offlineEnrollment,
+                  readiness: (owner) => workspace.offlineReady(owner),
+                  readinessChanges: workspace,
+                  pendingOfflineWork: () => workspaceSync.pendingCount(),
+                  pendingOfflineKeys: () =>
+                      offlineRuntime.pendingAddIds.isNotEmpty,
+                  discardPendingOfflineWork: () {
+                    final owner = workspace.scope?.owner;
+                    return owner == null
+                        ? Future<bool>.value(false)
+                        : offlineRuntime.discardPendingLocalWork(owner);
+                  },
                 ),
                 // The offline toggle above the devices list changes what the
                 // list shows: enrollment notifications re-read the panel.

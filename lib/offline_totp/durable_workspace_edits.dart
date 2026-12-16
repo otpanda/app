@@ -103,6 +103,15 @@ final class DurableWorkspaceEdits {
     journal.acknowledge(edit);
     _save(journal);
   });
+
+  /// Forget every unsent local edit. Caller holds the transaction, so the
+  /// discard commits with the rest of the OFF queue choice or not at all.
+  void dropPendingInTransaction() {
+    final journal = _load();
+    journal.dropPending();
+    _save(journal);
+  }
+
   void _save(WorkspaceEditJournal j) {
     final pending = j.pending.map(_key).toSet();
     for (final old in database.records('edit').keys) {

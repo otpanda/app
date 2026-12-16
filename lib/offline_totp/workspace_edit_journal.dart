@@ -192,6 +192,14 @@ final class WorkspaceEditJournal {
     }
   }
 
+  /// The OFF discard choice: forget every unsent local edit so the view falls
+  /// back to the latest server state. Remote winners and deletion floors stay.
+  void dropPending() {
+    final dropped = _pending.values.toSet();
+    _latest.removeWhere((key, e) => dropped.any((p) => identical(p, e)));
+    _pending.clear();
+  }
+
   @override
   String toString() => 'WorkspaceEditJournal(redacted)';
 }

@@ -32,6 +32,39 @@ void main() {
   });
   tearDown(() => dir.deleteSync(recursive: true));
 
+  test('dropAllInTransaction clears the queue and restores the baseline', () {
+    final db = openDb(path);
+    final outbox = DurableOrganizationOutbox(db);
+    try {
+      final planned = outbox.applyDraft(
+        expected: empty,
+        draft: first,
+        owned: owned,
+        incarnations: {},
+        draftIncarnations: {},
+        stamp: stamp,
+      );
+      expect(planned, isNotEmpty);
+      expect(outbox.projection(owned), first);
+      db.transaction(() {
+        outbox.dropAllInTransaction(owned: owned, incarnations: {});
+      });
+      expect(outbox.pending(), isEmpty);
+      expect(db.organizationIntentCount(), 0);
+      expect(outbox.projection(owned), empty);
+    } finally {
+      db.close();
+    }
+    final reopened = openDb(path, create: false);
+    try {
+      final restored = DurableOrganizationOutbox(reopened);
+      expect(restored.pending(), isEmpty);
+      expect(restored.projection(owned), empty);
+    } finally {
+      reopened.close();
+    }
+  });
+
   test(
     'empty cache renders empty and persists a tag plus two edits across reopen',
     () {
