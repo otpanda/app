@@ -119,13 +119,13 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
     );
   }
 
-  /// Without a readiness signal the best locally known answer is the
-  /// confirmed setup itself; with one, On only when genuinely usable.
+  /// On only ever means genuinely usable right now. No readiness answer, no
+  /// On — a confirmed setup alone says nothing about usable codes.
   bool get _on =>
       widget.enrollment.confirmed &&
       widget.enrollment.enabled &&
-      (widget.readiness == null ||
-          (_readyOwner == widget.enrollment.owner && _ready == true));
+      _readyOwner == widget.enrollment.owner &&
+      _ready == true;
 
   Future<void> _turnOff() async {
     final pending = widget.pendingOfflineWork?.call() ?? 0;
@@ -191,8 +191,7 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
             onChanged:
                 enrollment.owner == null ||
                     enrollment.busy ||
-                    enrollment.eraseUnknown ||
-                    (!enrollment.enabled && !enrollment.confirmed)
+                    enrollment.eraseUnknown
                 ? null
                 : (on) => on ? enrollment.setUp() : _turnOff(),
           ),

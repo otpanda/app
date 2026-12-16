@@ -139,14 +139,15 @@ void main() {
     expect(erased, isEmpty);
   });
 
-  testWidgets('without a readiness signal the confirmed setup shows On', (
+  testWidgets('no readiness signal: never On, even with confirmed setup', (
     t,
   ) async {
     final c = make()..bindOwner('owner');
     addTearDown(c.dispose);
     await t.runAsync(c.setUp);
     await pump(t, c);
-    expect(switchValue(t), isTrue);
+    expect(c.confirmed, isTrue);
+    expect(switchValue(t), isFalse);
     expect(erased, isEmpty);
   });
 
@@ -154,7 +155,8 @@ void main() {
     final c = make()..bindOwner('owner');
     addTearDown(c.dispose);
     await t.runAsync(c.setUp);
-    await pump(t, c, pendingOfflineWork: () => 0);
+    await pump(t, c, readiness: (_) async => true, pendingOfflineWork: () => 0);
+    await t.pumpAndSettle();
     expect(switchValue(t), isTrue);
     await t.tap(toggle);
     await t.pumpAndSettle();
@@ -174,7 +176,8 @@ void main() {
     final c = make()..bindOwner('owner');
     addTearDown(c.dispose);
     await t.runAsync(c.setUp);
-    await pump(t, c, pendingOfflineWork: () => 0);
+    await pump(t, c, readiness: (_) async => true, pendingOfflineWork: () => 0);
+    await t.pumpAndSettle();
     await t.tap(toggle);
     await t.pumpAndSettle();
     await t.runAsync(() async {
@@ -195,6 +198,7 @@ void main() {
     await pump(
       t,
       c,
+      readiness: (_) async => true,
       pendingOfflineWork: () => 2,
       pendingOfflineKeys: () => true,
       discardPendingOfflineWork: () async {
@@ -202,6 +206,7 @@ void main() {
         return true;
       },
     );
+    await t.pumpAndSettle();
     await t.tap(toggle);
     await t.pumpAndSettle();
     expect(find.textContaining('2 changes'), findsOneWidget);
@@ -225,12 +230,14 @@ void main() {
     await pump(
       t,
       c,
+      readiness: (_) async => true,
       pendingOfflineWork: () => 1,
       discardPendingOfflineWork: () async {
         discards++;
         return true;
       },
     );
+    await t.pumpAndSettle();
     await t.tap(toggle);
     await t.pumpAndSettle();
     expect(find.textContaining('1 change'), findsOneWidget);
@@ -250,9 +257,11 @@ void main() {
     await pump(
       t,
       c,
+      readiness: (_) async => true,
       pendingOfflineWork: () => 1,
       discardPendingOfflineWork: () async => false,
     );
+    await t.pumpAndSettle();
     await t.tap(toggle);
     await t.pumpAndSettle();
     await t.runAsync(() async {
@@ -272,17 +281,28 @@ void main() {
     expect(t.widget<SwitchListTile>(toggle).onChanged, isNull);
   });
 
-  testWidgets('existing opt-out does not expose an unsafe restart', (t) async {
+  testWidgets('opted out: flipping on re-enables custody and enrolls fresh', (
+    t,
+  ) async {
     final custody = FakeSeedCustody();
     await custody.clearOwner('owner', epoch: 0);
     final c = make(custody: custody)..bindOwner('owner');
     addTearDown(c.dispose);
     await c.refresh();
-    await pump(t, c);
+    await pump(t, c, readiness: (_) async => true);
     expect(c.enabled, isFalse);
     expect(c.confirmed, isFalse);
     expect(switchValue(t), isFalse);
-    expect(t.widget<SwitchListTile>(toggle).onChanged, isNull);
+    expect(t.widget<SwitchListTile>(toggle).onChanged, isNotNull);
+    await t.runAsync(() async {
+      await t.tap(toggle);
+      await Future<void>.delayed(Duration.zero);
+    });
+    await t.pumpAndSettle();
+    final state = await custody.readOwnerState('owner');
+    expect(state.enabled, isTrue, reason: 're-enable runs before enrollment');
+    expect(c.confirmed, isTrue);
+    expect(switchValue(t), isTrue);
     expect(erased, isEmpty);
   });
 }

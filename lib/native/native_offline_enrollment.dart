@@ -108,14 +108,35 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     message = null;
     _emit();
     try {
-      final state = await custody.readOwnerState(who);
-      if (!state.enabled || !await isCurrent(who)) {
+      var state = await custody.readOwnerState(who);
+      if (!await isCurrent(who)) {
         if (grant != null) {
-          debugPrint(
-            'otpanda: offline auto-enrollment skipped: custody off or no longer current',
-          );
+          debugPrint('otpanda: offline auto-enrollment skipped: not current');
         }
         return;
+      }
+      if (!state.enabled) {
+        // Reversible ON (#526): the owner opted out (OFF erased this
+        // device's keys). Re-enable custody at the current post-erase epoch
+        // — it never rewinds — then enroll a fresh key below. An uncertain
+        // erase keeps setup blocked above (eraseUnknown), never here.
+        try {
+          await custody.enableOwner(who, epoch: state.epoch);
+        } catch (_) {
+          message = 'Offline setup is unavailable. Existing data was kept.';
+          return;
+        }
+        final checked = await custody.readOwnerState(who);
+        if (_disposed ||
+            generation != _generation ||
+            !await isCurrent(who) ||
+            !checked.enabled ||
+            checked.epoch != state.epoch) {
+          return;
+        }
+        state = checked;
+        enabled = true;
+        _emit();
       }
       final id = await installId();
       if (_disposed || generation != _generation || !await isCurrent(who)) {
@@ -132,9 +153,9 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       confirmed =
           result.outcome == SeedEnrollOutcome.confirmed ||
           result.outcome == SeedEnrollOutcome.alreadyConfirmed;
-      message = confirmed
-          ? 'Offline key setup is complete. Codes must finish downloading before they work offline.'
-          : 'Offline setup did not finish. Existing data was kept. Try again when connected.';
+      // No success prose: the switch itself shows On once codes genuinely
+      // work. Only failures get words.
+      message = confirmed ? null : 'Offline setup did not finish. Existing data was kept. Try again when connected.';
       if (!confirmed && grant != null) {
         debugPrint(
           'otpanda: offline auto-enrollment outcome: ${result.outcome.name}',
@@ -192,7 +213,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       enabled = false;
       confirmed = false;
       message = erased.complete
-          ? _off
+          ? null
           : 'Offline codes are off. Key cleanup is still pending.';
     } catch (_) {
       if (before != null) {
@@ -206,7 +227,6 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
-  static const _off = 'Offline codes are off on this device.';
   static const _unknown =
       'Could not confirm whether offline codes are off. Local codes are hidden for now.';
 

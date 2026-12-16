@@ -123,7 +123,11 @@ void main() {
       expect(native.calls, isEmpty);
       await c.setUp();
       expect(c.confirmed, true);
-      expect(c.message, contains('must finish downloading'));
+      expect(
+        c.message,
+        isNull,
+        reason: 'no success prose: the switch shows On once codes work',
+      );
       current = false;
       final count = api.calls.length;
       await c.setUp();
