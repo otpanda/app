@@ -51,9 +51,14 @@ install_and_read() {
   cmp -- "$apk" "$work/$mode-installed.apk"
   printf 'PASS %s %s %s %s: exact installed bytes\n' "$flavor" "$mode" "$name" "$code"
 }
+case ${A116_PAIR:-original} in
+  original) status_name=1.0.0a1.16.1; status_code=2026112685; clean_name=1.0.0a1.16.2; clean_code=2026112686;;
+  fresh) status_name=1.0.0a1.16.3; status_code=2026112687; clean_name=1.0.0a1.16.4; clean_code=2026112688;;
+  *) exit 1;;
+esac
 inspect "$baseline" 1.0.0a1.16 2026112684
-inspect "$status_apk" 1.0.0a1.16.1 2026112685
-inspect "$clean_apk" 1.0.0a1.16.2 2026112686
+inspect "$status_apk" "$status_name" "$status_code"
+inspect "$clean_apk" "$clean_name" "$clean_code"
 install_and_read "$baseline" baseline 1.0.0a1.16 2026112684
-install_and_read "$status_apk" status 1.0.0a1.16.1 2026112685
-install_and_read "$clean_apk" clean 1.0.0a1.16.2 2026112686
+install_and_read "$status_apk" status "$status_name" "$status_code"
+install_and_read "$clean_apk" clean "$clean_name" "$clean_code"

@@ -1,5 +1,6 @@
 """Check exact files, digest and flavor in this run's two APK artifacts."""
 import hashlib
+import os
 from pathlib import Path
 import re
 import runpy
@@ -30,7 +31,10 @@ def main(args):
         raise SystemExit('expected flavor and two artifact directories')
     flavor = args[0]
     inspect_apk = runpy.run_path('tool/verify-release-apk-flavors.py')['inspect_apk']
-    for directory, suffix in zip(args[1:], (1, 2)):
+    pair = {'original': (1, 2), 'fresh': (3, 4)}.get(os.environ.get('A116_PAIR', 'original'))
+    if pair is None:
+        raise SystemExit('Unknown a1.16 verification pair')
+    for directory, suffix in zip(args[1:], pair):
         apk = check_artifact(Path(directory), flavor, suffix)
         inspect_apk(apk, flavor == 'google')
         print(f'PASS a1.16.{suffix} {flavor}: artifact checksum and APK flavor')

@@ -50,6 +50,7 @@ jobs:
       - name: Check a1.16 slots and installed-proof artifact inputs
         run: |
           python3 -B tool/diagnostic-apk/a116_triplet_test.py
+          python3 -B tool/diagnostic-apk/a116_fresh_pair_test.py
           python3 -B tool/diagnostic-apk/a116_verify_artifacts_test.py
       - id: a116-panel
         name: Check whether this PR changes the a1.16 one-off
@@ -59,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          if ! git diff --quiet FETCH_HEAD HEAD -- .github/workflows/a116-diagnostic-apk.yml tool/diagnostic-apk/a116_triplet.py tool/diagnostic-apk/a116_prepare_workspace_test.dart.fixture; then
+          if ! git diff --quiet FETCH_HEAD HEAD -- .github/workflows/a116-diagnostic-apk.yml .github/workflows/a116-fresh-diagnostic-apk.yml tool/diagnostic-apk/a116_triplet.py tool/diagnostic-apk/a116_fresh_pair.py tool/diagnostic-apk/a116_prepare_workspace_test.dart.fixture; then
             floor=$(bash tool/android-release-version-code.sh 85)
             source=$(python3 tool/diagnostic-apk/a116_triplet.py --mode status --floor "$floor" --run 1 --attempt 1 | sed -n 's/^source=//p')
             echo "source=$source" >> "$GITHUB_OUTPUT"
