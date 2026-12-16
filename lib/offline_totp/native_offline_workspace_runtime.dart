@@ -13,6 +13,7 @@ import 'native_workspace_code_reader.dart';
 import 'native_workspace_snapshot.dart';
 import 'native_workspace_unlock.dart';
 import 'otp_account.dart';
+import 'durable_organization_outbox.dart';
 import 'pending_add_store.dart';
 import 'secret_store.dart';
 
@@ -85,6 +86,18 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     return DurableWorkspaceSyncStore(DurableWorkspaceEdits(session.database));
   }
 
+  /// The durable offline organization outbox for this workspace: queued
+  /// pins/tags and the optimistic projection. Null when unavailable.
+  DurableOrganizationOutbox? get organizationOutbox {
+    final session = _session;
+    if (session == null ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return null;
+    }
+    return DurableOrganizationOutbox(session.database);
+  }
+
   /// Pins and tags last saved for owned entries, or null when unavailable.
   Map<String, Object?>? get organization {
     try {
@@ -97,7 +110,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// Offline changes still waiting to reach the server. Zero when locked.
   int get pendingChangeCount {
     try {
-      return (syncStore?.pending().length ?? 0) + (pendingAdds?.count() ?? 0);
+      return (syncStore?.pending().length ?? 0) +
+          (pendingAdds?.count() ?? 0) +
+          (organizationOutbox?.database.organizationIntentCount() ?? 0);
     } catch (_) {
       return 0;
     }
@@ -271,6 +286,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         final saved =
             (reply.status == 200 || reply.status == 201) &&
             reply.body?['status'] == 'saved' &&
+            reply.body?['protocol'] == 3 &&
+            reply.body?['admissionId'] == batch.first.admissionId &&
             ids is List &&
             ids.length == batch.length &&
             ids.every((x) => x is String && x.isNotEmpty) &&
@@ -279,7 +296,10 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         if (!saved) {
           return confirmed;
         }
-        await _finishUpload(batch);
+        await _finishUpload(batch, {
+          for (var i = 0; i < batch.length; i++)
+            batch[i].localId: ids[i] as String,
+        });
         confirmed += batch.length;
       }
     } finally {
@@ -287,12 +307,17 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
-  /// The server has the batch. Drop the queue copies and the local list entries
-  /// in one transaction, then the local custody entries. The server's own
-  /// entries arrive through the normal sync. If the app dies in between, a
-  /// leftover custody entry is not in the list (so shows nothing) and is
-  /// removed on the next open.
-  Future<void> _finishUpload(List<PendingAdd> batch) async {
+  /// The server has the batch. Drop the queue copies and the local list
+  /// entries and rebind queued organization intents from the local IDs to the
+  /// server-confirmed IDs, all in one transaction, then the local custody
+  /// entries. The server's own entries arrive through the normal sync. If the
+  /// app dies in between, a leftover custody entry is not in the list (so
+  /// shows nothing) and is removed on the next open; the nonce-stable retry
+  /// returns the same server IDs, so the mapping is re-derived.
+  Future<void> _finishUpload(
+    List<PendingAdd> batch,
+    Map<String, String> localToActual,
+  ) async {
     final session = _session, store = pendingAdds, saved = _snapshot;
     final custody = _custody;
     if (session == null || store == null || saved == null) return;
@@ -312,8 +337,16 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     );
     store.remove(
       ids,
-      alsoInTransaction: () =>
-          session.database.put('snapshot', 'ui', next.toJson()),
+      alsoInTransaction: () {
+        session.database.put('snapshot', 'ui', next.toJson());
+        DurableOrganizationOutbox(session.database).rebindEntries(
+          localToActual,
+          uploadReceipt: (
+            admission: batch.first.admissionId,
+            nonce: batch.first.batchNonce,
+          ),
+        );
+      },
     );
     if (custody != null) {
       for (final id in ids) {

@@ -732,52 +732,56 @@ void main() {
     expect(queued, 0);
   });
 
-  for (final boundary in ['lock reopen', 'owner replacement']) {
-    test(
-      'held organization GET cannot populate the new $boundary cache',
-      () async {
-        final c = await signedIn();
-        addTearDown(c.dispose);
-        final requested = Completer<void>(),
-            reply = Completer<SessionResponse>();
-        var generation = 0;
-        final stored = {0: 'old-pin', 1: 'new-pin'};
-        final b =
-            NativeSessionBridge(c, (
-                m,
-                p, {
-                body,
-                query,
-                required bearer,
-              }) async {
-                requested.complete();
-                return reply.future;
-              })
-              ..organizationReadScope = () {
-                final started = generation;
-                return (
-                  current: () => generation == started,
-                  cached: () => stored[generation],
-                  observe: (body) => stored[generation] = body,
-                );
-              };
-        final pending = b.organize('GET', '');
-        await requested.future;
-        if (boundary == 'owner replacement') {
-          final startingIdentity = c.identityEpoch;
-          await c.signOut();
-          c.adoptPhoneSession(
-            const NativeSession('replacement', 'synthetic', 9999999999999),
-          );
-          expect(c.identityEpoch, isNot(startingIdentity));
-        } else {
-          generation++;
-        }
-        reply.complete(const SessionResponse(200, 'stale-pin'));
-        expect((await pending).status, 409);
-        expect(stored, {0: 'old-pin', 1: 'new-pin'});
-      },
-    );
+  for (final recovery in [false, true]) {
+    for (final boundary in ['lock reopen', 'owner replacement']) {
+      test(
+        'held organization GET cannot cross $boundary recovery=$recovery',
+        () async {
+          final c = await signedIn();
+          addTearDown(c.dispose);
+          final requested = Completer<void>(),
+              reply = Completer<SessionResponse>();
+          var generation = 0;
+          final stored = {0: 'old-pin', 1: 'new-pin'};
+          final b =
+              NativeSessionBridge(c, (
+                  m,
+                  p, {
+                  body,
+                  query,
+                  required bearer,
+                }) async {
+                  requested.complete();
+                  return reply.future;
+                })
+                ..organizationReadScope = () {
+                  final started = generation;
+                  return (
+                    current: () => generation == started,
+                    cached: () => stored[generation],
+                    observe: (body) => stored[generation] = body,
+                  );
+                };
+          final pending = recovery
+              ? b.workspaceOrganizationGet().then((r) => r.status)
+              : b.organize('GET', '').then((r) => r.status);
+          await requested.future;
+          if (boundary == 'owner replacement') {
+            final startingIdentity = c.identityEpoch;
+            await c.signOut();
+            c.adoptPhoneSession(
+              const NativeSession('replacement', 'synthetic', 9999999999999),
+            );
+            expect(c.identityEpoch, isNot(startingIdentity));
+          } else {
+            generation++;
+          }
+          reply.complete(const SessionResponse(200, 'stale-pin'));
+          expect(await pending, 409);
+          expect(stored, {0: 'old-pin', 1: 'new-pin'});
+        },
+      );
+    }
   }
 
   test('organization GET stops before dispatch when scope changes during token lookup', () async {

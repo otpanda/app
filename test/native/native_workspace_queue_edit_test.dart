@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/native/native_workspace_sync_mount.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/offline_organization_intents.dart';
 import 'package:otpanda_client/offline_totp/secret_store.dart';
 import 'package:otpanda_client/offline_totp/workspace_bootstrap.dart';
 import 'package:otpanda_client/offline_totp/workspace_metadata_transport.dart';
@@ -43,7 +44,7 @@ void main() {
           savedAtMs: 59000,
           entries: [
             const ManagedEntry('own', 'Mail', 'me', true, true),
-            const ManagedEntry('shared', 'Bank', 'me', true, true),
+            const ManagedEntry('shared', 'Bank', 'me', false, true),
           ],
           codes: [],
           sources: [],
@@ -110,8 +111,11 @@ void main() {
           ],
         }),
       );
-      final org = runtime.syncStore!.organization()!;
-      expect(org['revision'], 3);
+      // The outbox projection is the offline organization view: confirmed
+      // baseline plus queued local edits.
+      final outbox = runtime.organizationOutbox!;
+      expect(outbox.projectionRevision(), 3);
+      final org = outbox.projection({'own'});
       expect((org['entries'] as List).map((e) => (e as Map)['entryId']), [
         'own',
       ]);
@@ -119,23 +123,27 @@ void main() {
       expect(mount.pendingCount(), 1);
       expect(mount.queuePinned('shared', true), isFalse);
       expect(mount.queuePinned('own', false), isTrue);
-      final afterPin = runtime.syncStore!.organization()!;
-      final pinRow = (afterPin['entries'] as List).single as Map;
+      expect(mount.pendingCount(), 2);
+      final pinRow =
+          (outbox.projection({'own'})['entries'] as List).single as Map;
       expect(pinRow['pinned'], isFalse);
       expect(pinRow['tagIds'], ['t1']);
-      final fields = runtime.syncStore!.pending().map((e) => e.field).toSet();
-      expect(fields, {'label', 'pinned'});
+      // Text edits stay in the sync journal; pins and tags queue as stamped
+      // intents in the outbox.
+      expect(runtime.syncStore!.pending().map((e) => e.field).toSet(), {
+        'label',
+      });
+      expect(outbox.pending().map((i) => i.action), [
+        OfflineOrganizationAction.pin,
+      ]);
       expect(mount.queueTag('own', 'nope', true), isFalse);
       expect(mount.queueTag('shared', 't1', false), isFalse);
       expect(mount.queueTag('own', 't1', false), isTrue);
-      final afterTag = runtime.syncStore!.organization()!;
-      final tagRow = (afterTag['entries'] as List).single as Map;
-      expect(tagRow['tagIds'], isEmpty);
-      expect(tagRow['pinned'], isFalse);
-      expect(runtime.syncStore!.pending().map((e) => e.field).toSet(), {
-        'label',
-        'pinned',
-        'tag/t1',
+      // Nothing pinned and no tags left: the entry has no organization row.
+      expect(outbox.projection({'own'})['entries'], isEmpty);
+      expect(outbox.pending().map((i) => i.action).toSet(), {
+        OfflineOrganizationAction.pin,
+        OfflineOrganizationAction.membership,
       });
       unlocked = false;
       runtime.lock();

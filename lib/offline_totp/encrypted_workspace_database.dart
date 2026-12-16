@@ -137,6 +137,7 @@ final class EncryptedWorkspaceDatabase {
     'settings',
     'profile',
     'syncState',
+    'organizationIntent',
     pendingAddKind,
   };
 
@@ -239,6 +240,50 @@ final class EncryptedWorkspaceDatabase {
       for (final row in ids)
         row['id'] as String: read(kind, row['id'] as String)!,
     });
+  }
+
+  /// Count encrypted outbox rows without decrypting them for the unsynced badge.
+  int organizationIntentCount() {
+    _ready();
+    return _db
+            .select(
+              "SELECT COUNT(*) AS total FROM workspace_records WHERE kind='organizationIntent'",
+            )
+            .single['total']
+        as int;
+  }
+
+  /// Ordered page of organization intents. Unlike [records], this can scan
+  /// a legitimate large draft without mistaking its outbox size for corruption.
+  Map<String, Map<String, Object?>> organizationIntentPage({
+    String? after,
+    int limit = 512,
+  }) {
+    _ready();
+    if (limit < 1 || limit > 512) throw ArgumentError('Invalid outbox page');
+    final rows = _db.select(
+      "SELECT id,payload FROM workspace_records WHERE kind='organizationIntent' AND id>? ORDER BY id LIMIT ?",
+      [after ?? '', limit],
+    );
+    try {
+      return Map.unmodifiable({
+        for (final row in rows)
+          row['id'] as String: _organizationPayload(row['payload'] as String),
+      });
+    } catch (_) {
+      throw const WorkspaceDatabaseException(
+        WorkspaceDatabaseError.lockedOrCorrupt,
+      );
+    }
+  }
+
+  static Map<String, Object?> _organizationPayload(String encoded) {
+    final json = jsonDecode(encoded);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('Invalid outbox row');
+    }
+    _checkPayload(json);
+    return json;
   }
 
   void remove(String kind, String id) {

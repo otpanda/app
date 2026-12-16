@@ -5,7 +5,12 @@ import 'otp_notice.dart';
 import 'native/native_contacts.dart';
 
 import 'package:flutter/foundation.dart'
-    show Listenable, ValueNotifier, kIsWeb, defaultTargetPlatform, TargetPlatform;
+    show
+        Listenable,
+        ValueNotifier,
+        kIsWeb,
+        defaultTargetPlatform,
+        TargetPlatform;
 
 import 'transfer/export_catalogue.dart';
 import 'transfer/export_selection_page.dart';
@@ -104,6 +109,12 @@ class BrowserAccountPage extends StatefulWidget {
   final LocalCodesDisplay? localWorkspaceCodes;
   final String? Function(String owner)? cachedOrganizationRead;
   final Listenable? cachedOrganizationChanges;
+
+  /// Total queued pin/tag edits the server proved irreconcilable and that
+  /// were rolled back locally. Increments when offline work is dropped.
+  final ValueNotifier<int>? organizationRollbacks;
+  final ValueNotifier<({String owner, Object scope, String body})?>?
+  reconciledOrganization;
   final Listenable? organizationAdmissionChanges;
   final ({String owner, Object token})? Function()? organizationAdmission;
 
@@ -149,6 +160,8 @@ class BrowserAccountPage extends StatefulWidget {
     this.localWorkspaceCodes,
     this.cachedOrganizationRead,
     this.cachedOrganizationChanges,
+    this.organizationRollbacks,
+    this.reconciledOrganization,
     this.organizationAdmissionChanges,
     this.organizationAdmission,
     this.pendingSignIns,
@@ -416,7 +429,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       widget.cachedOrganizationChanges,
     )) {
       old.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
+      old.organizationRollbacks?.removeListener(_organizationRollbacksChanged);
       widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
+      widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
+    }
+    if (!identical(old.reconciledOrganization, widget.reconciledOrganization)) {
+      old.reconciledOrganization?.removeListener(_acceptReconciledOrganization);
+      widget.reconciledOrganization?.addListener(_acceptReconciledOrganization);
     }
     if (old.sharingIdentity != widget.sharingIdentity) {
       retireOrganizationScope();
@@ -492,7 +511,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool securityOpen = false;
   final organization = OrganizationStore();
   bool organizationReady = false, organizationBusy = false;
-  bool _organizationReadOnly = false;
   OrganizationStore? _offlineOrganization;
 
   void _updateCachedOrganization() {
@@ -520,6 +538,56 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (mounted && (wasVisible || _offlineOrganization != null)) {
       setState(() {});
     }
+  }
+
+  /// The organization store the Codes view shows and edits: the confirmed
+  /// document when the server answered, otherwise the cached projection.
+  /// Pins and tags are never read-only: edits made offline queue and replay
+  /// when connectivity returns.
+  OrganizationStore? get _editingOrganization =>
+      status != 'restored' && widget.cachedOrganizationRead != null
+      ? _offlineOrganization
+      : organizationReady
+      ? organization
+      : _offlineOrganization;
+
+  void _acceptReconciledOrganization() {
+    final event = widget.reconciledOrganization?.value;
+    final admission = widget.organizationAdmission?.call();
+    if (!mounted ||
+        event == null ||
+        admission == null ||
+        event.owner != tagOwner ||
+        event.owner != admission.owner ||
+        !identical(event.scope, admission.token)) {
+      return;
+    }
+    try {
+      final document = jsonDecode(event.body) as Map<String, dynamic>;
+      if (organizationReady &&
+          (document['revision'] as int) < organization.revision) {
+        return;
+      }
+      _restoreOrganization(document);
+      setState(() {});
+    } catch (_) {
+      // A malformed document must not replace the last usable copy.
+    }
+  }
+
+  int _seenOrganizationRollbacks = 0;
+
+  void _organizationRollbacksChanged() {
+    final total = widget.organizationRollbacks?.value ?? 0;
+    if (!mounted || total <= _seenOrganizationRollbacks) return;
+    _seenOrganizationRollbacks = total;
+    // The rollback already rewrote the projection: show the current state
+    // and warn that confirmed-lost offline edits were dropped.
+    _updateCachedOrganization();
+    setState(() {
+      messageIsError = true;
+      message = 'Some pin and tag changes made offline could not be kept: the server had conflicting changes. The current pins and tags are shown.';
+    });
   }
 
   Object? _requestedOrganizationAdmission;
@@ -584,7 +652,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     organization.clear();
     _offlineOrganization = null;
     _requestedOrganizationAdmission = null;
-    _organizationReadOnly = false;
     organizationReady = false;
     organizationBusy = false;
   }
@@ -665,6 +732,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       _organizationAdmissionChanged,
     );
     widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
+    widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
+    widget.reconciledOrganization?.addListener(_acceptReconciledOrganization);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onWorkspaceReady?.call(workspace);
     });
@@ -1239,7 +1308,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }
       } catch (_) {}
     }
-    if (sessionOwner != null && (sessionOwner != owner || (sessionKey != null && sid != null && sessionKey != sid))) {
+    if (sessionOwner != null &&
+        (sessionOwner != owner ||
+            (sessionKey != null && sid != null && sessionKey != sid))) {
       retireOrganizationScope();
     }
     if (sessionOwner != owner || sessionKey != sid) {
@@ -1734,22 +1805,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (checkOnly && response is CachedOrganizationResponse) return false;
     try {
       final document = jsonDecode(response.body) as Map<String, dynamic>;
-      // Keep preferences for ids absent from the current entry snapshot.
-      // A partial view must never become a destructive replacement PUT.
-      final retained = (document['entries'] as List)
-          .whereType<Map>()
-          .map((e) => e['entryId'])
-          .whereType<String>();
-      organization.restore(document, {
-        ...(widget.workspaceEnabled ? workspace.store : store).entries.map(
-          (e) => e.id,
-        ),
-        ...retained,
-      });
-      organizationSnapshot++;
-      organizationReady = true;
+      if (organizationReady &&
+          (document['revision'] as int) < organization.revision) {
+        return false;
+      }
+      _restoreOrganization(document);
       final authoritative = response is! CachedOrganizationResponse;
-      _organizationReadOnly = !authoritative;
       if (authoritative &&
           needsCheck != null &&
           needsCheck == tagChecksNeeded[owner] &&
@@ -1761,6 +1822,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!checkOnly) organizationReady = false;
       return false;
     }
+  }
+
+  void _restoreOrganization(Map<String, dynamic> document) {
+    // Keep preferences for ids absent from the current entry snapshot.
+    // A partial view must never become a destructive replacement PUT.
+    final retained = (document['entries'] as List)
+        .whereType<Map>()
+        .map((e) => e['entryId'])
+        .whereType<String>();
+    organization.restore(document, {
+      ...(widget.workspaceEnabled ? workspace.store : store).entries.map(
+        (e) => e.id,
+      ),
+      ...retained,
+    });
+    organizationSnapshot++;
+    organizationReady = true;
   }
 
   Future<void> checkTagChanges() async {
@@ -1785,19 +1863,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   Future<TagSaveResult> saveOrganizationQuietly() async {
     final owner = tagOwner;
+    final editing = _editingOrganization;
     if (owner == null ||
-        !organizationReady ||
-        _organizationReadOnly ||
+        editing == null ||
         organizationBusy ||
-        tagWriteInFlight ||
-        status != 'restored') {
+        tagWriteInFlight) {
       return const TagSaveResult(
         TagSaveState.rejected,
         'Tags are not ready to save',
       );
     }
     final epoch = organizationEpoch;
-    final sentRevision = organization.revision;
+    final sentRevision = editing.revision;
     // If an earlier save is still unconfirmed, don't silently rebase this
     // new edit if it loses the revision check. Show the refreshed list instead.
     final priorUnconfirmed = tagCheckNeeded;
@@ -1813,13 +1890,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         final b = bridge;
         final body = jsonEncode({
           'revision': sentRevision,
-          'document': organization.document(),
+          'document': editing.document(),
         });
         response = b is SingleDispatchTagBridge
             ? await (b as SingleDispatchTagBridge).writeTagsOnce(body)
             : await b.organize('PUT', body);
       } catch (_) {
         // The write may still be in flight or have applied before reply loss.
+      }
+      // Offline the bridge queues the save: it replays with reconciliation
+      // when connectivity returns.
+      if (status != 'restored' && response?.status == 200) {
+        _updateCachedOrganization();
+        return const TagSaveResult(TagSaveState.queued);
       }
       final code = response?.status;
       if (code == null || code == 401 || code >= 500) {
@@ -1879,11 +1962,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   Future<bool> saveOrganization() async {
-    if (!organizationReady ||
-        _organizationReadOnly ||
-        organizationBusy ||
-        tagWriteInFlight ||
-        status != 'restored') {
+    final editing = _editingOrganization;
+    if (editing == null || organizationBusy || tagWriteInFlight) {
       return false;
     }
     final epoch = organizationEpoch;
@@ -1892,11 +1972,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       final response = await bridge.organize(
         'PUT',
         jsonEncode({
-          'revision': organization.revision,
-          'document': organization.document(),
+          'revision': editing.revision,
+          'document': editing.document(),
         }),
       );
       if (!mounted || epoch != organizationEpoch) return false;
+      if (status != 'restored') {
+        // Queued offline: show the projection that now includes this edit.
+        if (response.status == 200) _updateCachedOrganization();
+        return response.status == 200;
+      }
       if (response.status != 200) {
         messageIsError = true;
         message = "Couldn't save your pins and tags. Your last saved choices are shown.";
@@ -1943,6 +2028,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       _organizationAdmissionChanged,
     );
     widget.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
+    widget.organizationRollbacks?.removeListener(_organizationRollbacksChanged);
+    widget.reconciledOrganization?.removeListener(
+      _acceptReconciledOrganization,
+    );
     workspace.dispose();
     batchSlot.dispose();
     expiryTick?.cancel();
@@ -2683,8 +2772,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         // section degrades behind the single status card below.
         final offline = paused || workspace.settingsOfflineView;
         return Scaffold(
-          floatingActionButton:
-              passkeysOpen && _canAddPasskey && !offline
+          floatingActionButton: passkeysOpen && _canAddPasskey && !offline
               ? FloatingActionButton.extended(
                   key: const Key('add-passkey-fab'),
                   onPressed: busy ? null : addPasskey,
@@ -3001,11 +3089,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             ? organization
             : _offlineOrganization,
         organizationBusy:
-            !organizationReady ||
-            _organizationReadOnly ||
             organizationBusy ||
             tagWriteInFlight ||
-            status != 'restored',
+            _editingOrganization == null,
         tagDialogEpoch: tagDialogEpoch,
         organizationEpoch: organizationEpoch,
         readOrganizationEpoch: () => organizationEpoch,
