@@ -28,7 +28,12 @@ mkdir -m 700 -- "$work/docker-context" "$work/handoff"
 # No repo contents in the Docker build context. The same base digest passed the inert run.
 docker build --platform linux/amd64 --pull --tag "$image" --file - "$work/docker-context" <<'DOCKERFILE'
 FROM docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash binutils ca-certificates file git libglu1-mesa openssl python3 unzip xz-utils zip && rm -rf /var/lib/apt/lists/*
+# Use Ubuntu's signed point-in-time archive. The live archive advertised
+# the Python 3.12 packages before every serving node had them.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+    && DEBIAN_FRONTEND=noninteractive apt install --update --snapshot 20261216T163000Z -y --no-install-recommends bash binutils file git libglu1-mesa openssl python3 unzip xz-utils zip \
+    && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
 run_oci() {
