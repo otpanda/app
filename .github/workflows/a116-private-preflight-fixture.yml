@@ -1,4 +1,4 @@
-name: a1.16 private preflight topology fixture
+name: a1.16 private preflight OCI fixture
 on:
   push:
     branches: [otp579-a116-private-fixture]
@@ -13,8 +13,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Install the distribution sandbox package
-        run: sudo apt-get install --no-install-recommends -y bubblewrap
       - name: Test the fail-closed private handoff using inert marker bytes only
         working-directory: tool/diagnostic-apk
         env:
@@ -22,4 +20,4 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v a116_private_gate_test
-          bash a116_fixture_isolation.sh
+          bash a116_fixture_oci.sh
