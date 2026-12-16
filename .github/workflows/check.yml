@@ -47,6 +47,38 @@ jobs:
         run: bash tool/test-android-release-version-code.sh
       - name: Check diagnostic APK source and version policy
         run: python3 -B -m unittest discover -s tool/diagnostic-apk -p 'check_policy_test.py' -v
+      - name: Check a1.16 diagnostic and clean exit slots
+        run: python3 -B tool/diagnostic-apk/a116_triplet_test.py
+      - id: a116-panel
+        name: Check whether this PR changes the a1.16 one-off
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if ! git diff --quiet FETCH_HEAD HEAD -- .github/workflows/a116-diagnostic-apk.yml tool/diagnostic-apk/a116_triplet.py; then
+            floor=$(bash tool/android-release-version-code.sh 85)
+            source=$(python3 tool/diagnostic-apk/a116_triplet.py --mode status --floor "$floor" --run 1 --attempt 1 | sed -n 's/^source=//p')
+            echo "source=$source" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check out exact a1.16 diagnostic source for synthetic tests
+        if: steps.a116-panel.outputs.source != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.a116-panel.outputs.source }}
+          path: a116-panel-fixture
+          persist-credentials: false
+      - name: Test exact a1.16 status and local workspace observation
+        if: steps.a116-panel.outputs.source != ''
+        working-directory: a116-panel-fixture
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter test --no-pub test/otp579_release_diagnostic_gate_test.dart \
+            test/otp579_diagnostic_preview_test.dart test/native/otp579_device_diagnostic_test.dart
+      - name: Remove synthetic checkout before ordinary tests
+        if: steps.a116-panel.outputs.source != ''
+        run: rm -rf a116-panel-fixture
       - run: node --test test/assignment*.mjs test/rule-controller.test.mjs test/session_bootstrap_test.cjs test/realtime*.cjs
       - name: Qualify enabled native import root with synthetic channels
         if: github.ref == 'refs/heads/qualification/import-v2-current-sharing-ci'

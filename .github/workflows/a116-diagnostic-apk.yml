@@ -1,0 +1,80 @@
+name: Build a1.16 status diagnostic and clean exit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: ${{ github.repository == 'otpanda/app' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [status, clean]
+        flavor: [google, fdroid]
+    env:
+      FLAVOR: ${{ matrix.flavor }}
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
+          persist-credentials: false
+      - id: plan
+        name: Select fixed a1.16 source and unused diagnostic slot
+        run: |
+          set -euo pipefail
+          floor=$(bash control/tool/android-release-version-code.sh 85)
+          python3 control/tool/diagnostic-apk/a116_triplet.py --mode "$MODE" --floor "$floor" \
+            --run "$GITHUB_RUN_NUMBER" --attempt "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.plan.outputs.source }}
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Build exact a1.16 project source, unsigned and non-debuggable
+        working-directory: app
+        env:
+          EXPECTED_SOURCE: ${{ steps.plan.outputs.source }}
+          DIAGNOSTIC_VERSION: ${{ steps.plan.outputs.version }}
+          DIAGNOSTIC_CODE: ${{ steps.plan.outputs.code }}
+          STATUS_FLAG: ${{ steps.plan.outputs.flag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          flutter --disable-analytics
+          bash tool/bootstrap.sh
+          flutter pub get --enforce-lockfile
+          flutter build apk --release --no-pub --flavor "$FLAVOR" \
+            --build-name "$DIAGNOSTIC_VERSION" --build-number "$DIAGNOSTIC_CODE" \
+            --dart-define=APP_VERSION="$DIAGNOSTIC_VERSION" \
+            --dart-define=OTPANDA_STATUS_ONLY_DIAGNOSTIC="$STATUS_FLAG"
+      - name: Sign only the just-built APK and verify the published a1.16 certificate
+        env:
+          DIAGNOSTIC_VERSION: ${{ steps.plan.outputs.version }}
+          DIAGNOSTIC_CODE: ${{ steps.plan.outputs.code }}
+          OLD_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          OLD_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          OLD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          OLD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash control/tool/diagnostic-apk/a116_sign_built.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: otpanda-a116-${{ matrix.mode }}-${{ matrix.flavor }}-${{ steps.plan.outputs.version }}
+          path: diagnostic-out/*
+          if-no-files-found: error
+          retention-days: 3
