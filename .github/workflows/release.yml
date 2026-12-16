@@ -198,6 +198,7 @@ jobs:
           path: dist/*
           retention-days: 7
   desktop:
+    name: desktop (${{ matrix.os }}, ${{ matrix.target }})
     needs: verify
     strategy:
       fail-fast: false
@@ -282,6 +283,27 @@ jobs:
           for f in *; do sha256sum "$f" > "$f.sha256"; done
           # --clobber: an independent re-run of this matrix leg replaces its own assets.
           gh release upload "$GITHUB_REF_NAME" --clobber ./*
+  desktop-verdict:
+    name: Desktop release verdict
+    needs: [verify, desktop]
+    if: ${{ always() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check desktop result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_MATRIX_RESULT: ${{ needs.desktop.result }}
+        run: |
+          python3 -B tool/desktop/desktop_runner_verdict_test.py
+          python3 -B tool/desktop/desktop_runner_verdict.py
   android-installed:
     needs: android
     runs-on: ubuntu-latest

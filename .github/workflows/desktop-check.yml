@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   desktop:
+    name: desktop (${{ matrix.os }}, ${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
@@ -113,3 +114,24 @@ jobs:
             build/native-linux*.png
             build/native-linux.log
           retention-days: 1
+  desktop-verdict:
+    name: Desktop verification verdict
+    needs: desktop
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check desktop result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_MATRIX_RESULT: ${{ needs.desktop.result }}
+        run: |
+          python3 -B tool/desktop/desktop_runner_verdict_test.py
+          python3 -B tool/desktop/desktop_runner_verdict.py
