@@ -152,7 +152,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           changed=$(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD" || echo FORCE)
           if echo "$changed" | grep -Eq '^(android/|pubspec\.yaml|pubspec\.lock|tool/android|tool/diagnostic-apk/|\.github/workflows/diagnostic-apk-fixture\.yml|tool/bootstrap\.sh|\.github/scripts/|\.github/workflows/check\.yml|FORCE)'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "Skipped: no signing-related files changed."; fi
-      - uses: actions/setup-java@v4
+      - id: gradle_cache
+        uses: actions/setup-java@v4
         if: steps.need.outputs.run == 'true'
         with:
           distribution: temurin
@@ -161,7 +162,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         if: steps.need.outputs.run == 'true'
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
         if: steps.need.outputs.run == 'true'
         with:
@@ -182,7 +183,12 @@ jobs:
           ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0" \
           ANDROID_PLATFORM_JAR="$ANDROID_HOME/platforms/android-36/android.jar" \
           bash tool/diagnostic-apk/test_fixture.sh
+      - name: Test ordinary Gradle offline and bounded-fallback policy
+        if: steps.need.outputs.run == 'true'
+        run: bash tool/android-gradle-cache-policy-test.sh
       - name: Sign a release APK with a throwaway key
+        env:
+          OTPANDA_GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
         if: steps.need.outputs.run == 'true'
         shell: bash
         run: |
@@ -193,8 +199,8 @@ jobs:
           RELEASE_STORE_FILE="$RUNNER_TEMP/throwaway.jks" RELEASE_STORE_PASSWORD=throwaway-pass \
           RELEASE_KEY_ALIAS=throwaway RELEASE_KEY_PASSWORD=throwaway-pass \
             python3 .github/scripts/android-release-signing.py
-          flutter build apk --release --flavor fdroid --target-platform android-arm64
-          flutter build apk --release --flavor google --target-platform android-arm64
+          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor fdroid --target-platform android-arm64
+          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor google --target-platform android-arm64
           python3 tool/android-seed-host/check_release.py build/app/outputs/flutter-apk/app-fdroid-release.apk
           python3 tool/android-seed-host/check_release.py build/app/outputs/flutter-apk/app-google-release.apk
           export THROWAWAY_STORE_PASSWORD=throwaway-pass
