@@ -1,0 +1,142 @@
+name: Diagnostic APK preflight (disposable signer only)
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact allowlisted OTPanda source commit, not a branch name
+        required: true
+        type: string
+      suffix:
+        description: Owner-allocated diagnostic suffix (1-99)
+        required: true
+        type: string
+      flavor:
+        description: Android variant
+        required: true
+        type: choice
+        options: [google, fdroid]
+permissions:
+  contents: read
+concurrency:
+  group: fixture-diagnostic-${{ inputs.source_sha }}-${{ inputs.suffix }}-${{ inputs.flavor }}
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      name: ${{ steps.gate.outputs.name }}
+      code: ${{ steps.gate.outputs.code }}
+      flavor: ${{ steps.gate.outputs.flavor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: gate
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SUFFIX: ${{ inputs.suffix }}
+          FLAVOR: ${{ inputs.flavor }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          python3 tool/diagnostic-apk/check_policy.py --policy tool/diagnostic-apk/policy.json \
+            --repo "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
+            --sha "$SOURCE_SHA" --suffix "$SUFFIX" --flavor "$FLAVOR" >> "$GITHUB_OUTPUT"
+  unsigned:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    env:
+      DIAGNOSTIC_NAME: ${{ needs.gate.outputs.name }}
+      DIAGNOSTIC_CODE: ${{ needs.gate.outputs.code }}
+      SOURCE_SHA: ${{ needs.gate.outputs.sha }}
+      FLAVOR: ${{ needs.gate.outputs.flavor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Build an unsigned release-mode candidate from exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          flutter --disable-analytics
+          bash tool/bootstrap.sh
+          python3 tool/check_supported_native.py
+          flutter pub get --enforce-lockfile
+          flutter build apk --release --no-pub --flavor "$FLAVOR" \
+            --build-name "$DIAGNOSTIC_NAME" --build-number "$DIAGNOSTIC_CODE" \
+            --dart-define=APP_VERSION="$DIAGNOSTIC_NAME"
+          mkdir candidate
+          cp "build/app/outputs/flutter-apk/app-$FLAVOR-release.apk" candidate/unsigned.apk
+      - id: hash
+        run: echo "sha256=$(sha256sum candidate/unsigned.apk | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: unsigned-disposable-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate/unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  fixture-sign:
+    needs: [gate, unsigned]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      DIAGNOSTIC_NAME: ${{ needs.gate.outputs.name }}
+      DIAGNOSTIC_CODE: ${{ needs.gate.outputs.code }}
+      EXPECTED_DIGEST: ${{ needs.unsigned.outputs.sha256 }}
+      FLAVOR: ${{ needs.gate.outputs.flavor }}
+    steps:
+      # Check out only the approved control scripts, never the APK's source.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'build-tools;36.0.0'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.unsigned.outputs.artifact }}
+          path: candidate
+      - name: Sign with disposable fixture key and independently verify APK
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          test ! -L candidate/unsigned.apk
+          test "$(sha256sum candidate/unsigned.apk | cut -d ' ' -f1)" = "$EXPECTED_DIGEST"
+          mkdir output
+          export ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          file="otpanda-${FLAVOR}-${DIAGNOSTIC_NAME}-FIXTURE-NOT-AN-UPDATE.apk"
+          bash tool/diagnostic-apk/sign_fixture.sh candidate/unsigned.apk "output/$file"
+          (cd output && sha256sum "$file" > "$file.sha256")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: otpanda-disposable-NOT-AN-UPDATE-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/*
+          if-no-files-found: error
+          retention-days: 3
