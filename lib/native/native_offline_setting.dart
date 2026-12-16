@@ -1,21 +1,24 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'native_offline_enrollment.dart';
 
-/// Answers "can I use my codes offline?" from the same catalog readiness the
-/// Codes notice uses. Setup stays an explicit action. OFF is unavailable until
-/// the app can safely replace the retired workspace. No status line appears
-/// without a positive answer: a confirmed enrollment alone only proves storage
-/// was prepared, never that any key is saved and usable.
+/// One yes/no answer to "can this device genuinely generate codes offline?",
+/// and the control for it. On means the catalog check the Codes notice uses
+/// says every managed entry has a usable key on this device. Turning it on
+/// runs the existing verified setup and only shows On once codes are usable.
+/// Turning it off deletes this device's offline copies locally, without
+/// waiting for the server; cloud originals and other devices are untouched.
 class NativeOfflineSetting extends StatefulWidget {
   const NativeOfflineSetting({
     super.key,
     required this.enrollment,
     this.readiness,
     this.readinessChanges,
+    this.pendingOfflineWork,
+    this.pendingOfflineKeys,
+    this.discardPendingOfflineWork,
   });
   final NativeOfflineEnrollment enrollment;
 
@@ -25,6 +28,15 @@ class NativeOfflineSetting extends StatefulWidget {
 
   /// Notifies when the inputs to [readiness] may have changed.
   final Listenable? readinessChanges;
+
+  /// Offline changes still waiting to reach the server (the whole queue).
+  final int Function()? pendingOfflineWork;
+
+  /// True when the queue holds authenticator keys added offline.
+  final bool Function()? pendingOfflineKeys;
+
+  /// The Discard choice: forgets the whole queue. True only when it ran.
+  final Future<bool> Function()? discardPendingOfflineWork;
 
   @override
   State<NativeOfflineSetting> createState() => _NativeOfflineSettingState();
@@ -107,30 +119,86 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
     );
   }
 
+  /// Without a readiness signal the best locally known answer is the
+  /// confirmed setup itself; with one, On only when genuinely usable.
+  bool get _on =>
+      widget.enrollment.confirmed &&
+      widget.enrollment.enabled &&
+      (widget.readiness == null ||
+          (_readyOwner == widget.enrollment.owner && _ready == true));
+
+  Future<void> _turnOff() async {
+    final pending = widget.pendingOfflineWork?.call() ?? 0;
+    final keys = widget.pendingOfflineKeys?.call() ?? false;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Turn off offline codes?'),
+        content: Text(
+          'This deletes every offline copy saved on this device. Codes in your account and offline copies on your other devices are not affected.'
+          '${pending > 0 ? ' $pending ${pending == 1 ? 'change' : 'changes'} made on this device ${pending == 1 ? 'has' : 'have'} not reached the server yet.' : ''}'
+          '${keys ? ' Syncing keeps them encrypted for upload only.' : ''}',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('offline-off-cancel'),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          if (pending > 0)
+            TextButton(
+              key: const Key('offline-off-sync'),
+              onPressed: () => Navigator.of(context).pop('sync'),
+              child: const Text('Sync when online'),
+            ),
+          TextButton(
+            key: const Key('offline-off-confirm'),
+            onPressed: () =>
+                Navigator.of(context).pop(pending > 0 ? 'discard' : 'off'),
+            child: Text(pending > 0 ? 'Discard' : 'Delete and turn off'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'discard') {
+      final dropped = await widget.discardPendingOfflineWork?.call() ?? false;
+      if (!mounted) return;
+      if (!dropped) {
+        setState(
+          () => widget.enrollment.message =
+              'Could not discard the queued changes. Nothing was turned off.',
+        );
+        return;
+      }
+    }
+    await widget.enrollment.disable();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.enrollment,
     builder: (context, _) {
       final enrollment = widget.enrollment;
-      final String? status;
-      if (enrollment.confirmed &&
-          _readyOwner == enrollment.owner &&
-          _ready != null) {
-        status = _ready!
-            ? 'Offline codes are ready on this device.'
-            : "Offline codes aren't ready on this device.";
-      } else {
-        status = null;
-      }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const ListTile(
+          SwitchListTile(
+            key: const Key('offline-setting-toggle'),
             contentPadding: EdgeInsets.zero,
-            title: Text('Offline authenticator codes'),
-            subtitle: Text(
-              'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
-            ),
+            title: const Text('Offline authenticator codes'),
+            value: _on,
+            onChanged:
+                enrollment.owner == null ||
+                    enrollment.busy ||
+                    enrollment.eraseUnknown ||
+                    (!enrollment.enabled && !enrollment.confirmed)
+                ? null
+                : (on) => on ? enrollment.setUp() : _turnOff(),
+          ),
+          Text(
+            'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
+            style: Theme.of(context).textTheme.bodyMedium,
           ),
           if (enrollment.message != null)
             Text(
@@ -143,30 +211,6 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
               child: TextButton(
                 onPressed: enrollment.refresh,
                 child: const Text('Check offline status'),
-              ),
-            ),
-          if (status != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                status,
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ),
-          if (!enrollment.eraseUnknown && !enrollment.confirmed)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                key: const Key('offline-setting-setup'),
-                onPressed:
-                    enrollment.owner == null ||
-                        enrollment.busy ||
-                        !enrollment.enabled
-                    ? null
-                    : enrollment.setUp,
-                child: Text(
-                  enrollment.busy ? 'Setting up...' : 'Set up on this device',
-                ),
               ),
             ),
         ],

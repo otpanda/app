@@ -52,12 +52,31 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
-  final setup = find.byKey(const Key('offline-setting-setup'));
-  Future<void> pump(WidgetTester t, NativeOfflineEnrollment c) => t.pumpWidget(
+  final toggle = find.byKey(const Key('offline-setting-toggle'));
+  Future<void> pump(
+    WidgetTester t,
+    NativeOfflineEnrollment c, {
+    Future<bool> Function(String)? readiness,
+    ValueNotifier<int>? readinessChanges,
+    int Function()? pendingOfflineWork,
+    bool Function()? pendingOfflineKeys,
+    Future<bool> Function()? discardPendingOfflineWork,
+  }) => t.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: NativeOfflineSetting(enrollment: c)),
+      home: Scaffold(
+        body: NativeOfflineSetting(
+          enrollment: c,
+          readiness: readiness,
+          readinessChanges: readinessChanges,
+          pendingOfflineWork: pendingOfflineWork,
+          pendingOfflineKeys: pendingOfflineKeys,
+          discardPendingOfflineWork: discardPendingOfflineWork,
+        ),
+      ),
     ),
   );
+
+  bool switchValue(WidgetTester t) => t.widget<SwitchListTile>(toggle).value;
 
   testWidgets('aligns with Protection rows at narrow width and large text', (
     t,
@@ -93,50 +112,164 @@ void main() {
     final offline = find.text('Offline authenticator codes');
     final other = find.text('Device unlock');
     expect(t.getTopLeft(offline).dx, t.getTopLeft(other).dx);
-    expect(t.getRect(setup).right, lessThanOrEqualTo(304));
+    expect(t.getRect(toggle).right, lessThanOrEqualTo(304));
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('confirmed setup shows status but no destructive control', (
+  testWidgets('flipping on runs the verified setup; On once usable', (t) async {
+    var ready = false;
+    final changes = ValueNotifier(0);
+    addTearDown(changes.dispose);
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await pump(t, c, readiness: (_) async => ready, readinessChanges: changes);
+    expect(c.confirmed, isFalse);
+    expect(switchValue(t), isFalse);
+    await t.runAsync(() async {
+      await t.tap(toggle);
+      await Future<void>.delayed(Duration.zero);
+    });
+    await t.pumpAndSettle();
+    expect(c.confirmed, isTrue);
+    expect(switchValue(t), isFalse, reason: 'setup alone is not usable codes');
+    ready = true;
+    changes.value++;
+    await t.pumpAndSettle();
+    expect(switchValue(t), isTrue);
+    expect(erased, isEmpty);
+  });
+
+  testWidgets('without a readiness signal the confirmed setup shows On', (
     t,
   ) async {
     final c = make()..bindOwner('owner');
     addTearDown(c.dispose);
     await t.runAsync(c.setUp);
     await pump(t, c);
-    expect(
-      find.text('Offline setup is complete on this device.'),
-      findsOneWidget,
-    );
-    expect(find.byType(SwitchListTile), findsNothing);
-    expect(find.text('Delete offline keys'), findsNothing);
-    expect(setup, findsNothing);
+    expect(switchValue(t), isTrue);
     expect(erased, isEmpty);
   });
 
-  testWidgets('setup is still an explicit action when not enrolled', (t) async {
+  testWidgets('turning off asks first; cancel keeps everything', (t) async {
     final c = make()..bindOwner('owner');
     addTearDown(c.dispose);
-    await pump(t, c);
-    expect(c.confirmed, isFalse);
+    await t.runAsync(c.setUp);
+    await pump(t, c, pendingOfflineWork: () => 0);
+    expect(switchValue(t), isTrue);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(find.text('Turn off offline codes?'), findsOneWidget);
+    expect(find.textContaining('deletes every offline copy'), findsOneWidget);
+    expect(find.text('Sync when online'), findsNothing);
+    await t.tap(find.byKey(const Key('offline-off-cancel')));
+    await t.pumpAndSettle();
+    expect(erased, isEmpty);
+    expect(c.confirmed, isTrue);
+    expect(switchValue(t), isTrue);
+  });
+
+  testWidgets('confirming off deletes the offline copies on this device', (
+    t,
+  ) async {
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.runAsync(c.setUp);
+    await pump(t, c, pendingOfflineWork: () => 0);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
     await t.runAsync(() async {
-      await t.tap(setup);
+      await t.tap(find.byKey(const Key('offline-off-confirm')));
       await Future<void>.delayed(Duration.zero);
     });
     await t.pumpAndSettle();
-    expect(c.confirmed, isTrue);
-    expect(
-      find.text('Offline setup is complete on this device.'),
-      findsOneWidget,
+    expect(erased, hasLength(1));
+    expect(c.confirmed, isFalse);
+    expect(switchValue(t), isFalse);
+  });
+
+  testWidgets('unsynced changes get one whole-queue choice', (t) async {
+    var discards = 0;
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.runAsync(c.setUp);
+    await pump(
+      t,
+      c,
+      pendingOfflineWork: () => 2,
+      pendingOfflineKeys: () => true,
+      discardPendingOfflineWork: () async {
+        discards++;
+        return true;
+      },
     );
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(find.textContaining('2 changes'), findsOneWidget);
+    expect(find.textContaining('encrypted for upload only'), findsOneWidget);
+    // Sync when online: queue kept, OFF proceeds.
+    await t.runAsync(() async {
+      await t.tap(find.byKey(const Key('offline-off-sync')));
+      await Future<void>.delayed(Duration.zero);
+    });
+    await t.pumpAndSettle();
+    expect(discards, 0);
+    expect(erased, hasLength(1));
+    expect(switchValue(t), isFalse);
+  });
+
+  testWidgets('discard drops the queue then turns off', (t) async {
+    var discards = 0;
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.runAsync(c.setUp);
+    await pump(
+      t,
+      c,
+      pendingOfflineWork: () => 1,
+      discardPendingOfflineWork: () async {
+        discards++;
+        return true;
+      },
+    );
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(find.textContaining('1 change'), findsOneWidget);
+    await t.runAsync(() async {
+      await t.tap(find.byKey(const Key('offline-off-confirm')));
+      await Future<void>.delayed(Duration.zero);
+    });
+    await t.pumpAndSettle();
+    expect(discards, 1);
+    expect(erased, hasLength(1));
+  });
+
+  testWidgets('a failed discard turns nothing off', (t) async {
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.runAsync(c.setUp);
+    await pump(
+      t,
+      c,
+      pendingOfflineWork: () => 1,
+      discardPendingOfflineWork: () async => false,
+    );
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      await t.tap(find.byKey(const Key('offline-off-confirm')));
+      await Future<void>.delayed(Duration.zero);
+    });
+    await t.pumpAndSettle();
     expect(erased, isEmpty);
+    expect(c.confirmed, isTrue);
+    expect(find.textContaining('Nothing was turned off'), findsOneWidget);
   });
 
   testWidgets('setup is disabled with no signed-in account', (t) async {
     final c = make();
     addTearDown(c.dispose);
     await pump(t, c);
-    expect(t.widget<TextButton>(setup).onPressed, isNull);
+    expect(t.widget<SwitchListTile>(toggle).onChanged, isNull);
   });
 
   testWidgets('existing opt-out does not expose an unsafe restart', (t) async {
@@ -148,12 +281,8 @@ void main() {
     await pump(t, c);
     expect(c.enabled, isFalse);
     expect(c.confirmed, isFalse);
-    expect(
-      find.text('Offline setup is complete on this device.'),
-      findsNothing,
-    );
-    expect(find.byType(SwitchListTile), findsNothing);
-    expect(t.widget<TextButton>(setup).onPressed, isNull);
+    expect(switchValue(t), isFalse);
+    expect(t.widget<SwitchListTile>(toggle).onChanged, isNull);
     expect(erased, isEmpty);
   });
 }
