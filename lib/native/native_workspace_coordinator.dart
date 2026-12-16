@@ -202,14 +202,17 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// True when the mounted workspace can generate every managed TOTP entry
-  /// offline right now: the admitted scope matches the owner, the device is
-  /// locally unlocked, and the seeds are present. Readiness signal for the
-  /// Codes notice; never generates or returns a code.
+  /// Catalog readiness for the current admitted workspace. Does not generate
+  /// any codes. Do not publish the old workspace's result after a scope change.
   Future<bool> offlineReady(String owner) async {
-    final s = scope;
-    if (s == null || s.owner != owner || !locallyUnlocked()) return false;
-    return runtime.hasUsableSeeds(owner);
+    final s = scope, generation = _generation;
+    final displayGeneration = _localDisplayGeneration;
+    if (s == null || s.owner != owner || !active(generation)) return false;
+    final ready = await runtime.hasUsableSeeds(owner);
+    return ready &&
+        active(generation) &&
+        identical(scope, s) &&
+        _localDisplayGeneration == displayGeneration;
   }
 
   /// Caller has verified this owner from a fresh authenticated session response.

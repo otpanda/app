@@ -23,6 +23,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
   final CustodyProtection reportedProtection;
   List<int>? _key;
   Future<void> Function()? afterGenerate;
+  Future<void> Function()? afterReadCatalog;
   final generatedRequests = <(String, int)>[];
   bool unavailable = false, locked = false;
 
@@ -389,7 +390,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
   @override
   Future<CustodyCatalog> readCatalog(String ownerId) async {
     final state = await readOwnerState(ownerId);
-    return CustodyCatalog(
+    final catalog = CustodyCatalog(
       epoch: state.epoch,
       enabled: state.enabled,
       entries: [
@@ -415,6 +416,8 @@ final class FakeSeedCustody implements NativeSeedCustody {
           if (k.startsWith('$ownerId\u0000')) k.split('\u0000')[1],
       ],
     );
+    await afterReadCatalog?.call();
+    return catalog;
   }
 
   @override

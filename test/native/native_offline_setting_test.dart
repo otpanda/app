@@ -104,7 +104,10 @@ void main() {
     addTearDown(c.dispose);
     await t.runAsync(c.setUp);
     await pump(t, c);
-    expect(find.text('Offline codes are on.'), findsOneWidget);
+    expect(
+      find.text('Offline setup is complete on this device.'),
+      findsOneWidget,
+    );
     expect(find.byType(SwitchListTile), findsNothing);
     expect(find.text('Delete offline keys'), findsNothing);
     expect(setup, findsNothing);
@@ -122,7 +125,10 @@ void main() {
     });
     await t.pumpAndSettle();
     expect(c.confirmed, isTrue);
-    expect(find.text('Offline codes are on.'), findsOneWidget);
+    expect(
+      find.text('Offline setup is complete on this device.'),
+      findsOneWidget,
+    );
     expect(erased, isEmpty);
   });
 
@@ -142,7 +148,10 @@ void main() {
     await pump(t, c);
     expect(c.enabled, isFalse);
     expect(c.confirmed, isFalse);
-    expect(find.text('Offline codes are on.'), findsNothing);
+    expect(
+      find.text('Offline setup is complete on this device.'),
+      findsNothing,
+    );
     expect(find.byType(SwitchListTile), findsNothing);
     expect(t.widget<TextButton>(setup).onPressed, isNull);
     expect(erased, isEmpty);
