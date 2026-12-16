@@ -73,9 +73,12 @@ class DesktopRunnerVerdictTest(unittest.TestCase):
                 'desktop_runner_verdict.subprocess.run') as run:
             run.return_value.stdout = json.dumps(data)
             with patch('builtins.print') as output:
-                self.assertEqual(main(), 0)
-                self.assertTrue(output.call_args.args[0].startswith('::warning::'))
-                self.assertIn(f'/runs/{RUN}/attempts/2/jobs?', run.call_args.args[0][-1])
+                for result in ('failure', 'cancelled', 'abandoned'):
+                    with self.subTest(result=result), patch.dict(
+                            os.environ, {'DESKTOP_MATRIX_RESULT': result}):
+                        self.assertEqual(main(), 0)
+                        self.assertTrue(output.call_args.args[0].startswith('::warning::'))
+                        self.assertIn(f'/runs/{RUN}/attempts/2/jobs?', run.call_args.args[0][-1])
                 run.side_effect = subprocess.CalledProcessError(1, 'gh')
                 self.assertEqual(main(), 1)
                 self.assertTrue(output.call_args.args[0].startswith('::error::'))
@@ -85,8 +88,9 @@ class DesktopRunnerVerdictTest(unittest.TestCase):
                 'desktop_runner_verdict.subprocess.run') as run, patch('builtins.print'):
             self.assertEqual(main(), 0)
             run.assert_not_called()
-        with patch.dict(os.environ, {'DESKTOP_MATRIX_RESULT': 'skipped'}), patch('builtins.print'):
-            self.assertEqual(main(), 1)
+        for result in ('skipped', 'unknown'):
+            with patch.dict(os.environ, {'DESKTOP_MATRIX_RESULT': result}), patch('builtins.print'):
+                self.assertEqual(main(), 1)
 
 
 if __name__ == '__main__':

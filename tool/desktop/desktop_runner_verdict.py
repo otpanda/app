@@ -58,7 +58,10 @@ def main():
     if result == 'success':
         print('All desktop legs passed.')
         return 0
-    if result not in ('failure', 'cancelled'):
+    # Hosted runner capacity expiry has produced 'abandoned' in needs,
+    # while the official jobs record reports the Mac leg as cancelled.
+    # None of these matrix strings is itself evidence for the exception.
+    if result not in ('failure', 'cancelled', 'abandoned'):
         print('::error::Desktop matrix did not produce a verdict that can be waived.')
         return 1
     try:
