@@ -5,12 +5,16 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
+import os
 import signal
+import subprocess
+import textwrap
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,6 +43,65 @@ def release(number, published_at, pair=False):
 
 
 class FixtureTests(unittest.TestCase):
+    def test_catalogue_auth_drops_on_all_redirects_and_is_never_sent_to_assets(self):
+        catalogue = f'{f.API}/releases?per_page=100&page=1'
+        blob = 'https://release-assets.githubusercontent.com/redirected-asset'
+        with patch.dict(os.environ, {'OTPANDA_RELEASE_CATALOGUE_TOKEN': 'fixture-read-token'}):
+            request = f.fixture_request(catalogue, catalogue=True)
+            self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-read-token')
+            redirect = urllib.request.HTTPRedirectHandler()
+            for status in (301, 302, 303, 307, 308):
+                for target in (blob, catalogue):
+                    with self.subTest(status=status, target=target):
+                        try:
+                            forwarded = redirect.redirect_request(request, None, status, '', {}, target)
+                        except urllib.error.HTTPError as error:
+                            # Older Python rejects 308 instead of forwarding it.
+                            self.assertEqual(error.code, 308)
+                            self.assertEqual(status, 308)
+                        else:
+                            self.assertFalse(forwarded.has_header('Authorization'))
+            for target in (blob, f'{f.RELEASE}/v1.0.0a1.16/app.apk',
+                           f'{f.RELEASE}/v1.0.0a1.16/app.apk.sha256',
+                           f'{f.API}/releases/tags/v1.0.0a1.16',
+                           f'{f.API}/actions/runs/1',
+                           'https://api.github.com@release-assets.githubusercontent.com/repos/otpanda/app/releases'):
+                with self.subTest(target=target):
+                    self.assertFalse(f.fixture_request(target).has_header('Authorization'))
+                    with self.assertRaisesRegex(ValueError, 'non-catalogue'):
+                        f.fixture_request(target, catalogue=True)
+            with patch.object(f, 'read_url', return_value=(b'[]', '')) as read:
+                self.assertEqual(f.catalogue(), [])
+                self.assertTrue(read.call_args.kwargs['catalogue'])
+
+    def test_publisher_requires_the_successful_attempt_proof_id(self):
+        workflow = Path(__file__).resolve().parents[1] / '.github/workflows/release.yml'
+        source = workflow.read_text()
+        producer = source.split('  android-installed:\n', 1)[1].split('  android-publish:\n', 1)[0]
+        publisher = source.split('  android-publish:\n', 1)[1].split('  deploy-web:\n', 1)[0]
+        self.assertIn('proof-artifact-id: ${{ steps.upload-installed-proof.outputs.artifact-id }}', producer)
+        self.assertRegex(producer, r'id: upload-installed-proof\n        if: \$\{\{ success\(\) \}\}')
+        self.assertIn('name: actual-release-android-installed-proof-${{ github.run_attempt }}', producer)
+        self.assertIn('name: android-installed-diagnostics-${{ github.run_attempt }}', producer)
+        self.assertIn('needs: [android, android-installed]', publisher)
+        self.assertIn('PROOF_ARTIFACT_ID: ${{ needs.android-installed.outputs.proof-artifact-id }}', publisher)
+        self.assertIn('artifact-ids: ${{ needs.android-installed.outputs.proof-artifact-id }}', publisher)
+        self.assertIn('path: installed-proof\n          merge-multiple: true', publisher)
+        self.assertNotIn('name: actual-release-android-installed-proof', publisher)
+        self.assertLess(publisher.index('Require the successful install proof artifact ID'),
+                        publisher.index('artifact-ids:'))
+        self.assertLess(publisher.index('artifact-ids:'),
+                        publisher.index('release-android-publish-proof.sh'))
+        guard_step = publisher.split('      - name: Require the successful install proof artifact ID\n', 1)[1]
+        guard = textwrap.dedent(guard_step.split('        run: |\n', 1)[1].split('      - ', 1)[0])
+        for proof_id, accepted in (('', False), ('0', False), ('1,2', False),
+                                   ('17044919419', True)):
+            with self.subTest(proof_id=proof_id):
+                result = subprocess.run(['bash', '-e', '-c', guard],
+                                        env=os.environ | {'PROOF_ARTIFACT_ID': proof_id},
+                                        capture_output=True, check=False)
+                self.assertEqual(result.returncode == 0, accepted)
+
     def test_skip_retired_desktop_only_release_sorted_by_publish_time(self):
         a15, _ = release(15, '2026-12-15T00:01Z')
         a14, _ = release(14, '2026-12-14T00:01Z')
