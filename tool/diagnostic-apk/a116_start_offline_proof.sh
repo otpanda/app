@@ -6,7 +6,6 @@ flavor=$1
 case ${A116_PAIR:-original} in
   original) status_suffix=1; clean_suffix=2;;
   fresh) status_suffix=3; clean_suffix=4;;
-  narrow-google) [[ $flavor == google ]]; status_suffix=5; clean_suffix=6;;
   *) exit 1;;
 esac
 [[ ${ANDROID_SERIAL:-} =~ ^emulator-[0-9]+$ ]]
