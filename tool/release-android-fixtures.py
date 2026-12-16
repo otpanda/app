@@ -57,14 +57,30 @@ def retry_read(label, operation, sleep=time.sleep):
             return result
 
 
-def read_url(url, limit, destination=None, headers=False):
+def fixture_request(url, *, catalogue=False):
+    request = urllib.request.Request(url, headers={'User-Agent': 'otpanda-release-android-gate'})
+    if catalogue:
+        parsed = urlparse(url)
+        require((parsed.scheme, parsed.netloc, parsed.path) ==
+                ('https', 'api.github.com', '/repos/otpanda/app/releases') and
+                not parsed.params and not parsed.fragment,
+                'refusing authentication for a non-catalogue URL')
+        token = os.environ.get('OTPANDA_RELEASE_CATALOGUE_TOKEN')
+        if token:
+            # urllib omits unredirected headers on every redirect, even to a
+            # new origin. Browser/stored APK and checksum URLs never get it.
+            request.add_unredirected_header('Authorization', 'Bearer ' + token)
+    return request
+
+
+def read_url(url, limit, destination=None, headers=False, *, catalogue=False):
     # This reader runs only on the Linux release runner. The wall deadline
     # bounds URL setup/redirects and a continuous slow-drip response as well
     # as reads that time out; urllib's socket timeout alone does not do so.
     def alarm(_signum, _frame):
         raise TimeoutError('HTTP attempt wall deadline')
 
-    request = urllib.request.Request(url, headers={'User-Agent': 'otpanda-release-android-gate'})
+    request = fixture_request(url, catalogue=catalogue)
     previous_alarm = signal.signal(signal.SIGALRM, alarm)
     signal.setitimer(signal.ITIMER_REAL, READ_WALL_SECONDS)
     try:
@@ -111,7 +127,7 @@ def catalogue(page_size=CATALOGUE_PAGE_SIZE, page_limit=CATALOGUE_PAGES):
     seen = set()
     for page in range(1, page_limit + 1):
         url = f'{API}/releases?per_page={page_size}&page={page}'
-        payload, links = retry_read(f'public release catalogue page {page}', lambda: read_url(url, 8 * 1024 * 1024, headers=True))
+        payload, links = retry_read(f'public release catalogue page {page}', lambda: read_url(url, 8 * 1024 * 1024, headers=True, catalogue=True))
         rows = json.loads(payload)
         require(isinstance(rows, list) and len(rows) <= page_size, 'unexpected release catalogue page')
         for row in rows:
