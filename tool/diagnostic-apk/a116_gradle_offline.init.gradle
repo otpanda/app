@@ -1,0 +1,6 @@
+// Diagnostic fixture only. Never put secrets or app output in Gradle caches.
+gradle.startParameter.setOffline(true)
+gradle.beforeSettings {
+    if (!gradle.startParameter.isOffline()) { throw new GradleException('Offline dependency proof is not active') }
+    println('OTPanda fixture: Gradle dependency resolution offline before settings')
+}
