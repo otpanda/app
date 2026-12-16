@@ -64,7 +64,7 @@ jobs:
           fi
       - name: Check out exact a1.16 diagnostic source for synthetic tests
         if: steps.a116-panel.outputs.source != ''
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ steps.a116-panel.outputs.source }}
           path: a116-panel-fixture
