@@ -1223,8 +1223,25 @@ class NativeSessionBridge
     if (path != WorkspaceBootstrap.path) {
       throw StateError('Unsupported workspace request');
     }
-    final r = await _call('GET', path);
-    return WorkspaceMetadataReply(r.status, r.body);
+    return _workspaceScopedGet(path);
+  }
+
+  /// A scoped, live-only organization read for resolving queued conflicts.
+  Future<WorkspaceMetadataReply> workspaceOrganizationGet() =>
+      _workspaceScopedGet('/v1/manage/organization');
+
+  Future<WorkspaceMetadataReply> _workspaceScopedGet(String path) async {
+    final scope = organizationReadScope?.call();
+    final identity = controller.identityEpoch;
+    bool current() =>
+        scope?.current() == true &&
+        controller.identityEpoch == identity &&
+        status == 'restored';
+    if (!current()) return const WorkspaceMetadataReply(409, '{}');
+    final reply = await _call('GET', path, canDispatch: current);
+    return current()
+        ? WorkspaceMetadataReply(reply.status, reply.body)
+        : const WorkspaceMetadataReply(409, '{}');
   }
 
   Future<({int status, Map<String, dynamic>? body})> seedPullPost(

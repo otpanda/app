@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/native/native_workspace_sync_mount.dart';
+import 'package:otpanda_client/offline_totp/durable_organization_outbox.dart';
+import 'package:otpanda_client/offline_totp/offline_organization_intents.dart';
+import 'package:otpanda_client/offline_totp/workspace_edit_journal.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/offline_totp/otpauth_uri.dart';
@@ -161,6 +164,8 @@ void main() {
           status: 201,
           body: <String, dynamic>{
             'status': 'saved',
+            'protocol': 3,
+            'admissionId': body['admissionId'],
             'entryIds': ['server-1'],
           },
         );
@@ -187,6 +192,153 @@ void main() {
     }
   });
 
+  test(
+    'a confirmed upload rebinds queued organization edits to the server id',
+    () async {
+      final custody = FakeSeedCustody();
+      final (runtime, mount, id) = await withPending(custody);
+      try {
+        final outbox = DurableOrganizationOutbox(runtime.pendingAdds!.database);
+        outbox.applyDraft(
+          expected: OfflineOrganizationDraft.empty,
+          draft: {
+            'tags': <Object?>[],
+            'entries': [
+              {'entryId': id, 'pinned': true, 'tagIds': <Object?>[]},
+            ],
+          },
+          owned: {id},
+          incarnations: const {},
+          draftIncarnations: const {},
+          stamp: () => EditStamp(1, 'A' * 43, 'op-1'),
+        );
+        expect(outbox.pending().single.entry, id);
+        final upload = runtime.pendingAdds!.list().single;
+        expect(
+          await runtime.uploadPendingAdds(
+            (path, body) async => (
+              status: 201,
+              body: <String, dynamic>{
+                'status': 'saved',
+                'protocol': 3,
+                'admissionId': 'wrong-admission',
+                'entryIds': ['server-1'],
+              },
+            ),
+          ),
+          0,
+        );
+        expect(outbox.pending().single.entry, id);
+        expect(runtime.pendingAddIds, {id});
+        final n = await runtime.uploadPendingAdds(
+          (path, body) async => (
+            status: 201,
+            body: <String, dynamic>{
+              'status': 'saved',
+              'protocol': 3,
+              'admissionId': body['admissionId'],
+              'entryIds': ['server-1'],
+            },
+          ),
+        );
+        expect(n, 1);
+        final pending = outbox.pending();
+        expect(pending.single.entry, 'server-1');
+        expect(pending.single.incarnation, isNull);
+        expect(pending.single.stamp.operationId, 'op-1');
+        expect(pending.single.uploadReceipt, (
+          admission: upload.admissionId,
+          nonce: upload.batchNonce,
+        ));
+        expect(runtime.pendingAddIds, isEmpty);
+        expect(runtime.snapshot!.entries.map((e) => e.id), ['own']);
+      } finally {
+        mount.dispose();
+        runtime.dispose();
+      }
+    },
+  );
+
+  test('only the receipt-owned operation binds across reopen and complete bootstrap', () async {
+    final custody = FakeSeedCustody();
+    final (runtime, mount, id) = await withPending(custody);
+    try {
+      expect(mount.queuePinned(id, true), isTrue);
+      expect(
+        await runtime.uploadPendingAdds(
+          (path, body) async => (
+            status: 201,
+            body: <String, dynamic>{
+              'status': 'saved',
+              'protocol': 3,
+              'admissionId': body['admissionId'],
+              'entryIds': ['server-1'],
+            },
+          ),
+        ),
+        1,
+      );
+    } finally {
+      mount.dispose();
+      runtime.dispose();
+    }
+    final reopened = await open(custody, fresh: false);
+    NativeWorkspaceSyncMount? mounted;
+    try {
+      final outbox = reopened.organizationOutbox!;
+      final proof = outbox.pending().single;
+      expect(proof.uploadReceipt, isNotNull);
+      expect(proof.incarnation, isNull);
+      final unrelated = OfflineOrganizationIntent(
+        action: OfflineOrganizationAction.pin,
+        stamp: EditStamp(proof.stamp.editedAtMs + 1, 'A' * 43, 'unrelated'),
+        entry: 'server-1',
+        value: false,
+      );
+      outbox.database.transaction(
+        () => outbox.database.put(
+          'organizationIntent',
+          'unrelated',
+          unrelated.toJson(),
+        ),
+      );
+      final sent = <Map<String, Object?>>[];
+      mounted = NativeWorkspaceSyncMount(
+        runtime: reopened,
+        request: (path, body) async {
+          sent.add(body);
+          return const WorkspaceMetadataReply(503, '{}');
+        },
+        bootstrap: (path) async => WorkspaceMetadataReply(
+          200,
+          jsonEncode({
+            'revision': 'r1',
+            'complete': true,
+            'entries': [
+              {
+                'entry': 'server-1',
+                'role': 'owner',
+                'incarnation': 'inc-recovered',
+                'winners': [],
+              },
+            ],
+          }),
+        ),
+      );
+      for (var i = 0; i < 50 && sent.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      final edit = (sent.single['edits'] as List).single as Map;
+      expect(edit['operation'], proof.stamp.operationId);
+      expect(edit['incarnation'], 'inc-recovered');
+      expect(outbox.pending().last.incarnation, isNull);
+      expect(outbox.pending().last.stamp.operationId, 'unrelated');
+    } finally {
+      mounted?.dispose();
+      reopened.dispose();
+    }
+  });
+
   test('an unknown outcome is retried with the same nonce and items', () async {
     final custody = FakeSeedCustody();
     final (runtime, mount, id) = await withPending(custody);
@@ -206,6 +358,8 @@ void main() {
           status: 201,
           body: <String, dynamic>{
             'status': 'saved',
+            'protocol': 3,
+            'admissionId': body['admissionId'],
             'entryIds': ['server-1'],
           },
         );

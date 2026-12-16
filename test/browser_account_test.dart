@@ -71,6 +71,7 @@ class Bridge
   Future<void> start(String mode) async {
     startedModes.add(mode);
   }
+
   @override
   Future<void> passkey() async {
     prompts++;
@@ -325,7 +326,9 @@ class TagDialogBridge extends Bridge {
     organizationReloadFailsAfterWrite = scenario == 'failed reload';
     final result = await super.organize(method, body);
     await holdWrite?.future;
-    if (scenario == 'lost reply' || scenario == 'closed during save' || scenario == 'deliberate conflict') {
+    if (scenario == 'lost reply' ||
+        scenario == 'closed during save' ||
+        scenario == 'deliberate conflict') {
       throw StateError('reply lost after commit');
     }
     return result;
@@ -682,7 +685,10 @@ void main() {
         await t.tap(find.byKey(const Key('entry-save')));
         await t.pumpAndSettle();
         if (fails) {
-          expect(find.textContaining('Could not confirm tags.'), findsOneWidget);
+          expect(
+            find.textContaining('Could not confirm tags.'),
+            findsOneWidget,
+          );
           expect(b.organizationWrites, 0);
           expect((b.cloud['entries'] as List).single['tagIds'], ['work']);
         } else {
@@ -692,54 +698,67 @@ void main() {
       },
     );
   }
-  testWidgets('Details reports unconfirmed tags when a successful PUT cannot reload', (
-    t,
-  ) async {
-    final b = Bridge()
-      ..status = 'restored'
-      ..clockNow = 100000
-      ..organizationReloadFailsAfterWrite = true
-      ..entries = [
-        {
-          'entry_id': 'a',
-          'service_name': 'Account',
-          'capabilities': {'manage': true},
-        },
-      ]
-      ..cloud = {
-        'revision': 0,
-        'tags': [{'id': 'work', 'label': 'Work'}],
-        'entries': [{'entryId': 'a', 'pinned': false, 'tagIds': ['work']}],
-        'ranking': [],
-      };
-    await t.pumpWidget(MaterialApp(
-      home: BrowserAccountPage(
-        bridge: b,
-        accountOnly: true,
-        workspaceEnabled: true,
-        entryEditEnabled: true,
-        clock: () => 100000,
-        navigation: 'accounts/YQ',
-      ),
-    ));
-    await t.pumpAndSettle();
-    await t.tap(find.byKey(const Key('entry-edit')));
-    await t.pumpAndSettle();
-    await t.enterText(find.byKey(const Key('entry-name')), 'New title');
-    await t.tap(find.byTooltip('Remove Work'));
-    await t.pumpAndSettle();
-    await t.tap(find.byKey(const Key('entry-save')));
-    await t.pumpAndSettle();
-    expect(b.attemptedOrganizationWrites, 1);
-    expect(b.organizationWrites, 1);
-    expect(b.rejectedPostWriteOrganizationReads, greaterThanOrEqualTo(1));
-    expect((b.cloud['entries'] as List).single['tagIds'], isEmpty);
-    expect(find.textContaining('Tags were not saved.'), findsNothing);
-    expect(
-      find.textContaining('Title saved. Could not confirm tags. The local tag change was undone.'),
-      findsOneWidget,
-    );
-  });
+  testWidgets(
+    'Details reports unconfirmed tags when a successful PUT cannot reload',
+    (t) async {
+      final b = Bridge()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..organizationReloadFailsAfterWrite = true
+        ..entries = [
+          {
+            'entry_id': 'a',
+            'service_name': 'Account',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..cloud = {
+          'revision': 0,
+          'tags': [
+            {'id': 'work', 'label': 'Work'},
+          ],
+          'entries': [
+            {
+              'entryId': 'a',
+              'pinned': false,
+              'tagIds': ['work'],
+            },
+          ],
+          'ranking': [],
+        };
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            accountOnly: true,
+            workspaceEnabled: true,
+            entryEditEnabled: true,
+            clock: () => 100000,
+            navigation: 'accounts/YQ',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('entry-edit')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('entry-name')), 'New title');
+      await t.tap(find.byTooltip('Remove Work'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('entry-save')));
+      await t.pumpAndSettle();
+      expect(b.attemptedOrganizationWrites, 1);
+      expect(b.organizationWrites, 1);
+      expect(b.rejectedPostWriteOrganizationReads, greaterThanOrEqualTo(1));
+      expect((b.cloud['entries'] as List).single['tagIds'], isEmpty);
+      expect(find.textContaining('Tags were not saved.'), findsNothing);
+      expect(
+        find.textContaining(
+          'Title saved. Could not confirm tags. The local tag change was undone.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
   testWidgets('a pending extension intent needs one explicit Connect press', (
     t,
   ) async {
@@ -1330,7 +1349,7 @@ void main() {
     },
   );
   testWidgets(
-    'admitted offline pins are visible without unlocking organization edits',
+    'admitted offline pins stay editable offline and the save queues',
     (t) async {
       await t.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => t.binding.setSurfaceSize(null));
@@ -1350,6 +1369,16 @@ void main() {
         sources: [],
         unassigned: [],
       );
+      // The cached copy follows the bridge document: a queued save updates
+      // it the way the outbox projection would.
+      b.cloud = {
+        'revision': 4,
+        'tags': [],
+        'ranking': [],
+        'entries': [
+          {'entryId': 'z', 'pinned': true, 'tagIds': []},
+        ],
+      };
       await t.pumpWidget(
         MaterialApp(
           home: BrowserAccountPage(
@@ -1359,14 +1388,7 @@ void main() {
             cachedOrganizationChanges: changes,
             cachedOrganizationRead: (owner) =>
                 owner == 'synthetic' && changes.value
-                ? jsonEncode({
-                    'revision': 4,
-                    'tags': [],
-                    'ranking': [],
-                    'entries': [
-                      {'entryId': 'z', 'pinned': true, 'tagIds': []},
-                    ],
-                  })
+                ? jsonEncode(b.cloud)
                 : null,
             onWorkspaceReady: (c) {
               Future<void>.microtask(
@@ -1392,10 +1414,25 @@ void main() {
       IconButton action(String tooltip) => t.widget<IconButton>(
         find.byWidgetPredicate((w) => w is IconButton && w.tooltip == tooltip),
       );
-      expect(action('Unpin').onPressed, isNull);
-      expect(action('Tags').onPressed, isNull);
+      // Pins and tags are never read-only: offline edits stay available.
+      expect(action('Unpin').onPressed, isNotNull);
+      expect(action('Tags').onPressed, isNotNull);
       expect(b.organizationReads, 0);
       expect(b.organizationWrites, 0);
+      // An offline unpin saves through the queue and the view follows.
+      action('Unpin').onPressed!();
+      await t.pumpAndSettle();
+      expect(b.organizationWrites, 1);
+      final queuedRows = (b.cloud['entries'] as List).whereType<Map>();
+      expect(
+        queuedRows.every((e) => e['entryId'] != 'z' || e['pinned'] == false),
+        isTrue,
+      );
+      expect(find.byIcon(Icons.push_pin), findsNothing);
+      expect(
+        readingOrder(t, find.text('Alpha')),
+        lessThan(readingOrder(t, find.text('Zulu'))),
+      );
       changes.value = false;
       await t.pumpAndSettle();
       expect(find.byIcon(Icons.push_pin), findsNothing);
@@ -1403,6 +1440,67 @@ void main() {
         readingOrder(t, find.text('Alpha')),
         lessThan(readingOrder(t, find.text('Zulu'))),
       );
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'a rollback of queued offline edits warns and shows current pins',
+    (t) async {
+      final b = Bridge()..status = 'session-paused';
+      b.cloud = {
+        'revision': 4,
+        'tags': [],
+        'ranking': [],
+        'entries': [
+          {'entryId': 'z', 'pinned': true, 'tagIds': []},
+        ],
+      };
+      final rollbacks = ValueNotifier<int>(0);
+      addTearDown(rollbacks.dispose);
+      final snapshot = NativeWorkspaceSnapshot(
+        ownerId: 'synthetic',
+        installId: 'install',
+        epoch: 2,
+        savedAtMs: 100000,
+        entries: [
+          ManagedEntry('a', 'Alpha', 'one', true),
+          ManagedEntry('z', 'Zulu', 'two', true),
+        ],
+        codes: [],
+        sources: [],
+        unassigned: [],
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            clock: () => 100000,
+            cachedOrganizationRead: (owner) =>
+                owner == 'synthetic' ? jsonEncode(b.cloud) : null,
+            organizationRollbacks: rollbacks,
+            onWorkspaceReady: (c) {
+              Future<void>.microtask(
+                () => c.hydrateUnlocked(
+                  snapshot,
+                  owner: 'synthetic',
+                  install: 'install',
+                  epoch: 2,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.push_pin), findsOneWidget);
+      // The server proved a queued edit irreconcilable: the rollback drops the
+      // optimistic pin from the projection and the page warns.
+      b.cloud = {...b.cloud, 'entries': <Object?>[]};
+      rollbacks.value = 1;
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.push_pin), findsNothing);
+      expect(find.textContaining('could not be kept'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
     },
   );
@@ -1467,11 +1565,82 @@ void main() {
     );
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
     final shell = t.widget<ProductShell>(find.byType(ProductShell));
-    expect(shell.organizationBusy, isTrue);
+    // Never read-only: the admitted pins stay editable while paused.
+    expect(shell.organizationBusy, isFalse);
     expect(b.organizationReads, reads);
     expect(b.organizationWrites, 0);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets(
+    'restored Codes applies a reconciled organization only for its current scope',
+    (t) async {
+      final b = _OrganizationContinuityFixture()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..entries = [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+          {
+            'entry_id': 'z',
+            'service_name': 'Zulu',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..cloud = {
+          'revision': 1,
+          'tags': [],
+          'ranking': [],
+          'entries': [
+            {'entryId': 'a', 'pinned': true, 'tagIds': []},
+          ],
+        };
+      final scope = Object();
+      final result =
+          ValueNotifier<({String owner, Object scope, String body})?>(null);
+      addTearDown(result.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            clock: () => 100000,
+            organizationAdmission: () => (owner: 'synthetic', token: scope),
+            reconciledOrganization: result,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      bool zuluFirst() =>
+          readingOrder(t, find.text('Zulu')) <
+          readingOrder(t, find.text('Alpha'));
+      expect(zuluFirst(), isFalse);
+      final winner = jsonEncode({
+        'revision': 2,
+        'tags': [],
+        'ranking': [],
+        'entries': [
+          {'entryId': 'z', 'pinned': true, 'tagIds': []},
+        ],
+      });
+      result.value = (owner: 'synthetic', scope: Object(), body: winner);
+      await t.pumpAndSettle();
+      expect(zuluFirst(), isFalse);
+      result.value = (owner: 'synthetic', scope: scope, body: winner);
+      await t.pumpAndSettle();
+      expect(zuluFirst(), isTrue);
+      result.value = (
+        owner: 'synthetic',
+        scope: scope,
+        body: jsonEncode(b.cloud),
+      );
+      await t.pumpAndSettle();
+      expect(zuluFirst(), isTrue);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
   for (final startsAdmitted in [true, false]) {
     testWidgets(
       'matching first admission gets one fresh scoped GET admitted=$startsAdmitted',
@@ -1842,7 +2011,10 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byTooltip('Pin'), findsOneWidget);
       expect(find.byTooltip('Unpin'), findsNothing);
-      expect(find.textContaining("Couldn't save your pins and tags"), findsOneWidget);
+      expect(
+        find.textContaining("Couldn't save your pins and tags"),
+        findsOneWidget,
+      );
     },
   );
   testWidgets('the save-failed banner has an X that clears it', (t) async {
@@ -1884,71 +2056,85 @@ void main() {
     await t.tap(find.byTooltip('Pin'));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('organization-message')), findsOneWidget);
-    await t.tap(find.descendant(
-      of: find.byKey(const Key('organization-message')),
-      matching: find.byTooltip('Dismiss'),
-    ));
-    await t.pumpAndSettle();
-    expect(find.byKey(const Key('organization-message')), findsNothing);
-  });
-  testWidgets('a refused tag delete shows the failure in the dialog, not the page', (
-    t,
-  ) async {
-    await t.binding.setSurfaceSize(const Size(800, 1600));
-    addTearDown(() => t.binding.setSurfaceSize(null));
-    final b = Bridge()
-      ..status = 'restored'
-      ..clockNow = 100000
-      ..conflict = true
-      ..entries = [
-        {
-          'entry_id': 'e',
-          'service_name': 'Example',
-          'capabilities': {'manage': true},
-        },
-      ]
-      ..cloud = {
-        'revision': 2,
-        'tags': [
-          {'id': 'w', 'label': 'Work'},
-        ],
-        'entries': [
-          {'entryId': 'e', 'pinned': false, 'tagIds': []},
-        ],
-        'ranking': [],
-      };
-    await t.pumpWidget(
-      MaterialApp(
-        home: BrowserAccountPage(
-          bridge: b,
-          clock: () => 100000,
-          accountOnly: true,
-          workspaceEnabled: true,
-          loginEnabled: true,
-        ),
+    await t.tap(
+      find.descendant(
+        of: find.byKey(const Key('organization-message')),
+        matching: find.byTooltip('Dismiss'),
       ),
     );
     await t.pumpAndSettle();
-    await t.longPress(find.text('Example'));
-    await t.pumpAndSettle();
-    await t.tap(find.byTooltip('Tags'));
-    await t.pumpAndSettle();
-    await t.tap(find.byTooltip('Delete Work'));
-    await t.pumpAndSettle();
-    await t.tap(find.widgetWithText(FilledButton, 'Delete'));
-    await t.pumpAndSettle();
-    expect(b.attemptedOrganizationWrites, 1);
-    expect(find.textContaining("Couldn't delete the tag Work"), findsOneWidget);
-    // The server detail sits behind the error card's Details expansion.
-    await t.tap(find.descendant(
-      of: find.byKey(const Key('tags-failure')),
-      matching: find.text('Details'),
-    ));
-    await t.pumpAndSettle();
-    expect(find.textContaining("The server didn't accept the change"), findsOneWidget);
-    expect(find.textContaining("Couldn't save your pins and tags"), findsNothing);
-    expect(find.text('Work'), findsWidgets, reason: 'rolled back');
+    expect(find.byKey(const Key('organization-message')), findsNothing);
   });
+  testWidgets(
+    'a refused tag delete shows the failure in the dialog, not the page',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final b = Bridge()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..conflict = true
+        ..entries = [
+          {
+            'entry_id': 'e',
+            'service_name': 'Example',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..cloud = {
+          'revision': 2,
+          'tags': [
+            {'id': 'w', 'label': 'Work'},
+          ],
+          'entries': [
+            {'entryId': 'e', 'pinned': false, 'tagIds': []},
+          ],
+          'ranking': [],
+        };
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            clock: () => 100000,
+            accountOnly: true,
+            workspaceEnabled: true,
+            loginEnabled: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Example'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Tags'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Delete Work'));
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await t.pumpAndSettle();
+      expect(b.attemptedOrganizationWrites, 1);
+      expect(
+        find.textContaining("Couldn't delete the tag Work"),
+        findsOneWidget,
+      );
+      // The server detail sits behind the error card's Details expansion.
+      await t.tap(
+        find.descendant(
+          of: find.byKey(const Key('tags-failure')),
+          matching: find.text('Details'),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        find.textContaining("The server didn't accept the change"),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining("Couldn't save your pins and tags"),
+        findsNothing,
+      );
+      expect(find.text('Work'), findsWidgets, reason: 'rolled back');
+    },
+  );
   for (final scenario in [
     'lost reply',
     'closed during save',
@@ -1968,12 +2154,20 @@ void main() {
         ..status = 'restored'
         ..clockNow = 100000
         ..entries = [
-          {'entry_id': 'e', 'service_name': 'Example', 'capabilities': {'manage': true}},
+          {
+            'entry_id': 'e',
+            'service_name': 'Example',
+            'capabilities': {'manage': true},
+          },
         ]
         ..cloud = {
           'revision': 2,
-          'tags': [{'id': 'w', 'label': 'Work'}],
-          'entries': [{'entryId': 'e', 'pinned': false, 'tagIds': []}],
+          'tags': [
+            {'id': 'w', 'label': 'Work'},
+          ],
+          'entries': [
+            {'entryId': 'e', 'pinned': false, 'tagIds': []},
+          ],
           'ranking': [],
         };
       late ReadWorkspaceController workspace;
@@ -2001,7 +2195,9 @@ void main() {
       final closesEarly = scenario == 'closed during save';
       final crossesEpoch = scenario == 'epoch change';
       final changesSelection = scenario == 'selection change';
-      if (closesEarly || crossesEpoch || changesSelection) b.holdWrite = Completer<void>();
+      if (closesEarly || crossesEpoch || changesSelection) {
+        b.holdWrite = Completer<void>();
+      }
       await t.tap(find.widgetWithText(FilledButton, 'Save'));
       await t.pumpAndSettle();
       if (closesEarly) {
@@ -2027,7 +2223,10 @@ void main() {
       }
       if (scenario == 'queued') {
         expect(b.attemptedOrganizationWrites, 1);
-        expect(find.textContaining('Saved on this device for sync'), findsOneWidget);
+        expect(
+          find.textContaining('Saved on this device for sync'),
+          findsOneWidget,
+        );
         expect(find.byKey(const Key('tag-check-needed')), findsNothing);
         return;
       }
@@ -2035,23 +2234,41 @@ void main() {
       final expectedWrites = scenario == 'new revision' || lostRetry ? 2 : 1;
       expect(b.attemptedOrganizationWrites, expectedWrites);
       final tags = b.cloud['tags'] as List;
-      if (scenario == 'lost reply' || closesEarly || lostRetry || scenario == 'deliberate conflict') {
+      if (scenario == 'lost reply' ||
+          closesEarly ||
+          lostRetry ||
+          scenario == 'deliberate conflict') {
         if (lostRetry) {
           expect(b.sentRevisions, [2, 3]);
           expect(tags.first['label'], 'Work');
         } else {
-          expect(tags.single['label'], 'Personal', reason: 'the PUT reached the server');
+          expect(
+            tags.single['label'],
+            'Personal',
+            reason: 'the PUT reached the server',
+          );
         }
         if (!closesEarly) {
-          expect(find.textContaining("Couldn't confirm the tag change"), findsOneWidget);
-          await t.tap(find.descendant(of: find.byKey(const Key('tags-failure')), matching: find.byTooltip('Dismiss')));
+          expect(
+            find.textContaining("Couldn't confirm the tag change"),
+            findsOneWidget,
+          );
+          await t.tap(
+            find.descendant(
+              of: find.byKey(const Key('tags-failure')),
+              matching: find.byTooltip('Dismiss'),
+            ),
+          );
           await t.pumpAndSettle();
           await t.tap(find.text('Done'));
           await t.pumpAndSettle();
         }
         final checkNotice = find.byKey(const Key('tag-check-needed'));
         expect(checkNotice, findsOneWidget);
-        expect(find.descendant(of: checkNotice, matching: find.byTooltip('Dismiss')), findsNothing);
+        expect(
+          find.descendant(of: checkNotice, matching: find.byTooltip('Dismiss')),
+          findsNothing,
+        );
         if (scenario == 'deliberate conflict') {
           b.conflictOnDeliberateEdit = true;
           await t.tap(find.byTooltip('Tags'));
@@ -2063,26 +2280,53 @@ void main() {
           await t.pumpAndSettle();
           expect(b.attemptedOrganizationWrites, 2, reason: 'no silent rebase');
           expect(b.sentRevisions, [2, 2]);
-          expect(find.textContaining("Couldn't rename the tag Work"), findsOneWidget);
-          expect(find.byTooltip('Rename Personal'), findsOneWidget, reason: 'the refreshed server list is visible');
+          expect(
+            find.textContaining("Couldn't rename the tag Work"),
+            findsOneWidget,
+          );
+          expect(
+            find.byTooltip('Rename Personal'),
+            findsOneWidget,
+            reason: 'the refreshed server list is visible',
+          );
           return;
         }
         b.failCheck = true;
         await t.tap(find.text('Check tags'));
         await t.pumpAndSettle();
-        expect(checkNotice, findsOneWidget, reason: 'a failed check leaves the advisory');
+        expect(
+          checkNotice,
+          findsOneWidget,
+          reason: 'a failed check leaves the advisory',
+        );
         b.failCheck = false;
         b.cached = true;
         await t.tap(find.text('Check tags'));
         await t.pumpAndSettle();
-        expect(checkNotice, findsOneWidget, reason: 'a device-cached check leaves the advisory');
+        expect(
+          checkNotice,
+          findsOneWidget,
+          reason: 'a device-cached check leaves the advisory',
+        );
         b.cached = false;
         if (lostRetry) {
           await t.tap(find.text('Check tags'));
           await t.pumpAndSettle();
-          expect(checkNotice, findsOneWidget, reason: 'the current server revision is the revision actually used by the second PUT');
-          final tagAction = t.widget<IconButton>(find.byWidgetPredicate((w) => w is IconButton && w.tooltip == 'Tags'));
-          expect(tagAction.onPressed, isNotNull, reason: 'a deliberate later edit is available');
+          expect(
+            checkNotice,
+            findsOneWidget,
+            reason: 'the current server revision is the revision actually used by the second PUT',
+          );
+          final tagAction = t.widget<IconButton>(
+            find.byWidgetPredicate(
+              (w) => w is IconButton && w.tooltip == 'Tags',
+            ),
+          );
+          expect(
+            tagAction.onPressed,
+            isNotNull,
+            reason: 'a deliberate later edit is available',
+          );
           // The server revision moves later, so this stale PUT cannot commit
           // after the check. The result does not claim our rename won.
           b.cloud = {...b.cloud, 'revision': 4};
@@ -2092,11 +2336,17 @@ void main() {
         expect(checkNotice, findsNothing);
         await t.tap(find.byTooltip('Tags'));
         await t.pumpAndSettle();
-        expect(find.byTooltip(lostRetry ? 'Rename Work' : 'Rename Personal'), findsOneWidget);
+        expect(
+          find.byTooltip(lostRetry ? 'Rename Work' : 'Rename Personal'),
+          findsOneWidget,
+        );
         expect(b.attemptedOrganizationWrites, expectedWrites);
       } else if (scenario == 'cached revision') {
         expect(tags.single['label'], 'Work');
-        expect(find.textContaining("Couldn't rename the tag Work"), findsOneWidget);
+        expect(
+          find.textContaining("Couldn't rename the tag Work"),
+          findsOneWidget,
+        );
       } else {
         expect(tags.first['label'], 'Personal');
         expect(find.byKey(const Key('tags-failure')), findsNothing);

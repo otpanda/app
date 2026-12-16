@@ -43,7 +43,7 @@ void main() {
             savedAtMs: 59000,
             entries: [
               const ManagedEntry('own', 'Mail', 'me', true, true),
-              const ManagedEntry('shared', 'Bank', 'me', true, true),
+              const ManagedEntry('shared', 'Bank', 'me', false, true),
             ],
             codes: [],
             sources: [],
@@ -108,7 +108,30 @@ void main() {
         expect(row['pinned'], isTrue);
         expect(row['tagIds'], ['t1']);
         expect(runtime.syncStore!.pending(), isEmpty);
-        // A newer local edit still wins over an older server winner.
+        // Server organization state reaches the offline view through the
+        // observed organization document: the outbox baseline follows it.
+        mount.observeOrganization(
+          jsonEncode({
+            'revision': 2,
+            'tags': [
+              {'id': 't1', 'label': 'Work'},
+            ],
+            'entries': [
+              {
+                'entryId': 'own',
+                'pinned': true,
+                'tagIds': ['t1'],
+              },
+            ],
+          }),
+        );
+        final viewRow =
+            (runtime.organizationOutbox!.projection({'own'})['entries'] as List)
+                    .single
+                as Map;
+        expect(viewRow['pinned'], isTrue);
+        expect(viewRow['tagIds'], ['t1']);
+        // A newer local edit still wins over the older server state.
         expect(mount.queuePinned('own', false), isTrue);
         runtime.syncStore!.mergeRemote([
           WorkspaceEdit.fromJson({
@@ -118,7 +141,8 @@ void main() {
         ]);
         mount.reproject();
         final after =
-            (runtime.syncStore!.organization()!['entries'] as List).single
+            (runtime.organizationOutbox!.projection({'own'})['entries'] as List)
+                    .single
                 as Map;
         expect(after['pinned'], isFalse);
       } finally {

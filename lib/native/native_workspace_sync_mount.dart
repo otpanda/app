@@ -8,6 +8,7 @@ import '../offline_totp/base32.dart';
 import '../offline_totp/durable_workspace_sync_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
+import '../offline_totp/organization_drain.dart';
 import '../offline_totp/otp_account.dart';
 import '../offline_totp/otpauth_uri.dart';
 import '../offline_totp/workspace_bootstrap.dart';
@@ -26,6 +27,7 @@ final class NativeWorkspaceSyncMount {
     required this.runtime,
     required this.request,
     this.bootstrap,
+    this.organizationRefresh,
     this.upload,
   }) {
     runtime.addListener(_changed);
@@ -37,6 +39,10 @@ final class NativeWorkspaceSyncMount {
   /// Fetches the authenticated bootstrap. Null disables the fetch.
   final Future<WorkspaceMetadataReply> Function(String path)? bootstrap;
 
+  /// Fetches the authoritative organization document for conflict recovery.
+  /// The bridge must return a live reply, not an offline cache fallback.
+  final Future<WorkspaceMetadataReply> Function()? organizationRefresh;
+
   /// Sends keys added offline once the server answers. Null disables it.
   final Future<({int status, Map<String, dynamic>? body})> Function(
     String path,
@@ -47,8 +53,16 @@ final class NativeWorkspaceSyncMount {
   /// Called after keys added offline reached the server, so the app can
   /// refresh its list from the server.
   VoidCallback? onUploaded;
+
+  /// Called when the server proved queued pin/tag edits irreconcilable and
+  /// they were rolled back locally; the count is how many edits were lost.
+  /// The app warns the user; ordinary syncs never call this.
+  void Function(int count)? onOrganizationRollback;
+  void Function(String body)? onOrganizationReconciled;
   WorkspaceSyncNudger? _nudger;
   DurableWorkspaceSyncStore? _store;
+  bool _uploadingOrganizationPass = false;
+  bool _reconnectPending = false;
 
   /// Queues a rename or account change made while the server is unreachable.
   /// Only entries the viewer owns qualify (their incarnation is known from the
@@ -104,56 +118,41 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
-  /// Pins or unpins an owned entry from the offline view. Queues a 'pinned'
-  /// edit and updates the saved pins document in the same transaction.
+  /// Pins or unpins an owned entry from the offline view. Queues the edit in
+  /// the durable organization outbox with its original stamp; it replays when
+  /// connectivity returns. Works with no prior server data (clean slate).
   bool queuePinned(String entryId, bool pinned) =>
       _queueOrganization(entryId, 'pinned', pinned);
 
-  /// Puts a saved tag on an owned entry, or takes it off. The tag must already
-  /// be in the saved document: tags are never created, renamed or deleted
-  /// offline.
+  /// Puts a tag on an owned entry, or takes it off. The tag may be one queued
+  /// offline and not yet on the server: membership replays after its create.
   bool queueTag(String entryId, String tagId, bool on) =>
       _queueOrganization(entryId, 'tag/$tagId', on);
 
   bool _queueOrganization(String entryId, String field, bool value) {
     try {
-      final store = runtime.syncStore, snap = runtime.snapshot;
-      if (store == null || snap == null) return false;
-      final incarnation = store.incarnations()[entryId];
-      final saved = store.organization();
+      final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
+      if (outbox == null || snap == null) return false;
+      final owned = _ownedEntryIds();
+      if (!owned.contains(entryId)) return false;
       final tagId = field.startsWith('tag/') ? field.substring(4) : null;
-      if (incarnation == null ||
-          saved == null ||
-          (tagId != null &&
-              !(saved['tags'] as List? ?? const []).any(
-                (t) => t is Map && t['id'] == tagId,
-              )) ||
-          !snap.entries.any((e) => e.id == entryId && e.manage)) {
+      final incs =
+          runtime.syncStore?.incarnations() ?? const <String, String>{};
+      final current = outbox.projection(owned);
+      // Membership needs a tag that exists: confirmed in the projection or
+      // with its create still queued locally.
+      if (tagId != null &&
+          !(current['tags'] as List? ?? const []).any(
+            (t) => t is Map && t['id'] == tagId,
+          )) {
         return false;
       }
-      final random = Random.secure();
-      final op = [
-        for (var i = 0; i < 16; i++)
-          random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-      ].join();
-      final edit = WorkspaceEdit(
-        ownerId: snap.ownerId,
-        entryId: entryId,
-        incarnation: incarnation,
-        field: field,
-        value: value,
-        stamp: EditStamp(
-          DateTime.now().millisecondsSinceEpoch,
-          snap.installId,
-          op,
-        ),
-      );
       final rows = [
-        for (final e in (saved['entries'] as List? ?? const []))
+        for (final e in (current['entries'] as List? ?? const []))
           if (e is Map && e['entryId'] != entryId) Map<String, Object?>.from(e),
       ];
       final old = [
-        for (final e in (saved['entries'] as List? ?? const []))
+        for (final e in (current['entries'] as List? ?? const []))
           if (e is Map && e['entryId'] == entryId) e,
       ];
       final prev = old.isEmpty ? const <String, Object?>{} : old.first;
@@ -167,16 +166,43 @@ final class NativeWorkspaceSyncMount {
         'pinned': tagId == null ? value : prev['pinned'] == true,
         'tagIds': tagIds,
       });
-      final record = <String, Object?>{...saved, 'entries': rows};
-      store.applyLocal(snap, [
-        edit,
-      ], alsoInTransaction: () => store.putOrganizationRecord(record));
-      runtime.adoptLocalSnapshot(snap);
+      final intents = outbox.applyDraft(
+        expected: current,
+        draft: {'tags': current['tags'] ?? const <Object?>[], 'entries': rows},
+        owned: owned,
+        incarnations: incs,
+        draftIncarnations: incs,
+        stamp: () => _newStamp(snap),
+        createdAt: _creationProof(snap),
+      );
+      if (intents.isEmpty) return true;
       nudge();
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  /// The admitted snapshot's manage capability is issued for owned entries.
+  /// It permits keeping a local draft before bootstrap; it never supplies
+  /// the incarnation or lineage proof needed to replay that draft.
+  Set<String> _ownedEntryIds() => {
+    for (final entry in runtime.snapshot?.entries ?? const <ManagedEntry>[])
+      if (entry.manage) entry.id,
+  };
+
+  Map<String, int> _creationProof(NativeWorkspaceSnapshot snapshot) => {
+    for (final e in snapshot.entries)
+      if (e.manage && e.createdAt != null) e.id: e.createdAt!,
+  };
+
+  EditStamp _newStamp(NativeWorkspaceSnapshot snap) {
+    final random = Random.secure();
+    final op = [
+      for (var i = 0; i < 16; i++)
+        random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return EditStamp(DateTime.now().millisecondsSinceEpoch, snap.installId, op);
   }
 
   /// Codes made from keys stored on this device, in the server's batch format.
@@ -190,95 +216,118 @@ final class NativeWorkspaceSyncMount {
     fromSeconds: fromSeconds,
   );
 
-  /// The saved pins and tags as the same document the server sends, for the
-  /// regular screen when the server cannot be reached. Null when none is saved.
+  /// The current pins and tags view as the same document shape the server
+  /// sends: confirmed state plus queued offline edits (the optimistic
+  /// projection), so the screen shows pending work. Null when unavailable.
   String? savedOrganizationBody() {
     try {
-      final saved = runtime.syncStore?.organization();
-      if (saved == null) return null;
-      return jsonEncode({...saved, 'ranking': const <Object?>[]});
+      final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
+      if (outbox == null || snap == null) return null;
+      final owned = _ownedEntryIds();
+      final projection = outbox.projection(owned);
+      return jsonEncode({
+        'revision': outbox.projectionRevision(),
+        'tags': projection['tags'] ?? const <Object?>[],
+        'entries': projection['entries'] ?? const <Object?>[],
+        'ranking': const <Object?>[],
+      });
     } catch (_) {
       return null;
     }
   }
 
   /// Keeps a pins and tags save when the server cannot be reached. [body] is
-  /// the same request the server would get. Only pin and tag changes on
-  /// entries saved here are kept; anything else (tags created, renamed or
-  /// deleted) is refused, and nothing is applied then. True when kept.
+  /// the same request the server would get. The whole document is queued as
+  /// stamped intents in the outbox, including tags created, renamed or
+  /// deleted offline; they replay when connectivity returns. True when kept.
   bool saveOrganizationOffline(String body) {
     try {
-      final saved = runtime.syncStore?.organization();
-      if (saved == null || body.length > 131072) return false;
+      final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
+      if (outbox == null || snap == null || body.length > 131072) return false;
       final req = jsonDecode(body);
       final doc = req is Map ? req['document'] : null;
       if (doc is! Map) return false;
-      Map<String, String> tagsOf(Object? v) => {
-        for (final t in (v as List? ?? const []))
-          if (t is Map && t['id'] is String && t['label'] is String)
-            t['id'] as String: t['label'] as String,
-      };
-      final before = tagsOf(saved['tags']), after = tagsOf(doc['tags']);
-      if (before.length != after.length ||
-          before.entries.any((e) => after[e.key] != e.value)) {
-        return false;
-      }
-      final old = {
-        for (final e in (saved['entries'] as List? ?? const []))
-          if (e is Map && e['entryId'] is String) e['entryId'] as String: e,
-      };
-      final changes = <(String, String?, bool)>[];
-      for (final e in (doc['entries'] as List? ?? const [])) {
-        if (e is! Map || e['entryId'] is! String) return false;
-        final id = e['entryId'] as String, prev = old[id];
-        if (prev == null) continue;
-        if (e['pinned'] is bool && e['pinned'] != (prev['pinned'] == true)) {
-          changes.add((id, null, e['pinned'] as bool));
-        }
-        final was = {
-          for (final t in (prev['tagIds'] as List? ?? const []))
-            if (t is String) t,
-        };
-        final now = {
-          for (final t in (e['tagIds'] as List? ?? const []))
-            if (t is String) t,
-        };
-        for (final t in now.difference(was)) {
-          if (!before.containsKey(t)) return false;
-          changes.add((id, t, true));
-        }
-        for (final t in was.difference(now)) {
-          changes.add((id, t, false));
-        }
-      }
-      var ok = true;
-      for (final c in changes) {
-        ok =
-            (c.$2 == null
-                ? queuePinned(c.$1, c.$3)
-                : queueTag(c.$1, c.$2!, c.$3)) &&
-            ok;
-      }
-      return ok;
+      final owned = _ownedEntryIds();
+      final incs =
+          runtime.syncStore?.incarnations() ?? const <String, String>{};
+      outbox.applyDraft(
+        expected: outbox.projection(owned),
+        draft: {
+          'tags': doc['tags'] ?? const <Object?>[],
+          // Rows for entries unknown locally are not queued.
+          'entries': [
+            for (final e in (doc['entries'] as List? ?? const []))
+              if (e is Map && owned.contains(e['entryId'])) e,
+          ],
+        },
+        owned: owned,
+        incarnations: incs,
+        draftIncarnations: incs,
+        stamp: () => _newStamp(snap),
+        createdAt: _creationProof(snap),
+      );
+      nudge();
+      return true;
     } catch (_) {
       return false;
     }
   }
 
-  /// Keeps the last pins and tags the server sent, for owned entries only.
-  /// Never throws: offline copy problems must not break the online screen.
+  /// Records the last pins and tags the server sent as the confirmed
+  /// baseline; queued offline edits stay pending and are reprojected in the
+  /// same transaction. Never throws: offline copy problems must not break the
+  /// online screen.
   void observeOrganization(String body) {
+    _observeOrganization(body);
+  }
+
+  bool _observeOrganization(String body, {String? reconciledOperationId}) {
     try {
-      final store = runtime.syncStore, snap = runtime.snapshot;
-      if (store == null || snap == null || body.length > 131072) return;
+      final outbox = runtime.organizationOutbox,
+          store = runtime.syncStore,
+          snap = runtime.snapshot;
+      if (outbox == null ||
+          store == null ||
+          snap == null ||
+          body.length > 131072) {
+        return false;
+      }
       final doc = jsonDecode(body);
-      if (doc is! Map<String, Object?>) return;
-      store.saveOrganization(doc, {
-        for (final e in snap.entries)
-          if (e.manage) e.id,
-      });
-      reproject();
-    } catch (_) {}
+      if (doc is! Map<String, Object?> ||
+          doc['revision'] is! int ||
+          doc['tags'] is! List ||
+          doc['entries'] is! List ||
+          (doc['entries'] as List).any(
+            (e) => e is! Map || e['entryId'] is! String,
+          )) {
+        return false;
+      }
+      final owned = _ownedEntryIds();
+      final applied = outbox.refreshBaseline(
+        revision: doc['revision'] as int,
+        document: {
+          'tags': doc['tags'],
+          // Entries unknown locally are left out of the baseline; the next
+          // bootstrap or refresh picks them up.
+          'entries': [
+            for (final e in (doc['entries'] as List))
+              if (e is Map && owned.contains(e['entryId'])) e,
+          ],
+        },
+        owned: owned,
+        incarnations: store.incarnations(),
+        reconciledOperationId: reconciledOperationId,
+      );
+      if (applied) {
+        if (reconciledOperationId != null) onOrganizationReconciled?.call(body);
+        // Publish the organization change without feeding the new baseline
+        // back into the legacy journal's pin/tag projection.
+        runtime.adoptLocalSnapshot(snap);
+      }
+      return applied;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Rebuilds the offline view from the journal, so a winner that came from
@@ -370,12 +419,88 @@ final class NativeWorkspaceSyncMount {
     if (n != null) unawaited(n.nudge());
   }
 
+  /// A verified reconnect deserves a pass even if the last offline attempt
+  /// is still returning. Coalesce reconnects during that attempt into one.
+  void connectionRestored() {
+    if (_uploadingOrganizationPass) {
+      _reconnectPending = true;
+    } else {
+      nudge();
+    }
+  }
+
   Future<void> _uploadPending() async {
-    final post = upload;
-    if (post == null || runtime.pendingAdds == null) return;
+    if (_uploadingOrganizationPass || runtime.organizationOutbox == null) {
+      return;
+    }
+    _uploadingOrganizationPass = true;
     try {
-      final n = await runtime.uploadPendingAdds(post);
-      if (n > 0) onUploaded?.call();
+      final post = upload;
+      if (post != null && runtime.pendingAdds != null) {
+        try {
+          final n = await runtime.uploadPendingAdds(post);
+          if (n > 0) onUploaded?.call();
+        } catch (_) {}
+      }
+      await _drainOrganization();
+    } finally {
+      _uploadingOrganizationPass = false;
+      if (_reconnectPending) {
+        _reconnectPending = false;
+        if (_store != null) nudge();
+      }
+    }
+  }
+
+  /// Replays queued pin/tag edits after key uploads, so uploaded entries are
+  /// already rebound to their server IDs. Deferred edits stay queued; only
+  /// server-proven rejections roll back, with a warning through
+  /// [onOrganizationRollback].
+  Future<void> _drainOrganization() async {
+    try {
+      final outbox = runtime.organizationOutbox,
+          store = runtime.syncStore,
+          snap = runtime.snapshot;
+      if (outbox == null || store == null || snap == null) return;
+      final pending = outbox.pending();
+      if (pending.isEmpty) return;
+      if (pending.any(
+        (i) =>
+            (i.uploadReceipt != null || i.targetCreatedAt != null) &&
+            i.incarnation == null,
+      )) {
+        final mountedStore = _store;
+        if (mountedStore != null) await _bootstrap(mountedStore);
+      }
+      bool current() =>
+          identical(runtime.organizationOutbox?.database, outbox.database);
+      if (!current()) return;
+      Future<bool> refresh([String? reconciledOperationId]) async {
+        if (!current()) return false;
+        final reply = await organizationRefresh?.call();
+        return current() &&
+            reply?.status == 200 &&
+            _observeOrganization(
+              reply!.body,
+              reconciledOperationId: reconciledOperationId,
+            );
+      }
+
+      final drain = OrganizationDrain(
+        outbox: outbox,
+        request: request,
+        scope: () => store.scope,
+        owner: () => snap.ownerId,
+        owned: _ownedEntryIds,
+        incarnations: () => store.incarnations(),
+        isCurrent: current,
+        refresh: refresh,
+        reconcile: refresh,
+      );
+      final report = await drain.drain();
+      if (report.rejected.isNotEmpty) {
+        onOrganizationRollback?.call(report.rejected.length);
+      }
     } catch (_) {}
   }
 
@@ -421,20 +546,37 @@ final class NativeWorkspaceSyncMount {
     nudge();
   }
 
-  Future<void> _bootstrap(DurableWorkspaceSyncStore store) async {
+  Future<bool> _bootstrap(DurableWorkspaceSyncStore store) async {
     final fetch = bootstrap;
-    if (fetch == null) return;
+    final outbox = runtime.organizationOutbox;
+    if (fetch == null || outbox == null) return false;
     try {
       final reply = await fetch(WorkspaceBootstrap.path);
       // Drop the answer if the workspace changed or locked meanwhile.
-      if (_store?.scope != store.scope || runtime.syncStore == null) return;
-      if (reply.status != 200) return;
+      if (!identical(_store, store) ||
+          !identical(runtime.organizationOutbox?.database, outbox.database)) {
+        return false;
+      }
+      if (reply.status != 200) return false;
       final owner = runtime.snapshot?.ownerId;
-      if (owner == null) return;
+      if (owner == null) return false;
       final parsed = WorkspaceBootstrap.parse(reply.body, viewerId: owner);
       store.applyBootstrap(parsed);
+      if (!identical(_store, store) ||
+          !identical(runtime.organizationOutbox?.database, outbox.database)) {
+        return false;
+      }
+      outbox.bindVerifiedIntents(
+        {for (final e in parsed.owned) e.entryId: e.incarnation},
+        {
+          for (final e in parsed.owned)
+            if (e.createdAt != null) e.entryId: e.createdAt!,
+        },
+      );
+      return true;
     } catch (_) {
       // Offline or refused: the local copy and queue are left as they are.
+      return false;
     }
   }
 
@@ -442,6 +584,7 @@ final class NativeWorkspaceSyncMount {
     _nudger?.stop();
     _nudger = null;
     _store = null;
+    _reconnectPending = false;
   }
 
   @visibleForTesting

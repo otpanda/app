@@ -6,7 +6,13 @@ import 'workspace_edit_journal.dart';
 /// offline. Only entries the viewer owns are ever kept: shared (reader) entries
 /// and their winners are dropped here so they cannot reach offline storage.
 final class BootstrapOwnedEntry {
-  const BootstrapOwnedEntry(this.entryId, this.incarnation, this.winners);
+  const BootstrapOwnedEntry(
+    this.entryId,
+    this.incarnation,
+    this.winners, {
+    this.createdAt,
+  });
+  final int? createdAt;
   final String entryId, incarnation;
   final List<WorkspaceEdit> winners;
 }
@@ -85,7 +91,16 @@ final class WorkspaceBootstrap {
       for (final w in winners) {
         if (w.ownerId != viewerId || w.incarnation != incarnation) throw bad;
       }
-      owned.add(BootstrapOwnedEntry(entry, incarnation, winners));
+      final createdAt = raw['createdAt'];
+      if (createdAt != null && (createdAt is! int || createdAt < 0)) throw bad;
+      owned.add(
+        BootstrapOwnedEntry(
+          entry,
+          incarnation,
+          winners,
+          createdAt: createdAt as int?,
+        ),
+      );
     }
     return WorkspaceBootstrap._(
       json['revision'] as String,

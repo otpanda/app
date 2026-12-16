@@ -167,6 +167,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeWorkspaceCoordinator workspace;
   late final NativeOfflineWorkspaceRuntime offlineRuntime;
   late final NativeWorkspaceSyncMount workspaceSync;
+
+  /// Total queued pin/tag edits the server proved irreconcilable; the page
+  /// warns when it grows.
+  final ValueNotifier<int> _organizationRollbacks = ValueNotifier(0);
+  final _reconciledOrganization =
+      ValueNotifier<({String owner, Object scope, String body})?>(null);
   bool _admitting = false;
   late final NativeOfflineEnrollment offlineEnrollment;
   late final SeedStatusCoordinator offlineStatus;
@@ -174,9 +180,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   bool _pulling = false;
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope;
-    if (_pulling ||
-        scope == null ||
-        !await _currentOfflineOwner(scope.owner)) {
+    if (_pulling || scope == null || !await _currentOfflineOwner(scope.owner)) {
       return;
     }
     _pulling = true;
@@ -278,6 +282,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           }
         }
         await workspace.admitAuthenticated(owner);
+        if (mounted &&
+            controller.session == session &&
+            controller.phase == NativeSessionPhase.signedIn &&
+            workspace.scope?.owner == owner &&
+            offlineRuntime.snapshot?.ownerId == owner &&
+            localLock.ready &&
+            !localLock.locked) {
+          workspaceSync.connectionRestored();
+        }
         unawaited(_pullOfflineCodes());
       }
     } catch (_) {
@@ -503,6 +516,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       runtime: offlineRuntime,
       request: bridge.workspaceMetadataPost,
       bootstrap: bridge.workspaceBootstrapGet,
+      organizationRefresh: bridge.workspaceOrganizationGet,
       upload: bridge.transferPost,
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
@@ -541,6 +555,21 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     // The mounted Codes view already owns its fresh local-only proof lane.
     // Its ordinary batch bridge must not generate those keys a second time.
     bridge.offlineOrganizationSave = workspaceSync.saveOrganizationOffline;
+    workspaceSync.onOrganizationRollback = (count) =>
+        _organizationRollbacks.value += count;
+    workspaceSync.onOrganizationReconciled = (body) {
+      final scope = workspace.scope;
+      if (mounted &&
+          scope != null &&
+          offlineRuntime.snapshot?.ownerId == scope.owner &&
+          _onlineOwner == scope.owner) {
+        _reconciledOrganization.value = (
+          owner: scope.owner,
+          scope: scope,
+          body: body,
+        );
+      }
+    };
     bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
     localLock.recovery = NativeLocalLockRecovery(
@@ -655,6 +684,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     workspace.removeListener(_workspaceChanged);
     offlineRuntime.removeListener(_workspaceChanged);
     workspaceSync.dispose();
+    _organizationRollbacks.dispose();
+    _reconciledOrganization.dispose();
     offlineEnrollment.removeListener(_offlineEnrollmentChanged);
     offlineEnrollment.dispose();
     workspace.dispose();
@@ -860,6 +891,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   );
                 },
                 cachedOrganizationChanges: offlineRuntime,
+                organizationRollbacks: _organizationRollbacks,
+                reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
                 organizationAdmission: () {
                   final scope = workspace.scope;
