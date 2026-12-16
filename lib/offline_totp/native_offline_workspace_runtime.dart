@@ -654,6 +654,43 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
+  /// True when every managed TOTP entry in the mounted snapshot has a seed on
+  /// this device that can generate a code right now. Drives the Codes
+  /// readiness notice; never generates or returns a code. A snapshot with no
+  /// managed TOTP entries is trivially ready: there is nothing to wait for.
+  Future<bool> hasUsableSeeds(String owner) async {
+    final saved = snapshot, custody = _custody;
+    if (saved == null ||
+        custody == null ||
+        owner != saved.ownerId ||
+        _localDenied(owner, saved.epoch)) {
+      return false;
+    }
+    final wanted = {
+      for (final e in saved.entries)
+        if (e.manage && e.totp) e.id,
+    };
+    if (wanted.isEmpty) return true;
+    try {
+      final catalog = await custody.readCatalog(owner);
+      if (!catalog.enabled || catalog.epoch != saved.epoch) return false;
+      final usable = {
+        for (final entry in catalog.entries)
+          if (entry.epoch == saved.epoch &&
+              entry.seedVersion >= entry.floor &&
+              entry.seedVersion >= entry.minAcceptedVersion &&
+              entry.period >= 1 &&
+              entry.period <= 86400 &&
+              [6, 7, 8].contains(entry.digits) &&
+              !catalog.pendingPurge.contains(entry.entryId))
+            entry.entryId,
+      };
+      return wanted.difference(usable).isEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// The expiry display uses a fresh, single-period read, never a saved code
   /// or the mixed local/server batch route. Its result cannot outlive the
   /// exact mounted snapshot or unlock lifetime that authorized the read.
