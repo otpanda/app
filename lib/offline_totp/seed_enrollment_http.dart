@@ -31,6 +31,7 @@ const seedSyncBodyKeys = <String, Set<String>>{
   'stepup-begin': {'installId', 'keyId', 'publicJwk'},
   'enroll-begin': {'installId', 'keyId', 'publicJwk', 'response', 'token'},
   'enroll-grant-begin': {'grant', 'installId', 'keyId', 'publicJwk', 'secret'},
+  'link-grant': {'grant', 'keyId', 'secret'},
   'enroll-finish': {'signature', 'token'},
   'status-begin': {'keyId'},
   'status-finish': {'signature', 'token'},
@@ -207,6 +208,31 @@ final class SeedEnrollmentHttp implements SeedEnrollmentApi {
       'secret': secret,
     });
     return _challenge(r, installId, keyId);
+  }
+
+  /// Spends the sign-in's grant to link this session to the install's
+  /// already-active key, so the server marks the session Works offline without
+  /// waiting for the next sync. True only on a confirmed link; a 409, error or
+  /// odd body is false, never success.
+  @override
+  Future<bool> linkSessionWithGrant({
+    required String keyId,
+    required String grant,
+    required String secret,
+  }) async {
+    if (!_hex32.hasMatch(keyId) ||
+        !_token.hasMatch(grant) ||
+        !_nonce.hasMatch(secret)) {
+      throw ArgumentError('keyId, grant and secret required');
+    }
+    final r = await _send('link-grant', {
+      'grant': grant,
+      'keyId': keyId,
+      'secret': secret,
+    });
+    if (r.status == 409) return false;
+    final b = _ok(r, {'linked'});
+    return b['linked'] == true;
   }
 
   SeedEnrollChallenge _challenge(

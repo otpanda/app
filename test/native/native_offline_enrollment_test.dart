@@ -12,6 +12,95 @@ import '../offline_totp/seed_enrollment_coordinator_test.dart'
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('otpanda.seedSync.linkSessionTest');
+  const journalKey = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  Uint8List point() => Uint8List.fromList([4, ...List.filled(64, 1)]);
+  Map<String, Object?> journal(String phase) => {
+    'keyId': journalKey,
+    'publicKey': point(),
+    'installId': 'i' * 22,
+    'generation': 0,
+    'phase': phase,
+    'actionDigest': phase == 'prepared' ? null : 'a' * 64,
+  };
+  void mockJournal(Map<String, Object?>? value) {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'syncEnrollmentJournal') return value;
+          return null;
+        });
+  }
+
+  NativeOfflineEnrollment makeLinked(FakeApi api, {bool current = true}) =>
+      NativeOfflineEnrollment(
+        enrollment: SeedEnrollmentCoordinator(
+          native: FakeNative(),
+          api: api,
+          passkey: FakePasskey(),
+          isCurrent: (_) async => current,
+        ),
+        custody: FakeSeedCustody(),
+        sync: SeedSyncChannel(channel),
+        isCurrent: (_) async => current,
+        installId: () async => 'I' * 43,
+      )..bindOwner('owner');
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
+  test(
+    'linkSession spends the grant against the journal key only when confirmed',
+    () async {
+      final api = FakeApi();
+      mockJournal(journal('confirmed'));
+      final c = makeLinked(api);
+      await c.refresh();
+      expect(c.confirmed, isTrue);
+      expect(
+        await c.linkSession(grant: const SeedEnrollGrant('grant', 'secret')),
+        isTrue,
+      );
+      expect(api.calls, ['linkSessionWithGrant']);
+      expect(api.linkedKey, journalKey);
+      api.linkOk = false;
+      expect(
+        await c.linkSession(grant: const SeedEnrollGrant('grant', 'secret')),
+        isFalse,
+      );
+      c.dispose();
+    },
+  );
+
+  test(
+    'linkSession without a confirmed journal never calls the server',
+    () async {
+      final api = FakeApi();
+      mockJournal(journal('prepared'));
+      final c = makeLinked(api);
+      await c.refresh();
+      expect(c.confirmed, isFalse);
+      expect(
+        await c.linkSession(grant: const SeedEnrollGrant('grant', 'secret')),
+        isFalse,
+      );
+      mockJournal(null);
+      final fresh = makeLinked(api);
+      await fresh.refresh();
+      expect(fresh.confirmed, isFalse);
+      expect(
+        await fresh.linkSession(
+          grant: const SeedEnrollGrant('grant', 'secret'),
+        ),
+        isFalse,
+      );
+      expect(api.calls, isEmpty);
+      c.dispose();
+      fresh.dispose();
+    },
+  );
+
   test(
     'setup is explicit, confirmation does not claim downloaded codes',
     () async {

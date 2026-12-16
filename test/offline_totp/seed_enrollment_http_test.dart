@@ -88,6 +88,83 @@ void main() {
     expect(seedSyncRequestAllowed('list', {}), isFalse);
   });
 
+  test(
+    'link-grant: confirmed link is true, refusal and odd shapes are not',
+    () async {
+      final keyId = 'a' * 32, grant = 'otpda_${'A' * 55}', secret = 's' * 43;
+      expect(
+        seedSyncRequestAllowed('link-grant', {
+          'grant': grant,
+          'keyId': keyId,
+          'secret': secret,
+        }),
+        isTrue,
+      );
+      expect(
+        seedSyncRequestAllowed('link-grant', {
+          'grant': grant,
+          'keyId': keyId,
+          'secret': secret,
+          'installId': 'i' * 22,
+        }),
+        isFalse,
+      );
+      reply = (_) => (status: 200, body: {'linked': true});
+      expect(
+        await api.linkSessionWithGrant(
+          keyId: keyId,
+          grant: grant,
+          secret: secret,
+        ),
+        isTrue,
+      );
+      expect(sent.single.$1, '/v1/manage/seed-sync/link-grant');
+      expect(sent.single.$2, {
+        'grant': grant,
+        'keyId': keyId,
+        'secret': secret,
+      });
+      sent.clear();
+      reply = (_) => (status: 409, body: {'error': 'unavailable'});
+      expect(
+        await api.linkSessionWithGrant(
+          keyId: keyId,
+          grant: grant,
+          secret: secret,
+        ),
+        isFalse,
+      );
+      reply = (_) => (status: 200, body: {'linked': 'yes'});
+      expect(
+        await api.linkSessionWithGrant(
+          keyId: keyId,
+          grant: grant,
+          secret: secret,
+        ),
+        isFalse,
+        reason: 'only the literal true confirms',
+      );
+      reply = (_) => (status: 200, body: {'other': 1});
+      expect(
+        () => api.linkSessionWithGrant(
+          keyId: keyId,
+          grant: grant,
+          secret: secret,
+        ),
+        throwsA(isA<SeedEnrollmentHttpException>()),
+      );
+      reply = (_) => (status: 200, body: {'linked': false});
+      expect(
+        await api.linkSessionWithGrant(
+          keyId: keyId,
+          grant: grant,
+          secret: secret,
+        ),
+        isFalse,
+      );
+    },
+  );
+
   test('context parses strictly', () async {
     reply = (_) => (status: 200, body: m('context', 'response'));
     expect(await api.context(), 3);

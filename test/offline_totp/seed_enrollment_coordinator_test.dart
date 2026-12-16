@@ -194,6 +194,21 @@ class FakeApi implements SeedEnrollmentApi {
     );
   }
 
+  bool linkOk = true, linkThrows = false;
+  String? linkedKey;
+
+  @override
+  Future<bool> linkSessionWithGrant({
+    required String keyId,
+    required String grant,
+    required String secret,
+  }) async {
+    _log('linkSessionWithGrant');
+    linkedKey = keyId;
+    if (linkThrows) throw StateError('offline');
+    return linkOk;
+  }
+
   @override
   Future<bool> enrollFinish({
     required String signature,
@@ -250,6 +265,50 @@ void main() {
     api = FakeApi();
     passkey = FakePasskey();
     current = true;
+  });
+
+  test('linkSessionWithGrant: only a confirmed server link is true', () async {
+    expect(
+      await build().linkSessionWithGrant(
+        owner: 'owner',
+        keyId: _key,
+        grant: const SeedEnrollGrant('grant', 'secret'),
+      ),
+      isTrue,
+    );
+    expect(api.calls, ['linkSessionWithGrant']);
+    expect(api.linkedKey, _key);
+    api.linkOk = false;
+    expect(
+      await build().linkSessionWithGrant(
+        owner: 'owner',
+        keyId: _key,
+        grant: const SeedEnrollGrant('grant', 'secret'),
+      ),
+      isFalse,
+    );
+    api.linkThrows = true;
+    expect(
+      await build().linkSessionWithGrant(
+        owner: 'owner',
+        keyId: _key,
+        grant: const SeedEnrollGrant('grant', 'secret'),
+      ),
+      isFalse,
+    );
+    current = false;
+    api.linkThrows = false;
+    api.linkOk = true;
+    final calls = api.calls.length;
+    expect(
+      await build().linkSessionWithGrant(
+        owner: 'owner',
+        keyId: _key,
+        grant: const SeedEnrollGrant('grant', 'secret'),
+      ),
+      isFalse,
+    );
+    expect(api.calls.length, calls, reason: 'not current: no server call');
   });
 
   test('happy path order, JWK shape and confirmation', () async {

@@ -135,6 +135,14 @@ abstract interface class SeedEnrollmentApi {
   /// including a thrown error or timeout, is unknown.
   Future<bool> enrollFinish({required String signature, required String token});
 
+  /// Spends the sign-in's grant to link this session to the install's
+  /// already-active key (no enrollment). True only on a confirmed link.
+  Future<bool> linkSessionWithGrant({
+    required String keyId,
+    required String grant,
+    required String secret,
+  });
+
   /// Key-signed status for [keyId]. Opaque or failed answers are `unknown`.
   Future<SeedServerKeyState> keyStatus({
     required String owner,
@@ -251,6 +259,26 @@ final class SeedEnrollmentCoordinator {
       _running.remove(owner);
     }),
   );
+
+  /// Already enrolled: link the current session to [keyId] with the sign-in's
+  /// grant, so the session list marks it Works offline now instead of after a
+  /// later sync. No prompt and no enrollment. True only when confirmed.
+  Future<bool> linkSessionWithGrant({
+    required String owner,
+    required String keyId,
+    required SeedEnrollGrant grant,
+  }) async {
+    if (!await _current(owner)) return false;
+    try {
+      return await api.linkSessionWithGrant(
+        keyId: keyId,
+        grant: grant.grant,
+        secret: grant.secret,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<bool> _current(String owner) async {
     try {
