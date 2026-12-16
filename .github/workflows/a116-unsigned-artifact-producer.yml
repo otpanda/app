@@ -65,7 +65,7 @@ jobs:
           [[ $CACHE_HIT == true ]]
           home=${GRADLE_USER_HOME:-$HOME/.gradle}
           test -d "$home/wrapper/dists"
-          install -D -m 0644 control/tool/diagnostic-apk/a116_gradle_offline.init.gradle "$home/init.d/a116-offline.init.gradle"
+          install -D -m 0644 control/tool/diagnostic-apk/a116_gradle_offline_init.txt "$home/init.d/a116-offline.init.gradle"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1
