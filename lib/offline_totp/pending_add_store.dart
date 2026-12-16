@@ -199,6 +199,16 @@ final class PendingAddStore {
   int count() =>
       database.records(EncryptedWorkspaceDatabase.pendingAddKind).length;
 
+  /// The OFF discard choice: forget every key added offline that the server
+  /// never confirmed. Caller holds the transaction. Their seeds leave custody
+  /// through the same OFF erase as everything else on this device.
+  void dropAllInTransaction() {
+    for (final id
+        in database.records(EncryptedWorkspaceDatabase.pendingAddKind).keys) {
+      database.remove(EncryptedWorkspaceDatabase.pendingAddKind, id);
+    }
+  }
+
   /// Marks a whole batch as uploaded-with-unknown-outcome.
   void markSent(String batchNonce) => database.transaction(() {
     for (final p in list().where((p) => p.batchNonce == batchNonce)) {

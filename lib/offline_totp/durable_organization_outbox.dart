@@ -140,6 +140,20 @@ final class DurableOrganizationOutbox {
     () => database.remove('organizationIntent', operationId),
   );
 
+  /// The OFF discard choice: drop every queued intent and reset the visible
+  /// projection to the last server-confirmed baseline. Caller holds the
+  /// transaction, so the discard commits with the rest of the queue choice.
+  void dropAllInTransaction({
+    required Set<String> owned,
+    required Map<String, String> incarnations,
+    Map<String, String> verifiedUnboundBindings = const {},
+  }) {
+    for (final intent in pending()) {
+      database.remove('organizationIntent', intent.stamp.operationId);
+    }
+    _recompute(owned, incarnations, verifiedUnboundBindings);
+  }
+
   /// A verified permanent rejection: drop the intent and recompute the local
   /// projection without it, in one transaction. This is the visible rollback
   /// of an edit the server proved irreconcilable; the caller warns the user.
@@ -150,6 +164,14 @@ final class DurableOrganizationOutbox {
     Map<String, String> verifiedUnboundBindings = const {},
   }) => database.transaction(() {
     database.remove('organizationIntent', operationId);
+    _recompute(owned, incarnations, verifiedUnboundBindings);
+  });
+
+  void _recompute(
+    Set<String> owned,
+    Map<String, String> incarnations,
+    Map<String, String> verifiedUnboundBindings,
+  ) {
     final baseline = database.read('syncState', _baseline);
     if (baseline == null) {
       database.remove('syncState', _optimistic);
@@ -177,7 +199,7 @@ final class DurableOrganizationOutbox {
         ...optimistic,
       });
     }
-  });
+  }
 
   /// Rebinds queued intents from local-only entry IDs to the server entry IDs
   /// the authenticated pending-add upload returned for them (the upload
