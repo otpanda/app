@@ -212,10 +212,20 @@ void main() {
       expect(nativeGenerations, before);
       expect(result?.current(), isFalse);
       otherWorkspace = false;
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final restored = await read(owner);
+      expect(restored?.current(), isTrue);
+      final beforeBackground = nativeGenerations;
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        t.binding.handleAppLifecycleStateChanged(state);
+      }
       await t.pump();
       expect(await read(owner), isNull);
-      expect(nativeGenerations, before);
+      expect(nativeGenerations, beforeBackground);
+      expect(restored?.current(), isFalse);
       expect(bearerCalls, 0);
       await t.pumpWidget(const SizedBox.shrink());
     },
