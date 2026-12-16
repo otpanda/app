@@ -53,16 +53,7 @@ jobs:
           DIAGNOSTIC_VERSION: ${{ steps.plan.outputs.version }}
           DIAGNOSTIC_CODE: ${{ steps.plan.outputs.code }}
           STATUS_FLAG: ${{ steps.plan.outputs.flag }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
-          flutter --disable-analytics
-          bash tool/bootstrap.sh
-          flutter pub get --enforce-lockfile
-          flutter build apk --release --no-pub --flavor "$FLAVOR" \
-            --build-name "$DIAGNOSTIC_VERSION" --build-number "$DIAGNOSTIC_CODE" \
-            --dart-define=APP_VERSION="$DIAGNOSTIC_VERSION" \
-            --dart-define=OTPANDA_STATUS_ONLY_DIAGNOSTIC="$STATUS_FLAG"
+        run: bash ../control/tool/diagnostic-apk/a116_build_release.sh
       - name: Sign only the just-built APK and verify the published a1.16 certificate
         env:
           DIAGNOSTIC_VERSION: ${{ steps.plan.outputs.version }}
