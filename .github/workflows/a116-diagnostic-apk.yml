@@ -78,3 +78,63 @@ jobs:
           path: diagnostic-out/*
           if-no-files-found: error
           retention-days: 3
+  verify-installed:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [google, fdroid]
+    env:
+      FLAVOR: ${{ matrix.flavor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools build-tools;36.0.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: otpanda-a116-status-${{ matrix.flavor }}-1.0.0a1.16.1
+          path: artifacts/status
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: otpanda-a116-clean-${{ matrix.flavor }}-1.0.0a1.16.2
+          path: artifacts/clean
+      - name: Verify artifact checksums, variant and published baseline
+        run: |
+          set -euo pipefail
+          python3 tool/diagnostic-apk/a116_verify_artifacts.py "$FLAVOR" artifacts/status artifacts/clean
+          case "$FLAVOR" in
+            google) asset=otpanda-android-v1.0.0a1.16.apk;;
+            fdroid) asset=otpanda-android-nogoogle-v1.0.0a1.16.apk;;
+            *) exit 1;;
+          esac
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/otpanda/app/releases/download/v1.0.0a1.16/$asset" -o baseline.apk
+      - name: Enable KVM for this disposable test emulator
+        run: |
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify signed-out offline package update and panel-free exit
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          APK_CONTROLS: ${{ github.workspace }}/tool/diagnostic-apk
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash tool/diagnostic-apk/a116_start_offline_proof.sh "$FLAVOR"
