@@ -1,7 +1,8 @@
+import '../local_codes_display.dart';
 import '../session_contract.dart';
 import 'native_seed_custody.dart';
 
-typedef LocalCodeRead = ({List<ReceivedCode> codes, Map<String, int> routing});
+typedef LocalCodeRead = ({List<ReceivedCode> codes, Set<String> invalidated});
 
 /// Generates only codes for entries already visible in an unlocked workspace.
 /// No network, seed extraction, session restoration or capability changes.
@@ -25,8 +26,11 @@ final class NativeWorkspaceCodeReader {
   Future<List<ReceivedCode>> read(Iterable<ManagedEntry> visible) async =>
       (await readWithRouting(visible)).codes;
 
-  Future<LocalCodeRead> readWithRouting(Iterable<ManagedEntry> visible) async {
-    const empty = (codes: <ReceivedCode>[], routing: <String, int>{});
+  Future<LocalCodeRead> readWithRouting(
+    Iterable<ManagedEntry> visible, {
+    Map<String, int>? periodStarts,
+  }) async {
+    const empty = (codes: <ReceivedCode>[], invalidated: <String>{});
     final generation = ++_readGeneration;
     bool alive() =>
         !_closed && generation == _readGeneration && stillUnlocked();
@@ -38,90 +42,95 @@ final class NativeWorkspaceCodeReader {
       for (final e in visible)
         if (e.totp) e.id,
     };
+    LocalCodeRead retired() =>
+        (codes: const [], invalidated: {...?periodStarts?.keys});
     final catalog = await custody.readCatalog(owner);
-    if (!alive() || !catalog.enabled || catalog.epoch != epoch) return empty;
-    final eligible = [
+    if (!alive()) return empty;
+    if (!catalog.enabled || catalog.epoch != epoch) return retired();
+    bool eligible(CustodyCatalogEntry entry, CustodyCatalog from) =>
+        entries.contains(entry.entryId) &&
+        entry.epoch == epoch &&
+        entry.seedVersion >= entry.floor &&
+        entry.seedVersion >= entry.minAcceptedVersion &&
+        entry.period >= 1 &&
+        entry.period <= 86400 &&
+        [6, 7, 8].contains(entry.digits) &&
+        !from.pendingPurge.contains(entry.entryId);
+    final authorized = {
       for (final entry in catalog.entries)
-        if (entries.contains(entry.entryId) &&
-            entry.epoch == epoch &&
-            entry.seedVersion >= entry.floor &&
-            entry.seedVersion >= entry.minAcceptedVersion &&
-            entry.period >= 1 &&
-            entry.period <= 86400 &&
-            [6, 7, 8].contains(entry.digits) &&
-            !catalog.pendingPurge.contains(entry.entryId))
-          entry,
-    ];
-    // One store round trip for every code: per-code channel calls made a cold
-    // open take about a second for a full page of entries.
-    final generated = eligible.isEmpty
-        ? const <BatchCodeResult>[]
-        : await custody.generateBatch(owner, [
-            for (final entry in eligible)
-              BatchCodeRequest(
-                entryId: entry.entryId,
-                seedVersion: entry.seedVersion,
-                unixSeconds: now ~/ 1000,
-              ),
-          ]);
-    final after = clock();
-    if (!alive() || after < now) return empty;
-    final result = <ReceivedCode>[];
-    final generatedEntries = <String, CustodyCatalogEntry>{};
-    for (var i = 0; i < eligible.length; i++) {
-      final entry = eligible[i], item = generated[i];
-      // A failed item never yields a code: locked/missing/tamper/revoked state
-      // must never retain the last code.
-      final value = item.value;
-      if (value == null) continue;
-      final start = (now ~/ (entry.period * 1000)) * entry.period * 1000;
-      final end = start + entry.period * 1000;
-      if (!RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) {
-        continue;
-      }
-      generatedEntries[entry.entryId] = entry;
-      if (after >= end) continue;
-      result.add(
-        ReceivedCode.fromJson({
-          'entryId': entry.entryId,
-          'code': value,
-          'receivedAt': start,
-          'expiresAt': end,
-        }),
-      );
-    }
+        if (eligible(entry, catalog) &&
+            (periodStarts == null || periodStarts.containsKey(entry.entryId)))
+          entry.entryId: entry,
+    };
+    final invalidated = {
+      for (final id in periodStarts?.keys ?? const <String>[])
+        if (!authorized.containsKey(id)) id,
+    };
+    final result = await Future.wait(
+      authorized.values.map((entry) async {
+        if (!alive()) return null;
+        final period = entry.period * 1000;
+        final initialStart = (now ~/ period) * period;
+        final start = periodStarts?[entry.entryId] ?? initialStart;
+        final end = start + period;
+        // This read can fetch exactly the current period or the next imminent
+        // period. It never asks custody for a multi-period window.
+        if (start % period != 0 ||
+            start < initialStart ||
+            start > initialStart + period ||
+            start - now > localPrecomputeLeadMs ||
+            end <= now) {
+          return null;
+        }
+        try {
+          final value = await custody.generate(
+            ownerId: owner,
+            entryId: entry.entryId,
+            seedVersion: entry.seedVersion,
+            unixSeconds: start ~/ 1000,
+          );
+          if (!RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) return null;
+          return ReceivedCode.fromJson({
+            'entryId': entry.entryId,
+            'code': value,
+            'receivedAt': start,
+            'expiresAt': end,
+          });
+        } catch (_) {
+          // Missing/unreadable key: no code for the requested period. Do not
+          // treat an unannounced provider failure as an observed removal.
+          return null;
+        }
+      }),
+    );
+    if (!alive() || clock() < now) return empty;
     final finalCatalog = await custody.readCatalog(owner);
     final finish = clock();
-    if (!alive() ||
-        finish < now ||
-        !finalCatalog.enabled ||
-        finalCatalog.epoch != epoch) {
-      return empty;
-    }
+    if (!alive() || finish < now) return empty;
+    if (!finalCatalog.enabled || finalCatalog.epoch != epoch) return retired();
     _lastClock = finish;
     final current = {for (final e in finalCatalog.entries) e.entryId: e};
-    final routing = <String, int>{};
-    for (final before in generatedEntries.values) {
+    final admitted = <String>{};
+    for (final before in authorized.values) {
       final after = current[before.entryId];
       if (after != null &&
-          !finalCatalog.pendingPurge.contains(before.entryId) &&
-          after.epoch == epoch &&
+          eligible(after, finalCatalog) &&
           after.seedVersion == before.seedVersion &&
-          after.seedVersion >= after.floor &&
-          after.seedVersion >= after.minAcceptedVersion &&
           after.period == before.period &&
           after.digits == before.digits &&
           after.algorithm == before.algorithm) {
-        routing[after.entryId] = after.digits;
+        admitted.add(after.entryId);
+      } else if (periodStarts != null) {
+        invalidated.add(before.entryId);
       }
     }
     return (
       codes: List<ReceivedCode>.unmodifiable(
-        result.where(
-          (code) => code.active(finish) && routing.containsKey(code.entryId),
+        result.whereType<ReceivedCode>().where(
+          (code) => code.expiresAt > finish && admitted.contains(code.entryId),
         ),
       ),
-      routing: Map<String, int>.unmodifiable(routing),
+      invalidated: Set<String>.unmodifiable(invalidated),
     );
   }
 

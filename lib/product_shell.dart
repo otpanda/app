@@ -163,6 +163,27 @@ class ProductShell extends StatefulWidget {
 
 enum _Phase { loading, loaded, cleared, failed, rateLimited, signedOut }
 
+typedef _LocalProof = ({ReceivedCode code, bool Function() current});
+
+class _LocalPeriod {
+  _LocalPeriod(ReceivedCode code, this.current)
+    : period = code.expiresAt - code.receivedAt,
+      digits = code.value.length;
+  int period, digits;
+  int? attempted;
+  bool Function() current;
+  bool checkingCopy = false;
+  _LocalProof? active, next;
+  int get lead => math.min(localPrecomputeLeadMs, period - 1);
+  int upcoming(int now) {
+    final start = (now ~/ period) * period;
+    // A delayed timer may miss the precompute lead. Make a first attempt for
+    // the new period on arrival, but never retry a failed period here.
+    if (active == null && next == null && attempted != start) return start;
+    return start + period;
+  }
+}
+
 class _ProductShellState extends State<ProductShell>
     with WidgetsBindingObserver {
   @override
@@ -176,79 +197,19 @@ class _ProductShellState extends State<ProductShell>
       batch?.foreground(true);
     } else {
       batch?.foreground(false);
-      _localProofTimer?.cancel();
-      _localProofExpiryTimer?.cancel();
-      _nextLocalAttempt = 0;
-      _workspaceLocal = null;
-      _localRouting = null;
-      _localReadGeneration++;
+      _clearLocalPeriods();
     }
     queueBatchSelection();
   }
 
   static const _localReadTimeout = Duration(seconds: 2);
-  static const _localProofLifetimeMs = 2000;
-  static const _localProofRefreshLeadMs = 500;
-  LocalDisplayResult? _workspaceLocal;
-  // Routing retains IDs and metadata only, not the prior digits or their
-  // display deadline. The read's scope fence still expires on invalidation.
-  ({Map<String, int> ids, bool Function() current})? _localRouting;
-
-  void _setLocalRouting(LocalDisplayResult? result) {
-    _localRouting = result == null
-        ? null
-        : (ids: result.routing, current: result.current);
-    queueBatchSelection();
-    WidgetsBinding.instance.ensureVisualUpdate();
-  }
-
+  final _localPeriods = <String, _LocalPeriod>{};
   Future<LocalDisplayResult?>? _localReadInFlight;
   final _localReadClock = Stopwatch()..start();
-  int _nextLocalAttempt = 0;
-  int _localDisplayUntil = 0;
-  Timer? _localProofTimer, _localProofExpiryTimer;
-
-  void _publishLocalProof(LocalDisplayResult result) {
-    final now = widget.clock();
-    final tick = _localTick;
-    final active = result.codes.where((c) => c.active(now));
-    var delay = _localProofLifetimeMs - _localProofRefreshLeadMs;
-    for (final code in active) {
-      final remaining = code.expiresAt - now;
-      if (remaining < delay) delay = remaining;
-    }
-    _nextLocalAttempt = tick + delay;
-    _localProofTimer?.cancel();
-    _localProofTimer = Timer(Duration(milliseconds: delay), () {
-      if (mounted) unawaited(_refreshWorkspaceLocal());
-    });
-    _localProofExpiryTimer?.cancel();
-    void scheduleExpiry() {
-      final wall = widget.clock();
-      var remaining = _localDisplayUntil - _localTick;
-      for (final code in result.codes.where((c) => c.active(wall))) {
-        final expiry = code.expiresAt - wall;
-        if (expiry < remaining) remaining = expiry;
-      }
-      _localProofExpiryTimer = Timer(Duration(milliseconds: remaining), () {
-        if (!mounted || !identical(_workspaceLocal, result)) return;
-        if (_localTick >= _localDisplayUntil || !result.current()) {
-          setState(() => _workspaceLocal = null);
-          return;
-        }
-        // Repaint for the entry that expired, then honor the next entry's
-        // independent boundary as well as the original proof deadline.
-        setState(() {});
-        scheduleExpiry();
-      });
-    }
-
-    setState(() {
-      _workspaceLocal = result;
-      _localDisplayUntil = tick + _localProofLifetimeMs;
-    });
-    scheduleExpiry();
-  }
+  int _nextInitialLocalAttempt = 0;
+  int? _lastLocalWall;
+  String? _localPeriodOwner;
+  Timer? _localPeriodTimer;
 
   int get _localTick =>
       widget.batchClock?.call() ?? _localReadClock.elapsedMilliseconds;
@@ -265,6 +226,15 @@ class _ProductShellState extends State<ProductShell>
         : null;
   }
 
+  void _clearLocalPeriods() {
+    _localPeriodTimer?.cancel();
+    _localPeriods.clear();
+    _localPeriodOwner = null;
+    _lastLocalWall = null;
+    _nextInitialLocalAttempt = 0;
+    _localReadGeneration++;
+  }
+
   bool _eligibleLocalTile(ManagedEntry entry, ReceivedCode code) =>
       entry.id == code.entryId &&
       entry.manage &&
@@ -273,167 +243,285 @@ class _ProductShellState extends State<ProductShell>
           entry.expectedDigits == code.value.length) &&
       code.active(widget.clock());
 
-  bool _localResultCurrent(LocalDisplayResult? result) =>
-      result != null &&
-      identical(result, _workspaceLocal) &&
-      _localTick < _localDisplayUntil &&
-      result.current();
-
-  // With a separate native proof lane, a mixed-batch local period is never
-  // a display or clipboard fallback. Independently server-confirmed periods
-  // still obey the ordinary session and validity gates.
-  bool get _serverOnlyBatchTiles => widget.localWorkspaceCodes != null;
-  BatchCode? _batchTile(String id) =>
-      batch?.tileCurrent(id, serverOnly: _serverOnlyBatchTiles);
-
-  ReceivedCode? _localTile(ManagedEntry entry) {
-    final answer = _workspaceLocal;
-    if (_localOwner == null || !_localResultCurrent(answer)) return null;
-    for (final code in answer!.codes) {
-      if (_eligibleLocalTile(entry, code)) return code;
+  _LocalProof? _localTile(ManagedEntry entry) {
+    final slot = _localPeriods[entry.id];
+    if (_localOwner == null ||
+        _localPeriodOwner != _localOwner ||
+        widget.clock() < (_lastLocalWall ?? 0) ||
+        slot == null ||
+        slot.checkingCopy ||
+        !slot.current()) {
+      return null;
+    }
+    for (final proof in [slot.next, slot.active]) {
+      if (proof != null &&
+          proof.current() &&
+          _eligibleLocalTile(entry, proof.code)) {
+        return proof;
+      }
     }
     return null;
   }
 
+  // Native entries never use a mixed-batch local period as a display or
+  // clipboard fallback. An API-only entry keeps the existing server gates.
+  bool get _serverOnlyBatchTiles => widget.localWorkspaceCodes != null;
+  BatchCode? _batchTile(String id) =>
+      _localPeriodOwner == _localOwner && _localPeriods[id]?.current() == true
+      ? null
+      : batch?.tileCurrent(id, serverOnly: _serverOnlyBatchTiles);
+
   Future<LocalDisplayResult?> _readWorkspaceLocal(
     LocalCodesDisplay read,
     String owner, {
+    Map<String, int>? periodStarts,
     Duration timeout = _localReadTimeout,
   }) {
-    // The UI deadline does not cancel native I/O. Keep one real read in
-    // flight until it settles so a stalled worker does not build a queue.
     late final Future<LocalDisplayResult?> attempt;
-    attempt = Future.sync(() => read(owner)).whenComplete(() {
-      if (identical(_localReadInFlight, attempt)) _localReadInFlight = null;
-    });
+    attempt = Future.sync(() => read(owner, periodStarts: periodStarts))
+        .whenComplete(() {
+          if (identical(_localReadInFlight, attempt)) _localReadInFlight = null;
+        });
     _localReadInFlight = attempt;
     return attempt.timeout(timeout);
   }
 
-  Future<void> _refreshWorkspaceLocal() async {
-    final owner = _localOwner, read = widget.localWorkspaceCodes;
-    if (owner == null ||
-        read == null ||
-        _localTick < _nextLocalAttempt ||
-        !mounted) {
-      return;
+  void _scheduleLocalPeriods() {
+    _localPeriodTimer?.cancel();
+    if (!mounted || _localOwner == null) return;
+    final now = widget.clock();
+    int? delay;
+    void scheduleAt(int remaining) {
+      if (delay == null || remaining < delay!) delay = remaining;
     }
-    // Start early enough to overlap a routine check with the still-valid
-    // display proof. Pending work cannot renew that proof or its deadline.
-    _localProofTimer?.cancel();
-    if (_localReadInFlight != null) return;
-    final generation = _localReadGeneration;
-    LocalDisplayResult? result;
-    try {
-      final found = await _readWorkspaceLocal(read, owner);
-      if (found != null && found.current()) {
-        result = found;
+
+    for (final slot in _localPeriods.values) {
+      if (!slot.current()) continue;
+      for (final proof in [slot.active, slot.next]) {
+        if (proof != null) {
+          if (proof.code.receivedAt > now) {
+            scheduleAt(proof.code.receivedAt - now);
+          }
+          if (proof.code.expiresAt > now) {
+            scheduleAt(proof.code.expiresAt - now);
+          }
+        }
       }
-    } catch (_) {
-      // Neither a timeout nor an unreadable result is a positive local check.
+      if (_localReadInFlight == null && !slot.checkingCopy) {
+        final start = slot.upcoming(now);
+        if (start != slot.attempted) {
+          scheduleAt(math.max(0, start - now - slot.lead));
+        }
+      }
     }
-    if (!mounted ||
-        generation != _localReadGeneration ||
-        _localOwner != owner) {
+    if (delay case final int ms) {
+      _localPeriodTimer = Timer(Duration(milliseconds: ms), () {
+        if (mounted) unawaited(_refreshWorkspaceLocal());
+      });
+    }
+  }
+
+  Future<void> _refreshWorkspaceLocal() async {
+    if (!mounted) return;
+    final owner = _localOwner, read = widget.localWorkspaceCodes;
+    if (owner == null || read == null) return;
+    final now = widget.clock();
+    if (owner != _localPeriodOwner || now < (_lastLocalWall ?? 0)) {
+      _clearLocalPeriods();
+      _localPeriodOwner = owner;
+    }
+    _lastLocalWall = now;
+    _discardKnownInvalidLocalPeriods();
+    for (final slot in _localPeriods.values) {
+      if (slot.active != null && now >= slot.active!.code.expiresAt) {
+        slot.active = null;
+      }
+      final next = slot.next;
+      if (next != null && now >= next.code.receivedAt) {
+        slot.next = null;
+        if (next.current() && next.code.active(now)) slot.active = next;
+      }
+    }
+    _localDisplayChanged();
+    final initial = _localPeriods.isEmpty;
+    final targets = {
+      for (final e in _localPeriods.entries)
+        if (!e.value.checkingCopy &&
+            e.value.upcoming(now) != e.value.attempted &&
+            e.value.upcoming(now) - now <= e.value.lead)
+          e.key: e.value.upcoming(now),
+    };
+    if (_localReadInFlight != null ||
+        (initial ? _localTick < _nextInitialLocalAttempt : targets.isEmpty)) {
+      _scheduleLocalPeriods();
       return;
     }
-    _setLocalRouting(result);
-    if (result == null || !result.codes.any((c) => c.active(widget.clock()))) {
-      _localProofExpiryTimer?.cancel();
-      if (_workspaceLocal != null) setState(() => _workspaceLocal = null);
-      _nextLocalAttempt = _localTick + 3000;
-    } else {
-      _publishLocalProof(result);
+    if (initial) _nextInitialLocalAttempt = _localTick + 3000;
+    for (final e in targets.entries) {
+      _localPeriods[e.key]?.attempted = e.value;
     }
+    final generation = _localReadGeneration;
+    LocalDisplayResult? answer;
+    try {
+      final pending = _readWorkspaceLocal(
+        read,
+        owner,
+        periodStarts: initial ? null : targets,
+      );
+      _scheduleLocalPeriods();
+      answer = await pending;
+    } catch (_) {
+      // Keep the already verified period, but never publish digits for a
+      // period whose generation failed or timed out.
+    }
+    if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
+      return;
+    }
+    if (answer != null && answer.current() && widget.clock() >= now) {
+      for (final id in answer.invalidated) {
+        _localPeriods.remove(id);
+      }
+      for (final code in answer.codes) {
+        if (!initial && targets[code.entryId] != code.receivedAt) continue;
+        _acceptLocalCode(code, answer.current);
+      }
+    }
+    _localDisplayChanged();
+    _scheduleLocalPeriods();
+  }
+
+  void _discardKnownInvalidLocalPeriods() {
+    if (_localPeriods.isEmpty) return;
+    final entries = {for (final e in widget.controller.store.entries) e.id: e};
+    _localPeriods.removeWhere((id, slot) {
+      final e = entries[id];
+      return !slot.current() ||
+          e == null ||
+          !e.manage ||
+          !e.totp ||
+          (e.expectedDigits != null && e.expectedDigits != slot.digits);
+    });
+  }
+
+  void _acceptLocalCode(ReceivedCode code, bool Function() current) {
+    final now = widget.clock();
+    final entry = widget.controller.store.entries
+        .where((e) => e.id == code.entryId)
+        .firstOrNull;
+    if (entry == null ||
+        !entry.manage ||
+        !entry.totp ||
+        (entry.expectedDigits != null &&
+            entry.expectedDigits != code.value.length) ||
+        now >= code.expiresAt ||
+        !current()) {
+      return;
+    }
+    final slot = _localPeriods.putIfAbsent(
+      code.entryId,
+      () => _LocalPeriod(code, current),
+    );
+    final proof = (code: code, current: current);
+    slot
+      ..current = current
+      ..period = code.expiresAt - code.receivedAt
+      ..digits = code.value.length;
+    if (code.active(now)) {
+      slot.active = proof;
+    } else {
+      slot.next = proof;
+    }
+  }
+
+  void _localDisplayChanged() {
+    queueBatchSelection();
+    setState(() {});
   }
 
   bool _copyWaitingForLocal = false;
 
   Future<bool> _copyWorkspaceLocal(
-    ReceivedCode shown,
-    LocalDisplayResult? displayed,
+    ManagedEntry entry,
+    _LocalProof displayed,
   ) async {
     final owner = _localOwner, read = widget.localWorkspaceCodes;
+    final shown = displayed.code;
     final generation = _localReadGeneration;
-    if (owner == null || read == null || !shown.active(widget.clock()) ||
-        !_localResultCurrent(displayed) || _copyWaitingForLocal) {
+    final slot = _localPeriods[shown.entryId];
+    if (owner == null ||
+        read == null ||
+        slot == null ||
+        _localTile(entry) != displayed ||
+        _copyWaitingForLocal) {
       return false;
     }
-    final deadline = _localDisplayUntil;
-    Duration remaining() => Duration(milliseconds: math.min(
-      deadline - _localTick,
-      shown.expiresAt - widget.clock(),
-    ));
-    final pending = _localReadInFlight;
-    if (pending != null) {
-      _copyWaitingForLocal = true;
-      try {
-        // Wait only during the original proof's overlap window. The result
-        // that was already in flight when tapped is never used for copying.
+    final deadline = _localTick + _localReadTimeout.inMilliseconds;
+    Duration remaining() => Duration(
+      milliseconds: math.min(
+        deadline - _localTick,
+        shown.expiresAt - widget.clock(),
+      ),
+    );
+    bool sameScope() =>
+        mounted &&
+        generation == _localReadGeneration &&
+        _localOwner == owner &&
+        identical(_localPeriods[shown.entryId], slot) &&
+        displayed.current() &&
+        remaining() > Duration.zero;
+    _copyWaitingForLocal = true;
+    try {
+      final pending = _localReadInFlight;
+      if (pending != null) {
+        // A scheduled read is never a substitute for a new, post-tap read.
         await pending.timeout(remaining());
-      } catch (_) {
-        return false;
-      } finally {
-        _copyWaitingForLocal = false;
       }
-      if (!mounted || generation != _localReadGeneration ||
-          _localOwner != owner || _localTick >= deadline ||
-          _localReadInFlight != null || displayed?.current() != true ||
-          !shown.active(widget.clock())) {
+      if (!sameScope() ||
+          _localReadInFlight != null ||
+          _localTile(entry) != displayed) {
         return false;
       }
-      final refreshed = _workspaceLocal;
-      if (!_localResultCurrent(refreshed) || !refreshed!.codes.any((code) =>
-          code.entryId == shown.entryId && code.value == shown.value &&
-          code.receivedAt == shown.receivedAt && code.active(widget.clock()))) {
-        return false;
-      }
-    }
-    // A copy check is also a local revalidation. Do not leave the held
-    // digits visible while waiting for it, even if the next tick is not due.
-    _localProofTimer?.cancel();
-    _localProofExpiryTimer?.cancel();
-    // Retry on the next routine tick if this check fails. A pending physical
-    // read still blocks other refresh/copy reads until it has settled.
-    _nextLocalAttempt = _localTick;
-    setState(() => _workspaceLocal = null);
-    LocalDisplayResult? answer;
-    try {
-      final budget = remaining();
-      if (budget <= Duration.zero) return false;
-      answer = await _readWorkspaceLocal(read, owner, timeout: budget);
-    } catch (_) {
-      // Timeout or read failure clears routing as well as digit proof.
-    }
-    if (!mounted ||
-        generation != _localReadGeneration ||
-        _localOwner != owner) {
-      return false;
-    }
-    if (answer != null && !answer.current()) answer = null;
-    _setLocalRouting(answer);
-    if (answer == null || displayed?.current() != true ||
-        remaining() <= Duration.zero) {
-      return false;
-    }
-    try {
-      final entry = widget.controller.store.entries
+      slot.checkingCopy = true;
+      _localDisplayChanged();
+      final answer = await _readWorkspaceLocal(
+        read,
+        owner,
+        periodStarts: {shown.entryId: shown.receivedAt},
+        timeout: remaining(),
+      );
+      if (!sameScope() || answer == null || !answer.current()) return false;
+      final latest = widget.controller.store.entries
           .where((e) => e.id == shown.entryId)
           .firstOrNull;
-      final fresh =
-          entry != null &&
-          answer.codes.any(
+      final verified = answer.codes
+          .where(
             (c) =>
-                _eligibleLocalTile(entry, c) &&
+                latest != null &&
+                _eligibleLocalTile(latest, c) &&
                 c.receivedAt == shown.receivedAt &&
                 c.value == shown.value,
-          );
-      if (!fresh) return false;
-      _publishLocalProof(answer);
+          )
+          .firstOrNull;
+      if (verified == null) return false;
+      _acceptLocalCode(verified, answer.current);
       await Clipboard.setData(ClipboardData(text: shown.value));
       return true;
     } catch (_) {
       return false;
+    } finally {
+      _copyWaitingForLocal = false;
+      if (slot.checkingCopy && identical(_localPeriods[shown.entryId], slot)) {
+        slot.checkingCopy = false;
+        if (slot.active == displayed) {
+          // A failed copy-time check must not leave its old proof visible.
+          slot.active = null;
+          slot.next = null;
+        }
+        if (mounted) {
+          _localDisplayChanged();
+          _scheduleLocalPeriods();
+        }
+      }
     }
   }
 
@@ -694,10 +782,11 @@ class _ProductShellState extends State<ProductShell>
     }
     _batchKeys.removeWhere((id, _) => !validIds.contains(id));
     final q = query.trim().toLowerCase();
-    final demand = _localRouting;
-    final localIds = _localOwner != null && demand != null && demand.current()
-        ? demand.ids
-        : const <String, int>{};
+    final localIds = {
+      if (_localOwner != null && _localOwner == _localPeriodOwner)
+        for (final e in _localPeriods.entries)
+          if (e.value.current()) e.key: e.value.digits,
+    };
     final ids = [
       for (final e in widget.controller.store.entries)
         if (e.totp &&
@@ -774,7 +863,7 @@ class _ProductShellState extends State<ProductShell>
       queueBatchSelection();
       batch?.tick();
       unawaited(_refreshWorkspaceLocal());
-      if (mounted && (hadFresh || batch != null || _workspaceLocal != null)) {
+      if (mounted && (hadFresh || batch != null || _localPeriods.isNotEmpty)) {
         setState(() {});
       }
     });
@@ -783,13 +872,11 @@ class _ProductShellState extends State<ProductShell>
   @override
   void didUpdateWidget(covariant ProductShell oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.controller, oldWidget.controller)) {
-      _localProofTimer?.cancel();
-      _localProofExpiryTimer?.cancel();
-      _nextLocalAttempt = 0;
-      _workspaceLocal = null;
-      _localRouting = null;
-      _localReadGeneration++;
+    if (!identical(widget.controller, oldWidget.controller) ||
+        (_localPeriodOwner != null && _localPeriodOwner != _localOwner)) {
+      _clearLocalPeriods();
+    } else {
+      _discardKnownInvalidLocalPeriods();
     }
     if (widget.navigation != oldWidget.navigation) {
       scheduledUnavailableRoute = null;
@@ -810,13 +897,11 @@ class _ProductShellState extends State<ProductShell>
       filters.clear();
       localLastUsed.clear();
     }
-    if (_localOwner == null) {
-      _localProofTimer?.cancel();
-      _localProofExpiryTimer?.cancel();
-      _nextLocalAttempt = 0;
-      _workspaceLocal = null;
-      _localRouting = null;
-      _localReadGeneration++;
+    if (_localOwner == null ||
+        (_localPeriodOwner != null && _localPeriodOwner != _localOwner)) {
+      _clearLocalPeriods();
+    } else {
+      _discardKnownInvalidLocalPeriods();
     }
     scheduleBoundaryRepaint();
     queueBatchSelection();
@@ -826,8 +911,7 @@ class _ProductShellState extends State<ProductShell>
   @override
   void dispose() {
     freshTimer?.cancel();
-    _localProofTimer?.cancel();
-    _localProofExpiryTimer?.cancel();
+    _localPeriodTimer?.cancel();
     _copiedTimer?.cancel();
     _boundaryTimer?.cancel();
     _batchScroll.dispose();
@@ -1305,8 +1389,8 @@ class _ProductShellState extends State<ProductShell>
     Widget account(ManagedEntry e, {bool arrival = false}) {
       final received = !e.totp || arrival ? codes[e.id] : null,
           generated = e.totp && !arrival ? _batchTile(e.id) : null;
-      final local = e.totp && !arrival ? _localTile(e) : null;
-      final displayedLocal = _workspaceLocal;
+      final displayedLocal = e.totp && !arrival ? _localTile(e) : null;
+      final local = displayedLocal?.code;
       final value = received?.value ?? local?.value ?? generated?.value;
       final copyId = received != null
           ? 'entry/${e.id}/${received.receivedAt}'
@@ -1321,12 +1405,12 @@ class _ProductShellState extends State<ProductShell>
           final copyGeneration = _localReadGeneration;
           final copyController = widget.controller;
           final copyStore = copyController.store;
-          final copied = await _copyWorkspaceLocal(local, displayedLocal);
+          final copied = await _copyWorkspaceLocal(e, displayedLocal!);
           if (!copied && mounted && copyOwner != null &&
               _localOwner == copyOwner && copyGeneration == _localReadGeneration &&
               identical(widget.controller, copyController) &&
               identical(copyController.store, copyStore) &&
-              displayedLocal?.current() == true) {
+              displayedLocal.current()) {
             OtpNotices.of(context).show(
               "Couldn't copy this code. Try again.",
               severity: OtpNoticeSeverity.error,

@@ -871,7 +871,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
-                localWorkspaceCodes: (owner) async {
+                localWorkspaceCodes: (owner, {periodStarts}) async {
                   // A cold offline renewal has no in-memory server session.
                   // Only this local-only callback may instead use the
                   // already-discovered, unlocked workspace for this owner.
@@ -899,13 +899,16 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   }
 
                   if (!current()) return null;
-                  final answer = await workspace.readLocalDisplay(owner);
+                  final answer = await workspace.readLocalDisplay(
+                    owner,
+                    periodStarts: periodStarts,
+                  );
                   if (answer == null || !current() || !answer.current()) {
                     return null;
                   }
                   return (
                     codes: answer.codes,
-                    routing: answer.routing,
+                    invalidated: answer.invalidated,
                     current: () => current() && answer.current(),
                   );
                 },

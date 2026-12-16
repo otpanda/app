@@ -23,6 +23,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
   final CustodyProtection reportedProtection;
   List<int>? _key;
   Future<void> Function()? afterGenerate;
+  final generatedRequests = <(String, int)>[];
   bool unavailable = false, locked = false;
 
   /// Simulates unreadable or unwritable durable metadata.
@@ -237,6 +238,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
     required int seedVersion,
     required int unixSeconds,
   }) async {
+    generatedRequests.add((entryId, unixSeconds));
     if (!validCustodyId(ownerId) ||
         !validCustodyId(entryId) ||
         seedVersion < 1 ||

@@ -143,16 +143,9 @@ void main() {
                 },
               ],
             };
-          case 'generateBatch':
+          case 'generate':
             nativeGenerations++;
-            return [
-              for (final item in (call.arguments as Map)['items'] as List)
-                {
-                  'entry': item['entry'],
-                  'unixSeconds': item['unixSeconds'],
-                  'code': '123456',
-                },
-            ];
+            return '123456';
           default:
             throw MissingPluginException(call.method);
         }
