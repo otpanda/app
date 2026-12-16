@@ -1,17 +1,12 @@
 import 'dart:convert';
-import 'dart:io';
-import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
-
-import 'package:otpanda_client/browser_session_contract.dart';
 
 import 'browser_account_test.dart' show Bridge;
 
@@ -55,42 +50,6 @@ class _BatchBridge extends Bridge implements TotpBatchBridge {
 // one clear offline-not-ready card instead of unexplained dashes. When the
 // device can generate every entry offline, no card appears.
 void main() {
-  setUpAll(() async {
-    for (final f in ['Figtree', 'BricolageGrotesque']) {
-      final l = FontLoader(f);
-      for (final w in f == 'Figtree' ? [400, 500, 600, 700] : [700, 800]) {
-        l.addFont(
-          Future.value(
-            ByteData.sublistView(
-              File('assets/fonts/$f-$w.ttf').readAsBytesSync(),
-            ),
-          ),
-        );
-      }
-      await l.load();
-    }
-    final mono = FontLoader('CodeMono')
-      ..addFont(
-        Future.value(
-          ByteData.sublistView(
-            File('assets/fonts/CodeMono-Regular.ttf').readAsBytesSync(),
-          ),
-        ),
-      );
-    await mono.load();
-    final icons = FontLoader('MaterialIcons')
-      ..addFont(
-        Future.value(
-          ByteData.sublistView(
-            File(
-              '${Platform.environment['FLUTTER_ROOT'] ?? '/tmp/otp493-sdk/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-            ).readAsBytesSync(),
-          ),
-        ),
-      );
-    await icons.load();
-  });
-
   const card = Key('offline-not-ready');
   final entry = {
     'entry_id': 'a',
@@ -167,24 +126,6 @@ void main() {
     await pump(t, b, readiness: (_) async => false);
     expect(find.byKey(card), findsOneWidget);
     expect(find.text('123 456'), findsOneWidget);
-
-    // Real narrow-phone render for visual review: the notice and a usable
-    // code must be visible together.
-    final boundary = find
-        .byType(BrowserAccountPage)
-        .evaluate()
-        .first
-        .findAncestorRenderObjectOfType<RenderRepaintBoundary>();
-    if (boundary != null) {
-      final bytes = await t.runAsync(() async {
-        final image = await boundary.toImage(pixelRatio: 2);
-        final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        return data!.buffer.asUint8List();
-      });
-      if (bytes != null && bytes.length > 2000) {
-        File('/downloads/otp580-notice-narrow.png').writeAsBytesSync(bytes);
-      }
-    }
   });
 
   testWidgets('ready: no card', (t) async {
@@ -209,25 +150,6 @@ void main() {
     expect(find.byKey(card), findsOneWidget);
     expect(b.batches, greaterThan(0));
     expect(find.text('654 321'), findsOneWidget);
-
-    // Real narrow-phone render for visual review: the notice and the
-    // managed authenticator code fetched online, together.
-    final boundary = find
-        .byType(BrowserAccountPage)
-        .evaluate()
-        .first
-        .findAncestorRenderObjectOfType<RenderRepaintBoundary>();
-    if (boundary != null) {
-      final bytes = await t.runAsync(() async {
-        final image = await boundary.toImage(pixelRatio: 2);
-        final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        return data!.buffer.asUint8List();
-      });
-      if (bytes != null && bytes.length > 2000) {
-        File('/downloads/otp580-notice-online-code.png')
-            .writeAsBytesSync(bytes);
-      }
-    }
   });
 
   testWidgets('paused offline and not ready: card still shows', (t) async {
