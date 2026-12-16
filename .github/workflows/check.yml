@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          if ! git diff --quiet FETCH_HEAD HEAD -- .github/workflows/a116-diagnostic-apk.yml tool/diagnostic-apk/a116_triplet.py tool/diagnostic-apk/a116_prepare_workspace_test.dart; then
+          if ! git diff --quiet FETCH_HEAD HEAD -- .github/workflows/a116-diagnostic-apk.yml tool/diagnostic-apk/a116_triplet.py tool/diagnostic-apk/a116_prepare_workspace_test.dart.fixture; then
             floor=$(bash tool/android-release-version-code.sh 85)
             source=$(python3 tool/diagnostic-apk/a116_triplet.py --mode status --floor "$floor" --run 1 --attempt 1 | sed -n 's/^source=//p')
             echo "source=$source" >> "$GITHUB_OUTPUT"
@@ -77,7 +77,7 @@ jobs:
           fixture_dir=$(mktemp -d)
           trap 'rm -rf "$fixture_dir"' EXIT
           export OTP579_DB="$fixture_dir/readiness.db"
-          cp ../tool/diagnostic-apk/a116_prepare_workspace_test.dart test/native/
+          cp ../tool/diagnostic-apk/a116_prepare_workspace_test.dart.fixture test/native/a116_prepare_workspace_test.dart
           flutter pub get --enforce-lockfile
           flutter test --no-pub test/native/a116_prepare_workspace_test.dart
           test -s "$OTP579_DB"
