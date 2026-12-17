@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
+import 'package:otpanda_client/offline_totp/native_seed_custody.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -86,6 +87,8 @@ void main() {
         ),
       );
       expect(await runtime.hasUsableSeeds(owner), false);
+      expect(await runtime.catalogOfflineReadiness(owner), isFalse);
+      expect(await runtime.catalogOfflineReadiness('other'), isNull);
       await custody.enableOwner(owner, epoch: 0);
       await custody.provision(
         ownerId: owner,
@@ -98,8 +101,22 @@ void main() {
         epoch: 0,
       );
       expect(await runtime.hasUsableSeeds(owner), true);
+      expect(await runtime.catalogOfflineReadiness(owner), isTrue);
+      custody.afterReadCatalog = () =>
+          throw const CustodyException(CustodyError.locked);
+      expect(await runtime.catalogOfflineReadiness(owner), isNull);
+      custody.afterReadCatalog = null;
+      custody.metadataDown = true;
+      expect(await runtime.catalogOfflineReadiness(owner), isNull);
+      custody.metadataDown = false;
+      runtime.suspendNativeAdmission(owner, 0, true);
+      expect(await runtime.catalogOfflineReadiness(owner), isNull);
+      runtime.suspendNativeAdmission(owner, 0, false);
       await custody.delete(owner, 'a', seedVersion: 1);
       expect(await runtime.hasUsableSeeds(owner), false);
+      expect(await runtime.catalogOfflineReadiness(owner), isFalse);
+      runtime.lock();
+      expect(await runtime.catalogOfflineReadiness(owner), isNull);
     },
   );
 
@@ -159,12 +176,12 @@ void main() {
         started.complete();
         return release.future;
       };
-      final pending = runtime.hasUsableSeeds(owner);
+      final pending = runtime.catalogOfflineReadiness(owner);
       await started.future;
       publish(8);
       custody.afterReadCatalog = null;
       release.complete();
-      expect(await pending, isFalse);
+      expect(await pending, isNull);
       expect(await runtime.hasUsableSeeds(owner), isFalse);
       expect(
         custody.generatedRequests,

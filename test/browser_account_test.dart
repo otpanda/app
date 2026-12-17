@@ -1566,6 +1566,71 @@ void main() {
     expect(find.byIcon(Icons.push_pin), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('native readiness banner waits for a definitive current result', (
+    t,
+  ) async {
+    final b = Bridge()..status = 'restored';
+    final changes = ValueNotifier<int>(0);
+    addTearDown(changes.dispose);
+    bool? ready = true;
+    Completer<bool?>? held;
+    var reads = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: b,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          cachedOrganizationChanges: changes,
+          offlineReadiness: (owner) {
+            expect(owner, 'synthetic');
+            reads++;
+            return held?.future ?? Future.value(ready);
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final banner = find.byKey(const Key('offline-not-ready'));
+    expect(reads, greaterThan(0));
+    expect(banner, findsNothing);
+
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    final resume = held = Completer<bool?>();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(banner, findsNothing);
+    resume.complete(null); // no current mount/catalog during reopen
+    held = null;
+    await t.pumpAndSettle();
+    expect(banner, findsNothing);
+
+    ready = false; // current, completed catalog proves missing usable seeds
+    changes.value++;
+    await t.pumpAndSettle();
+    expect(banner, findsOneWidget);
+
+    final stale = held = Completer<bool?>();
+    changes.value++;
+    await t.pump();
+    expect(
+      banner,
+      findsNothing,
+      reason: 'a previous negative is not proof while checking',
+    );
+    ready = true;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    held = null;
+    stale.complete(false);
+    await t.pumpAndSettle();
+    expect(
+      banner,
+      findsNothing,
+      reason: 'a negative from before focus changed is stale',
+    );
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('mounted Codes uses admitted pins when restored becomes paused', (
     t,
   ) async {

@@ -795,10 +795,15 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// Checks catalog eligibility for the Codes notice, not actual key use.
   /// It never generates a code or probes Android Keystore. No managed TOTP
   /// entries means there is nothing to prepare on this device.
-  Future<bool> hasUsableSeeds(String owner) async {
+  Future<bool> hasUsableSeeds(String owner) async =>
+      await catalogOfflineReadiness(owner) == true;
+
+  /// Null means no conclusive result for the mounted scope. Never describe
+  /// reopen, lock, an unreadable vault, or a superseded catalog as not ready.
+  Future<bool?> catalogOfflineReadiness(String owner) async {
     final saved = snapshot, custody = _custody, generation = _generation;
     if (saved == null || custody == null || owner != saved.ownerId) {
-      return false;
+      return null;
     }
     bool current() =>
         !_disposed &&
@@ -806,7 +811,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         identical(snapshot, saved) &&
         identical(_custody, custody) &&
         !_localDenied(owner, saved.epoch);
-    if (!current()) return false;
+    if (!current()) return null;
     final wanted = {
       for (final e in saved.entries)
         if (e.manage && e.totp) e.id: e.expectedDigits,
@@ -814,9 +819,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     if (wanted.isEmpty) return true;
     try {
       final catalog = await custody.readCatalog(owner);
-      if (!current() || !catalog.enabled || catalog.epoch != saved.epoch) {
-        return false;
-      }
+      if (!current() || catalog.epoch != saved.epoch) return null;
+      if (!catalog.enabled) return false;
       final usable = {
         for (final entry in catalog.entries)
           if (entry.epoch == saved.epoch &&
@@ -833,9 +837,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       return wanted.keys.every(usable.contains);
     } on CustodyException catch (e) {
       if (e.error == CustodyError.missingKey) _reportKeyLoss(owner);
-      return false;
+      return null;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 

@@ -62,6 +62,8 @@ void main() {
 
   for (final action in [
     'codes',
+    'warm-readiness-match',
+    'warm-readiness-mismatch',
     'off',
     'legacy',
     'mismatch',
@@ -109,6 +111,7 @@ void main() {
         unassigned: const [],
       );
       NativeWorkspaceCache(db).save(snapshot);
+      final warmReadiness = action.startsWith('warm-readiness-');
       final automatic = action.startsWith('auto-');
       final wrongRegistration = action == 'auto-mismatched-registration';
       final noWrappingKey = action == 'auto-missing-workspace-key';
@@ -219,6 +222,10 @@ void main() {
           cleared = false,
           stale = false,
           simulateLoss = false;
+      Completer<void>? heldDiscovery;
+      var heldDiscoveries = 0;
+      var readNegativeCatalog = 0;
+      var verifiedCatalogMissing = false;
       final bound =
           action == 'off' ||
           hasPending ||
@@ -315,12 +322,19 @@ void main() {
               'scope': scope(),
               'queue': action.startsWith('discard') ? 'discard' : 'keep',
             },
-          'discover' => {
-            'status': 'ready',
-            'createAllowed': false,
-            'reason': null,
-            'scope': scope(),
-          },
+          'discover' => await () async {
+            final gate = heldDiscovery;
+            if (gate != null) {
+              heldDiscoveries++;
+              await gate.future;
+            }
+            return {
+              'status': 'ready',
+              'createAllowed': false,
+              'reason': null,
+              'scope': scope(),
+            };
+          }(),
           'requireBoundSession' when bound && !cleared => {'scope': scope()},
           'requireBoundSession' when action == 'mismatch' => {
             'scope': {...scope(), 'owner': 'different-owner'},
@@ -427,6 +441,14 @@ void main() {
             return {
               'enabled': manuallyEnabled,
               'epoch': 1,
+              'pendingPurge': [],
+              'entries': [],
+            };
+          case 'readCatalog' when verifiedCatalogMissing:
+            readNegativeCatalog++;
+            return {
+              'enabled': true,
+              'epoch': 0,
               'pendingPurge': [],
               'entries': [],
             };
@@ -662,6 +684,43 @@ void main() {
           await t.pump(const Duration(milliseconds: 100));
         }
         expect(cleared, isTrue);
+      }
+      if (warmReadiness) {
+        final banner = find.byKey(const Key('offline-not-ready'));
+        expect(banner, findsNothing);
+        final gate = heldDiscovery = Completer<void>();
+        verifiedCatalogMissing = true;
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 15; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+          expect(banner, findsNothing, reason: 'fresh admission still pending');
+        }
+        expect(heldDiscoveries, greaterThan(0));
+        final matching = action == 'warm-readiness-match';
+        otherWorkspace = !matching;
+        heldDiscovery = null;
+        gate.complete();
+        for (var i = 0; i < 15; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+          if (!matching) {
+            expect(
+              banner,
+              findsNothing,
+              reason: 'negative old catalog is not a mismatch proof',
+            );
+          }
+        }
+        if (matching) {
+          expect(readNegativeCatalog, greaterThan(0));
+          expect(
+            banner,
+            findsOneWidget,
+            reason: 'same-scope settle explicitly retried readiness',
+          );
+        }
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
       }
       if (action != 'codes') {
         t.view.physicalSize = const Size(390, 1240);
