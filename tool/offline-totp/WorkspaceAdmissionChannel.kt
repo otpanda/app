@@ -17,7 +17,7 @@ class WorkspaceAdmissionChannelHandler(private val core: WorkspaceAdmissionCore)
     private fun Map<*, *>.long(k: String): Long = when (val v = this[k]) { is Long -> v; is Int -> v.toLong(); else -> throw Bad() }
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
     private fun scopeMap(s: WorkspaceScope) = mapOf("owner" to s.owner, "install" to s.install, "epoch" to s.epoch, "namespace" to s.namespace, "path" to s.path)
-    private val known = setOf("discover", "admit", "confirm", "invalidate", "bindSession", "requireBoundSession")
+    private val known = setOf("discover", "admit", "confirm", "invalidate", "bindSession", "requireBoundSession", "retiredForUpload")
 
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) return ChannelReply.NotImplemented
@@ -33,6 +33,12 @@ class WorkspaceAdmissionChannelHandler(private val core: WorkspaceAdmissionCore)
                 "confirm" -> { a.exact("owner", "epoch"); ChannelReply.Ok(mapOf("scope" to scopeMap(core.confirm(a.str("owner"), a.long("epoch"))))) }
                 "bindSession" -> { a.exact("owner", "epoch", "sessionId"); ChannelReply.Ok(mapOf("scope" to scopeMap(core.bindSession(a.str("owner"), a.long("epoch"), a.str("sessionId"))))) }
                 "requireBoundSession" -> { a.exact("owner", "install", "epoch"); ChannelReply.Ok(mapOf("scope" to scopeMap(core.requireBoundSession(a.str("owner"), a.str("install"), a.long("epoch"))))) }
+                "retiredForUpload" -> {
+                    a.exact("owner", "sessionId")
+                    ChannelReply.Ok(core.retiredForUpload(a.str("owner"), a.str("sessionId"))?.let { (scope, queue) ->
+                        mapOf("scope" to scopeMap(scope), "queue" to queue)
+                    })
+                }
                 "invalidate" -> { a.exact("owner"); ChannelReply.Ok(mapOf("invalidated" to core.invalidate(a.str("owner")))) }
                 else -> ChannelReply.NotImplemented
             }

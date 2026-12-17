@@ -123,6 +123,24 @@ class NativeWorkspaceAdmission {
     }
   }
 
+  Future<({NativeWorkspaceScope scope, bool discard})?> retiredForUpload(
+    String owner,
+    String sessionId,
+  ) async {
+    final raw = await channel.invokeMapMethod<Object?, Object?>(
+      'retiredForUpload',
+      {'owner': owner, 'sessionId': sessionId},
+    );
+    if (raw == null) return null;
+    final scope = NativeWorkspaceScope.parse(raw['scope']);
+    if (raw.length != 2 ||
+        scope.owner != owner ||
+        !{'keep', 'discard'}.contains(raw['queue'])) {
+      throw StateError('Invalid retired workspace');
+    }
+    return (scope: scope, discard: raw['queue'] == 'discard');
+  }
+
   Future<void> invalidate(String owner) async {
     final raw = await channel.invokeMapMethod<Object?, Object?>('invalidate', {
       'owner': owner,

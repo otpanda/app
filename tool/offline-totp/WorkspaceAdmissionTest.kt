@@ -23,12 +23,13 @@ private class Install : InstallIdStore {
 private class Rig {
     val docs = Docs(); val canary = Canary(); val install = Install()
     var localDevice: String? = null
+    var queue: String? = null
     val owners = HashMap<String, CustodyOwnerState>(); var ownersDown = false; var prepareDown = false; var prepared = 0; var n = 0
     fun core() = WorkspaceAdmissionCore(docs, canary, install,
         { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) },
         { k -> "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
-        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice })
+        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue })
 }
 private fun err(w: () -> Any?): AdmissionError? = try { w(); null } catch (e: AdmissionFailure) { e.error }
 private fun want(e: AdmissionError, w: () -> Any?) { val got = err(w); chk(got == e, "expected $e got $got") }
@@ -226,6 +227,16 @@ fun main() {
         chk(c.bindSession(A, 0, id) == s)
         val restarted = r.core()
         chk(restarted.requireBoundSession(A, s.install, 0) == s)
+        chk(restarted.retiredForUpload(A, id) == null)
+        r.owners[A] = CustodyOwnerState(1, false)
+        unavailable(restarted, AdmissionError.DISABLED)
+        chk(restarted.retiredForUpload(A, id) == null, "custody change does not infer a queue decision")
+        r.queue = "discard"
+        chk(restarted.retiredForUpload(A, id) == (s to "discard"))
+        want(AdmissionError.SESSION_MISMATCH) { restarted.retiredForUpload(A, "e".repeat(64)) }
+        r.owners[A] = CustodyOwnerState(2, false)
+        chk(restarted.retiredForUpload(A, id) == null, "newer epoch cannot open an older queue without a separate protocol")
+        r.owners.clear()
         val bound = r.docs.text
         r.localDevice = "device-b"
         want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }

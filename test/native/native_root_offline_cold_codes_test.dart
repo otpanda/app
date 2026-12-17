@@ -351,6 +351,7 @@ void main() {
                       'install': install,
                       'epoch': 0,
                       'keyId': 'a' * 32,
+                      'queue': action == 'discard' ? 'discard' : 'keep',
                     },
                   ],
           );

@@ -516,6 +516,7 @@ final class SeedSyncChannel {
     required String install,
     required int epoch,
     required String keyId,
+    required bool discardQueue,
   }) => _mutation(() async {
     _owner(owner);
     _number(epoch);
@@ -526,6 +527,7 @@ final class SeedSyncChannel {
         'install': install,
         'epoch': epoch,
         'keyId': keyId,
+        'queue': discardQueue ? 'discard' : 'keep',
       }, mutation: true),
       {'seedsPurged', 'keyDeleted', 'epoch', 'retiredThrough'},
     );

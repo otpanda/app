@@ -112,6 +112,8 @@ class WorkspaceAdmissionCore(
     private val prepareStorage: () -> Unit = {},
     /** The current app-local renewal registration. Never a bearer or a cached inferred owner. */
     private val localDeviceId: () -> String? = { null },
+    /** Read exact authored disposition only after deny-first retirement. */
+    private val retiredQueue: (String, String, Long) -> String? = { _, _, _ -> null },
 ) {
     private val lock = Any()
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
@@ -247,6 +249,22 @@ class WorkspaceAdmissionCore(
         if (active.install != install) fail(AdmissionError.INSTALL_CHANGED)
         if (active.sessionBinding == null || active.sessionBinding != sessionBinding(owner)) fail(AdmissionError.SESSION_MISMATCH)
         scope(active)
+    }
+
+    /** A separate authenticated reopen for delivery/cleanup. Never returned
+     * by ordinary discovery, never lets the old epoch generate codes. */
+    fun retiredForUpload(owner: String, serverSessionId: String): Pair<WorkspaceScope, String>? = synchronized(lock) {
+        val d = loadDoc() ?: return@synchronized null
+        checkCanary(d, false)
+        val key = workspaceScopeKey(owner, install())
+        val active = d.scopes.firstOrNull { it.key == key && it.ready } ?: return@synchronized null
+        if (d.active != key || !hex64.matches(serverSessionId) ||
+            active.sessionBinding != serverSessionId || sessionBinding(owner) != serverSessionId) fail(AdmissionError.SESSION_MISMATCH)
+        val state = custody(owner)
+        if (state.enabled || state.epoch != active.epoch + 1) return@synchronized null
+        val mode = retiredQueue(owner, active.install, active.epoch) ?: return@synchronized null
+        if (mode !in setOf("keep", "discard")) fail(AdmissionError.CORRUPT)
+        scope(active) to mode
     }
 
     /** Logout, opt-out or owner switch: durably removes ONLY the cold selection when [owner] is the active one. Never touches the scope, canary, key or database. True when it changed. */

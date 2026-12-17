@@ -103,6 +103,8 @@ private const val MAX_DENY = 16
 internal enum class Owed { NONE, PURGE, DISABLE }
 
 internal data class SyncKeyRef(val keyId: String, val alias: String)
+internal enum class OffQueueChoice { KEEP, DISCARD }
+internal data class RetiredOffWorkspace(val install: String, val epoch: Long, val queue: OffQueueChoice)
 internal data class SeedDisableNotice(val keyId: String, val install: String, val generation: Long, val signature: String)
 
 internal class SyncState(val owner: String) {
@@ -116,6 +118,7 @@ internal class SyncState(val owner: String) {
     var owedEpoch: Long? = null
     val deny = ArrayList<SyncKeyRef>()
     val disableNotices = ArrayList<SeedDisableNotice>()
+    val retiredOff = ArrayList<RetiredOffWorkspace>()
 
     fun encode(): String = buildString {
         append(SYNC_HEADER).append('\n').append("owner ").append(Base64.getUrlEncoder().withoutPadding().encodeToString(owner.toByteArray(Charsets.UTF_8))).append('\n')
@@ -125,6 +128,7 @@ internal class SyncState(val owner: String) {
         if (active != null && publicPoint != null) append("enrollment $enrollmentPhase $publicPoint ${signedAction ?: "none"}\n")
         for (d in deny.sortedWith(compareBy({ it.alias }, { it.keyId }))) append("deny ${d.keyId} ${d.alias}\n")
         for (n in disableNotices.sortedBy { it.install }) append("disable ${n.keyId} ${n.install} ${n.generation} ${n.signature}\n")
+        for (r in retiredOff.sortedBy { it.install }) append("offline-off ${r.install} ${r.epoch} ${r.queue.name.lowercase()}\n")
         append("end\n")
     }
 
@@ -171,10 +175,17 @@ internal class SyncState(val owner: String) {
                         require(s.disableNotices.none { it.install == p[2] || it.keyId == p[1] } && s.active?.keyId != p[1])
                         s.disableNotices.add(SeedDisableNotice(p[1], p[2], generation, p[4]))
                     }
+                    "offline-off" -> {
+                        require(p.size == 4 && p[1].matches(SYNC_INSTALL) && p[2].matches(Regex("0|[1-9][0-9]{0,15}")))
+                        val epoch = p[2].toLong()
+                        require(epoch in 0 until CUSTODY_MAX_SAFE_INT && s.retiredOff.none { it.install == p[1] })
+                        val mode = OffQueueChoice.values().single { it.name.lowercase() == p[3] }
+                        s.retiredOff.add(RetiredOffWorkspace(p[1], epoch, mode))
+                    }
                     else -> throw IllegalArgumentException("Unknown sync record")
                 }
             }
-            require(s.deny.size <= MAX_DENY && s.disableNotices.size <= MAX_DENY)
+            require(s.deny.size <= MAX_DENY && s.disableNotices.size <= MAX_DENY && s.retiredOff.size <= MAX_DENY)
             require(s.deny.map { it.alias }.toSet().size == s.deny.size && s.active?.let { a -> s.deny.none { it.alias == a.alias } } != false)
             require(s.encode() == text) { "not canonical" }
             return s
@@ -386,7 +397,7 @@ class SeedSyncKeyCore(
 
     /** Explicit Settings OFF must never follow an old dialog into a newer
      * enrollment. Refuse before recording any intent or deleting anything. */
-    internal fun disableConfirmed(owner: String, install: String, epoch: Long, keyId: String): EraseOutcome? = synchronized(lock) {
+    internal fun disableConfirmed(owner: String, install: String, epoch: Long, keyId: String, queue: OffQueueChoice = OffQueueChoice.KEEP): EraseOutcome? = synchronized(lock) {
         noReentry()
         val journal = enrollmentJournal(owner) ?: return@synchronized null
         if (journal.phase != "confirmed" || journal.keyId != keyId || journal.installId != install) return@synchronized null
@@ -396,7 +407,14 @@ class SeedSyncKeyCore(
             if (signing.keyId != keyId || signing.installId != install || signing.generation != journal.generation || signing.epoch != epoch) fail(SyncKeyError.ERASE_INCOMPLETE)
             SeedSyncWire.disableNoticeMessage(owner, signing.keyId, signing.installId, signing.generation)
         }))
-        eraseLocked(owner, epoch, EraseTrigger.DISABLE, SeedDisableNotice(keyId, install, journal.generation, signature))
+        eraseLocked(owner, epoch, EraseTrigger.DISABLE, SeedDisableNotice(keyId, install, journal.generation, signature), RetiredOffWorkspace(install, epoch, queue))
+    }
+
+    internal fun retiredOfflineQueue(owner: String, install: String, epoch: Long): OffQueueChoice? = synchronized(lock) {
+        checkOwner(owner)
+        val state = load(owner)
+        if (owner in intents || state.owed != Owed.NONE || state.active != null) return@synchronized null
+        state.retiredOff.singleOrNull { it.install == install && it.epoch == epoch }?.queue
     }
 
     internal fun disableNotices(owner: String): List<SeedDisableNotice> = synchronized(lock) {
@@ -425,7 +443,10 @@ class SeedSyncKeyCore(
         eraseLocked(owner, epoch, trigger)
     }
 
-    private fun eraseLocked(owner: String, epoch: Long, trigger: EraseTrigger, notice: SeedDisableNotice? = null): EraseOutcome {
+    private fun eraseLocked(
+        owner: String, epoch: Long, trigger: EraseTrigger,
+        notice: SeedDisableNotice? = null, retired: RetiredOffWorkspace? = null,
+    ): EraseOutcome {
         // The intent comes first and is in memory only: from here no use of this owner's key is possible in this process until the durable commit lands.
         intents[owner] = if (intents[owner] == EraseTrigger.DISABLE) EraseTrigger.DISABLE else trigger
         val state = try { load(owner) } catch (e: SyncKeyFailure) {
@@ -458,6 +479,14 @@ class SeedSyncKeyCore(
                 fail(SyncKeyError.METADATA_UNAVAILABLE)
             }
             state.disableNotices.add(notice)
+        }
+        if (retired != null) {
+            state.retiredOff.removeAll { it.install == retired.install }
+            if (state.retiredOff.size >= MAX_DENY) {
+                intents.remove(owner)
+                fail(SyncKeyError.METADATA_UNAVAILABLE)
+            }
+            state.retiredOff.add(retired)
         }
         val wantOwed = if (trigger == EraseTrigger.DISABLE || state.owed == Owed.DISABLE) Owed.DISABLE else Owed.PURGE
         if (victim != null) { state.deny.add(victim); state.active = null }

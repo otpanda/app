@@ -32,6 +32,7 @@ object SeedCustodyHost {
             },
             androidWorkspacePathFor(context), ::newCanaryId, androidPrepareWorkspaceDir(context),
             localDeviceId = { context.getSharedPreferences("otpanda_native", Context.MODE_PRIVATE).getString("device_id", null) },
+            retiredQueue = { owner, install, epoch -> syncCore.retiredOfflineQueue(owner, install, epoch)?.name?.lowercase() },
         )
         val admission = WorkspaceAdmissionChannelHandler(admissionCore)
         val sync = SeedSyncChannelHandler(

@@ -176,11 +176,12 @@ class SeedSyncChannelHandler(
                     ChannelReply.Ok(core.acknowledgeDisabled(a.str("owner"), a.str("keyId"), a.str("installId"), a.long("generation")))
                 }
                 "syncDisableBound" -> {
-                    a.exact("owner", "install", "epoch", "keyId")
+                    a.exact("owner", "install", "epoch", "keyId", "queue")
+                    val queue = OffQueueChoice.values().firstOrNull { it.name.lowercase() == a.str("queue") } ?: throw Bad()
                     val owner = a.str("owner"); val install = a.str("install"); val epoch = a.long("epoch"); val keyId = a.str("keyId")
                     synchronized(lock) {
                         if (authorizeDisable?.invoke(owner, install, epoch) != true) return ChannelReply.Err("DISABLE_REFUSED")
-                        val outcome = try { core.disableConfirmed(owner, install, epoch, keyId) }
+                        val outcome = try { core.disableConfirmed(owner, install, epoch, keyId, queue) }
                             catch (e: Throwable) { discardOwner(owner); enrolled.remove(owner); throw e }
                             ?: return ChannelReply.Err("DISABLE_REFUSED")
                         discardOwner(owner); enrolled.remove(owner)

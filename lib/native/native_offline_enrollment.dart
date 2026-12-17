@@ -262,7 +262,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (proof != null && (!state.enabled || state.epoch != proof.epoch)) {
         return;
       }
-      if (discard != null && !await discard()) {
+      if (proof == null && discard != null && !await discard()) {
         if (sameOwner()) {
           message =
               'Could not discard the queued changes. Nothing was turned off.';
@@ -284,14 +284,29 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
               install: proof.install,
               epoch: proof.epoch,
               keyId: proof.keyId,
+              discardQueue: discard != null,
             );
       onRetired?.call(who, erased.retiredThrough);
-      _finishEraseCheck(who);
+      var discardPending = false;
+      if (proof != null && discard != null) {
+        // Native already persisted the exact discard decision before retiring
+        // custody. Never destroy the queue on a refused/uncertain erase.
+        try {
+          discardPending = !proof.current() || !await discard();
+        } catch (_) {
+          discardPending = true;
+        }
+      }
+      // Reconnect must read the native decision before drain, including if
+      // local discard was interrupted. Do not clear the guard on a failed drop.
+      if (!discardPending) _finishEraseCheck(who);
       if (!sameOwner()) return;
       if (proof != null) onLocalDisabled?.call(who);
       enabled = false;
       confirmed = false;
-      message = erased.complete
+      message = discardPending
+          ? 'Offline codes are off. Queued changes were not sent.'
+          : erased.complete
           ? null
           : 'Offline codes are off. Key cleanup is still pending.';
     } catch (e) {

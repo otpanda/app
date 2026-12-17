@@ -1099,7 +1099,7 @@ fun main() {
         check(r.c.disableConfirmed("o", "J".repeat(22), 0, en.keyId) == null)
         var permitted = false
         val handler = SeedSyncChannelHandler(r.c, r.custody, { 0L }, authorizeDisable = { _, _, _ -> permitted })
-        val args = mapOf("owner" to "o", "install" to INST, "epoch" to 0L, "keyId" to en.keyId)
+        val args = mapOf("owner" to "o", "install" to INST, "epoch" to 0L, "keyId" to en.keyId, "queue" to "discard")
         check(handler.handle("syncDisableBound", args) == ChannelReply.Err("DISABLE_REFUSED"))
         check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
         permitted = true
@@ -1119,6 +1119,8 @@ fun main() {
         check(!r.custody.readOwnerState("o").enabled && r.cv.keys.isEmpty() && r.c.enrolled("other"))
         check(noticeAtDelete)
         val restarted = r.restart()
+        check(restarted.retiredOfflineQueue("o", INST, 0) == OffQueueChoice.DISCARD)
+        check(restarted.retiredOfflineQueue("o", INST, 1) == null)
         val n = restarted.disableNotices("o").single()
         check(n.keyId == en.keyId && n.install == INST && n.generation == 1L)
         val expected = "[\"otpanda-seed-sync-disable-v1\",\"o\",\"${en.keyId}\",\"$INST\",1]".toByteArray()
@@ -1129,6 +1131,7 @@ fun main() {
         check(restarted.disableNotices("o") == listOf(n))
         check(restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
         check(r.restart().disableNotices("o").isEmpty())
+        check(r.c.retiredOfflineQueue("o", INST, 0) == OffQueueChoice.DISCARD)
     }
     // A rename may be visible despite a failed confirm. No physical delete
     // before a subsequent checked flush proves that exact notice+deny state.
