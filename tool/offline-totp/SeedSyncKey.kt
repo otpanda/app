@@ -447,6 +447,24 @@ class SeedSyncKeyCore(
         state.enabled && st.retiredOff.isEmpty() && st.retiredAutomatic.isEmpty()
     }
 
+    /** Host-only entry from a positively identified native vault failure.
+     * No Dart owner/epoch assertion can invoke it. If this came from seed-sync
+     * signing, the exact losing key must still be active. */
+    internal fun retireAfterNativeKeyLoss(owner: String, expectedKeyId: String? = null): Unit = synchronized(lock) {
+        noReentry()
+        checkOwner(owner)
+        if (owner in intents) return@synchronized
+        val st = load(owner)
+        if (st.owed != Owed.NONE || (expectedKeyId != null && st.active?.keyId != expectedKeyId)) return@synchronized
+        val opaque = custody.readOwnerState(owner)
+        if (!opaque.enabled) return@synchronized
+        val active = st.active
+        val predecessor = if (active != null && st.enrollmentPhase == "confirmed")
+            RetiredAutomaticWorkspace(st.activeInstall, opaque.epoch, active.keyId, AutomaticRetirement.KEY_LOST) else null
+        eraseLocked(owner, opaque.epoch, EraseTrigger.DISABLE, automatic = predecessor)
+        Unit
+    }
+
     /** Read-only exact proof for a later explicit recovery. No queue mode. */
     internal fun automaticPredecessor(owner: String, install: String, previous: Long): AutomaticRetirement? = synchronized(lock) {
         checkOwner(owner)

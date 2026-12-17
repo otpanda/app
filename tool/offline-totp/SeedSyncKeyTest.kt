@@ -65,11 +65,11 @@ private class SStore : SyncStateStore {
 }
 
 private class CVault : KeyVault {
-    val keys = HashMap<String, SecretKeySpec>(); var deleteDeath = false; var deleteDown = false; var deleteRuntime = false
+    val keys = HashMap<String, SecretKeySpec>(); var deleteDeath = false; var deleteDown = false; var deleteRuntime = false; var readFailure: VaultException.Kind? = null
     override fun containsAlias(alias: String) = alias in keys
     override fun aliases(): Set<String> = keys.keys.toSet()
     override fun importSeed(alias: String, seed: ByteArray, algorithm: TotpCalculator.Algorithm): ProtectionReport { keys[alias] = SecretKeySpec(seed.copyOf(), algorithm.jcaName); return ProtectionReport(true, "secure_hardware") }
-    override fun key(alias: String): SecretKey? = keys[alias]
+    override fun key(alias: String): SecretKey? { readFailure?.let { throw VaultException(it, "fixture") }; return keys[alias] }
     override fun delete(alias: String) { if (deleteDeath) throw ProcessDeath(); if (deleteRuntime) throw IllegalStateException("boom"); if (deleteDown) throw VaultException(VaultException.Kind.UNAVAILABLE, "d"); keys.remove(alias) }
     override fun probe() = ProtectionReport(true, "x")
 }
@@ -1117,6 +1117,45 @@ fun main() {
         check(finished.retiredOfflineQueue("o", INST, 0) == null)
         check(finished.disableNotices("o").isEmpty())
         check(!finished.permitsAutomaticEnrollment("o"))
+    }
+    // A positive native custody lookup is the only local signal for key-loss proof.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed(); r.seed("other")
+        val locked = NativeCustodyChannelHandler(r.custody, onPositiveKeyLoss = { r.c.retireAfterNativeKeyLoss(it) })
+        val request = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        check(locked.handle("generate", request + ("entry" to "no-entry")) == ChannelReply.Err("NOT_FOUND"))
+        for (failure in listOf(VaultException.Kind.LOCKED, VaultException.Kind.UNAVAILABLE)) {
+            r.cv.readFailure = failure
+            check(locked.handle("generate", request) == ChannelReply.Err(failure.name))
+            check(r.c.enrolled("o") && r.custody.readOwnerState("o").epoch == 0L)
+        }
+        r.cv.readFailure = null
+        val ownSeed = r.cv.keys.keys.first()
+        val correct = r.cv.keys.getValue(ownSeed)
+        val baseline = r.cv.keys.toMap()
+        for (alias in baseline.keys) r.cv.keys[alias] = SecretKeySpec(correct.encoded, "HmacSHA256")
+        check(locked.handle("generate", request) == ChannelReply.Err("TAMPER"))
+        r.cv.keys.putAll(baseline)
+        r.c.retireAfterNativeKeyLoss("o", "f".repeat(32))
+        check(r.c.enrolled("o") && r.c.automaticPredecessor("o", INST, 0) == null)
+        // Only the exact old owner's alias is removed from the fixture vault.
+        val actualAlias = r.cv.keys.keys.toList().single { alias ->
+            val key = r.cv.keys.remove(alias)!!
+            val observed = NativeCustodyChannelHandler(r.custody).handle("generate", request) == ChannelReply.Err("MISSING_KEY")
+            r.cv.keys[alias] = key
+            observed
+        }
+        r.cv.keys.remove(actualAlias)
+        check(locked.handle("generate", request) == ChannelReply.Err("MISSING_KEY"))
+        val c = r.restart()
+        check(!c.enrolled("o") && !r.custody.readOwnerState("o").enabled)
+        check(c.automaticPredecessor("o", INST, 0) == AutomaticRetirement.KEY_LOST)
+        check(c.retiredOfflineQueue("o", INST, 0) == null && c.disableNotices("o").isEmpty())
+        check(!c.permitsAutomaticEnrollment("o") && r.cv.keys.size == 1)
     }
     // An explicit OFF confirmation cannot follow the owner into a later key,
     // an epoch change, another install, or unconfirmed enrollment.

@@ -24,6 +24,7 @@ sealed class ChannelReply {
 
 class NativeCustodyChannelHandler(
     private val core: NativeSeedCustodyCore,
+    private val onPositiveKeyLoss: ((String) -> Unit)? = null,
     private val allowLocalUse: (String) -> Boolean = { true },
 ) {
     private class Bad : Exception()
@@ -75,10 +76,23 @@ class NativeCustodyChannelHandler(
                 "readOwnerState" -> core.readOwnerState(a.str("owner")).let { ChannelReply.Ok(mapOf("epoch" to it.epoch, "enabled" to it.enabled)) }
                 "capability" -> core.capability().let { ChannelReply.Ok(mapOf("protection" to it.protection.name, "reason" to it.reason)) }
                 "provision" -> { core.provision(a.str("owner"), a.str("entry"), a.long("seedVersion"), a.alg(), a.int("digits"), a.int("periodSeconds"), a.bytes("seed"), a.long("epoch")); ChannelReply.Ok(null) }
-                "generate" -> ChannelReply.Ok(core.generate(a.str("owner"), a.str("entry"), a.long("seedVersion"), a.long("unixSeconds")))
+                "generate" -> {
+                    val owner = a.str("owner")
+                    try { ChannelReply.Ok(core.generate(owner, a.str("entry"), a.long("seedVersion"), a.long("unixSeconds"))) }
+                    catch (e: CustodyFailure) {
+                        if (e.error == CustodyError.MISSING_KEY) onPositiveKeyLoss?.invoke(owner)
+                        throw e
+                    }
+                }
                 "generateBatch" -> {
                     val items = (a["items"] as List<*>).map { it as Map<*, *> }
-                    ChannelReply.Ok(core.generateBatch(a.str("owner"), items.map { NativeSeedCustodyCore.BatchRequest(it.str("entry"), it.long("seedVersion"), it.long("unixSeconds")) }).map {
+                    val owner = a.str("owner")
+                    val batch = core.generateBatch(owner, items.map { NativeSeedCustodyCore.BatchRequest(it.str("entry"), it.long("seedVersion"), it.long("unixSeconds")) })
+                    if (onPositiveKeyLoss != null && batch.any { it.error == CustodyError.MISSING_KEY.name }) {
+                        onPositiveKeyLoss.invoke(owner)
+                        throw CustodyFailure(CustodyError.MISSING_KEY) // do not return other codes from the revoked epoch
+                    }
+                    ChannelReply.Ok(batch.map {
                         if (it.code != null) mapOf("entry" to it.entry, "unixSeconds" to it.unixSeconds, "code" to it.code)
                         else mapOf("entry" to it.entry, "unixSeconds" to it.unixSeconds, "error" to it.error)
                     })
