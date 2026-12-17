@@ -1,3 +1,5 @@
+import '../codes_frequency.dart';
+
 import 'encrypted_workspace_database.dart';
 import 'native_workspace_snapshot.dart';
 
@@ -31,6 +33,28 @@ final class NativeWorkspaceCache {
       );
     }
     return snapshot;
+  }
+
+  // The same encrypted owner/install/epoch database as the UI snapshot.
+  // Profile records are cleared at epoch rollover, never replayed as edits.
+  Map<String, double>? readCodesFrequency() {
+    final row = database.read('profile', 'codes-frequency');
+    if (row == null) return null;
+    if (row.length != 2 || row['version'] != 1) {
+      throw const FormatException('Invalid cached Codes ranking');
+    }
+    return parseCodesFrequency(row['ranking']);
+  }
+
+  void saveCodesFrequency(Map<String, double> scores) {
+    final rows = encodeCodesFrequency(scores);
+    parseCodesFrequency(rows);
+    database.transaction(
+      () => database.put('profile', 'codes-frequency', {
+        'version': 1,
+        'ranking': rows,
+      }),
+    );
   }
 
   @override

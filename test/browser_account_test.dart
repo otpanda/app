@@ -1970,6 +1970,122 @@ void main() {
       expect(find.text('Work'), findsNothing);
     },
   );
+  testWidgets(
+    'native frequency uses cached order and only one fresh ranking per view',
+    (t) async {
+      final first = Completer<SessionResponse>();
+      final admission = ValueNotifier<Object?>(null);
+      addTearDown(admission.dispose);
+      final b = _OrganizationContinuityFixture()
+        ..status = 'restored'
+        ..clockNow = 200000
+        ..firstOrganization = first
+        ..entries = [
+          {
+            'entry_id': 'a',
+            'service_name': 'Alpha',
+            'capabilities': {'manage': true},
+          },
+          {
+            'entry_id': 'z',
+            'service_name': 'Zulu',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..codes = [
+          {
+            'entryId': 'z',
+            'code': '987654',
+            'receivedAt': 75000,
+            'expiresAt': 230000,
+          },
+        ];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      Map<String, Object?> doc(
+        String id, {
+        int revision = 1,
+        List<Object?> tags = const [],
+      }) => {
+        'revision': revision,
+        'entries': [],
+        'tags': tags,
+        'ranking': [
+          {'entryId': id, 'score': 10},
+        ],
+      };
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            clock: () => 200000,
+            initialCodesFrequency: (owner) async => {'z': 8},
+            organizationAdmissionChanges: admission,
+            organizationAdmission: () => admission.value == null
+                ? null
+                : (owner: 'synthetic', token: admission.value!),
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      bool alphaFirst() =>
+          readingOrder(t, find.text('Alpha')) <
+          readingOrder(t, find.text('Zulu'));
+      expect(
+        alphaFirst(),
+        isFalse,
+        reason: 'cached frequency is present before the first network ranking',
+      );
+      expect(b.organizationReads, 1);
+      first.complete(SessionResponse(200, jsonEncode(doc('a'))));
+      await t.pumpAndSettle();
+      expect(alphaFirst(), isTrue);
+      final before = b.organizationReads;
+      b.cloud = doc(
+        'z',
+        revision: 2,
+        tags: [
+          {'id': 'tag', 'label': 'Fresh tag'},
+        ],
+      );
+      await t.tap(find.text('987 654'));
+      await t.pumpAndSettle();
+      expect(b.copyReceipts, 1);
+      expect(
+        b.organizationReads,
+        before,
+        reason: 'a receipt does not fetch another rank',
+      );
+      expect(alphaFirst(), isTrue);
+      admission.value = Object();
+      await t.pumpAndSettle();
+      expect(b.organizationReads, greaterThan(before));
+      expect(
+        t
+            .widget<ProductShell>(find.byType(ProductShell))
+            .organization
+            ?.tags
+            .single
+            .label,
+        'Fresh tag',
+      );
+      expect(
+        alphaFirst(),
+        isTrue,
+        reason: 'an ordinary organization refresh only replaces metadata',
+      );
+      await t.pumpWidget(const SizedBox());
+    },
+  );
   testWidgets('clipboard failure never submits a ranking receipt', (t) async {
     final b = privateBridge(100000)
       ..entries = [

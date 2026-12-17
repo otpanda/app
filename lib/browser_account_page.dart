@@ -119,6 +119,11 @@ class BrowserAccountPage extends StatefulWidget {
   final Listenable? organizationAdmissionChanges;
   final ({String owner, Object token})? Function()? organizationAdmission;
 
+  /// Native Codes loads its last encrypted use order with its first entries.
+  /// Null keeps non-native clients on their existing organization provider.
+  final Future<Map<String, double>?> Function(String owner)?
+  initialCodesFrequency;
+
   /// Reports catalog readiness for the current owner's managed TOTP entries.
   /// False shows one clear offline-readiness card; null means no signal.
   final Future<bool?> Function(String owner)? offlineReadiness;
@@ -171,6 +176,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.organizationAdmissionChanges,
     this.organizationAdmission,
     this.offlineReadiness,
+    this.initialCodesFrequency,
     this.pendingSignIns,
     this.statusRefreshListenable,
     this.phoneSignIn,
@@ -842,7 +848,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
     bridge = widget.bridge ?? createBrowserSession();
     store = CodeStore(_ReadTransport(bridge));
-    workspace = ReadWorkspaceController(bridge: bridge, clock: now);
+    workspace = ReadWorkspaceController(
+      bridge: bridge,
+      clock: now,
+      initialCodesFrequency: widget.initialCodesFrequency == null
+          ? null
+          : (owner) =>
+                widget.initialCodesFrequency?.call(owner) ?? Future.value(null),
+    );
     workspace.addListener(workspaceChanged);
     widget.organizationAdmissionChanges?.addListener(
       _organizationAdmissionChanged,
@@ -1938,6 +1951,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
       _restoreOrganization(document);
       final authoritative = response is! CachedOrganizationResponse;
+      if (authoritative && !checkOnly && owner != null) {
+        workspace.acceptAuthenticatedCodesFrequency(owner, document['ranking']);
+      }
       if (authoritative &&
           needsCheck != null &&
           needsCheck == tagChecksNeeded[owner] &&
@@ -2278,10 +2294,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           store.visibleCodes(now()).contains(code)) {
         try {
           await bridge.copied(code.entryId, now());
-          if (mounted && epoch == organizationEpoch) {
-            await loadOrganization();
-            if (mounted && epoch == organizationEpoch) setState(() {});
-          }
         } catch (_) {
           /* Clipboard success does not depend on ranking sync. */
         }
@@ -3230,6 +3242,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         importSaver: widget.importSaver ?? webImporter,
         navigation: widget.navigation,
         onNavigate: widget.onNavigate,
+        frequencyScores: widget.initialCodesFrequency == null
+            ? null
+            : workspace.codesFrequency ?? const <String, double>{},
         organization:
             status != 'restored' && widget.cachedOrganizationRead != null
             ? _visibleOfflineOrganization

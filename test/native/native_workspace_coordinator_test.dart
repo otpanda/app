@@ -74,6 +74,7 @@ void main() {
       final next = ReadWorkspaceController(
         bridge: transport,
         clock: () => 59000,
+        initialCodesFrequency: c.initialCodesFrequency,
       );
       final hydrated = Completer<void>();
       loaded.addListener(() {
@@ -176,6 +177,18 @@ void main() {
         );
         runtime.setEraseCheck('owner', null);
         expect(runtime.canPresentOrEdit, isTrue);
+        next.acceptAuthenticatedCodesFrequency('owner', [
+          {'entryId': 'server', 'score': 7},
+          {'entryId': 'not-in-the-verified-list', 'score': 11},
+        ]);
+        expect(await c.initialCodesFrequency('owner'), {'server': 7});
+        expect(await c.initialCodesFrequency('other'), isNull);
+        c.lock();
+        expect(await c.initialCodesFrequency('owner'), isNull);
+        await c.discover();
+        expect(await c.initialCodesFrequency('owner'), {
+          'server': 7,
+        }, reason: 'exact workspace reopen reads the authenticated saved rank');
       } finally {
         c.dispose();
         loaded.dispose();

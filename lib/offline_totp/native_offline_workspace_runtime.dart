@@ -933,6 +933,35 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     notifyListeners();
   }
 
+  Map<String, double>? readCodesFrequency(String owner) {
+    if (!canPresentOrEdit || snapshot?.ownerId != owner) return null;
+    try {
+      return _session?.cache.readCodesFrequency();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool saveCodesFrequency(String owner, Map<String, double> scores) {
+    final saved = snapshot, cache = _session?.cache;
+    if (!canPresentOrEdit ||
+        saved == null ||
+        saved.ownerId != owner ||
+        cache == null) {
+      return false;
+    }
+    try {
+      // Store only scores for entries in this authenticated UI snapshot.
+      cache.saveCodesFrequency({
+        for (final entry in saved.entries)
+          if (scores.containsKey(entry.id)) entry.id: scores[entry.id]!,
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// After a local edit was committed together with its pending intent, show it.
   void adoptLocalSnapshot(NativeWorkspaceSnapshot saved) {
     final database = _session?.database;

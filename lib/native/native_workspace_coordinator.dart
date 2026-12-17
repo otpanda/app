@@ -37,6 +37,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Object? _hydrationFlight;
   ReadWorkspaceController? _controller;
   int _savedRevision = -1;
+  Map<String, double>? _savedFrequency;
   String? _admittedOwner;
   Future<void> _operations = Future.value();
   ({int generation, Future<void> done})? _discovery;
@@ -110,6 +111,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (_disposed) return;
     if (!hasLocalView) {
       _controller?.withdrawLocalHydration();
+      _controller?.withdrawCachedCodesFrequency();
     } else {
       _hydrate();
     }
@@ -221,6 +223,27 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (!active(generation)) return null;
     return read();
   }
+
+  /// Read the same securely admitted workspace as the entry cache. If startup
+  /// discovery is already in flight, the first server paint can await it.
+  Future<Map<String, double>?> initialCodesFrequency(String owner) =>
+      localCodesAfterReopen(() async {
+        final currentScope = scope;
+        if (currentScope == null ||
+            currentScope.owner != owner ||
+            !hasLocalView) {
+          return null;
+        }
+        if (!await verifyMountedAuthority(
+              currentScope,
+              permitRetiredUpload: false,
+            ) ||
+            !identical(scope, currentScope) ||
+            !hasLocalView) {
+          return null;
+        }
+        return runtime.readCodesFrequency(owner);
+      });
 
   Future<void> _discover(int generation) async {
     if (_opening || !active(generation)) return;
@@ -553,6 +576,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _hydrationFlight = null;
     _controller = controller;
     _savedRevision = -1;
+    _savedFrequency = null;
     controller.addListener(_published);
     _published();
   }
@@ -594,6 +618,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
           owner: s.owner,
           install: s.install,
           epoch: s.epoch,
+          cachedCodesFrequency: runtime.readCodesFrequency(s.owner),
         );
       } catch (_) {
         // No usable proof or no longer the same controller.
@@ -619,28 +644,37 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         !c.hasLoaded ||
         c.locallyHydrated ||
         c.message.isNotEmpty ||
-        c.store.ownerId != s.owner ||
-        c.publishedRevision == _savedRevision) {
+        c.store.ownerId != s.owner) {
       return;
     }
-    final saved = NativeWorkspaceSnapshot(
-      ownerId: s.owner,
-      installId: s.install,
-      epoch: s.epoch,
-      savedAtMs: c.clock(),
-      entries: c.store.entries,
-      codes: c.store.visibleCodes(c.clock()),
-      sources: c.store.sources,
-      unassigned: c.store.visibleUnassigned(c.clock()),
-    );
-    try {
-      runtime.publishAuthenticated(saved);
-      _savedRevision = c.publishedRevision;
-      unavailable = false;
-    } catch (_) {
-      unavailable = true;
+    bool changed = false;
+    if (c.publishedRevision != _savedRevision) {
+      final saved = NativeWorkspaceSnapshot(
+        ownerId: s.owner,
+        installId: s.install,
+        epoch: s.epoch,
+        savedAtMs: c.clock(),
+        entries: c.store.entries,
+        codes: c.store.visibleCodes(c.clock()),
+        sources: c.store.sources,
+        unassigned: c.store.visibleUnassigned(c.clock()),
+      );
+      try {
+        runtime.publishAuthenticated(saved);
+        _savedRevision = c.publishedRevision;
+        unavailable = false;
+      } catch (_) {
+        unavailable = true;
+      }
+      changed = true;
     }
-    notifyListeners();
+    final frequency = c.authenticatedCodesFrequency;
+    if (frequency != null &&
+        !identical(frequency, _savedFrequency) &&
+        runtime.saveCodesFrequency(s.owner, frequency)) {
+      _savedFrequency = frequency;
+    }
+    if (changed) notifyListeners();
   }
 
   void localLockChanged() {
@@ -656,6 +690,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _discovery = null;
     scope = null;
     _savedRevision = -1;
+    _savedFrequency = null;
     runtime.lock();
     if (!_disposed) notifyListeners();
   }

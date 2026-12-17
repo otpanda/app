@@ -1348,6 +1348,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   }
                   return workspaceSync.savedOrganizationBody();
                 },
+                initialCodesFrequency: workspace.initialCodesFrequency,
                 onWorkspaceReady: workspace.bind,
                 onWorkspaceClosed: workspace.unbind,
                 localDeviceUnlockSetting: LocalLockSetting(
