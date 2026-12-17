@@ -3,9 +3,12 @@ package org.otpanda.totp
 // JVM logic tests for WorkspaceAdmissionCore and its channel against in-memory fakes. NOT device file-system, durability, backup or uninstall evidence.
 private fun chk(c: Boolean, m: String = "check failed") { if (!c) throw IllegalStateException(m) }
 private class Docs : AdmissionDocs {
-    var text: String? = null; var readDown = false; var writeDown = false; var writes = 0
+    var text: String? = null; var readDown = false; var writeDown = false; var forceDown = false; var writes = 0
     override fun read(): String? { if (readDown) throw java.io.IOException("down"); return text }
-    override fun write(text: String) { if (writeDown) throw java.io.IOException("down"); this.text = text; writes++ }
+    override fun write(text: String) { if (writeDown) throw java.io.IOException("down"); this.text = text; writes++; confirmPublished(text) }
+    override fun confirmPublished(text: String) {
+        if (forceDown || read() != text) throw java.io.IOException("unconfirmed")
+    }
 }
 private class Canary : InstallIdStore {
     var id: String? = null; var readDown = false; var createDown = false; var creates = 0
@@ -257,7 +260,19 @@ fun main() {
         chk(r.docs.text == bound, "preparation is read only; cannot admit during the SQLite transition")
         want(AdmissionError.SESSION_MISMATCH) { restarted.finishRollover(A, 0, 1, "d".repeat(64)) }
         want(AdmissionError.EPOCH_MISMATCH) { restarted.finishRollover(A, 1, 1, id) }
-        val advanced = restarted.finishRollover(A, 0, 1, id)
+        r.docs.forceDown = true
+        want(AdmissionError.UNAVAILABLE) { restarted.finishRollover(A, 0, 1, id) }
+        chk(r.docs.text != bound, "the new row is visible despite the failed force")
+        val uncertain = r.core()
+        unavailable(uncertain, AdmissionError.UNAVAILABLE)
+        want(AdmissionError.UNAVAILABLE) { uncertain.admit(A, 1) }
+        want(AdmissionError.UNAVAILABLE) { uncertain.finishRollover(A, 0, 1, id) }
+        val writesAfterRename = r.docs.writes
+        r.docs.forceDown = false
+        val advanced = uncertain.finishRollover(A, 0, 1, id)
+        chk(r.docs.writes == writesAfterRename, "recovery confirms the visible row without rewrite or create")
+        chk(uncertain.discover() == DiscoverResult.Ready(advanced))
+        chk(!uncertain.admit(A, 1).createAllowed)
         chk(advanced == s.copy(epoch = 1L) && r.core().requireBoundSession(A, s.install, 1) == advanced)
         chk(r.core().finishRollover(A, 0, 1, id) == advanced, "ambiguous reply can be retried")
         chk(r.core().prepareRollover(A, 1, id) == null)

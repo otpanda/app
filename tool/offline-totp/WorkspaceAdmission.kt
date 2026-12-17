@@ -30,6 +30,8 @@ class AdmissionFailure(val error: AdmissionError) : Exception(error.name)
 interface AdmissionDocs {
     fun read(): String?
     fun write(text: String)
+    /** Confirm already-visible bytes without replacing them. */
+    fun confirmPublished(text: String)
 }
 /** The per-install workspace canary: create-only, durable. Backed by InstallIdFile on a device, so the same create-only machinery is reused. */
 typealias AdmissionCanary = InstallIdStore
@@ -120,8 +122,27 @@ class WorkspaceAdmissionCore(
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
     private fun scope(s: LedgerScope) = WorkspaceScope(s.owner, s.install, s.epoch, workspaceNamespace(s.key), pathFor(s.key))
 
-    private fun loadDoc(): AdmissionDoc? = try { docs.read()?.let { AdmissionDoc.decode(it) } } catch (e: AdmissionFailure) { throw e } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
-    private fun saveDoc(d: AdmissionDoc) { try { docs.write(d.encode()) } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) } }
+    // Memoize only an exact, successfully forced document for this native
+    // worker. A restart or a write that threw after rename must force the
+    // visible target before any cold/admitted/rollover reader can trust it.
+    private var confirmedText: String? = null
+    private fun loadDoc(): AdmissionDoc? = try {
+        val text = docs.read()
+        if (text == null) { confirmedText = null; null } else {
+            val decoded = AdmissionDoc.decode(text)
+            if (confirmedText != text) {
+                confirmedText = null
+                docs.confirmPublished(text)
+                confirmedText = text
+            }
+            decoded
+        }
+    } catch (e: AdmissionFailure) { throw e } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+    private fun saveDoc(d: AdmissionDoc) {
+        val text = d.encode()
+        confirmedText = null
+        try { docs.write(text); confirmedText = text } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+    }
     private fun readCanary(): String? = try { canary.read() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
     private fun install(): String = try { installIds.read() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) } ?: fail(AdmissionError.INSTALL_MISSING)
     private fun custody(owner: String): CustodyOwnerState = try { ownerState(owner) } catch (_: CustodyFailure) { fail(AdmissionError.UNAVAILABLE) } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }

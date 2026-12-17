@@ -482,11 +482,14 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// A fresh server snapshot must not drop keys that only exist here yet.
   NativeWorkspaceSnapshot _keepPending(NativeWorkspaceSnapshot incoming) {
     try {
-      final pending = pendingAdds?.list() ?? const <PendingAdd>[];
+      final store = pendingAdds;
+      final pending = store?.list() ?? const <PendingAdd>[];
+      final frozen = store?.database.rolloverUploadOnly() ?? const <String>{};
       final have = {for (final e in incoming.entries) e.id};
       final extra = [
         for (final p in pending)
-          if (!have.contains(p.localId)) p.toEntry(),
+          if (!have.contains(p.localId) && !frozen.contains(p.localId))
+            p.toEntry(),
       ];
       return extra.isEmpty ? incoming : _withEntries(incoming, extra);
     } catch (_) {

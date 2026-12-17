@@ -29,7 +29,11 @@ void main() {
       'namespace': 'workspace',
       'path': '${dir.path}/db',
     };
-    var published = 0, failPublish = true, create = true, current = true;
+    var published = 0,
+        failPublish = true,
+        create = true,
+        current = true,
+        unlocked = true;
     const channel = MethodChannel('test/rollover');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -69,7 +73,7 @@ void main() {
       custody: custody,
       keys: keys,
       runtime: runtime,
-      locallyUnlocked: () => true,
+      locallyUnlocked: () => unlocked,
     );
     NativeWorkspaceSnapshot live(int epoch) => NativeWorkspaceSnapshot(
       ownerId: owner,
@@ -164,6 +168,31 @@ void main() {
         fromSeconds: 0,
       );
       expect(batch, isNotNull);
+      current = false; // Same unlocked successor loses its server session.
+      expect(runtime.snapshot?.epoch, 1);
+      expect(await c.offlineReady(owner), isTrue);
+      expect(
+        await runtime.localBatchBody(
+          ['server-entry', oldPending],
+          windowSeconds: 20,
+          fromSeconds: 0,
+        ),
+        batch,
+        reason: 'the fresh code works warm-offline without reopening',
+      );
+      unlocked = false;
+      expect(runtime.snapshot, isNull);
+      expect(await c.offlineReady(owner), isFalse);
+      expect(
+        await runtime.localBatchBody(
+          ['server-entry'],
+          windowSeconds: 20,
+          fromSeconds: 0,
+        ),
+        isNull,
+        reason: 'network independence does not bypass local unlock',
+      );
+
       expect((await custody.readCatalog(owner)).entries.map((e) => e.entryId), [
         'server-entry',
       ]);

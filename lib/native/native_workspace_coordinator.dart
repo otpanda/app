@@ -188,6 +188,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }) async {
     bool current() => active(generation) && (authenticated?.call() ?? true);
     if (!current()) return;
+    var opening = true;
+    bool localLease() =>
+        active(generation) &&
+        ((!opening && !uploadOnly) || (authenticated?.call() ?? true));
     await runtime.open(
       keys: keys,
       custody: custody,
@@ -199,12 +203,19 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       admittedFreshWorkspace: create,
       uploadOnly: uploadOnly,
       discardRetired: discardRetired,
-      stillLocallyUnlocked: current,
+      stillLocallyUnlocked: localLease,
     );
-    if (!current()) return;
+    if (!current()) {
+      if (active(generation)) runtime.lock();
+      return;
+    }
     if (runtime.phase != NativeOfflineWorkspacePhase.ready) {
       throw StateError('Workspace unavailable');
     }
+    // Authentication authorizes opening this successor, not its lifetime.
+    // A normal scope now uses the local admission/unlock fence like a cold
+    // open. The retired upload-only scope continues to require live auth.
+    opening = false;
     scope = found;
     _admittedOwner = found.owner;
     unavailable = false;
