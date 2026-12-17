@@ -64,6 +64,8 @@ void main() {
     'discard',
     'stale',
     'report',
+    'keep-restart',
+    'discard-restart',
   ]) {
     testWidgets('cold offline root, admitted synthetic workspace: $action', (
       t,
@@ -97,7 +99,12 @@ void main() {
           unassigned: const [],
         ),
       );
-      final hasPending = action == 'keep' || action == 'discard';
+      final hasPending = {
+        'keep',
+        'discard',
+        'keep-restart',
+        'discard-restart',
+      }.contains(action);
       if (hasPending) {
         PendingAddStore(db).addBatch([
           PendingAdd.fromAccount(
@@ -133,7 +140,10 @@ void main() {
           action == 'stale' ||
           action == 'report';
       var online = false, queuedReport = false;
-      final acknowledged = <Object?>[], sent = <Object?>[];
+      final restart = action == 'keep-restart' || action == 'discard-restart';
+      final acknowledged = <Object?>[],
+          sent = <Object?>[],
+          uploaded = <Object?>[];
       final notice = {
         'keyId': 'a' * 32,
         'installId': install,
@@ -151,6 +161,16 @@ void main() {
       native(
         'workspace-admission',
         (call) async => switch (call.method) {
+          'discover' when cleared => {
+            'status': 'unavailable',
+            'createAllowed': false,
+            'reason': 'DISABLED',
+            'scope': null,
+          },
+          'retiredForUpload' when restart && online && cleared => {
+            'scope': scope(),
+            'queue': action == 'keep-restart' ? 'keep' : 'discard',
+          },
           'discover' => {
             'status': 'ready',
             'createAllowed': false,
@@ -201,6 +221,9 @@ void main() {
             erases.add(call.arguments);
             queuedReport = action == 'report';
             cleared = true;
+            if (action == 'discard-restart') {
+              throw PlatformException(code: 'INTERRUPTED_FIXTURE');
+            }
             return {
               'seedsPurged': true,
               'keyDeleted': true,
@@ -267,32 +290,50 @@ void main() {
       addTearDown(session.dispose);
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await t.pumpWidget(
-        buildAndroidNativeRootForTest(
-          session: session,
-          request: (method, path, {body, query, required bearer}) async {
-            bearerCalls++;
-            if (online && path == '/v1/manage/session') {
-              return SessionResponse(200, jsonEncode({'ownerId': owner}));
-            }
-            if (online && path == '/v1/manage/seed-sync/report-disabled') {
-              expectSync(method, 'POST');
-              expectSync(bearer, 'synthetic-bearer');
-              sent.add(jsonDecode(body!));
-              return SessionResponse(
-                200,
-                jsonEncode({
-                  'state': 'retired',
-                  'keyId': notice['keyId'],
-                  'installId': install,
-                  'generation': 1,
-                }),
-              );
-            }
-            return const SessionResponse(503, '{}');
-          },
-        ),
+      Widget root() => buildAndroidNativeRootForTest(
+        session: session,
+        request: (method, path, {body, query, required bearer}) async {
+          bearerCalls++;
+          if (online && path == '/v1/manage/session') {
+            return SessionResponse(200, jsonEncode({'ownerId': owner}));
+          }
+          if (online && path == '/v1/manage/session?view=cache-v1') {
+            return SessionResponse(
+              200,
+              jsonEncode({'ownerId': owner, 'sessionId': 'b' * 64}),
+            );
+          }
+          if (online && path == '/v1/manage/totp/batch-begin' && restart) {
+            final batch = jsonDecode(body!) as Map;
+            uploaded.add(batch['admissionId']);
+            return SessionResponse(
+              201,
+              jsonEncode({
+                'status': 'saved',
+                'protocol': 3,
+                'admissionId': batch['admissionId'],
+                'entryIds': ['confirmed-synthetic-id'],
+              }),
+            );
+          }
+          if (online && path == '/v1/manage/seed-sync/report-disabled') {
+            expectSync(method, 'POST');
+            expectSync(bearer, 'synthetic-bearer');
+            sent.add(jsonDecode(body!));
+            return SessionResponse(
+              200,
+              jsonEncode({
+                'state': 'retired',
+                'keyId': notice['keyId'],
+                'installId': install,
+                'generation': 1,
+              }),
+            );
+          }
+          return const SessionResponse(503, '{}');
+        },
       );
+      await t.pumpWidget(root());
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
@@ -335,8 +376,8 @@ void main() {
           if (action == 'stale') stale = true;
           await t.tap(
             find.text(switch (action) {
-              'keep' => 'Sync when online',
-              'discard' => 'Discard',
+              'keep' || 'keep-restart' => 'Sync when online',
+              'discard' || 'discard-restart' => 'Discard',
               _ => 'Delete and turn off',
             }),
           );
@@ -351,7 +392,9 @@ void main() {
                       'install': install,
                       'epoch': 0,
                       'keyId': 'a' * 32,
-                      'queue': action == 'discard' ? 'discard' : 'keep',
+                      'queue': action.startsWith('discard')
+                          ? 'discard'
+                          : 'keep',
                     },
                   ],
           );
@@ -384,6 +427,29 @@ void main() {
             },
           ]);
           expect(queuedReport, isFalse);
+        }
+        if (restart) {
+          expect(uploaded, isEmpty);
+          final generationsAtOff = nativeGenerations;
+          await t.pumpWidget(const SizedBox.shrink());
+          final beforeRestart = EncryptedWorkspaceDatabase.open(
+            path: path,
+            key: key(),
+            owner: owner,
+            install: install,
+            epoch: 0,
+            allowCreate: false,
+          );
+          expect(PendingAddStore(beforeRestart).list(), hasLength(1));
+          beforeRestart.close();
+          online = true;
+          await t.pumpWidget(root());
+          await settleUI();
+          expect(
+            uploaded,
+            action == 'keep-restart' ? ['AAAAAAAAAAAAAAAAAAAAAA'] : isEmpty,
+          );
+          expect(nativeGenerations, generationsAtOff);
         }
         await t.pumpWidget(const SizedBox.shrink());
         if (hasPending) {

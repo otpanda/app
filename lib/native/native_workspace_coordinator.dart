@@ -41,7 +41,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     return next;
   }
 
-  bool get hasLocalView => scope != null && runtime.snapshot != null;
+  bool get uploadOnly => runtime.uploadOnly;
+  bool get hasLocalView =>
+      !uploadOnly && scope != null && runtime.snapshot != null;
 
   /// True while the regular screen shows the saved copy.
   bool get offlineView => _controller?.offlineView ?? false;
@@ -68,6 +70,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     String owner, {
     Map<String, int>? periodStarts,
   }) async {
+    if (uploadOnly) return null;
     final s = scope, saved = runtime.snapshot, generation = _generation;
     final c = _controller;
     if (c == null ||
@@ -177,9 +180,13 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<void> _open(
     NativeWorkspaceScope found,
     bool create,
-    int generation,
-  ) async {
-    if (!active(generation)) return;
+    int generation, {
+    bool uploadOnly = false,
+    bool discardRetired = false,
+    bool Function()? authenticated,
+  }) async {
+    bool current() => active(generation) && (authenticated?.call() ?? true);
+    if (!current()) return;
     await runtime.open(
       keys: keys,
       custody: custody,
@@ -189,9 +196,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       install: found.install,
       epoch: found.epoch,
       admittedFreshWorkspace: create,
-      stillLocallyUnlocked: () => active(generation),
+      uploadOnly: uploadOnly,
+      discardRetired: discardRetired,
+      stillLocallyUnlocked: current,
     );
-    if (!active(generation)) return;
+    if (!current()) return;
     if (runtime.phase != NativeOfflineWorkspacePhase.ready) {
       throw StateError('Workspace unavailable');
     }
@@ -251,6 +260,33 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
+  Future<void> openRetiredForUpload(
+    String owner,
+    String sessionId,
+    bool Function() authenticated,
+  ) {
+    final generation = _generation;
+    return _serial(() async {
+      if (!active(generation) || !authenticated()) return;
+      final old = await admission.retiredForUpload(owner, sessionId);
+      if (!active(generation) || !authenticated() || old == null) return;
+      if (scope?.same(old.scope) == true &&
+          uploadOnly &&
+          runtime.phase == NativeOfflineWorkspacePhase.ready &&
+          runtime.snapshot != null) {
+        return;
+      }
+      await _open(
+        old.scope,
+        false,
+        generation,
+        uploadOnly: true,
+        discardRetired: old.discard,
+        authenticated: authenticated,
+      );
+    });
+  }
+
   void bind(ReadWorkspaceController controller) {
     if (_controller == controller) return;
     _controller?.removeListener(_published);
@@ -269,6 +305,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   /// Shows the copy saved on this device on the regular screen until the
   /// server's own list arrives. Never replaces a list that already loaded.
   void _hydrate() {
+    if (uploadOnly) return;
     final c = _controller, s = scope, saved = runtime.snapshot;
     if (c == null ||
         s == null ||
@@ -290,6 +327,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   void _published() {
+    if (uploadOnly) return;
     _hydrate();
     final c = _controller, s = scope, generation = _generation;
     if (c == null ||

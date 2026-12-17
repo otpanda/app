@@ -35,6 +35,14 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   List<ReceivedCode> _local = const [];
   NativeSeedCustody? _custody;
   int _epoch = 0;
+  bool _uploadOnly = false, _settlingRetiredQueue = false;
+  bool get uploadOnly => _uploadOnly;
+  bool get _queueBlocked {
+    final saved = _snapshot;
+    return _settlingRetiredQueue ||
+        (saved != null && _eraseCheckPending(saved.ownerId, saved.epoch));
+  }
+
   final _retiredThrough = <String, int>{};
   final _checkingErase = <String, int>{};
 
@@ -93,6 +101,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   DurableWorkspaceSyncStore? get syncStore {
     final session = _session;
     if (session == null ||
+        _queueBlocked ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       return null;
@@ -159,6 +168,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   DurableOrganizationOutbox? get organizationOutbox {
     final session = _session;
     if (session == null ||
+        _queueBlocked ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       return null;
@@ -190,6 +200,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   PendingAddStore? get pendingAdds {
     final session = _session;
     if (session == null ||
+        _queueBlocked ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       return null;
@@ -510,12 +521,21 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     required int epoch,
     required bool admittedFreshWorkspace,
     required bool Function() stillLocallyUnlocked,
+    bool uploadOnly = false,
+    bool discardRetired = false,
   }) async {
     lock();
     if (_disposed) return;
     final generation = _generation;
     _unlocked = stillLocallyUnlocked;
-    _custody = custody;
+    if (discardRetired && !uploadOnly || uploadOnly && admittedFreshWorkspace) {
+      throw ArgumentError(
+        'A retired scope opens existing storage for cleanup only',
+      );
+    }
+    _uploadOnly = uploadOnly;
+    _settlingRetiredQueue = discardRetired;
+    _custody = uploadOnly ? null : custody;
     _epoch = epoch;
     bool active() =>
         !_disposed && generation == _generation && stillLocallyUnlocked();
@@ -540,6 +560,18 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       }
       _session = opened;
       _snapshot = saved;
+      if (uploadOnly) {
+        // Retired storage exists only to settle previous queue work. Avoid
+        // creating code readers or provisioning from pending additions.
+        phase = NativeOfflineWorkspacePhase.ready;
+        if (discardRetired && !await discardPendingLocalWork(owner)) {
+          throw StateError('Retired queue cleanup incomplete');
+        }
+        if (!active()) return;
+        _settlingRetiredQueue = false;
+        notifyListeners();
+        return;
+      }
       _codes = NativeWorkspaceCodeReader(
         custody: custody,
         owner: owner,
@@ -909,6 +941,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     _session?.close();
     _session = null;
     _unlocked = null;
+    _uploadOnly = false;
+    _settlingRetiredQueue = false;
     _snapshot = null;
     _local = const [];
     phase = NativeOfflineWorkspacePhase.locked;

@@ -211,7 +211,7 @@ class SeedSyncKeyCore(
     private fun load(owner: String): SyncState = try {
         store.read(ownerKey(owner))?.let { SyncState.decode(it, owner) } ?: SyncState(owner)
     } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
-    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty()) {
+    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty()) {
         try {
             val key = ownerKey(state.owner); val text = state.encode()
             if (checked) {

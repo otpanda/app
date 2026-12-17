@@ -182,7 +182,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   bool _pulling = false;
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope;
-    if (_pulling || scope == null || !await _currentOfflineOwner(scope.owner)) {
+    if (_pulling ||
+        workspace.uploadOnly ||
+        scope == null ||
+        !await _currentOfflineOwner(scope.owner)) {
       return;
     }
     _pulling = true;
@@ -253,6 +256,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final saved = offlineRuntime.snapshot;
     return mounted &&
         !_signingOut &&
+        !workspace.uploadOnly &&
         (controller.phase == NativeSessionPhase.signedIn ||
             controller.phase == NativeSessionPhase.offline) &&
         localLock.ready &&
@@ -423,11 +427,22 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         }
         await workspace.admitAuthenticated(owner);
         final scope = workspace.scope;
-        if (scope != null &&
-            scope.owner == owner &&
-            _offScopeCurrent(scope) &&
-            !identical(_boundOffScope, scope) &&
-            controller.session == session) {
+        final identity = controller.identityEpoch,
+            lock = localLock.lockGeneration;
+        bool authenticated() =>
+            mounted &&
+            !_signingOut &&
+            _onlineOwner == owner &&
+            controller.identityEpoch == identity &&
+            controller.phase == NativeSessionPhase.signedIn &&
+            localLock.ready &&
+            !localLock.locked &&
+            localLock.foreground &&
+            localLock.lockGeneration == lock;
+        if (authenticated() &&
+            (scope == null ||
+                _boundOffScope != scope ||
+                !offlineEnrollment.enabled)) {
           try {
             final binding = await bridge.read(
               '/v1/manage/session?view=cache-v1',
@@ -438,17 +453,22 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             if (record is Map &&
                 record['ownerId'] == owner &&
                 record['sessionId'] is String &&
-                controller.session == session &&
-                controller.phase == NativeSessionPhase.signedIn &&
-                _offScopeCurrent(scope)) {
-              await workspace.admission.bindSession(
-                scope,
-                record['sessionId'] as String,
-              );
-              await _readBoundOfflineAuthority(scope);
+                authenticated()) {
+              final id = record['sessionId'] as String;
+              if (!offlineEnrollment.enabled) {
+                // This can never run from cold discovery or an owner guess.
+                // A native OFF decision, exact old binding and live server
+                // session are all required for this limited reopen.
+                await workspace.openRetiredForUpload(owner, id, authenticated);
+              } else if (scope != null &&
+                  scope.owner == owner &&
+                  _offScopeCurrent(scope)) {
+                await workspace.admission.bindSession(scope, id);
+                await _readBoundOfflineAuthority(scope);
+              }
             }
           } catch (_) {
-            // An older server or incomplete admission does not authorize OFF offline.
+            // Do not infer a new scope or delete an unreadable old queue.
           }
         }
         if (mounted &&
@@ -697,12 +717,34 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     offlineEnrollment.addListener(_offlineEnrollmentChanged);
     workspace.addListener(_workspaceChanged);
     offlineRuntime.addListener(_workspaceChanged);
+    bool Function() queueAuthority() {
+      final scope = workspace.scope;
+      final lock = localLock.lockGeneration,
+          identity = controller.identityEpoch;
+      return () =>
+          mounted &&
+          !_signingOut &&
+          scope != null &&
+          identical(workspace.scope, scope) &&
+          _onlineOwner == scope.owner &&
+          localLock.ready &&
+          !localLock.locked &&
+          localLock.foreground &&
+          localLock.lockGeneration == lock &&
+          controller.identityEpoch == identity &&
+          controller.phase == NativeSessionPhase.signedIn &&
+          offlineRuntime.snapshot?.ownerId == scope.owner &&
+          offlineRuntime.syncStore != null;
+    }
+
     workspaceSync = NativeWorkspaceSyncMount(
       runtime: offlineRuntime,
-      request: bridge.workspaceMetadataPost,
+      request: (path, body) =>
+          bridge.workspaceMetadataPost(path, body, current: queueAuthority()),
       bootstrap: bridge.workspaceBootstrapGet,
       organizationRefresh: bridge.workspaceOrganizationGet,
-      upload: bridge.transferPost,
+      upload: (path, body) =>
+          bridge.transferPost(path, body, current: queueAuthority()),
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.organizationReadScope = () {
@@ -1118,6 +1160,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
                 organizationAdmission: () {
+                  if (workspace.uploadOnly) return null;
                   final scope = workspace.scope;
                   final owner = scope?.owner;
                   if (controller.identityEpoch != identityEpoch ||
@@ -1148,6 +1191,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       controller.phase == NativeSessionPhase.signedIn &&
                       _onlineOwner != null &&
                       !workspace.offlineView &&
+                      !workspace.uploadOnly &&
                       !_signingOut,
                   canDisable: _boundOffScope != null,
                   captureDisable: _captureOfflineDisable,
