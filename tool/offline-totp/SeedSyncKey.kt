@@ -105,6 +105,9 @@ internal enum class Owed { NONE, PURGE, DISABLE }
 internal data class SyncKeyRef(val keyId: String, val alias: String)
 internal enum class OffQueueChoice { KEEP, DISCARD }
 internal data class RetiredOffWorkspace(val install: String, val epoch: Long, val queue: OffQueueChoice)
+/** A checked automatic predecessor is evidence of retirement, never a queue choice. */
+internal enum class AutomaticRetirement { REVOKED, GENERATION_CHANGED, KEY_LOST }
+internal data class RetiredAutomaticWorkspace(val install: String, val epoch: Long, val keyId: String, val reason: AutomaticRetirement)
 internal data class SeedDisableNotice(val keyId: String, val install: String, val generation: Long, val signature: String)
 
 internal class SyncState(val owner: String) {
@@ -119,6 +122,7 @@ internal class SyncState(val owner: String) {
     val deny = ArrayList<SyncKeyRef>()
     val disableNotices = ArrayList<SeedDisableNotice>()
     val retiredOff = ArrayList<RetiredOffWorkspace>()
+    val retiredAutomatic = ArrayList<RetiredAutomaticWorkspace>()
 
     fun encode(): String = buildString {
         append(SYNC_HEADER).append('\n').append("owner ").append(Base64.getUrlEncoder().withoutPadding().encodeToString(owner.toByteArray(Charsets.UTF_8))).append('\n')
@@ -129,6 +133,7 @@ internal class SyncState(val owner: String) {
         for (d in deny.sortedWith(compareBy({ it.alias }, { it.keyId }))) append("deny ${d.keyId} ${d.alias}\n")
         for (n in disableNotices.sortedBy { it.install }) append("disable ${n.keyId} ${n.install} ${n.generation} ${n.signature}\n")
         for (r in retiredOff.sortedBy { it.install }) append("offline-off ${r.install} ${r.epoch} ${r.queue.name.lowercase()}\n")
+        for (r in retiredAutomatic.sortedBy { it.install }) append("offline-auto ${r.install} ${r.epoch} ${r.keyId} ${r.reason.name.lowercase()}\n")
         append("end\n")
     }
 
@@ -182,10 +187,17 @@ internal class SyncState(val owner: String) {
                         val mode = OffQueueChoice.values().single { it.name.lowercase() == p[3] }
                         s.retiredOff.add(RetiredOffWorkspace(p[1], epoch, mode))
                     }
+                    "offline-auto" -> {
+                        require(p.size == 5 && p[1].matches(SYNC_INSTALL) && p[2].matches(Regex("0|[1-9][0-9]{0,15}")) && p[3].matches(SYNC_KEY_ID))
+                        val epoch = p[2].toLong()
+                        require(epoch in 0 until CUSTODY_MAX_SAFE_INT && s.retiredAutomatic.none { it.install == p[1] } && s.active?.keyId != p[3])
+                        val reason = AutomaticRetirement.values().single { it.name.lowercase() == p[4] }
+                        s.retiredAutomatic.add(RetiredAutomaticWorkspace(p[1], epoch, p[3], reason))
+                    }
                     else -> throw IllegalArgumentException("Unknown sync record")
                 }
             }
-            require(s.deny.size <= MAX_DENY && s.disableNotices.size <= MAX_DENY && s.retiredOff.size <= MAX_DENY)
+            require(s.deny.size <= MAX_DENY && s.disableNotices.size <= MAX_DENY && s.retiredOff.size <= MAX_DENY && s.retiredAutomatic.size <= MAX_DENY)
             require(s.deny.map { it.alias }.toSet().size == s.deny.size && s.active?.let { a -> s.deny.none { it.alias == a.alias } } != false)
             require(s.encode() == text) { "not canonical" }
             return s
@@ -206,12 +218,13 @@ class SeedSyncKeyCore(
     private fun noReentry() { if (inBlock) fail(SyncKeyError.ERASE_INCOMPLETE) }
     /** Process-lifetime erase intents whose durable commit has not succeeded (owner to trigger). While present, sign and enroll refuse. */
     private val intents = HashMap<String, EraseTrigger>()
+    private val automaticIntents = HashMap<String, RetiredAutomaticWorkspace>()
     private fun fail(e: SyncKeyError): Nothing = throw SyncKeyFailure(e)
 
     private fun load(owner: String): SyncState = try {
         store.read(ownerKey(owner))?.let { SyncState.decode(it, owner) } ?: SyncState(owner)
     } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
-    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty()) {
+    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty() || state.retiredAutomatic.isNotEmpty()) {
         try {
             val key = ownerKey(state.owner); val text = state.encode()
             if (checked) {
@@ -221,7 +234,7 @@ class SeedSyncKeyCore(
         } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
     }
     private fun confirmOffBeforeRetry(state: SyncState) {
-        if (state.disableNotices.isEmpty() || (state.owed == Owed.NONE && state.deny.isEmpty())) return
+        if ((state.disableNotices.isEmpty() && state.retiredAutomatic.isEmpty()) || (state.owed == Owed.NONE && state.deny.isEmpty())) return
         try { store.confirmChecked(ownerKey(state.owner), state.encode()) }
         catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
     }
@@ -382,7 +395,14 @@ class SeedSyncKeyCore(
         if (act == null) return if (st.deny.isNotEmpty()) StatusEraseResult(StatusErase.PENDING) else StatusEraseResult(StatusErase.SUPERSEDED)
         if (act.keyId != expectKeyId) return StatusEraseResult(StatusErase.SUPERSEDED)
         val real = nativeEpochOrNull(owner) ?: fail(SyncKeyError.METADATA_UNAVAILABLE)
-        val erase = eraseLocked(owner, real, trigger)
+        val reason = when (trigger) {
+            EraseTrigger.REMOTE_KEY_REVOKED -> AutomaticRetirement.REVOKED
+            EraseTrigger.GENERATION_CHANGED -> AutomaticRetirement.GENERATION_CHANGED
+            else -> null
+        }
+        val predecessor = if (reason != null && st.enrollmentPhase == "confirmed")
+            RetiredAutomaticWorkspace(st.activeInstall, real, act.keyId, reason) else null
+        val erase = eraseLocked(owner, real, trigger, automatic = predecessor)
         StatusEraseResult(StatusErase.ERASED, erase.retiredThrough)
     }
 
@@ -424,7 +444,18 @@ class SeedSyncKeyCore(
         val st = load(owner)
         if (owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty()) return@synchronized false
         val state = custody.readOwnerState(owner)
-        state.enabled && st.retiredOff.isEmpty()
+        state.enabled && st.retiredOff.isEmpty() && st.retiredAutomatic.isEmpty()
+    }
+
+    /** Read-only exact proof for a later explicit recovery. No queue mode. */
+    internal fun automaticPredecessor(owner: String, install: String, previous: Long): AutomaticRetirement? = synchronized(lock) {
+        checkOwner(owner)
+        if (!SYNC_INSTALL.matches(install) || previous !in 0 until CUSTODY_MAX_SAFE_INT || owner in intents) return@synchronized null
+        val st = load(owner)
+        if (st.owed != Owed.NONE || st.deny.isNotEmpty() || custody.readOwnerState(owner).epoch != previous + 1) return@synchronized null
+        val found = st.retiredAutomatic.singleOrNull { it.install == install && it.epoch == previous } ?: return@synchronized null
+        try { store.confirmChecked(ownerKey(owner), st.encode()) } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+        found.reason
     }
 
     /** A manual OFF recorded the predecessor, and a different enrollment is
@@ -463,16 +494,20 @@ class SeedSyncKeyCore(
     fun erase(owner: String, epoch: Long, trigger: EraseTrigger): EraseOutcome = synchronized(lock) {
         noReentry()
         checkOwner(owner)
+        if (owner in automaticIntents) fail(SyncKeyError.ERASE_INCOMPLETE)
         eraseLocked(owner, epoch, trigger)
     }
 
     private fun eraseLocked(
         owner: String, epoch: Long, trigger: EraseTrigger,
         notice: SeedDisableNotice? = null, retired: RetiredOffWorkspace? = null,
+        automatic: RetiredAutomaticWorkspace? = null,
     ): EraseOutcome {
         // The intent comes first and is in memory only: from here no use of this owner's key is possible in this process until the durable commit lands.
         intents[owner] = if (intents[owner] == EraseTrigger.DISABLE) EraseTrigger.DISABLE else trigger
+        if (automatic != null) automaticIntents[owner] = automatic
         val state = try { load(owner) } catch (e: SyncKeyFailure) {
+            if (automatic != null) throw e
             if (notice != null) {
                 intents.remove(owner)
                 throw e // Scoped manual OFF must not fall into generic recovery.
@@ -511,15 +546,26 @@ class SeedSyncKeyCore(
             }
             state.retiredOff.add(retired)
         }
+        if (automatic != null) {
+            val current = custody.readOwnerState(owner)
+            if (victim?.keyId != automatic.keyId || state.activeInstall != automatic.install ||
+                state.enrollmentPhase != "confirmed" || state.owed != Owed.NONE || current.epoch != automatic.epoch) {
+                fail(SyncKeyError.ERASE_INCOMPLETE)
+            }
+            state.retiredAutomatic.removeAll { it.install == automatic.install }
+            if (state.retiredAutomatic.size >= MAX_DENY) fail(SyncKeyError.METADATA_UNAVAILABLE)
+            state.retiredAutomatic.add(automatic)
+        }
         val wantOwed = if (trigger == EraseTrigger.DISABLE || state.owed == Owed.DISABLE) Owed.DISABLE else Owed.PURGE
         if (victim != null) { state.deny.add(victim); state.active = null }
         // This layer erases the whole owner, not an epoch-scoped work ticket.
         // Every new erase captures native state again, including an erase while an older physical delete is still owed.
-        val realEpoch = if (notice != null) epoch else try { custody.readOwnerState(owner).epoch } catch (_: Exception) { null }
+        val realEpoch = if (notice != null || automatic != null) epoch else try { custody.readOwnerState(owner).epoch } catch (_: Exception) { null }
         if (realEpoch != null) state.owedEpoch = realEpoch
         state.owed = wantOwed
         var commitFailed = false
         try { save(state) } catch (_: SyncKeyFailure) {
+            if (automatic != null) fail(SyncKeyError.ERASE_INCOMPLETE) // leave exact proof fenced for retry
             if (notice != null) {
                 // An uncertain write is reconciled from disk. Do not delete the
                 // signing key if we cannot prove the deny + notice is durable.
@@ -529,7 +575,7 @@ class SeedSyncKeyCore(
             commitFailed = true
             if (victim != null) try { vault.delete(victim.alias) } catch (_: Exception) {} // intent not durable: remove the key itself anyway
         }
-        if (!commitFailed) intents.remove(owner)
+        if (!commitFailed) { intents.remove(owner); automaticIntents.remove(owner) }
         var custodyFailure: Exception? = null
         var purged = false; var effective = epoch; var retiredThrough = epoch
         var keyDeleted = false
@@ -584,8 +630,15 @@ class SeedSyncKeyCore(
             try {
                 val state = load(owner)
                 confirmOffBeforeRetry(state)
-                val intent = intents[owner]
-                if (intent != null) { // commit the lost erase now, with the real epoch
+                var intent = intents[owner]
+                val automatic = automaticIntents[owner]
+                if (automatic != null && state.retiredAutomatic.contains(automatic)) {
+                    // A checked read above settled a write whose rename was visible.
+                    automaticIntents.remove(owner); intents.remove(owner); intent = null
+                }
+                if (intent != null && automatic != null) {
+                    eraseLocked(owner, automatic.epoch, intent, automatic = automatic)
+                } else if (intent != null) { // commit the lost erase now, with the real epoch
                     eraseLocked(owner, custody.readOwnerState(owner).epoch, intent)
                 } else if (state.owed != Owed.NONE) {
                     val actual = custody.readOwnerState(owner).epoch

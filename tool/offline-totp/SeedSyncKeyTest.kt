@@ -1084,6 +1084,40 @@ fun main() {
         r.ss.down = false // the document is readable again: the retry now commits the erase that was requested earlier and deletes the key
         check(r.c.retryPending().clean && r.sv.keys.isEmpty() && !r.c.enrolled("o"))
     }
+    // Automatic status retirement carries an exact predecessor, not a queue mode.
+    for (visible in listOf(false, true)) {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed(); r.seed("other")
+        val original = r.ss.docs.getValue(ownerKey("o"))
+        check(SeedSyncWire.applyStatus(r.c, "o", "f".repeat(32), "key-revoked") == SeedSyncWire.StatusOutcome.NOOP)
+        check(r.ss.docs.getValue(ownerKey("o")) == original)
+        r.ss.confirmDown = visible; r.ss.writeDown = !visible
+        want(SyncKeyError.ERASE_INCOMPLETE) { SeedSyncWire.applyStatus(r.c, "o", en.keyId, "key-revoked") }
+        check(r.c.erasePending("o") && r.sv.keys.size == 1 && r.cv.keys.size == 2)
+        check(r.c.automaticPredecessor("o", INST, 0) == null)
+        check(!r.c.permitsAutomaticEnrollment("o"))
+        val custodyChannel = NativeCustodyChannelHandler(r.custody) { !r.c.erasePending(it) }
+        val generateArgs = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        check(custodyChannel.handle("generate", generateArgs) == ChannelReply.Err("DENIED"))
+        check(custodyChannel.handle("generate", generateArgs + ("owner" to "other")) is ChannelReply.Ok)
+        check(custodyChannel.handle("readOwnerState", mapOf("owner" to "o")) is ChannelReply.Ok)
+        val retry = if (visible) r.restart() else r.c
+        check(!retry.retryPending().clean && r.sv.keys.size == 1 && r.cv.keys.size == 2)
+        r.ss.writeDown = false; r.ss.confirmDown = false
+        check(retry.retryPending().clean)
+        val finished = r.restart()
+        check(r.sv.keys.isEmpty() && r.cv.keys.size == 1)
+        check(finished.automaticPredecessor("o", INST, 0) == AutomaticRetirement.REVOKED)
+        check(finished.automaticPredecessor("o", INST, 1) == null)
+        check(finished.automaticPredecessor("o", "J".repeat(22), 0) == null)
+        check(finished.automaticPredecessor("other", INST, 0) == null)
+        check(finished.retiredOfflineQueue("o", INST, 0) == null)
+        check(finished.disableNotices("o").isEmpty())
+        check(!finished.permitsAutomaticEnrollment("o"))
+    }
     // An explicit OFF confirmation cannot follow the owner into a later key,
     // an epoch change, another install, or unconfirmed enrollment.
     run {
