@@ -1,95 +1,148 @@
 import copy
 import json
 import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from desktop_runner_verdict import MAC, PLATFORMS, confirmed_never_started_mac, main
+from desktop_runner_verdict import (
+    MAC, PLATFORMS, has_hosted_acquisition_failure, main, unassigned_mac_job,
+)
 
 
 RUN = 12345678
+MAC_ID = 1234503
+FAILURE = {
+    'annotation_level': 'failure',
+    'message': 'The job was not acquired by Runner of type hosted even after multiple attempts',
+}
+CAPACITY_NOTICE = {
+    'annotation_level': 'notice',
+    'message': 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.',
+}
 
 
-def catalogue():
+def catalogue(attempt=1):
     jobs = [
-        dict(name=name, run_id=RUN, run_attempt=1, status='completed',
-             labels=[label], conclusion='success', runner_id=3,
-             runner_name='Hosted', steps=[{'number': 1}])
-        for name, label in PLATFORMS.items()
+        dict(id=1234501 + i, name=name, run_id=RUN, run_attempt=1,
+             status='completed', labels=[label], conclusion='success',
+             runner_id=3, runner_name='Hosted', steps=[{'number': 1}])
+        for i, (name, label) in enumerate(PLATFORMS.items())
     ]
     mac = next(row for row in jobs if row['name'] == MAC)
     mac.update(conclusion='cancelled', runner_id=0, runner_name='', steps=[],
-               started_at='2026-12-16T19:24:04Z')
+               run_attempt=attempt, started_at='2026-12-16T19:24:04Z')
     return {'jobs': jobs, 'total_count': len(jobs)}, mac
 
 
-class DesktopRunnerVerdictTest(unittest.TestCase):
-    def test_pre_assignment_cancellation_with_or_without_annotation(self):
-        data, mac = catalogue()
-        self.assertTrue(confirmed_never_started_mac(data, RUN, 1))
-        # started_at can be present on a queued cancellation. Annotation
-        # wording/availability deliberately does not affect the decision.
-        mac.update(runner_id=None, runner_name=None)
-        self.assertTrue(confirmed_never_started_mac(data, RUN, 2))
+def env(summary_path, attempt=1):
+    return {'GITHUB_REPOSITORY': 'otpanda/app', 'GITHUB_RUN_ID': str(RUN),
+            'GITHUB_RUN_ATTEMPT': str(attempt), 'DESKTOP_MATRIX_RESULT': 'failure',
+            'GITHUB_STEP_SUMMARY': str(summary_path)}
 
-    def test_non_capacity_and_ambiguous_results_stay_blocking(self):
+
+class DesktopRunnerVerdictTest(unittest.TestCase):
+    def test_exact_pre_assignment_cancellation_is_a_candidate_not_evidence_of_capacity(self):
+        data, mac = catalogue(attempt=2)
+        self.assertEqual(unassigned_mac_job(data, RUN, 2), MAC_ID)
+        # started_at can be present despite zero steps. Linux and Windows may
+        # be carried from a previous attempt when retrying just the Mac job.
+        mac.update(runner_id=None, runner_name=None)
+        self.assertEqual(unassigned_mac_job(data, RUN, 2), MAC_ID)
+        self.assertIsNone(unassigned_mac_job(data, RUN, 3))
+
+    def test_non_capacity_and_ambiguous_mac_results_stay_blocking(self):
         cases = [dict(conclusion='failure'), dict(conclusion='skipped'),
                  dict(status='queued'), dict(runner_id=731),
                  dict(runner_name='Hosted'), dict(steps=[{'number': 1}]),
                  dict(steps=None), dict(runner_id=False), dict(labels=[]),
-                 dict(run_id=RUN + 1), dict(run_attempt=2)]
+                 dict(run_id=RUN + 1), dict(run_attempt=2), dict(id=True),
+                 dict(id=0)]
         for change in cases:
             with self.subTest(change=change):
                 data, mac = catalogue()
                 mac.update(change)
-                self.assertFalse(confirmed_never_started_mac(data, RUN, 1))
-        for key in ('runner_id', 'runner_name', 'steps'):
+                self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+        for key in ('id', 'runner_id', 'runner_name', 'steps'):
             with self.subTest(missing=key):
                 data, mac = catalogue()
                 del mac[key]
-                self.assertFalse(confirmed_never_started_mac(data, RUN, 1))
+                self.assertIsNone(unassigned_mac_job(data, RUN, 1))
 
     def test_missing_duplicate_partial_and_non_mac_failure_stay_blocking(self):
         for conclusion in ('failure', 'cancelled', 'skipped'):
             data, mac = catalogue()
             next(row for row in data['jobs'] if row is not mac)['conclusion'] = conclusion
-            self.assertFalse(confirmed_never_started_mac(data, RUN, 1))
+            self.assertIsNone(unassigned_mac_job(data, RUN, 1))
         data, mac = catalogue()
         data['jobs'].append(copy.copy(mac))
-        self.assertFalse(confirmed_never_started_mac(data, RUN, 1))
+        self.assertIsNone(unassigned_mac_job(data, RUN, 1))
         data['total_count'] += 1
-        self.assertFalse(confirmed_never_started_mac(data, RUN, 1))
+        self.assertIsNone(unassigned_mac_job(data, RUN, 1))
         data, mac = catalogue()
         data['jobs'].remove(mac)
         data['total_count'] -= 1
-        self.assertFalse(confirmed_never_started_mac(data, RUN, 1))
+        self.assertIsNone(unassigned_mac_job(data, RUN, 1))
 
-    def test_cli_uses_exact_attempt_and_fails_on_read_error(self):
+    def test_only_explicit_hosted_acquisition_failure_is_positive_evidence(self):
+        self.assertTrue(has_hosted_acquisition_failure([FAILURE]))
+        self.assertTrue(has_hosted_acquisition_failure([FAILURE, CAPACITY_NOTICE]))
+        for annotations in ([], {}, [None], [CAPACITY_NOTICE], [FAILURE] * 100,
+                            [{'annotation_level': 'failure', 'message': 'Canceled by user'}],
+                            [FAILURE, {'annotation_level': 'failure', 'message': 'compile failed'}]):
+            with self.subTest(annotations=annotations[:2] if isinstance(annotations, list) else annotations):
+                self.assertFalse(has_hosted_acquisition_failure(annotations))
+
+    def test_confirmed_capacity_cancellation_keeps_gate_green_but_coverage_unverified(self):
+        data, _ = catalogue(attempt=2)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'summary.md'
+            with patch.dict(os.environ, env(path, attempt=2), clear=True), patch(
+                    'desktop_runner_verdict.api', side_effect=[data, [FAILURE, CAPACITY_NOTICE]]) as get, patch('builtins.print') as output:
+                self.assertEqual(main(), 0)
+                self.assertTrue(output.call_args.args[0].startswith('::warning::macOS did not run'))
+                self.assertEqual(get.call_args_list, [
+                    call(f'repos/otpanda/app/actions/runs/{RUN}/attempts/2/jobs?per_page=100'),
+                    call(f'repos/otpanda/app/check-runs/{MAC_ID}/annotations?per_page=100'),
+                ])
+            summary = path.read_text()
+            self.assertIn('macOS did not run; coverage unverified.', summary)
+            self.assertIn(f'/actions/runs/{RUN}/job/{MAC_ID}', summary)
+            self.assertIn('no extra retry was scheduled', summary)
+            self.assertNotIn('macOS passed', summary)
+
+    def test_summary_notice_alone_and_api_errors_block(self):
         data, _ = catalogue()
-        env = {'GITHUB_REPOSITORY': 'otpanda/app', 'GITHUB_RUN_ID': str(RUN),
-               'GITHUB_RUN_ATTEMPT': '2', 'DESKTOP_MATRIX_RESULT': 'failure'}
-        with patch.dict(os.environ, env, clear=True), patch(
-                'desktop_runner_verdict.subprocess.run') as run:
-            run.return_value.stdout = json.dumps(data)
-            with patch('builtins.print') as output:
-                for result in ('failure', 'cancelled', 'abandoned'):
-                    with self.subTest(result=result), patch.dict(
-                            os.environ, {'DESKTOP_MATRIX_RESULT': result}):
-                        self.assertEqual(main(), 0)
-                        self.assertTrue(output.call_args.args[0].startswith('::warning::'))
-                        self.assertIn(f'/runs/{RUN}/attempts/2/jobs?', run.call_args.args[0][-1])
-                run.side_effect = subprocess.CalledProcessError(1, 'gh')
-                self.assertEqual(main(), 1)
-                self.assertTrue(output.call_args.args[0].startswith('::error::'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'summary.md'
+            for annotations in ([CAPACITY_NOTICE], subprocess.CalledProcessError(1, 'gh')):
+                with self.subTest(annotations=annotations), patch.dict(os.environ, env(path), clear=True), patch(
+                        'desktop_runner_verdict.api', side_effect=[data, annotations]), patch('builtins.print') as output:
+                    self.assertEqual(main(), 1)
+                    self.assertTrue(output.call_args.args[0].startswith('::error::'))
+                    self.assertFalse(path.exists())
 
-    def test_success_short_circuits_and_skipped_does_not_pass(self):
-        with patch.dict(os.environ, {'DESKTOP_MATRIX_RESULT': 'success'}), patch(
-                'desktop_runner_verdict.subprocess.run') as run, patch('builtins.print'):
-            self.assertEqual(main(), 0)
-            run.assert_not_called()
+    def test_actual_mac_failure_never_checks_for_capacity(self):
+        data, mac = catalogue()
+        mac.update(conclusion='failure', runner_id=9, runner_name='Hosted', steps=[{'number': 1}])
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, env(Path(directory) / 'summary.md'), clear=True), patch(
+                'desktop_runner_verdict.api', return_value=data) as get, patch('builtins.print'):
+            self.assertEqual(main(), 1)
+            get.assert_called_once()
+
+    def test_success_reports_coverage_and_does_not_need_runner_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'summary.md'
+            with patch.dict(os.environ, env(path) | {'DESKTOP_MATRIX_RESULT': 'success'}, clear=True), patch(
+                    'desktop_runner_verdict.api') as get, patch('builtins.print'):
+                self.assertEqual(main(), 0)
+                get.assert_not_called()
+            self.assertEqual(path.read_text(), 'Desktop coverage: macOS, Windows and Linux passed.\n')
         for result in ('skipped', 'unknown'):
-            with patch.dict(os.environ, {'DESKTOP_MATRIX_RESULT': result}), patch('builtins.print'):
+            with patch.dict(os.environ, {'DESKTOP_MATRIX_RESULT': result}, clear=True), patch('builtins.print'):
                 self.assertEqual(main(), 1)
 
 

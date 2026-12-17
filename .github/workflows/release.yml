@@ -291,6 +291,7 @@ jobs:
     timeout-minutes: 3
     permissions:
       actions: read
+      checks: read
       contents: read
     steps:
       - uses: actions/checkout@v4
