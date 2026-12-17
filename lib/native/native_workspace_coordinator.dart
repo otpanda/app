@@ -88,6 +88,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _settledAuthorityCheck = check;
     final allowed = native != null && expected.same(native);
     if (!retired) {
+      if (!allowed) _localDisplayGeneration++;
       runtime.suspendNativeAdmission(expected.owner, expected.epoch, !allowed);
     }
     return allowed;
@@ -165,16 +166,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         !c.suspended &&
         c.store.ownerId == owner;
     if (!current()) return null;
-    Future<bool> stillAdmitted() async {
-      try {
-        final found = await admission.discover();
-        if (current()) _observeLocalDisplayAdmission(s, found, generation);
-        return current() && found != null && s.same(found);
-      } catch (_) {
-        if (current()) _observeLocalDisplayAdmission(s, null, generation);
-        return false;
-      }
-    }
+    Future<bool> stillAdmitted() async =>
+        await verifyMountedAuthority(s, permitRetiredUpload: false) &&
+        current();
 
     if (!await stillAdmitted()) return null;
     final answer = await runtime.readLocalDisplay(

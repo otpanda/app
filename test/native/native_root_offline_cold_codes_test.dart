@@ -808,7 +808,7 @@ void main() {
             );
             final bridge = account.bridge! as NativeSessionBridge;
             expect(session.phase, NativeSessionPhase.signedIn);
-            expect(account.cachedOrganizationRead!(owner), isNull);
+            expect(await account.cachedOrganizationRead!(owner), isNull);
             expect((await bridge.organize('GET', '')).status, 503);
             expect(
               (await bridge.organize(
@@ -947,6 +947,11 @@ void main() {
       otherWorkspace = false;
       final restored = await read(owner);
       expect(restored?.current(), isTrue);
+      expect(
+        result?.current(),
+        isFalse,
+        reason: 'a fresh proof cannot revive a revoked one',
+      );
       final beforeBackground = nativeGenerations;
       for (final state in [
         AppLifecycleState.inactive,
