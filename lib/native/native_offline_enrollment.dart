@@ -42,6 +42,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   final void Function(String owner)? onLocalDisabled;
   final void Function(String owner, int? through)? onEraseCheck;
   final _unconfirmedErase = <String, int>{};
+  final _boundDiscardInFlight = <String, int>{};
   bool get eraseUnknown => _unconfirmedErase.containsKey(owner);
   String? owner;
   bool busy = false, enabled = true, confirmed = false, _disposed = false;
@@ -114,7 +115,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   /// [grant]: what this sign-in left, so the key enrolls with no passkey prompt.
   Future<void> setUp({SeedEnrollGrant? grant}) async {
     final who = owner, generation = _generation;
-    if (who == null || busy || eraseUnknown || !await isCurrent(who)) {
+    if (who == null || busy || eraseUnknown) {
       if (grant != null) {
         debugPrint(
           'otpanda: offline auto-enrollment skipped: current-check failed',
@@ -126,8 +127,11 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     message = null;
     _emit();
     try {
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
+        return;
+      }
       var state = await custody.readOwnerState(who);
-      if (!await isCurrent(who)) {
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
         if (grant != null) {
           debugPrint('otpanda: offline auto-enrollment skipped: not current');
         }
@@ -136,19 +140,25 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       // Explicit OFF must survive an interrupted manual ON after custody
       // was enabled but before the new enrollment was verified. The durable
       // native preflight also refuses unreadable or unsettled retirement.
-      if (grant != null &&
-          (!state.enabled || !await sync.permitsAutomaticEnrollment(who))) {
+      final explicitRecovery =
+          !state.enabled ||
+          ((grant != null || (allowManualEnable != null && !confirmed)) &&
+              !await sync.permitsAutomaticEnrollment(who));
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
         return;
+      }
+      if (explicitRecovery) {
+        if (grant != null) return;
+        if (allowManualEnable?.call(who, state.epoch) == false) {
+          message = 'Offline setup could not verify this device. Existing data was kept.';
+          return;
+        }
       }
       if (!state.enabled) {
         // Reversible ON (#526): the owner opted out (OFF erased this
         // device's keys). Re-enable custody at the current post-erase epoch
         // — it never rewinds — then enroll a fresh key below. An uncertain
         // erase keeps setup blocked above (eraseUnknown), never here.
-        if (allowManualEnable?.call(who, state.epoch) == false) {
-          message = 'Offline setup could not verify this device. Existing data was kept.';
-          return;
-        }
         try {
           await custody.enableOwner(who, epoch: state.epoch);
         } catch (_) {
@@ -278,6 +288,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (!await current() || !sameOwner()) return;
       before = state.epoch;
       _unconfirmedErase[who] = before;
+      if (proof != null && discard != null) _boundDiscardInFlight[who] = before;
       onEraseCheck?.call(who, before);
       final erased = proof == null
           ? await sync.erase(
@@ -337,7 +348,22 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   static const _unknown =
       'Could not confirm whether offline codes are off. Local codes are hidden for now.';
 
+  /// Called only after reopening the exact native-retired Discard scope and
+  /// settling its whole queue. A custody epoch advance alone is not proof.
+  void retiredDiscardSettled(String who, int retiredEpoch) {
+    if (_boundDiscardInFlight[who] != retiredEpoch ||
+        _unconfirmedErase[who] != retiredEpoch) {
+      return;
+    }
+    _finishEraseCheck(who);
+    if (owner == who) {
+      message = null;
+      _emit();
+    }
+  }
+
   void _finishEraseCheck(String who) {
+    _boundDiscardInFlight.remove(who);
     _unconfirmedErase.remove(who);
     onEraseCheck?.call(who, null);
   }
@@ -370,8 +396,16 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       // Keep only the affected local cause suspended; never replay the erase.
     }
     if (_disposed || _unconfirmedErase[who] != before) return;
-    if (reconciled) _finishEraseCheck(who);
-    if (!await _canReadState(who) || _disposed || generation != _generation) {
+    final discardOwed =
+        reconciled &&
+        state != null &&
+        state.epoch > before &&
+        _boundDiscardInFlight[who] == before;
+    if (reconciled && !discardOwed) _finishEraseCheck(who);
+    if (!await _canReadState(who) ||
+        _disposed ||
+        generation != _generation ||
+        (discardOwed && _unconfirmedErase[who] != before)) {
       return;
     }
     if (!reconciled || state == null) {
@@ -380,13 +414,16 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       enabled = state.enabled;
       confirmed =
           state.enabled && journal?.phase == SeedEnrollmentPhase.confirmed;
-      message = !state.enabled
+      message = discardOwed
+          ? 'Offline codes are off. Queued changes were not sent.'
+          : !state.enabled
           ? 'Offline codes are off. Could not confirm key cleanup.'
           : confirmed
           ? 'Offline codes are still on.'
           : 'Could not confirm offline setup for the current enrollment.';
     }
     _emit();
+    if (discardOwed) onLocalDisabled?.call(who);
   }
 
   void _emit() {

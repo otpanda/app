@@ -496,7 +496,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               } else {
                 // Cold reads cannot enter here: native committed OFF, exact
                 // old binding and a live server session are all required.
-                await workspace.openRetiredForUpload(owner, id, authenticated);
+                final settled = await workspace.openRetiredForUpload(
+                  owner,
+                  id,
+                  authenticated,
+                );
+                if (authenticated() && settled?.discard == true) {
+                  offlineEnrollment.retiredDiscardSettled(
+                    owner,
+                    settled!.scope.epoch,
+                  );
+                }
               }
             }
           } catch (_) {

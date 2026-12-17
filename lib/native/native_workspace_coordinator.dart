@@ -261,31 +261,36 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
-  Future<void> openRetiredForUpload(
+  Future<({NativeWorkspaceScope scope, bool discard})?> openRetiredForUpload(
     String owner,
     String sessionId,
     bool Function() authenticated,
-  ) {
+  ) async {
     final generation = _generation;
-    return _serial(() async {
-      if (!active(generation) || !authenticated()) return;
+    ({NativeWorkspaceScope scope, bool discard})? settled;
+    await _serial(() async {
+      bool current() => active(generation) && authenticated();
+      if (!current()) return;
       final old = await admission.retiredForUpload(owner, sessionId);
-      if (!active(generation) || !authenticated() || old == null) return;
-      if (scope?.same(old.scope) == true &&
-          uploadOnly &&
-          runtime.phase == NativeOfflineWorkspacePhase.ready &&
-          runtime.snapshot != null) {
-        return;
+      if (!current() || old == null) return;
+      if (scope?.same(old.scope) != true ||
+          !uploadOnly ||
+          runtime.phase != NativeOfflineWorkspacePhase.ready ||
+          runtime.snapshot == null) {
+        await _open(
+          old.scope,
+          false,
+          generation,
+          uploadOnly: true,
+          discardRetired: old.discard,
+          authenticated: authenticated,
+        );
       }
-      await _open(
-        old.scope,
-        false,
-        generation,
-        uploadOnly: true,
-        discardRetired: old.discard,
-        authenticated: authenticated,
-      );
+      if (current() && uploadOnly && scope?.same(old.scope) == true) {
+        settled = old;
+      }
     });
+    return active(generation) && authenticated() ? settled : null;
   }
 
   Future<bool> rolloverAuthenticated(

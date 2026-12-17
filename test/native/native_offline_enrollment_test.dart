@@ -240,6 +240,61 @@ void main() {
     expect(c.confirmed, isTrue);
   });
 
+  test(
+    'lost bound Discard reply holds the queue until exact settlement',
+    () async {
+      final custody = FakeSeedCustody();
+      final changes = <int?>[];
+      final retired = <int>[];
+      var discardCalled = false, reconnectRequested = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            expect(call.method, 'syncDisableBound');
+            await custody.clearOwner('owner', epoch: 0);
+            throw PlatformException(code: 'LOST_RESPONSE');
+          });
+      final c = NativeOfflineEnrollment(
+        enrollment: SeedEnrollmentCoordinator(
+          native: FakeNative(),
+          api: FakeApi(),
+          passkey: FakePasskey(),
+          isCurrent: (_) async => true,
+        ),
+        custody: custody,
+        sync: SeedSyncChannel(channel),
+        isCurrent: (_) async => true,
+        installId: () async => 'I' * 43,
+        onEraseCheck: (_, through) => changes.add(through),
+        onRetired: (_, through) => retired.add(through),
+        onLocalDisabled: (_) => reconnectRequested = true,
+      )..bindOwner('owner');
+      addTearDown(c.dispose);
+      await c.disable(
+        proof: (
+          owner: 'owner',
+          install: 'I' * 43,
+          epoch: 0,
+          keyId: journalKey,
+          current: () => true,
+          validate: () async => true,
+        ),
+        discard: () async => discardCalled = true,
+      );
+      expect(c.enabled, isFalse);
+      expect(c.eraseUnknown, isTrue);
+      expect(changes, [0]);
+      expect(retired, [0]);
+      expect(discardCalled, isFalse);
+      expect(reconnectRequested, isTrue);
+      c.retiredDiscardSettled('owner', 1);
+      c.retiredDiscardSettled('other', 0);
+      expect(changes, [0]);
+      c.retiredDiscardSettled('owner', 0);
+      expect(changes, [0, null]);
+      expect(c.eraseUnknown, isFalse);
+    },
+  );
+
   test('owner change during install lookup cannot launch enrollment', () async {
     final pending = Completer<String>();
     final native = FakeNative(), api = FakeApi();
