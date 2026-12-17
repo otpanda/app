@@ -27,6 +27,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     this.allowManualEnable,
     this.runExplicitEnrollment,
     this.onRetired,
+    this.onAutomaticRetired,
     this.onEraseCheck,
     this.onLocalDisabled,
   });
@@ -45,6 +46,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   Future<bool> _canReadState(String owner) async =>
       hasLocalAuthority?.call(owner) == true || await isCurrent(owner);
   final void Function(String owner, int through)? onRetired;
+  final void Function(String owner, int through)? onAutomaticRetired;
   final void Function(String owner)? onLocalDisabled;
   final void Function(String owner, int? through)? onEraseCheck;
   final _unconfirmedErase = <String, int>{};
@@ -236,7 +238,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
           receipt.denied &&
           !state.enabled &&
           receipt.through + 1 == state.epoch) {
-        onRetired?.call(who, receipt.through);
+        (onAutomaticRetired ?? onRetired)?.call(who, receipt.through);
         enabled = false;
         confirmed = false;
         message = receipt.complete
@@ -251,7 +253,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       } else if (receipt == null && !state.enabled && state.epoch > 0) {
         // Older local enrollment without an exact successor proof. The
         // disabled custody epoch is still enough to suppress the old display.
-        onRetired?.call(who, state.epoch - 1);
+        (onAutomaticRetired ?? onRetired)?.call(who, state.epoch - 1);
         enabled = false;
         confirmed = false;
       }

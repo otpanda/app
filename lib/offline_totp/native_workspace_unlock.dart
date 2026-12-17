@@ -78,6 +78,7 @@ final class NativeWorkspaceUnlockSession {
     required int previous,
     required int next,
     required bool discard,
+    String? automaticReason,
     required bool Function() current,
   }) async {
     if (!current() || next != previous + 1) {
@@ -107,13 +108,21 @@ final class NativeWorkspaceUnlockSession {
       }
       try {
         if (!current()) throw StateError('Workspace transition ended');
-        predecessor?.advanceRetiredEpoch(next: next, discard: discard);
+        predecessor?.advanceRetiredEpoch(
+          next: next,
+          discard: discard,
+          automaticReason: automaticReason,
+        );
       } finally {
         predecessor?.close();
       }
       final successor = at(next);
       try {
-        successor.rolloverUploadOnly(previous: previous, discard: discard);
+        successor.rolloverUploadOnly(
+          previous: previous,
+          discard: discard,
+          automaticReason: automaticReason,
+        );
         if (!current()) throw StateError('Workspace transition ended');
       } finally {
         successor.close();

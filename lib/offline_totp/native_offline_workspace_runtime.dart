@@ -51,7 +51,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   bool get _queueBlocked {
     final saved = _snapshot;
     return _settlingRetiredQueue ||
-        (saved != null && _eraseCheckPending(saved.ownerId, saved.epoch));
+        (saved != null &&
+            (_eraseCheckPending(saved.ownerId, saved.epoch) ||
+                (!_uploadOnly && _localDenied(saved.ownerId, saved.epoch))));
   }
 
   final _retiredThrough = <String, int>{};

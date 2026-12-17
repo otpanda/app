@@ -73,6 +73,10 @@ void main() {
     'discard-restart',
     'discard-live',
     'reenable',
+    'auto-keep',
+    'auto-reenable',
+    'auto-mismatched-registration',
+    'auto-missing-workspace-key',
   ]) {
     testWidgets('cold offline root, admitted synthetic workspace: $action', (
       t,
@@ -105,12 +109,14 @@ void main() {
         unassigned: const [],
       );
       NativeWorkspaceCache(db).save(snapshot);
-      final reenabling = action == 'reenable';
+      final automatic = action.startsWith('auto-');
+      final wrongRegistration = action == 'auto-mismatched-registration';
+      final noWrappingKey = action == 'auto-missing-workspace-key';
+      final reenabling = action == 'reenable' || action == 'auto-reenable';
+      final keepOnReconnect = action == 'keep-restart' || action == 'auto-keep';
       final liveRecovery = action == 'discard-live';
       final fullQueue =
-          action == 'keep-restart' ||
-          action == 'discard-restart' ||
-          liveRecovery;
+          keepOnReconnect || action == 'discard-restart' || liveRecovery;
       const incarnation = 'fixture-incarnation';
       const textOp = 'fixture-text-operation';
       const tagOp = 'fixture-tag-operation';
@@ -152,6 +158,10 @@ void main() {
         'discard-restart',
         'discard-live',
         'reenable',
+        'auto-keep',
+        'auto-reenable',
+        'auto-mismatched-registration',
+        'auto-missing-workspace-key',
       }.contains(action);
       if (hasPending) {
         PendingAddStore(db).addBatch([
@@ -205,7 +215,10 @@ void main() {
           },
         });
       });
-      var otherWorkspace = false, cleared = false, stale = false;
+      var otherWorkspace = false,
+          cleared = false,
+          stale = false,
+          simulateLoss = false;
       final bound =
           action == 'off' ||
           hasPending ||
@@ -213,7 +226,7 @@ void main() {
           action == 'report';
       var online = false, queuedReport = false, liveOrganization = false;
       final overlapReport = Completer<SessionResponse>();
-      final restart = fullQueue || reenabling;
+      final restart = fullQueue || reenabling || automatic;
       final acknowledged = <Object?>[],
           sent = <Object?>[],
           uploaded = <Object?>[];
@@ -235,8 +248,38 @@ void main() {
       native(
         'workspace-admission',
         (call) async => switch (call.method) {
+          'automaticRecovery'
+              when automatic &&
+                  online &&
+                  cleared &&
+                  !published &&
+                  call.arguments['sessionId'] == 'b' * 64 =>
+            {'scope': scope(), 'reason': 'key_lost'},
+          'automaticRecovery' when wrongRegistration && online && cleared =>
+            throw PlatformException(code: 'SESSION_MISMATCH'),
+          'automaticRecovery' => null,
+          'prepareAutomaticRecovery'
+              when automatic &&
+                  successorPhase == 'confirmed' &&
+                  !published &&
+                  call.arguments['sessionId'] == 'b' * 64 &&
+                  call.arguments['next'] == 1 =>
+            {'scope': scope(), 'reason': 'key_lost'},
+          'finishAutomaticRecovery'
+              when automatic &&
+                  successorPhase == 'confirmed' &&
+                  call.arguments['sessionId'] == 'b' * 64 &&
+                  call.arguments['previous'] == 0 &&
+                  call.arguments['next'] == 1 &&
+                  call.arguments['reason'] == 'key_lost' =>
+            () {
+              steps.add('publish');
+              published = true;
+              return {'scope': scope(1)};
+            }(),
           'prepareRollover'
               when reenabling &&
+                  !automatic &&
                   successorPhase == 'confirmed' &&
                   !published &&
                   call.arguments['sessionId'] == 'b' * 64 &&
@@ -244,6 +287,7 @@ void main() {
             {'scope': scope(), 'queue': 'keep'},
           'finishRollover'
               when reenabling &&
+                  !automatic &&
                   successorPhase == 'confirmed' &&
                   call.arguments['sessionId'] == 'b' * 64 &&
                   call.arguments['previous'] == 0 &&
@@ -266,10 +310,11 @@ void main() {
             'reason': 'DISABLED',
             'scope': null,
           },
-          'retiredForUpload' when restart && online && cleared => {
-            'scope': scope(),
-            'queue': action.startsWith('discard') ? 'discard' : 'keep',
-          },
+          'retiredForUpload' when !automatic && restart && online && cleared =>
+            {
+              'scope': scope(),
+              'queue': action.startsWith('discard') ? 'discard' : 'keep',
+            },
           'discover' => {
             'status': 'ready',
             'createAllowed': false,
@@ -283,12 +328,13 @@ void main() {
           _ => throw PlatformException(code: 'SESSION_MISMATCH'),
         },
       );
-      native(
-        'wrapping-key',
-        (call) async => call.method == 'wrappingKeyRead'
-            ? {'key': key()}
-            : throw StateError('Unexpected wrapping-key mutation'),
-      );
+      native('wrapping-key', (call) async {
+        if (call.method != 'wrappingKeyRead') {
+          fail('Unexpected wrapping-key mutation');
+        }
+        if (noWrappingKey && cleared) return null;
+        return {'key': key()};
+      });
       var nativeGenerations = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
@@ -353,6 +399,8 @@ void main() {
                     'phase': 'confirmed',
                     'actionDigest': 'b' * 64,
                   };
+          case 'syncNativeLossReceipt' when automatic && cleared:
+            return {'through': 0, 'denied': true, 'complete': true};
           case 'syncDisableNotices':
             expectSync(call.arguments, {'owner': owner});
             return {
@@ -403,6 +451,10 @@ void main() {
             };
           case 'generate':
             nativeGenerations++;
+            if (automatic && simulateLoss) {
+              cleared = true;
+              throw PlatformException(code: 'MISSING_KEY');
+            }
             return '123456';
           default:
             throw MissingPluginException(call.method);
@@ -452,7 +504,10 @@ void main() {
           if (online && path == '/v1/manage/session?view=cache-v1') {
             return SessionResponse(
               200,
-              jsonEncode({'ownerId': owner, 'sessionId': 'b' * 64}),
+              jsonEncode({
+                'ownerId': owner,
+                'sessionId': (wrongRegistration ? 'd' : 'b') * 64,
+              }),
             );
           }
           if (online &&
@@ -595,6 +650,19 @@ void main() {
       expect(session.phase, NativeSessionPhase.offline);
       expect(session.session, isNull);
       expect(find.text('Synthetic service'), findsOneWidget);
+      if (automatic) {
+        final account = t.widget<BrowserAccountPage>(
+          find.byType(BrowserAccountPage),
+        );
+        final read = account.localWorkspaceCodes!;
+        expect(await read(owner), isNotNull);
+        simulateLoss = true;
+        expect(await read(owner), isNull);
+        for (var i = 0; i < 8; ++i) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(cleared, isTrue);
+      }
       if (action != 'codes') {
         t.view.physicalSize = const Size(390, 1240);
         t.view.devicePixelRatio = 1;
@@ -611,7 +679,16 @@ void main() {
         await settleUI();
         final tile = find.byKey(const Key('offline-setting-toggle'));
         final setting = t.widget<SwitchListTile>(tile);
-        if (bound) {
+        if (automatic) {
+          expect(setting.value, isFalse);
+          expect(setting.onChanged, isNull);
+          expect(find.text('Turn off offline codes?'), findsNothing);
+          expect(
+            erases,
+            isEmpty,
+            reason: 'only the already-proven native loss erases',
+          );
+        } else if (bound) {
           expect(setting.value, isTrue);
           expect(setting.onChanged, isNotNull);
           await t.ensureVisible(tile);
@@ -716,16 +793,16 @@ void main() {
           await settleUI();
           expect(
             uploaded,
-            action == 'keep-restart' ? ['AAAAAAAAAAAAAAAAAAAAAA'] : isEmpty,
+            keepOnReconnect ? ['AAAAAAAAAAAAAAAAAAAAAA'] : isEmpty,
           );
           if (fullQueue) {
             expect(
               deliveredMetadata,
-              action == 'keep-restart' ? {textOp, tagOp} : isEmpty,
+              keepOnReconnect ? {textOp, tagOp} : isEmpty,
             );
           }
           expect(nativeGenerations, generationsAtOff);
-          if (action == 'keep-restart') {
+          if (keepOnReconnect) {
             final account = t.widget<BrowserAccountPage>(
               find.byType(BrowserAccountPage),
             );
@@ -769,20 +846,29 @@ void main() {
             await t.ensureVisible(tile);
             await t.tap(find.text('Offline authenticator codes'));
             await settleUI();
-            expect(sent, [notice]);
-            expect(
-              steps,
-              ['enable'],
-              reason: 'no server enrollment begin while the OFF report is unresolved',
-            );
-            overlapReport.complete(const SessionResponse(404, '{}'));
-            await settleUI();
-            expect(acknowledged, isEmpty);
-            expect(
-              queuedReport,
-              isTrue,
-              reason: 'old server did not acknowledge the notice',
-            );
+            if (automatic) {
+              expect(
+                sent,
+                isEmpty,
+                reason:
+                    'automatic loss never signs or queues a manual OFF notice',
+              );
+            } else {
+              expect(sent, [notice]);
+              expect(
+                steps,
+                ['enable'],
+                reason: 'no server enrollment begin while the OFF report is unresolved',
+              );
+              overlapReport.complete(const SessionResponse(404, '{}'));
+              await settleUI();
+              expect(acknowledged, isEmpty);
+              expect(
+                queuedReport,
+                isTrue,
+                reason: 'old server did not acknowledge the notice',
+              );
+            }
             expect(steps, [
               'enable',
               'context',
@@ -819,11 +905,27 @@ void main() {
           );
           expect(
             PendingAddStore(reopened).list(),
-            action == 'keep' || reenabling ? hasLength(1) : isEmpty,
+            action == 'keep' || reenabling || wrongRegistration || noWrappingKey
+                ? hasLength(1)
+                : isEmpty,
           );
           if (fullQueue) {
             expect(DurableWorkspaceEdits(reopened).read().pending, isEmpty);
             expect(DurableOrganizationOutbox(reopened).pending(), isEmpty);
+          }
+          if (action == 'auto-reenable') {
+            expect(
+              reopened.rolloverUploadOnly(
+                previous: 0,
+                discard: false,
+                automaticReason: 'key_lost',
+              ),
+              {'local-fixturefixturefixture'},
+            );
+            expect(
+              () => reopened.rolloverUploadOnly(previous: 0, discard: false),
+              throwsFormatException,
+            );
           }
           reopened.close();
         }

@@ -304,11 +304,54 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     return active(generation) && authenticated() ? settled : null;
   }
 
-  Future<bool> rolloverAuthenticated(
+  Future<bool> openAutomaticRetiredForUpload(
     String owner,
     String sessionId,
     bool Function() authenticated,
   ) async {
+    final generation = _generation;
+    var opened = false;
+    await _serial(() async {
+      bool current() => active(generation) && authenticated();
+      if (!current()) return;
+      final proof = await admission.automaticRecovery(owner, sessionId);
+      if (!current() || proof == null) return;
+      if (scope?.same(proof.scope) != true ||
+          !uploadOnly ||
+          runtime.phase != NativeOfflineWorkspacePhase.ready ||
+          runtime.snapshot == null) {
+        await _open(
+          proof.scope,
+          false,
+          generation,
+          uploadOnly: true,
+          authenticated: authenticated,
+        );
+      }
+      opened = current() && uploadOnly && scope?.same(proof.scope) == true;
+    });
+    return opened && active(generation) && authenticated();
+  }
+
+  Future<bool> rolloverAuthenticated(
+    String owner,
+    String sessionId,
+    bool Function() authenticated,
+  ) =>
+      _rolloverAuthenticated(owner, sessionId, authenticated, automatic: false);
+
+  Future<bool> automaticRolloverAuthenticated(
+    String owner,
+    String sessionId,
+    bool Function() authenticated,
+  ) => _rolloverAuthenticated(owner, sessionId, authenticated, automatic: true);
+
+  Future<bool> _rolloverAuthenticated(
+    String owner,
+    String sessionId,
+    bool Function() authenticated, {
+    required bool automatic,
+  }) async {
     final generation = _generation;
     var published = false;
     await _serial(() async {
@@ -316,13 +359,18 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       if (!current()) return;
       final state = await custody.readOwnerState(owner);
       if (!current() || !state.enabled || scope?.epoch == state.epoch) return;
-      final prepared = await admission.prepareRollover(
-        owner,
-        state.epoch,
-        sessionId,
-      );
-      if (!current() || prepared == null) return;
-      final previous = prepared.scope;
+      final auto = automatic
+          ? await admission.prepareAutomaticRecovery(
+              owner,
+              state.epoch,
+              sessionId,
+            )
+          : null;
+      final manual = automatic
+          ? null
+          : await admission.prepareRollover(owner, state.epoch, sessionId);
+      final previous = auto?.scope ?? manual?.scope;
+      if (!current() || previous == null) return;
       // Close old database and remove its dispatch authority before changing
       // its epoch. A response for the retired mount cannot update the new one.
       scope = null;
@@ -336,15 +384,18 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         install: previous.install,
         previous: previous.epoch,
         next: state.epoch,
-        discard: prepared.discard,
+        discard: manual?.discard ?? false,
+        automaticReason: auto?.reason.wire,
         current: current,
       );
       if (!current()) return;
-      final next = await admission.finishRollover(
-        previous,
-        state.epoch,
-        sessionId,
-      );
+      final next = auto != null
+          ? await admission.finishAutomaticRecovery(
+              auto,
+              state.epoch,
+              sessionId,
+            )
+          : await admission.finishRollover(previous, state.epoch, sessionId);
       if (!current()) return;
       // Do not stage any previously published Codes view as new data. Wait
       // for the first genuinely refreshed authenticated result for this scope.

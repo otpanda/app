@@ -271,6 +271,19 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     unawaited(offlineEnrollment.eraseUnreadable(owner));
   }
 
+  void _automaticRetirementObserved(String owner, int through) {
+    final bound = _boundOffScope;
+    if (bound != null && bound.owner == owner && bound.epoch <= through) {
+      _boundOffScope = null;
+    }
+    final pending = _pendingOffScope;
+    if (pending != null && pending.owner == owner && pending.epoch <= through) {
+      _pendingOffScope = null;
+    }
+    offlineRuntime.retireLocalCodesThrough(owner, through);
+    unawaited(_admitWorkspace());
+  }
+
   NativeWorkspaceScope? _boundOffScope;
   NativeWorkspaceScope? _pendingOffScope;
   bool _signingOut = false;
@@ -299,6 +312,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   Future<void> _readBoundOfflineAuthority(NativeWorkspaceScope scope) async {
     if (_signingOut ||
+        !offlineRuntime.canPresentOrEdit ||
         !_offScopeCurrent(scope) ||
         identical(_pendingOffScope, scope) ||
         identical(_boundOffScope, scope)) {
@@ -308,7 +322,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _pendingOffScope = scope;
     try {
       await workspace.admission.requireBoundSession(scope);
-      if (!_offScopeCurrent(scope) ||
+      if (!offlineRuntime.canPresentOrEdit ||
+          !_offScopeCurrent(scope) ||
           controller.identityEpoch != identity ||
           localLock.lockGeneration != lock ||
           !identical(_pendingOffScope, scope)) {
@@ -465,6 +480,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         if (authenticated() &&
             (scope == null ||
                 _boundOffScope != scope ||
+                !offlineRuntime.canPresentOrEdit ||
                 !offlineEnrollment.enabled)) {
           try {
             final binding = await bridge.read(
@@ -478,34 +494,57 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 record['sessionId'] is String &&
                 authenticated()) {
               final id = record['sessionId'] as String;
-              if (offlineEnrollment.confirmed &&
-                  await workspace.rolloverAuthenticated(
-                    owner,
-                    id,
-                    authenticated,
-                  )) {
-                final fresh = workspace.scope;
-                if (fresh != null) await _readBoundOfflineAuthority(fresh);
-              } else if (scope != null &&
+              if (scope != null &&
                   scope.owner == owner &&
                   _offScopeCurrent(scope) &&
-                  offlineEnrollment.enabled &&
-                  !workspace.uploadOnly) {
+                  offlineRuntime.canPresentOrEdit &&
+                  offlineEnrollment.enabled) {
                 await workspace.admission.bindSession(scope, id);
                 await _readBoundOfflineAuthority(scope);
               } else {
-                // Cold reads cannot enter here: native committed OFF, exact
-                // old binding and a live server session are all required.
-                final settled = await workspace.openRetiredForUpload(
+                // A live exact registration and a cause-specific native
+                // retirement record are required even for upload-only access.
+                final automatic = await workspace.admission.automaticRecovery(
                   owner,
                   id,
-                  authenticated,
                 );
-                if (authenticated() && settled?.discard == true) {
-                  offlineEnrollment.retiredDiscardSettled(
+                if (!authenticated()) return;
+                final rolled =
+                    offlineEnrollment.confirmed &&
+                    (automatic != null
+                        ? await workspace.automaticRolloverAuthenticated(
+                            owner,
+                            id,
+                            authenticated,
+                          )
+                        : await workspace.rolloverAuthenticated(
+                            owner,
+                            id,
+                            authenticated,
+                          ));
+                if (rolled) {
+                  final fresh = workspace.scope;
+                  if (fresh != null) await _readBoundOfflineAuthority(fresh);
+                } else if (automatic != null) {
+                  // Automatic cleanup never destroys the queue or uses the
+                  // old workspace for display or generation. Reconnect drains it.
+                  await workspace.openAutomaticRetiredForUpload(
                     owner,
-                    settled!.scope.epoch,
+                    id,
+                    authenticated,
                   );
+                } else {
+                  final settled = await workspace.openRetiredForUpload(
+                    owner,
+                    id,
+                    authenticated,
+                  );
+                  if (authenticated() && settled?.discard == true) {
+                    offlineEnrollment.retiredDiscardSettled(
+                      owner,
+                      settled!.scope.epoch,
+                    );
+                  }
                 }
               }
             }
@@ -712,7 +751,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     offlineStatus = SeedStatusCoordinator(
       statusTransport,
       statusNative,
-      onRetired: offlineRuntime.retireLocalCodesThrough,
+      onRetired: _automaticRetirementObserved,
       onKeyLoss: eraseUnreadableOfflineCopies,
     );
     final seedApi = SeedEnrollmentHttp(
@@ -742,6 +781,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       custody: AndroidSeedCustody(),
       sync: seedNative,
       onRetired: offlineRuntime.retireLocalCodesThrough,
+      onAutomaticRetired: _automaticRetirementObserved,
       onEraseCheck: offlineRuntime.setEraseCheck,
       onLocalDisabled: (owner) {
         unawaited(_reportOfflineDisabled(owner));
@@ -781,6 +821,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           controller.identityEpoch == identity &&
           controller.phase == NativeSessionPhase.signedIn &&
           offlineRuntime.snapshot?.ownerId == scope.owner &&
+          (workspace.uploadOnly || offlineRuntime.canPresentOrEdit) &&
           offlineRuntime.syncStore != null;
     }
 
