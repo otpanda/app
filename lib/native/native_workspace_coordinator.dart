@@ -375,7 +375,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       }
       await admission.confirm(admitted.scope);
       if (!active(generation)) return;
-      scope = admitted.scope;
+      // The confirmed identifier may be reboxed by native, but the mounted
+      // authority is unchanged. Preserve the exact current scope token.
+      if (scope?.same(admitted.scope) != true) scope = admitted.scope;
       _published();
     } catch (_) {
       if (active(generation)) {

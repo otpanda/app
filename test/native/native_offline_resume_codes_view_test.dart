@@ -35,7 +35,7 @@ class _FixtureAdmission extends NativeWorkspaceAdmission {
   _FixtureAdmission(this.scope, this.reopen);
   final NativeWorkspaceScope scope;
   final Future<void> reopen;
-  bool reopened = false;
+  bool reopened = false, reboxScope = false;
   bool absent = false, unreadable = false;
   Future<void>? hold;
   int reads = 0;
@@ -43,7 +43,18 @@ class _FixtureAdmission extends NativeWorkspaceAdmission {
   Future<({NativeWorkspaceScope scope, bool create})> admit(
     String owner,
     int epoch,
-  ) async => (scope: scope, create: true);
+  ) async => (
+    scope: reboxScope
+        ? NativeWorkspaceScope(
+            scope.owner,
+            scope.install,
+            scope.epoch,
+            scope.namespace,
+            scope.path,
+          )
+        : scope,
+    create: !reboxScope,
+  );
   @override
   Future<void> confirm(NativeWorkspaceScope scope) async {}
   @override
@@ -168,6 +179,9 @@ void main() {
     'local-next-unannounced-key-loss',
     'local-period-refresh',
     'local-online-transport-pending',
+    'local-projection-refresh-offline',
+    'local-projection-refresh-online',
+    'local-equivalent-readmit-online',
     'local-online-fallback-source',
     'local-online-dedup',
     'local-online-dedup-denied',
@@ -182,7 +196,15 @@ void main() {
     final onlinePending = mode == 'local-online-transport-pending';
     final sourceFallback = mode == 'local-online-fallback-source';
     final dedup = mode.startsWith('local-online-dedup');
-    final online = onlinePending || sourceFallback || dedup;
+    final projectionRefresh = mode.startsWith('local-projection-refresh-');
+    final equivalentReadmit = mode == 'local-equivalent-readmit-online';
+    final stableAuthorityChange = projectionRefresh || equivalentReadmit;
+    final online =
+        onlinePending ||
+        sourceFallback ||
+        dedup ||
+        mode.endsWith('refresh-online') ||
+        equivalentReadmit;
     final expired = mode == 'expired' || (prototype && !online);
     final malformed = mode == 'committed-malformed';
     final committed = mode == 'committed' || malformed;
@@ -390,7 +412,7 @@ void main() {
       );
       expect(find.text('Local service'), findsOneWidget);
       final afterResume = bridge.batches;
-      if (!sourceFallback && !dedup) {
+      if (!sourceFallback && !dedup && !stableAuthorityChange) {
         expect(afterResume, expired ? before : before + 1);
       }
       for (var i = 0; i < (prototype ? 5 : 2); i++) {
@@ -406,6 +428,92 @@ void main() {
           '${shown.substring(0, 4)} ${shown.substring(4)}',
         );
         expect(localGlyphs, findsOneWidget);
+        if (stableAuthorityChange) {
+          // Keep time, identity, exact admission and visible eligible entries
+          // unchanged. Only the projected snapshot object is replaced.
+          final saved = runtime.snapshot!;
+          if (equivalentReadmit) {
+            final before = coordinator.scope!;
+            admission.reboxScope = true;
+            await t.runAsync(() => coordinator.admitAuthenticated('owner'));
+            expect(coordinator.scope!.same(before), isTrue);
+            final admitted = runtime.snapshot!;
+            expect(
+              admitted.entries.map((e) => (e.id, e.manage, e.totp)),
+              saved.entries.map((e) => (e.id, e.manage, e.totp)),
+            );
+            // An ordinary same-snapshot rebuild, not a metadata change.
+            runtime.adoptLocalSnapshot(admitted);
+          } else {
+            runtime.adoptLocalSnapshot(
+              NativeWorkspaceSnapshot(
+                ownerId: saved.ownerId,
+                installId: saved.installId,
+                epoch: saved.epoch,
+                savedAtMs: saved.savedAtMs + 1,
+                entries: saved.entries,
+                codes: saved.codes,
+                sources: saved.sources,
+                unassigned: saved.unassigned,
+              ),
+            );
+          }
+          await t.pump();
+          expect(coordinator.hasLocalView, isTrue);
+          expect(now, lessThan(current.expiresAt));
+          final disappeared = localGlyphs.evaluate().isEmpty;
+          final renderedDashes =
+              find.text('--- ---').evaluate().isNotEmpty ||
+              find.text('---- ----').evaluate().isNotEmpty;
+          expect(
+            disappeared,
+            renderedDashes,
+            reason: 'the affected tile falls back to dash placeholders',
+          );
+          now += 1000;
+          await t.pump(const Duration(seconds: 1));
+          await t.pump();
+          expect(
+            localGlyphs,
+            findsOneWidget,
+            reason: 'the same valid code returns',
+          );
+          expect(
+            disappeared,
+            isFalse,
+            reason: 'a change with no admission or eligibility impact must not drop an already displayed code',
+          );
+          final proof = (await runtime.readLocalDisplay('owner'))!;
+          expect(proof.current(), isTrue);
+          runtime.adoptLocalSnapshot(
+            NativeWorkspaceSnapshot(
+              ownerId: saved.ownerId,
+              installId: saved.installId,
+              epoch: saved.epoch,
+              savedAtMs: now,
+              entries: saved.entries.map(
+                (entry) => ManagedEntry.local(
+                  entry.id,
+                  entry.service,
+                  entry.account,
+                  entry.expectedDigits == 6 ? 8 : 6,
+                ),
+              ),
+              codes: const [],
+              sources: saved.sources,
+              unassigned: saved.unassigned,
+            ),
+          );
+          expect(proof.current(), isFalse);
+          runtime.adoptLocalSnapshot(saved);
+          expect(
+            proof.current(),
+            isFalse,
+            reason: 'old eligibility never returns',
+          );
+          await t.pumpWidget(const SizedBox());
+          return;
+        }
         expect(controller.store.sessionExpired(now), expired);
         if (!sourceFallback && !dedup) {
           expect(bridge.batches, onlinePending ? before + 1 : before);

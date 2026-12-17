@@ -29,7 +29,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   NativeWorkspaceSnapshot? _snapshot;
   NativeWorkspaceUnlockSession? _session;
   NativeWorkspaceCodeReader? _codes;
-  int _generation = 0;
+  int _generation = 0, _displayProjectionRevision = 0;
   bool _disposed = false;
   bool Function()? _unlocked;
   List<ReceivedCode> _local = const [];
@@ -845,17 +845,20 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   /// The expiry display uses a fresh, single-period read, never a saved code
   /// or the mixed local/server batch route. Its result cannot outlive the
-  /// exact mounted snapshot or unlock lifetime that authorized the read.
+  /// mounted entry policy or unlock lifetime that authorized the read.
   Future<LocalDisplayResult?> readLocalDisplay(
     String owner, {
     Map<String, int>? periodStarts,
   }) async {
     final saved = snapshot, custody = _custody, generation = _generation;
+    final projectionRevision = _displayProjectionRevision;
     if (saved == null || custody == null || owner != saved.ownerId) return null;
     bool current() =>
         !_disposed &&
         generation == _generation &&
-        identical(snapshot, saved) &&
+        _displayProjectionRevision == projectionRevision &&
+        snapshot != null &&
+        identical(_custody, custody) &&
         !_localDenied(owner, saved.epoch);
     if (!current()) return null;
     final reader = NativeWorkspaceCodeReader(
@@ -928,7 +931,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
     final kept = _keepPending(saved);
     session.cache.save(kept);
-    _snapshot = kept;
+    _setDisplayProjection(kept);
     _local = const [];
     notifyListeners();
   }
@@ -954,18 +957,34 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     // A metadata-only edit keeps eligible codes, but a removal or a changed
     // digit policy must never let a previous period return on reappearance.
     _local = _eligibleLocalCodes(saved, _local);
-    _snapshot = saved;
+    _setDisplayProjection(saved);
     notifyListeners();
   }
+
+  // A metadata-only republish is not a new authorization. Any changed entry
+  // eligibility invalidates old period proofs, even if later restored.
+  void _setDisplayProjection(NativeWorkspaceSnapshot saved) {
+    final previous = _snapshot;
+    if (previous == null ||
+        previous.ownerId != saved.ownerId ||
+        previous.installId != saved.installId ||
+        previous.epoch != saved.epoch ||
+        !mapEquals(_displayPolicy(previous), _displayPolicy(saved))) {
+      _displayProjectionRevision++;
+    }
+    _snapshot = saved;
+  }
+
+  static Map<String, int?> _displayPolicy(NativeWorkspaceSnapshot saved) => {
+    for (final entry in saved.entries)
+      if (entry.manage && entry.totp) entry.id: entry.expectedDigits,
+  };
 
   static List<ReceivedCode> _eligibleLocalCodes(
     NativeWorkspaceSnapshot saved,
     Iterable<ReceivedCode> codes,
   ) {
-    final authorized = {
-      for (final entry in saved.entries)
-        if (entry.manage && entry.totp) entry.id: entry.expectedDigits,
-    };
+    final authorized = _displayPolicy(saved);
     return List.unmodifiable(
       codes.where((code) {
         if (!authorized.containsKey(code.entryId)) return false;
