@@ -182,6 +182,42 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
+  /// Automatic cleanup after positive key loss (Abraham's settled #526
+  /// behavior): the device key is gone, so this owner's offline copies can
+  /// never be read again. Delete them now — offline allowed, no server notice
+  /// owed, same local erase as [disable]. Never called for a locked,
+  /// unavailable or tampered store: those are recoverable or unproven.
+  Future<void> eraseUnreadable(String who) async {
+    final generation = _generation;
+    if (who != owner || _disposed || busy || eraseUnknown) return;
+    busy = true;
+    _emit();
+    try {
+      final state = await custody.readOwnerState(who);
+      if (_disposed || generation != _generation) return;
+      _unconfirmedErase[who] = state.epoch;
+      onEraseCheck?.call(who, state.epoch);
+      final erased = await sync.erase(
+        owner: who,
+        epoch: state.epoch,
+        reason: SeedEraseReason.disable,
+      );
+      onRetired?.call(who, erased.retiredThrough);
+      _finishEraseCheck(who);
+      if (_disposed || generation != _generation) return;
+      enabled = false;
+      confirmed = false;
+      message = erased.complete
+          ? null
+          : 'Offline codes are off. Key cleanup is still pending.';
+    } catch (_) {
+      // Leave the state for the unconfirmed-erase reconciliation to settle.
+    } finally {
+      busy = false;
+      _emit();
+    }
+  }
+
   /// Toggle off: stop offline capability for this owner and delete every
   /// offline key and seed, locally and (through the owed server delete the
   /// status loop retries) on the server. The UI confirms before calling.

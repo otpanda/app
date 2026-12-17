@@ -111,6 +111,9 @@ class FixtureV3(private val ctx: Context, private val out: (String) -> Unit) {
             need((okv(call("syncStatusApply", mapOf("owner" to o, "keyId" to keyId, "state" to "key-revoked"))) as Map<*, *>)["outcome"] == "purged", "revoked status for the active key purges")
             need(statusKey(o) == null && !core.enrolled(o), "no status key id after the purge")
             need(seedAliases().isEmpty() && custody.readCatalog(o).entries.isEmpty(), "the sync key is deleted and no seeds remain")
+            val re = enroll(o)
+            need(re["keyId"] != keyId && core.enrolled(o) && statusKey(o) == re["keyId"], "re-enroll after the purge provisions a fresh key, never the revoked one")
+            need(seedAliases().size == 1, "exactly one sync key alias after the post-purge re-enroll")
         }
         "v3-missing" -> {
             val e = enroll(o); val keyId = e["keyId"] as String

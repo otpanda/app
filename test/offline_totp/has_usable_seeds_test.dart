@@ -173,4 +173,61 @@ void main() {
       );
     },
   );
+
+  test(
+    'a positively gone wrapping key is reported; transient states are not',
+    () async {
+      final custody = FakeSeedCustody();
+      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
+      addTearDown(runtime.dispose);
+      final dir = Directory.systemTemp.createTempSync('key-loss-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      await runtime.open(
+        keys: FakeSecretStore(),
+        custody: custody,
+        namespace: 'fixture',
+        path: '${dir.path}/db',
+        owner: owner,
+        install: install,
+        epoch: 0,
+        admittedFreshWorkspace: true,
+        stillLocallyUnlocked: () => true,
+      );
+      await custody.enableOwner(owner, epoch: 0);
+      await custody.provision(
+        ownerId: owner,
+        entryId: 'a',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 6,
+        period: 30,
+        seed: Uint8List.fromList(List<int>.generate(20, (i) => i + 7)),
+        epoch: 0,
+      );
+      runtime.publishAuthenticated(
+        NativeWorkspaceSnapshot(
+          ownerId: owner,
+          installId: install,
+          epoch: 0,
+          savedAtMs: 1797400000000,
+          entries: const [ManagedEntry('a', 'S', '', true, true)],
+          codes: const [],
+          sources: const [],
+          unassigned: const [],
+        ),
+      );
+      final lost = <String>[];
+      runtime.onKeyLoss = lost.add;
+      custody.locked = true;
+      await runtime.refreshLocalCodes();
+      expect(lost, isEmpty, reason: 'a locked store is recoverable');
+      custody.locked = false;
+      custody.loseKey();
+      await runtime.refreshLocalCodes();
+      expect(lost, [owner], reason: 'the wrapping key is gone for good');
+      custody.unavailable = true;
+      await runtime.refreshLocalCodes();
+      expect(lost, [owner], reason: 'an unavailable store is recoverable');
+    },
+  );
 }

@@ -201,15 +201,20 @@ void main() {
     expect(custody.generatedRequests, [('entry', 60)]);
     expect(custody.generateBatchCalls, 0);
     custody.loseKey();
-    final lost = await reader.readWithRouting(
-      visible,
-      periodStarts: {'entry': 60000},
-    );
-    expect(lost.codes, isEmpty);
-    expect(
-      lost.invalidated,
-      isEmpty,
-      reason: 'key-use failure did not report removal',
+    // A positively gone wrapping key surfaces for the key-loss cleanup
+    // (#526); it is never swallowed as an ordinary unreadable entry.
+    await expectLater(
+      () => reader.readWithRouting(
+        visible,
+        periodStarts: {'entry': 60000},
+      ),
+      throwsA(
+        isA<CustodyException>().having(
+          (e) => e.error,
+          'error',
+          CustodyError.missingKey,
+        ),
+      ),
     );
     await custody.delete('owner', 'entry', seedVersion: 1);
     final removed = await reader.readWithRouting(

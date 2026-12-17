@@ -135,6 +135,51 @@ void main() {
       c.dispose();
     },
   );
+  test('eraseUnreadable deletes offline copies even while offline', () async {
+    const channel2 = MethodChannel('otpanda.seedSync.keyLossTest');
+    final erased = <Map<Object?, Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel2, (call) async {
+          if (call.method == 'syncErase') {
+            erased.add(call.arguments as Map<Object?, Object?>);
+            return {
+              'seedsPurged': true,
+              'keyDeleted': true,
+              'epoch': 1,
+              'retiredThrough': 0,
+            };
+          }
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel2, null);
+    });
+    final api = FakeApi();
+    var online = true;
+    final c = NativeOfflineEnrollment(
+      enrollment: SeedEnrollmentCoordinator(
+        native: FakeNative(),
+        api: api,
+        passkey: FakePasskey(),
+        isCurrent: (_) async => online,
+      ),
+      custody: FakeSeedCustody(),
+      sync: SeedSyncChannel(channel2),
+      isCurrent: (_) async => online,
+      installId: () async => 'I' * 43,
+    )..bindOwner('owner');
+    addTearDown(c.dispose);
+    await c.setUp();
+    expect(c.confirmed, isTrue);
+    online = false;
+    await c.eraseUnreadable('owner');
+    expect(erased, hasLength(1));
+    expect(c.enabled, isFalse);
+    expect(c.confirmed, isFalse);
+    expect(c.message, isNull);
+  });
+
   test('a sign-in grant never reverses an opt-out', () async {
     final custody = FakeSeedCustody();
     await custody.clearOwner('owner', epoch: 0);

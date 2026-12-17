@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/offline_totp/seed_status_coordinator.dart';
+import 'package:otpanda_client/offline_totp/seed_sync_channel.dart';
 
 class Native implements SeedStatusNative {
   @override
@@ -22,6 +23,8 @@ class Native implements SeedStatusNative {
     retries++;
   }
 
+  SeedSyncFailure? signFailure;
+
   @override
   Future<String> signStatus({
     required String owner,
@@ -29,6 +32,7 @@ class Native implements SeedStatusNative {
     required String challenge,
     required int expiresAt,
   }) async {
+    if (signFailure != null) throw signFailure!;
     if (signThrows) throw StateError("sign");
     signs++;
     asked = askedKeyId;
@@ -242,6 +246,30 @@ void main() {
       );
       expect(n.asked, 'keyA');
       expect(n.key, 'keyB');
+    },
+  );
+  test(
+    'a positively gone device key triggers cleanup, never a retry',
+    () async {
+      final native = Native()
+        ..signFailure = const SeedSyncFailure(SeedSyncFailureKind.missingKey);
+      var lost = 0;
+      final c = SeedStatusCoordinator(
+        Transport(),
+        native,
+        onKeyLoss: (_) => lost++,
+      );
+      expect(await c.check('owner'), SeedStatusResult.deferred);
+      expect(lost, 1);
+      final transient = Native()
+        ..signFailure = const SeedSyncFailure(SeedSyncFailureKind.unavailable);
+      final c2 = SeedStatusCoordinator(
+        Transport(),
+        transient,
+        onKeyLoss: (_) => lost++,
+      );
+      expect(await c2.check('owner'), SeedStatusResult.retry);
+      expect(lost, 1, reason: 'transient errors never delete');
     },
   );
 }

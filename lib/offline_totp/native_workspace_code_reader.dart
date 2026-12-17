@@ -96,9 +96,14 @@ final class NativeWorkspaceCodeReader {
             'receivedAt': start,
             'expiresAt': end,
           });
-        } catch (_) {
+        } catch (e) {
           // Missing/unreadable key: no code for the requested period. Do not
           // treat an unannounced provider failure as an observed removal.
+          // A positively gone wrapping key is different: it can never read
+          // again, so it surfaces for the key-loss cleanup.
+          if (e is CustodyException && e.error == CustodyError.missingKey) {
+            rethrow;
+          }
           return null;
         }
       }),
