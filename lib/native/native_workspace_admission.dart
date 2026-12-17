@@ -47,6 +47,20 @@ final class NativeWorkspaceScope {
       path == other.path;
 }
 
+enum AutomaticWorkspaceReason {
+  revoked('revoked'),
+  generationChanged('generation_changed'),
+  keyLost('key_lost');
+
+  const AutomaticWorkspaceReason(this.wire);
+  final String wire;
+}
+
+typedef AutomaticWorkspaceProof = ({
+  NativeWorkspaceScope scope,
+  AutomaticWorkspaceReason reason,
+});
+
 /// No bearer or account authority is inferred by this adapter. Admit is called
 /// only after an authenticated current-owner read by the native composition.
 class NativeWorkspaceAdmission {
@@ -191,6 +205,86 @@ class NativeWorkspaceAdmission {
       throw StateError('Workspace successor mismatch');
     }
     return scope;
+  }
+
+  AutomaticWorkspaceProof? _automaticProof(
+    Map<Object?, Object?>? raw,
+    String owner, [
+    int? next,
+  ]) {
+    if (raw == null) return null;
+    final scope = NativeWorkspaceScope.parse(raw['scope']);
+    final reason = AutomaticWorkspaceReason.values
+        .where((value) => value.wire == raw['reason'])
+        .firstOrNull;
+    if (raw.length != 2 ||
+        reason == null ||
+        scope.owner != owner ||
+        (next != null && scope.epoch + 1 != next)) {
+      throw StateError('Invalid automatic recovery proof');
+    }
+    return (scope: scope, reason: reason);
+  }
+
+  Future<AutomaticWorkspaceProof?> automaticRecovery(
+    String owner,
+    String sessionId,
+  ) async => _automaticProof(
+    await channel.invokeMapMethod<Object?, Object?>('automaticRecovery', {
+      'owner': owner,
+      'sessionId': sessionId,
+    }),
+    owner,
+  );
+
+  Future<AutomaticWorkspaceProof?> prepareAutomaticRecovery(
+    String owner,
+    int next,
+    String sessionId,
+  ) async => _automaticProof(
+    await channel.invokeMapMethod<Object?, Object?>(
+      'prepareAutomaticRecovery',
+      {'owner': owner, 'next': next, 'sessionId': sessionId},
+    ),
+    owner,
+    next,
+  );
+
+  Future<NativeWorkspaceScope> finishAutomaticRecovery(
+    AutomaticWorkspaceProof previous,
+    int next,
+    String sessionId,
+  ) async {
+    final scope = previous.scope;
+    if (scope.epoch + 1 != next) {
+      throw StateError('Invalid automatic successor');
+    }
+    final raw = await channel.invokeMapMethod<Object?, Object?>(
+      'finishAutomaticRecovery',
+      {
+        'owner': scope.owner,
+        'previous': scope.epoch,
+        'next': next,
+        'reason': previous.reason.wire,
+        'sessionId': sessionId,
+      },
+    );
+    if (raw == null || raw.length != 1) {
+      throw StateError('Automatic recovery unavailable');
+    }
+    final result = NativeWorkspaceScope.parse(raw['scope']);
+    if (!result.same(
+      NativeWorkspaceScope(
+        scope.owner,
+        scope.install,
+        next,
+        scope.namespace,
+        scope.path,
+      ),
+    )) {
+      throw StateError('Invalid automatic successor');
+    }
+    return result;
   }
 
   Future<void> invalidate(String owner) async {

@@ -16,6 +16,58 @@ import '../offline_totp/fake_seed_custody.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'automatic proof cannot be parsed as a manual choice or changed scope',
+    () async {
+      const channel = MethodChannel('test/automatic-recovery-proof');
+      final broker =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final scope = {
+        'owner': 'owner',
+        'install': 'I' * 43,
+        'epoch': 3,
+        'namespace': 'fixture',
+        'path': '/fixture/workspace',
+      };
+      final session = 'b' * 64;
+      Map<String, Object?>? reply;
+      broker.setMockMethodCallHandler(channel, (_) async => reply);
+      addTearDown(() => broker.setMockMethodCallHandler(channel, null));
+      final admission = NativeWorkspaceAdmission(channel: channel);
+      expect(await admission.automaticRecovery('owner', session), isNull);
+      reply = {'scope': scope, 'reason': 'key_lost'};
+      final proof = (await admission.automaticRecovery('owner', session))!;
+      expect(proof.reason, AutomaticWorkspaceReason.keyLost);
+      expect(proof.scope.epoch, 3);
+      await expectLater(
+        admission.prepareAutomaticRecovery('owner', 5, session),
+        throwsStateError,
+      );
+      expect(
+        (await admission.prepareAutomaticRecovery('owner', 4, session))?.reason,
+        AutomaticWorkspaceReason.keyLost,
+      );
+      reply = {'scope': scope, 'reason': 'keep'};
+      await expectLater(
+        admission.automaticRecovery('owner', session),
+        throwsStateError,
+      );
+      reply = {
+        'scope': {...scope, 'epoch': 4, 'path': '/fixture/other'},
+      };
+      await expectLater(
+        admission.finishAutomaticRecovery(proof, 4, session),
+        throwsStateError,
+      );
+      reply = {
+        'scope': {...scope, 'epoch': 4},
+      };
+      expect(
+        (await admission.finishAutomaticRecovery(proof, 4, session)).epoch,
+        4,
+      );
+    },
+  );
   test('verified re-ON resumes an interrupted epoch write without reprovisioning the retained queue', () async {
     const owner = 'owner';
     final dir = Directory.systemTemp.createTempSync('workspace-rollover-');
