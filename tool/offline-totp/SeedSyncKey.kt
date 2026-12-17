@@ -46,6 +46,11 @@ interface SyncStateStore {
     fun read(key: String): String?
     /** Atomic replace. A failed write must leave the previous document intact. */
     fun write(key: String, text: String)
+    /** Checked replacement of an irreversible OFF record. Returns only after
+     * file and directory sync are confirmed. A failed call is ambiguous. */
+    fun writeChecked(key: String, text: String)
+    /** Confirm and fsync exactly this existing state before a physical retry. */
+    fun confirmChecked(key: String, text: String)
     /** Every stored key. An unlistable store must throw, never return an empty set. */
     fun keys(): Set<String>
 }
@@ -98,6 +103,9 @@ private const val MAX_DENY = 16
 internal enum class Owed { NONE, PURGE, DISABLE }
 
 internal data class SyncKeyRef(val keyId: String, val alias: String)
+internal enum class OffQueueChoice { KEEP, DISCARD }
+internal data class RetiredOffWorkspace(val install: String, val epoch: Long, val queue: OffQueueChoice)
+internal data class SeedDisableNotice(val keyId: String, val install: String, val generation: Long, val signature: String)
 
 internal class SyncState(val owner: String) {
     var active: SyncKeyRef? = null
@@ -109,6 +117,8 @@ internal class SyncState(val owner: String) {
     var owed = Owed.NONE
     var owedEpoch: Long? = null
     val deny = ArrayList<SyncKeyRef>()
+    val disableNotices = ArrayList<SeedDisableNotice>()
+    val retiredOff = ArrayList<RetiredOffWorkspace>()
 
     fun encode(): String = buildString {
         append(SYNC_HEADER).append('\n').append("owner ").append(Base64.getUrlEncoder().withoutPadding().encodeToString(owner.toByteArray(Charsets.UTF_8))).append('\n')
@@ -117,6 +127,8 @@ internal class SyncState(val owner: String) {
         append("epoch ").append(owedEpoch?.toString() ?: "none").append('\n')
         if (active != null && publicPoint != null) append("enrollment $enrollmentPhase $publicPoint ${signedAction ?: "none"}\n")
         for (d in deny.sortedWith(compareBy({ it.alias }, { it.keyId }))) append("deny ${d.keyId} ${d.alias}\n")
+        for (n in disableNotices.sortedBy { it.install }) append("disable ${n.keyId} ${n.install} ${n.generation} ${n.signature}\n")
+        for (r in retiredOff.sortedBy { it.install }) append("offline-off ${r.install} ${r.epoch} ${r.queue.name.lowercase()}\n")
         append("end\n")
     }
 
@@ -149,10 +161,31 @@ internal class SyncState(val owner: String) {
                 if (s.signedAction != null) require(s.signedAction == SeedSyncWire.enrollActionDigest(owner, s.activeInstall, s.active!!.keyId, raw, s.activeGeneration))
             }
             for (i in start until lines.size - 2) {
-                val p = lines[i].split(' '); require(p.size == 3 && p[0] == "deny" && p[1].matches(SYNC_KEY_ID) && p[2].matches(SYNC_ALIAS))
-                s.deny.add(SyncKeyRef(p[1], p[2]))
+                val p = lines[i].split(' ')
+                when (p[0]) {
+                    "deny" -> {
+                        require(p.size == 3 && p[1].matches(SYNC_KEY_ID) && p[2].matches(SYNC_ALIAS))
+                        s.deny.add(SyncKeyRef(p[1], p[2]))
+                    }
+                    "disable" -> {
+                        require(p.size == 5 && p[3].matches(Regex("0|[1-9][0-9]{0,15}")))
+                        val generation = p[3].toLong()
+                        SeedSyncWire.disableNoticeMessage(owner, p[1], p[2], generation)
+                        SeedSyncWire.unb64(p[4], 64)
+                        require(s.disableNotices.none { it.install == p[2] || it.keyId == p[1] } && s.active?.keyId != p[1])
+                        s.disableNotices.add(SeedDisableNotice(p[1], p[2], generation, p[4]))
+                    }
+                    "offline-off" -> {
+                        require(p.size == 4 && p[1].matches(SYNC_INSTALL) && p[2].matches(Regex("0|[1-9][0-9]{0,15}")))
+                        val epoch = p[2].toLong()
+                        require(epoch in 0 until CUSTODY_MAX_SAFE_INT && s.retiredOff.none { it.install == p[1] })
+                        val mode = OffQueueChoice.values().single { it.name.lowercase() == p[3] }
+                        s.retiredOff.add(RetiredOffWorkspace(p[1], epoch, mode))
+                    }
+                    else -> throw IllegalArgumentException("Unknown sync record")
+                }
             }
-            require(s.deny.size <= MAX_DENY)
+            require(s.deny.size <= MAX_DENY && s.disableNotices.size <= MAX_DENY && s.retiredOff.size <= MAX_DENY)
             require(s.deny.map { it.alias }.toSet().size == s.deny.size && s.active?.let { a -> s.deny.none { it.alias == a.alias } } != false)
             require(s.encode() == text) { "not canonical" }
             return s
@@ -178,8 +211,19 @@ class SeedSyncKeyCore(
     private fun load(owner: String): SyncState = try {
         store.read(ownerKey(owner))?.let { SyncState.decode(it, owner) } ?: SyncState(owner)
     } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
-    private fun save(state: SyncState) {
-        try { store.write(ownerKey(state.owner), state.encode()) } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty()) {
+        try {
+            val key = ownerKey(state.owner); val text = state.encode()
+            if (checked) {
+                store.writeChecked(key, text)
+                if (store.read(key) != text) fail(SyncKeyError.METADATA_UNAVAILABLE)
+            } else store.write(key, text)
+        } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+    }
+    private fun confirmOffBeforeRetry(state: SyncState) {
+        if (state.disableNotices.isEmpty() || (state.owed == Owed.NONE && state.deny.isEmpty())) return
+        try { store.confirmChecked(ownerKey(state.owner), state.encode()) }
+        catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
     }
     private fun checkOwner(owner: String) { if (!validCustodyId(owner)) fail(SyncKeyError.INVALID_INPUT) }
 
@@ -188,6 +232,10 @@ class SeedSyncKeyCore(
 
     /** Unresolved deny records (keys whose deletion is not confirmed). No aliases are exposed. */
     fun pendingKeyDeletes(owner: String): Int = synchronized(lock) { checkOwner(owner); load(owner).deny.size }
+
+    /** Cold workspace admission fails closed during deny-first erase, even
+     * before custody records the advanced epoch. This is a read, not a replay. */
+    fun erasePending(owner: String): Boolean = synchronized(lock) { checkOwner(owner); owner in intents || load(owner).owed != Owed.NONE }
 
     /** True while a seed purge or opt-out is still owed for the owner (durable). */
     fun purgeOwed(owner: String): Boolean = synchronized(lock) { checkOwner(owner); load(owner).owed != Owed.NONE }
@@ -347,6 +395,68 @@ class SeedSyncKeyCore(
         if (st.owed != Owed.NONE || st.active == null) null else st.activeInstall
     }
 
+    /** Explicit Settings OFF must never follow an old dialog into a newer
+     * enrollment. Refuse before recording any intent or deleting anything. */
+    internal fun disableConfirmed(owner: String, install: String, epoch: Long, keyId: String, queue: OffQueueChoice = OffQueueChoice.KEEP): EraseOutcome? = synchronized(lock) {
+        noReentry()
+        val journal = enrollmentJournal(owner) ?: return@synchronized null
+        if (journal.phase != "confirmed" || journal.keyId != keyId || journal.installId != install) return@synchronized null
+        val state = custody.readOwnerState(owner)
+        if (!state.enabled || state.epoch != epoch) return@synchronized null
+        val signature = SeedSyncWire.b64(SeedSyncWire.derToP1363(signBuilt(owner) { signing ->
+            if (signing.keyId != keyId || signing.installId != install || signing.generation != journal.generation || signing.epoch != epoch) fail(SyncKeyError.ERASE_INCOMPLETE)
+            SeedSyncWire.disableNoticeMessage(owner, signing.keyId, signing.installId, signing.generation)
+        }))
+        eraseLocked(owner, epoch, EraseTrigger.DISABLE, SeedDisableNotice(keyId, install, journal.generation, signature), RetiredOffWorkspace(install, epoch, queue))
+    }
+
+    internal fun retiredOfflineQueue(owner: String, install: String, epoch: Long): OffQueueChoice? = synchronized(lock) {
+        checkOwner(owner)
+        val state = load(owner)
+        if (owner in intents || state.owed != Owed.NONE) return@synchronized null
+        state.retiredOff.singleOrNull { it.install == install && it.epoch == epoch }?.queue
+    }
+
+    /** Explicit OFF remains in force for enrollment authority even when a
+     * manual setup enabled custody and then stopped before passkey verification. */
+    internal fun permitsAutomaticEnrollment(owner: String): Boolean = synchronized(lock) {
+        checkOwner(owner)
+        val st = load(owner)
+        if (owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty()) return@synchronized false
+        val state = custody.readOwnerState(owner)
+        state.enabled && st.retiredOff.isEmpty()
+    }
+
+    /** A manual OFF recorded the predecessor, and a different enrollment is
+     * now confirmed after explicit re-enable at exactly the next epoch. */
+    internal fun confirmedSuccessor(owner: String, install: String, previous: Long, next: Long): OffQueueChoice? = synchronized(lock) {
+        checkOwner(owner)
+        if (next != previous + 1 || owner in intents) return@synchronized null
+        val st = load(owner)
+        if (st.owed != Owed.NONE || st.deny.isNotEmpty() ||
+            st.active == null || st.activeInstall != install || st.enrollmentPhase != "confirmed") return@synchronized null
+        val state = custody.readOwnerState(owner)
+        if (!state.enabled || state.epoch != next) return@synchronized null
+        st.retiredOff.singleOrNull { it.install == install && it.epoch == previous }?.queue
+    }
+
+    internal fun disableNotices(owner: String): List<SeedDisableNotice> = synchronized(lock) {
+        checkOwner(owner)
+        val st = load(owner)
+        confirmOffBeforeRetry(st)
+        st.disableNotices.toList()
+    }
+
+    internal fun acknowledgeDisabled(owner: String, keyId: String, install: String, generation: Long): Boolean = synchronized(lock) {
+        checkOwner(owner)
+        val st = load(owner)
+        // Keep the durable retry guard while either physical step is owed.
+        if (st.owed != Owed.NONE || st.deny.any { it.keyId == keyId }) return@synchronized false
+        if (!st.disableNotices.removeAll { it.keyId == keyId && it.install == install && it.generation == generation }) return@synchronized false
+        save(st, checked = true)
+        true
+    }
+
     /** The one erase sequence captures the real native epoch to erase all owner records even with a stale caller bound.
      * DISABLE is the persistent opt-out (clearOwner); every other trigger is a purge that leaves the preference alone. Always attempts every step.
      * A custody failure is rethrown after the key steps, and an uncommitted erase throws ERASE_INCOMPLETE, so a caller never mistakes either for success. */
@@ -356,25 +466,66 @@ class SeedSyncKeyCore(
         eraseLocked(owner, epoch, trigger)
     }
 
-    private fun eraseLocked(owner: String, epoch: Long, trigger: EraseTrigger): EraseOutcome {
+    private fun eraseLocked(
+        owner: String, epoch: Long, trigger: EraseTrigger,
+        notice: SeedDisableNotice? = null, retired: RetiredOffWorkspace? = null,
+    ): EraseOutcome {
         // The intent comes first and is in memory only: from here no use of this owner's key is possible in this process until the durable commit lands.
         intents[owner] = if (intents[owner] == EraseTrigger.DISABLE) EraseTrigger.DISABLE else trigger
         val state = try { load(owner) } catch (e: SyncKeyFailure) {
+            if (notice != null) {
+                intents.remove(owner)
+                throw e // Scoped manual OFF must not fall into generic recovery.
+            }
             // Unreadable document: no owner or alias is grounded, so nothing is deleted. Seeds are still purged; the intent stays for retryPending.
             try { if (trigger == EraseTrigger.DISABLE) custody.clearOwner(owner, epoch) else custody.purgeOwner(owner, epoch) } catch (_: Exception) {}
             throw e
         }
         // a. deny and owed, one atomic write. Nothing is used from this key afterwards.
         val victim = state.active
+        if (notice != null) {
+            val current = try { custody.readOwnerState(owner) } catch (_: Exception) {
+                intents.remove(owner)
+                fail(SyncKeyError.METADATA_UNAVAILABLE)
+            }
+            if (victim?.keyId != notice.keyId || state.activeInstall != notice.install ||
+                state.activeGeneration != notice.generation || state.enrollmentPhase != "confirmed" ||
+                state.owed != Owed.NONE || !current.enabled || current.epoch != epoch) {
+                intents.remove(owner)
+                fail(SyncKeyError.ERASE_INCOMPLETE)
+            }
+            // A confirmed successor for this install already superseded its
+            // previous enrollment on the server. Only the newest needs notice.
+            state.disableNotices.removeAll { it.install == notice.install }
+            if (state.disableNotices.size >= MAX_DENY) {
+                intents.remove(owner)
+                fail(SyncKeyError.METADATA_UNAVAILABLE)
+            }
+            state.disableNotices.add(notice)
+        }
+        if (retired != null) {
+            state.retiredOff.removeAll { it.install == retired.install }
+            if (state.retiredOff.size >= MAX_DENY) {
+                intents.remove(owner)
+                fail(SyncKeyError.METADATA_UNAVAILABLE)
+            }
+            state.retiredOff.add(retired)
+        }
         val wantOwed = if (trigger == EraseTrigger.DISABLE || state.owed == Owed.DISABLE) Owed.DISABLE else Owed.PURGE
         if (victim != null) { state.deny.add(victim); state.active = null }
         // This layer erases the whole owner, not an epoch-scoped work ticket.
         // Every new erase captures native state again, including an erase while an older physical delete is still owed.
-        val realEpoch = try { custody.readOwnerState(owner).epoch } catch (_: Exception) { null }
+        val realEpoch = if (notice != null) epoch else try { custody.readOwnerState(owner).epoch } catch (_: Exception) { null }
         if (realEpoch != null) state.owedEpoch = realEpoch
         state.owed = wantOwed
         var commitFailed = false
         try { save(state) } catch (_: SyncKeyFailure) {
+            if (notice != null) {
+                // An uncertain write is reconciled from disk. Do not delete the
+                // signing key if we cannot prove the deny + notice is durable.
+                intents.remove(owner)
+                fail(SyncKeyError.ERASE_INCOMPLETE)
+            }
             commitFailed = true
             if (victim != null) try { vault.delete(victim.alias) } catch (_: Exception) {} // intent not durable: remove the key itself anyway
         }
@@ -432,6 +583,7 @@ class SeedSyncKeyCore(
         for (owner in owners) {
             try {
                 val state = load(owner)
+                confirmOffBeforeRetry(state)
                 val intent = intents[owner]
                 if (intent != null) { // commit the lost erase now, with the real epoch
                     eraseLocked(owner, custody.readOwnerState(owner).epoch, intent)
@@ -447,6 +599,7 @@ class SeedSyncKeyCore(
             } catch (_: Exception) { /* isolated: counted below from the durable state */ }
             try {
                 val st = load(owner)
+                confirmOffBeforeRetry(st)
                 confirmAll(st)
                 keyLeft += st.deny.size; if (st.owed != Owed.NONE || owner in intents) owedLeft++
             } catch (_: Exception) { unreadable++ }

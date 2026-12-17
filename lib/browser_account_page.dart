@@ -2735,11 +2735,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final r = _recovery;
     final items = [
       ?widget.localDeviceUnlockSetting,
+      ?widget.localSecuritySetting,
       OfflineGate(
         offline: settingsOffline,
-        child: Column(
-          children: [?widget.localSecuritySetting, ...protectionItems()],
-        ),
+        child: Column(children: protectionItems()),
       ),
     ];
     return Column(

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -5,11 +7,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/native/native_auth.dart';
+import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
 import 'package:otpanda_client/native/native_session.dart';
+import 'package:otpanda_client/offline_totp/durable_organization_outbox.dart';
+import 'package:otpanda_client/offline_totp/durable_workspace_edits.dart';
 import 'package:otpanda_client/offline_totp/encrypted_workspace_database.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_cache.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/pending_add_store.dart';
+import 'package:otpanda_client/offline_totp/otp_account.dart';
+import 'package:otpanda_client/offline_totp/workspace_edit_journal.dart';
 import 'package:otpanda_client/session_contract.dart';
 
 class _Keys implements NativeKeystore {
@@ -52,9 +60,23 @@ void main() {
     await font.load();
   });
 
-  testWidgets(
-    'cold offline root reads its admitted workspace only while unlocked',
-    (t) async {
+  for (final action in [
+    'codes',
+    'off',
+    'legacy',
+    'mismatch',
+    'keep',
+    'discard',
+    'stale',
+    'report',
+    'keep-restart',
+    'discard-restart',
+    'discard-live',
+    'reenable',
+  ]) {
+    testWidgets('cold offline root, admitted synthetic workspace: $action', (
+      t,
+    ) async {
       const owner = 'synthetic-owner';
       const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       const entry = 'synthetic-entry';
@@ -70,20 +92,82 @@ void main() {
         epoch: 0,
         allowCreate: true,
       );
-      NativeWorkspaceCache(db).save(
-        NativeWorkspaceSnapshot(
-          ownerId: owner,
-          installId: install,
-          epoch: 0,
-          savedAtMs: DateTime.now().millisecondsSinceEpoch,
-          entries: const [
-            ManagedEntry(entry, 'Synthetic service', '', true, true),
-          ],
-          codes: const [],
-          sources: const [],
-          unassigned: const [],
-        ),
+      final snapshot = NativeWorkspaceSnapshot(
+        ownerId: owner,
+        installId: install,
+        epoch: 0,
+        savedAtMs: DateTime.now().millisecondsSinceEpoch,
+        entries: const [
+          ManagedEntry(entry, 'Synthetic service', '', true, true),
+        ],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
       );
+      NativeWorkspaceCache(db).save(snapshot);
+      final reenabling = action == 'reenable';
+      final liveRecovery = action == 'discard-live';
+      final fullQueue =
+          action == 'keep-restart' ||
+          action == 'discard-restart' ||
+          liveRecovery;
+      const incarnation = 'fixture-incarnation';
+      const textOp = 'fixture-text-operation';
+      const tagOp = 'fixture-tag-operation';
+      if (fullQueue) {
+        db.transaction(
+          () => db.put('syncState', 'bootstrap', {
+            'revision': 1,
+            'incarnations': {entry: incarnation},
+          }),
+        );
+        DurableWorkspaceEdits(db).applyLocal(snapshot, [
+          WorkspaceEdit(
+            ownerId: owner,
+            entryId: entry,
+            incarnation: incarnation,
+            field: 'label',
+            value: 'Pending label',
+            stamp: EditStamp(10, install, textOp),
+          ),
+        ]);
+        DurableOrganizationOutbox(db).applyDraft(
+          expected: const {'tags': [], 'entries': []},
+          draft: const {
+            'tags': [
+              {'id': 'fixture-tag', 'label': 'Pending tag'},
+            ],
+            'entries': [],
+          },
+          owned: const {entry},
+          incarnations: const {entry: incarnation},
+          draftIncarnations: const {entry: incarnation},
+          stamp: () => EditStamp(11, install, tagOp),
+        );
+      }
+      final hasPending = {
+        'keep',
+        'discard',
+        'keep-restart',
+        'discard-restart',
+        'discard-live',
+        'reenable',
+      }.contains(action);
+      if (hasPending) {
+        PendingAddStore(db).addBatch([
+          PendingAdd.fromAccount(
+            OtpAccount(
+              issuer: 'Fixture',
+              accountName: 'Pending',
+              secret: Uint8List.fromList(List.filled(20, 5)),
+            ),
+            localId: 'local-fixturefixturefixture',
+            batchNonce: 'v2:BBBBBBBBBBBBBBBBBBBBBB',
+            admissionId: 'AAAAAAAAAAAAAAAAAAAAAA',
+            createdAtMs: 10,
+          ),
+        ]);
+      }
       db.close();
 
       final messenger =
@@ -94,26 +178,110 @@ void main() {
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       }
 
-      for (final name in ['google', 'passkey', 'native', 'app-lock']) {
+      for (final name in ['google', 'native', 'app-lock']) {
         native(name, (_) async => false);
       }
-      var otherWorkspace = false;
+      var prompted = 0, published = false, manuallyEnabled = false;
+      String? successorPhase;
+      final steps = <String>[];
+      final seedPublic = Uint8List.fromList([4, ...List.filled(64, 1)]);
+      const nextKey = 'cccccccccccccccccccccccccccccccc';
+      final stepToken = 'otpda_${'T' * 55}';
+      final enrollToken = 'otpda_${'E' * 55}';
+      native('passkey', (call) async {
+        if (!reenabling) return false;
+        if (call.method == 'available') return true;
+        expectSync(call.method, 'get');
+        prompted++;
+        steps.add('passkey');
+        return jsonEncode({
+          'id': 'fixture',
+          'rawId': 'fixture',
+          'type': 'public-key',
+          'response': {
+            'clientDataJSON': 'fixture',
+            'authenticatorData': 'fixture',
+            'signature': 'fixture',
+          },
+        });
+      });
+      var otherWorkspace = false, cleared = false, stale = false;
+      final bound =
+          action == 'off' ||
+          hasPending ||
+          action == 'stale' ||
+          action == 'report';
+      var online = false, queuedReport = false, liveOrganization = false;
+      final overlapReport = Completer<SessionResponse>();
+      final restart = fullQueue || reenabling;
+      final acknowledged = <Object?>[],
+          sent = <Object?>[],
+          uploaded = <Object?>[];
+      final deliveredMetadata = <String>{};
+      final notice = {
+        'keyId': 'a' * 32,
+        'installId': install,
+        'generation': 1,
+        'signature': 'A' * 86,
+      };
+      final erases = <Object?>[];
+      Map<String, Object?> scope([int epoch = 0]) => {
+        'owner': owner,
+        'install': install,
+        'epoch': epoch,
+        'namespace': 'fixture',
+        'path': otherWorkspace ? '$path.other' : path,
+      };
       native(
         'workspace-admission',
-        (call) async => call.method == 'discover'
-            ? {
-                'status': 'ready',
-                'createAllowed': false,
-                'reason': null,
-                'scope': {
-                  'owner': owner,
-                  'install': install,
-                  'epoch': 0,
-                  'namespace': 'fixture',
-                  'path': otherWorkspace ? '$path.other' : path,
-                },
-              }
-            : throw StateError('Unexpected workspace mutation'),
+        (call) async => switch (call.method) {
+          'prepareRollover'
+              when reenabling &&
+                  successorPhase == 'confirmed' &&
+                  !published &&
+                  call.arguments['sessionId'] == 'b' * 64 &&
+                  call.arguments['next'] == 1 =>
+            {'scope': scope(), 'queue': 'keep'},
+          'finishRollover'
+              when reenabling &&
+                  successorPhase == 'confirmed' &&
+                  call.arguments['sessionId'] == 'b' * 64 &&
+                  call.arguments['previous'] == 0 &&
+                  call.arguments['next'] == 1 =>
+            () {
+              steps.add('publish');
+              published = true;
+              return {'scope': scope(1)};
+            }(),
+          'requireBoundSession' when published => {'scope': scope(1)},
+          'discover' when published => {
+            'status': 'ready',
+            'createAllowed': false,
+            'reason': null,
+            'scope': scope(1),
+          },
+          'discover' when cleared => {
+            'status': 'unavailable',
+            'createAllowed': false,
+            'reason': 'DISABLED',
+            'scope': null,
+          },
+          'retiredForUpload' when restart && online && cleared => {
+            'scope': scope(),
+            'queue': action.startsWith('discard') ? 'discard' : 'keep',
+          },
+          'discover' => {
+            'status': 'ready',
+            'createAllowed': false,
+            'reason': null,
+            'scope': scope(),
+          },
+          'requireBoundSession' when bound && !cleared => {'scope': scope()},
+          'requireBoundSession' when action == 'mismatch' => {
+            'scope': {...scope(), 'owner': 'different-owner'},
+          },
+          _ => throw PlatformException(code: 'SESSION_MISMATCH'),
+        },
       );
       native(
         'wrapping-key',
@@ -124,6 +292,96 @@ void main() {
       var nativeGenerations = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
+          case 'syncInstallIdGet':
+            return {'installId': install};
+          case 'readOwnerState':
+            return {
+              'enabled': !cleared || manuallyEnabled,
+              'epoch': cleared ? 1 : 0,
+            };
+          case 'enableOwner' when reenabling:
+            expectSync(call.arguments, {'owner': owner, 'epoch': 1});
+            manuallyEnabled = true;
+            steps.add('enable');
+            return null;
+          case 'syncPrepareEnrollment' when reenabling:
+            expectSync(call.arguments, {
+              'owner': owner,
+              'installId': install,
+              'generation': 1,
+            });
+            successorPhase = 'prepared';
+            return {
+              'keyId': nextKey,
+              'publicKey': seedPublic,
+              'generation': 1,
+              'installId': install,
+            };
+          case 'syncSignEnrollProof' when reenabling:
+            expectSync(prompted, 1);
+            successorPhase = 'signed';
+            return 'A' * 86;
+          case 'syncConfirmEnrollment' when reenabling:
+            expectSync(call.arguments, {
+              'owner': owner,
+              'keyId': nextKey,
+              'actionDigest': 'c' * 64,
+            });
+            expectSync(successorPhase, 'signed');
+            successorPhase = 'confirmed';
+            steps.add('confirm');
+            return true;
+          case 'syncEnrollmentJournal':
+            return cleared
+                ? (successorPhase == null
+                      ? null
+                      : {
+                          'keyId': nextKey,
+                          'publicKey': seedPublic,
+                          'generation': 1,
+                          'installId': install,
+                          'phase': successorPhase,
+                          'actionDigest': successorPhase == 'prepared'
+                              ? null
+                              : 'c' * 64,
+                        })
+                : {
+                    'keyId': (stale ? 'b' : 'a') * 32,
+                    'publicKey': Uint8List.fromList([4, ...List.filled(64, 1)]),
+                    'generation': 1,
+                    'installId': install,
+                    'phase': 'confirmed',
+                    'actionDigest': 'b' * 64,
+                  };
+          case 'syncDisableNotices':
+            expectSync(call.arguments, {'owner': owner});
+            return {
+              'notices': [if (queuedReport) notice],
+            };
+          case 'syncAcknowledgeDisabled':
+            acknowledged.add(call.arguments);
+            queuedReport = false;
+            return true;
+          case 'syncDisableBound':
+            erases.add(call.arguments);
+            queuedReport = action == 'report' || reenabling;
+            cleared = true;
+            if (action == 'discard-restart' || liveRecovery) {
+              throw PlatformException(code: 'INTERRUPTED_FIXTURE');
+            }
+            return {
+              'seedsPurged': true,
+              'keyDeleted': true,
+              'epoch': 1,
+              'retiredThrough': 0,
+            };
+          case 'readCatalog' when cleared:
+            return {
+              'enabled': manuallyEnabled,
+              'epoch': 1,
+              'pendingPurge': [],
+              'entries': [],
+            };
           case 'readCatalog':
             return {
               'enabled': true,
@@ -161,6 +419,14 @@ void main() {
                 'expires_at': 5,
               },
             ),
+            '/auth/native/renew' when online => (
+              status: 200,
+              body: {
+                'access': 'synthetic-bearer',
+                'access_expires_at':
+                    DateTime.now().millisecondsSinceEpoch + 3600000,
+              },
+            ),
             '/auth/native/renew' => (status: 503, body: null),
             _ => throw StateError('Unexpected auth network path $path'),
           },
@@ -176,21 +442,393 @@ void main() {
       addTearDown(session.dispose);
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await t.pumpWidget(
-        buildAndroidNativeRootForTest(
-          session: session,
-          request: (_, _, {body, query, required bearer}) async {
-            bearerCalls++;
-            return const SessionResponse(503, '{}');
-          },
-        ),
+      Widget root() => buildAndroidNativeRootForTest(
+        session: session,
+        request: (method, path, {body, query, required bearer}) async {
+          bearerCalls++;
+          if (online && path == '/v1/manage/session') {
+            return SessionResponse(200, jsonEncode({'ownerId': owner}));
+          }
+          if (online && path == '/v1/manage/session?view=cache-v1') {
+            return SessionResponse(
+              200,
+              jsonEncode({'ownerId': owner, 'sessionId': 'b' * 64}),
+            );
+          }
+          if (online &&
+              reenabling &&
+              path.startsWith('/v1/manage/seed-sync/')) {
+            final op = path.split('/').last;
+            final exp = DateTime.now().millisecondsSinceEpoch + 60000;
+            final reply = switch (op) {
+              'context' => {'generation': 1},
+              'stepup-begin' => {
+                'token': stepToken,
+                'expiresAt': exp,
+                'options': {
+                  'rpId': 'otpanda.github.io',
+                  'userVerification': 'required',
+                  'challenge': 'D' * 43,
+                  'allowCredentials': [],
+                },
+              },
+              'enroll-begin' => {
+                'token': enrollToken,
+                'challenge': {
+                  'ownerId': owner,
+                  'keyId': nextKey,
+                  'installId': install,
+                  'generation': 1,
+                  'challenge': 'D' * 43,
+                  'actionDigest': 'c' * 64,
+                  'expiresAt': exp,
+                },
+              },
+              'enroll-finish' => {'keyId': nextKey},
+              _ => null,
+            };
+            if (reply != null) {
+              steps.add(op);
+              return SessionResponse(200, jsonEncode(reply));
+            }
+          }
+          if (online &&
+              path == '/v1/manage/totp/batch-begin' &&
+              restart &&
+              !reenabling) {
+            final batch = jsonDecode(body!) as Map;
+            uploaded.add(batch['admissionId']);
+            return SessionResponse(
+              201,
+              jsonEncode({
+                'status': 'saved',
+                'protocol': 3,
+                'admissionId': batch['admissionId'],
+                'entryIds': ['confirmed-synthetic-id'],
+              }),
+            );
+          }
+          if (online &&
+              fullQueue &&
+              path == '/v1/manage/workspace/metadata' &&
+              method == 'POST') {
+            final j = jsonDecode(body!) as Map;
+            if (j.keys.single == 'edits') {
+              final edit = (j['edits'] as List).single as Map;
+              expectSync(edit, {
+                'owner': owner,
+                'entry': entry,
+                'incarnation': incarnation,
+                'field': 'label',
+                'value': 'Pending label',
+                'editedAt': 10,
+                'device': install,
+                'operation': textOp,
+              });
+              deliveredMetadata.add(textOp);
+              return SessionResponse(
+                200,
+                jsonEncode({
+                  'winners': [edit],
+                }),
+              );
+            }
+            final edit = (j['tagEdits'] as List).single as Map;
+            expectSync(edit, {
+              'owner': owner,
+              'tag': 'fixture-tag',
+              'action': 'createTag',
+              'value': 'Pending tag',
+              'editedAt': 11,
+              'device': install,
+              'operation': tagOp,
+            });
+            deliveredMetadata.add(tagOp);
+            return SessionResponse(
+              200,
+              jsonEncode({
+                'tagWinners': [
+                  {
+                    'owner': owner,
+                    'tag': 'fixture-tag',
+                    'value': 'Pending tag',
+                    'editedAt': 11,
+                    'device': install,
+                    'operation': tagOp,
+                    'deleted': false,
+                  },
+                ],
+              }),
+            );
+          }
+          if (online &&
+              liveOrganization &&
+              method == 'GET' &&
+              path == '/v1/manage/organization') {
+            return const SessionResponse(
+              200,
+              '{"revision":2,"tags":[],"entries":[]}',
+            );
+          }
+          if (online && path == '/v1/manage/seed-sync/report-disabled') {
+            expectSync(method, 'POST');
+            expectSync(bearer, 'synthetic-bearer');
+            sent.add(jsonDecode(body!));
+            if (reenabling) return overlapReport.future;
+            return SessionResponse(
+              200,
+              jsonEncode({
+                'state': 'retired',
+                'keyId': notice['keyId'],
+                'installId': install,
+                'generation': 1,
+              }),
+            );
+          }
+          return const SessionResponse(503, '{}');
+        },
       );
+      await t.pumpWidget(root());
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
       expect(session.phase, NativeSessionPhase.offline);
       expect(session.session, isNull);
       expect(find.text('Synthetic service'), findsOneWidget);
+      if (action != 'codes') {
+        t.view.physicalSize = const Size(390, 1240);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        Future<void> settleUI() async {
+          for (var i = 0; i < 12; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        await t.tap(find.byTooltip('Account & security'));
+        await settleUI();
+        await t.tap(find.text('Account & security'));
+        await settleUI();
+        final tile = find.byKey(const Key('offline-setting-toggle'));
+        final setting = t.widget<SwitchListTile>(tile);
+        if (bound) {
+          expect(setting.value, isTrue);
+          expect(setting.onChanged, isNotNull);
+          await t.ensureVisible(tile);
+          await t.tap(find.text('Offline authenticator codes'));
+          await settleUI();
+          expect(find.text('Turn off offline codes?'), findsOneWidget);
+          expect(
+            find.text('Sync when online'),
+            hasPending ? findsOneWidget : findsNothing,
+          );
+          if (hasPending) {
+            expect(
+              find.textContaining('encrypted for upload only'),
+              findsOneWidget,
+            );
+          }
+          if (action == 'stale') stale = true;
+          await t.tap(
+            find.text(switch (action) {
+              'keep' || 'keep-restart' || 'reenable' => 'Sync when online',
+              'discard' || 'discard-restart' || 'discard-live' => 'Discard',
+              _ => 'Delete and turn off',
+            }),
+          );
+          await settleUI();
+          expect(
+            erases,
+            action == 'stale'
+                ? isEmpty
+                : [
+                    {
+                      'owner': owner,
+                      'install': install,
+                      'epoch': 0,
+                      'keyId': 'a' * 32,
+                      'queue': action.startsWith('discard')
+                          ? 'discard'
+                          : 'keep',
+                    },
+                  ],
+          );
+          final after = t.widget<SwitchListTile>(tile);
+          expect(after.value, action == 'stale');
+          expect(
+            t.widget<SwitchListTile>(tile).onChanged == null,
+            action != 'stale',
+          );
+        } else {
+          expect(setting.onChanged, isNull);
+          expect(erases, isEmpty);
+        }
+        expect(bearerCalls, 0);
+        if (action == 'report') {
+          expect(queuedReport, isTrue);
+          expect(sent, isEmpty);
+          expect(acknowledged, isEmpty);
+          online = true;
+          await session.forceRenew();
+          await settleUI();
+          expect(session.phase, NativeSessionPhase.signedIn);
+          expect(sent, [notice]);
+          expect(acknowledged, [
+            {
+              'owner': owner,
+              'keyId': notice['keyId'],
+              'installId': install,
+              'generation': 1,
+            },
+          ]);
+          expect(queuedReport, isFalse);
+        }
+        if (restart) {
+          expect(uploaded, isEmpty);
+          final generationsAtOff = nativeGenerations;
+          if (!liveRecovery) await t.pumpWidget(const SizedBox.shrink());
+          final beforeRestart = EncryptedWorkspaceDatabase.open(
+            path: path,
+            key: key(),
+            owner: owner,
+            install: install,
+            epoch: 0,
+            allowCreate: false,
+          );
+          expect(PendingAddStore(beforeRestart).list(), hasLength(1));
+          if (fullQueue) {
+            expect(
+              DurableWorkspaceEdits(beforeRestart).read().pending,
+              hasLength(1),
+            );
+            expect(
+              DurableOrganizationOutbox(beforeRestart).pending(),
+              hasLength(1),
+            );
+          }
+          beforeRestart.close();
+          online = true;
+          if (liveRecovery) {
+            await session.forceRenew();
+          } else {
+            await t.pumpWidget(root());
+          }
+          await settleUI();
+          expect(
+            uploaded,
+            action == 'keep-restart' ? ['AAAAAAAAAAAAAAAAAAAAAA'] : isEmpty,
+          );
+          if (fullQueue) {
+            expect(
+              deliveredMetadata,
+              action == 'keep-restart' ? {textOp, tagOp} : isEmpty,
+            );
+          }
+          expect(nativeGenerations, generationsAtOff);
+          if (action == 'keep-restart') {
+            final account = t.widget<BrowserAccountPage>(
+              find.byType(BrowserAccountPage),
+            );
+            final bridge = account.bridge! as NativeSessionBridge;
+            expect(session.phase, NativeSessionPhase.signedIn);
+            expect(account.cachedOrganizationRead!(owner), isNull);
+            expect((await bridge.organize('GET', '')).status, 503);
+            expect(
+              (await bridge.organize(
+                'PUT',
+                jsonEncode({
+                  'document': {
+                    'tags': [
+                      {'id': 'blocked-tag', 'label': 'Blocked tag'},
+                    ],
+                    'entries': [],
+                  },
+                }),
+              )).status,
+              503,
+            );
+            await expectLater(
+              bridge.renameEntry(entry, 'Blocked rename'),
+              throwsStateError,
+            );
+            expect(bridge.unsyncedCount, 0);
+            liveOrganization = true;
+            expect(
+              (await bridge.organize('GET', '')).status,
+              200,
+              reason: 'retired storage restrictions do not block a fresh online response',
+            );
+          }
+          if (reenabling) {
+            await t.tap(find.byTooltip('Account & security'));
+            await settleUI();
+            await t.tap(find.text('Account & security'));
+            await settleUI();
+            expect(t.widget<SwitchListTile>(tile).value, isFalse);
+            expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+            await t.ensureVisible(tile);
+            await t.tap(find.text('Offline authenticator codes'));
+            await settleUI();
+            expect(sent, [notice]);
+            expect(
+              steps,
+              ['enable'],
+              reason: 'no server enrollment begin while the OFF report is unresolved',
+            );
+            overlapReport.complete(const SessionResponse(404, '{}'));
+            await settleUI();
+            expect(acknowledged, isEmpty);
+            expect(
+              queuedReport,
+              isTrue,
+              reason: 'old server did not acknowledge the notice',
+            );
+            expect(steps, [
+              'enable',
+              'context',
+              'context',
+              'stepup-begin',
+              'passkey',
+              'enroll-begin',
+              'enroll-finish',
+              'confirm',
+              'publish',
+            ]);
+            expect(
+              t.widget<SwitchListTile>(tile).value,
+              isFalse,
+              reason:
+                  'confirmed enrollment without downloaded codes is still Off',
+            );
+            expect(
+              nativeGenerations,
+              generationsAtOff,
+              reason: 'no old pending or snapshot code may be regenerated',
+            );
+          }
+        }
+        await t.pumpWidget(const SizedBox.shrink());
+        if (hasPending) {
+          final reopened = EncryptedWorkspaceDatabase.open(
+            path: path,
+            key: key(),
+            owner: owner,
+            install: install,
+            epoch: reenabling ? 1 : 0,
+            allowCreate: false,
+          );
+          expect(
+            PendingAddStore(reopened).list(),
+            action == 'keep' || reenabling ? hasLength(1) : isEmpty,
+          );
+          if (fullQueue) {
+            expect(DurableWorkspaceEdits(reopened).read().pending, isEmpty);
+            expect(DurableOrganizationOutbox(reopened).pending(), isEmpty);
+          }
+          reopened.close();
+        }
+        return;
+      }
       final read = t
           .widget<BrowserAccountPage>(find.byType(BrowserAccountPage))
           .localWorkspaceCodes!;
@@ -221,6 +859,6 @@ void main() {
       expect(restored?.current(), isFalse);
       expect(bearerCalls, 0);
       await t.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    });
+  }
 }

@@ -3,9 +3,12 @@ package org.otpanda.totp
 // JVM logic tests for WorkspaceAdmissionCore and its channel against in-memory fakes. NOT device file-system, durability, backup or uninstall evidence.
 private fun chk(c: Boolean, m: String = "check failed") { if (!c) throw IllegalStateException(m) }
 private class Docs : AdmissionDocs {
-    var text: String? = null; var readDown = false; var writeDown = false; var writes = 0
+    var text: String? = null; var readDown = false; var writeDown = false; var forceDown = false; var writes = 0
     override fun read(): String? { if (readDown) throw java.io.IOException("down"); return text }
-    override fun write(text: String) { if (writeDown) throw java.io.IOException("down"); this.text = text; writes++ }
+    override fun write(text: String) { if (writeDown) throw java.io.IOException("down"); this.text = text; writes++; confirmPublished(text) }
+    override fun confirmPublished(text: String) {
+        if (forceDown || read() != text) throw java.io.IOException("unconfirmed")
+    }
 }
 private class Canary : InstallIdStore {
     var id: String? = null; var readDown = false; var createDown = false; var creates = 0
@@ -22,12 +25,15 @@ private class Install : InstallIdStore {
 }
 private class Rig {
     val docs = Docs(); val canary = Canary(); val install = Install()
+    var localDevice: String? = null
+    var queue: String? = null
+    var successor: String? = null
     val owners = HashMap<String, CustodyOwnerState>(); var ownersDown = false; var prepareDown = false; var prepared = 0; var n = 0
     fun core() = WorkspaceAdmissionCore(docs, canary, install,
         { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) },
         { k -> "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
-        { if (prepareDown) throw java.io.IOException("down"); prepared++ })
+        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue }, { _, _, _, _ -> successor })
 }
 private fun err(w: () -> Any?): AdmissionError? = try { w(); null } catch (e: AdmissionFailure) { e.error }
 private fun want(e: AdmissionError, w: () -> Any?) { val got = err(w); chk(got == e, "expected $e got $got") }
@@ -209,6 +215,71 @@ fun main() {
         chk(!r.docs.text!!.lines().any { it.startsWith("scope") && it.endsWith(" pending") })
         val r2 = Rig(); val c2 = r2.core(); r2.canary.createDown = true; want(AdmissionError.UNAVAILABLE) { c2.admit(A, 0) }; r2.canary.createDown = false
         chk(c2.admit(A, 0).createAllowed); chk(!c2.admit(A, 0).createAllowed)
+    }
+    // Cold read admission and cold mutation authority are intentionally distinct.
+    run {
+        val r = Rig(); val c = r.core(); val s = c.admit(A, 0).scope; c.confirm(A, 0)
+        val legacy = r.docs.text
+        r.localDevice = "device-a"
+        chk(c.discover() is DiscoverResult.Ready)
+        want(AdmissionError.SESSION_MISMATCH) { c.requireBoundSession(A, s.install, 0) }
+        want(AdmissionError.SESSION_MISMATCH) { c.bindSession(A, 0, "a".repeat(64)) }
+        chk(r.docs.text == legacy)
+        val id = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        chk(c.bindSession(A, 0, id) == s)
+        val restarted = r.core()
+        chk(restarted.requireBoundSession(A, s.install, 0) == s)
+        chk(restarted.retiredForUpload(A, id) == null)
+        r.owners[A] = CustodyOwnerState(1, false)
+        unavailable(restarted, AdmissionError.DISABLED)
+        chk(restarted.retiredForUpload(A, id) == null, "custody change does not infer a queue decision")
+        r.queue = "discard"
+        chk(restarted.retiredForUpload(A, id) == (s to "discard"))
+        want(AdmissionError.SESSION_MISMATCH) { restarted.retiredForUpload(A, "e".repeat(64)) }
+        r.owners[A] = CustodyOwnerState(2, false)
+        chk(restarted.retiredForUpload(A, id) == null, "newer epoch cannot open an older queue without a separate protocol")
+        r.owners.clear()
+        val bound = r.docs.text
+        r.localDevice = "device-b"
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+        r.localDevice = null
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+        r.localDevice = "device-a"
+        want(AdmissionError.INSTALL_CHANGED) { restarted.requireBoundSession(A, "J".repeat(22), 0) }
+        want(AdmissionError.NOT_ADMITTED) { restarted.requireBoundSession(A, s.install, 1) }
+        want(AdmissionError.NOT_ADMITTED) { restarted.requireBoundSession(B, s.install, 0) }
+        r.owners[A] = CustodyOwnerState(1, true)
+        want(AdmissionError.EPOCH_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+        chk(r.docs.text == bound)
+        unavailable(restarted, AdmissionError.EPOCH_MISMATCH)
+        want(AdmissionError.EPOCH_MISMATCH) { restarted.prepareRollover(A, 1, id) }
+        r.successor = "discard"
+        chk(restarted.prepareRollover(A, 1, id) == (s to "discard"))
+        chk(r.docs.text == bound, "preparation is read only; cannot admit during the SQLite transition")
+        want(AdmissionError.SESSION_MISMATCH) { restarted.finishRollover(A, 0, 1, "d".repeat(64)) }
+        want(AdmissionError.EPOCH_MISMATCH) { restarted.finishRollover(A, 1, 1, id) }
+        r.docs.forceDown = true
+        want(AdmissionError.UNAVAILABLE) { restarted.finishRollover(A, 0, 1, id) }
+        chk(r.docs.text != bound, "the new row is visible despite the failed force")
+        val uncertain = r.core()
+        unavailable(uncertain, AdmissionError.UNAVAILABLE)
+        want(AdmissionError.UNAVAILABLE) { uncertain.admit(A, 1) }
+        want(AdmissionError.UNAVAILABLE) { uncertain.finishRollover(A, 0, 1, id) }
+        val writesAfterRename = r.docs.writes
+        r.docs.forceDown = false
+        val advanced = uncertain.finishRollover(A, 0, 1, id)
+        chk(r.docs.writes == writesAfterRename, "recovery confirms the visible row without rewrite or create")
+        chk(uncertain.discover() == DiscoverResult.Ready(advanced))
+        chk(!uncertain.admit(A, 1).createAllowed)
+        chk(advanced == s.copy(epoch = 1L) && r.core().requireBoundSession(A, s.install, 1) == advanced)
+        chk(r.core().finishRollover(A, 0, 1, id) == advanced, "ambiguous reply can be retried")
+        chk(r.core().prepareRollover(A, 1, id) == null)
+        r.docs.text = bound
+        r.owners.clear()
+        restarted.invalidate(A); restarted.admit(A, 0); restarted.confirm(A, 0)
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
     }
     println("PASS workspace admission core and channel tests (JVM fakes; not device file-system evidence)")
 }

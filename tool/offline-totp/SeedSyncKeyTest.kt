@@ -48,11 +48,18 @@ private class SVault : SyncKeyVault {
 private class SStore : SyncStateStore {
     val docs = HashMap<String, String>()
     var down = false; var writeDown = false; var writeDeathAt = -1; var writes = 0
-    override fun read(key: String): String? { if (down) throw java.io.IOException("down"); return docs[key] }
+    override fun read(key: String): String? { if (down || reads++ == staleReadAt) throw java.io.IOException("down"); return docs[key] }
     override fun write(key: String, text: String) {
         if (down || writeDown) throw java.io.IOException("down")
         if (writes++ == writeDeathAt) throw ProcessDeath()
         docs[key] = text
+    }
+    var confirmDown = false
+    var staleReadAt = -1
+    var reads = 0
+    override fun writeChecked(key: String, text: String) { write(key, text); confirmChecked(key, text) }
+    override fun confirmChecked(key: String, text: String) {
+        if (confirmDown || docs[key] != text) throw java.io.IOException("durability unconfirmed")
     }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("down"); return docs.keys.toSet() }
 }
@@ -1076,6 +1083,86 @@ fun main() {
         want(SyncKeyError.METADATA_UNAVAILABLE) { r.c.retryPending() }
         r.ss.down = false // the document is readable again: the retry now commits the erase that was requested earlier and deletes the key
         check(r.c.retryPending().clean && r.sv.keys.isEmpty() && !r.c.enrolled("o"))
+    }
+    // An explicit OFF confirmation cannot follow the owner into a later key,
+    // an epoch change, another install, or unconfirmed enrollment.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        check(r.c.disableConfirmed("o", INST, 0, en.keyId) == null)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed(); r.c.enroll("other", INST, 1)
+        val docs = r.ss.docs.toMap(); val aliases = r.sv.keys.keys.toSet()
+        check(r.c.disableConfirmed("o", INST, 1, en.keyId) == null)
+        check(r.c.disableConfirmed("o", INST, 0, "f".repeat(32)) == null)
+        check(r.c.disableConfirmed("o", "J".repeat(22), 0, en.keyId) == null)
+        var permitted = false
+        val handler = SeedSyncChannelHandler(r.c, r.custody, { 0L }, authorizeDisable = { _, _, _ -> permitted })
+        val args = mapOf("owner" to "o", "install" to INST, "epoch" to 0L, "keyId" to en.keyId, "queue" to "discard")
+        check(handler.handle("syncDisableBound", args) == ChannelReply.Err("DISABLE_REFUSED"))
+        check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
+        permitted = true
+        r.ss.staleReadAt = r.ss.reads + 2 // third read: after the old key signed
+        check(handler.handle("syncDisableBound", args) == ChannelReply.Err("METADATA_UNAVAILABLE"))
+        check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
+        check(!r.c.erasePending("o"))
+        r.ss.writeDown = true
+        check(handler.handle("syncDisableBound", args) == ChannelReply.Err("ERASE_INCOMPLETE"))
+        r.ss.writeDown = false
+        check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
+        check(r.c.disableNotices("o").isEmpty() && !r.c.erasePending("o"))
+        var noticeAtDelete = false
+        r.sv.onDelete = { noticeAtDelete = r.c.disableNotices("o").single().keyId == en.keyId }
+        val erased = handler.handle("syncDisableBound", args) as ChannelReply.Ok
+        check((erased.value as Map<*, *>)["retiredThrough"] == 0L)
+        check(!r.custody.readOwnerState("o").enabled && r.cv.keys.isEmpty() && r.c.enrolled("other"))
+        check(noticeAtDelete)
+        val restarted = r.restart()
+        check(restarted.retiredOfflineQueue("o", INST, 0) == OffQueueChoice.DISCARD)
+        check(restarted.retiredOfflineQueue("o", INST, 1) == null)
+        val n = restarted.disableNotices("o").single()
+        check(n.keyId == en.keyId && n.install == INST && n.generation == 1L)
+        val expected = "[\"otpanda-seed-sync-disable-v1\",\"o\",\"${en.keyId}\",\"$INST\",1]".toByteArray()
+        val der = SeedSyncWire.p1363ToDer(SeedSyncWire.unb64(n.signature, 64))
+        check(verifies(en.publicKey, expected, der) && !verifies(en.publicKey, expected + 0, der))
+        check(!restarted.acknowledgeDisabled("other", en.keyId, INST, 1))
+        check(!restarted.acknowledgeDisabled("o", en.keyId, INST, 2))
+        check(restarted.disableNotices("o") == listOf(n))
+        check(restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
+        check(r.restart().disableNotices("o").isEmpty())
+        check(r.c.retiredOfflineQueue("o", INST, 0) == OffQueueChoice.DISCARD)
+        check(!r.restart().permitsAutomaticEnrollment("o"))
+        r.custody.enableOwner("o", 1)
+        val afterCanceled = r.restart()
+        check(!afterCanceled.permitsAutomaticEnrollment("o"))
+        check(afterCanceled.permitsAutomaticEnrollment("other"))
+        check(afterCanceled.confirmedSuccessor("o", INST, 0, 1) == null)
+        val fresh = afterCanceled.prepareEnrollment("o", INST, 1)
+        val freshAction = SeedSyncWire.enrollActionDigest("o", INST, fresh.keyId, fresh.publicKey, 1)
+        afterCanceled.signEnrollment("o", fresh.keyId, freshAction) { byteArrayOf(1) }
+        check(afterCanceled.confirmEnrollment("o", fresh.keyId, freshAction))
+        check(afterCanceled.confirmedSuccessor("o", INST, 0, 1) == OffQueueChoice.DISCARD)
+        check(afterCanceled.confirmedSuccessor("o", "J".repeat(22), 0, 1) == null)
+    }
+    // A rename may be visible despite a failed confirm. No physical delete
+    // before a subsequent checked flush proves that exact notice+deny state.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed()
+        r.ss.confirmDown = true
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.disableConfirmed("o", INST, 0, en.keyId) }
+        check(r.c.erasePending("o") && r.sv.keys.size == 1 && r.cv.keys.size == 1)
+        val restarted = r.restart()
+        want(SyncKeyError.METADATA_UNAVAILABLE) { restarted.disableNotices("o") }
+        check(!restarted.retryPending().clean && r.sv.keys.size == 1 && r.cv.keys.size == 1)
+        check(!restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
+        r.ss.confirmDown = false
+        check(restarted.retryPending().clean && r.sv.keys.isEmpty() && r.cv.keys.isEmpty())
+        check(restarted.disableNotices("o").single().keyId == en.keyId)
     }
     // 10. owners are independent; the sweep only touches seed-sync aliases that no document references.
     run {

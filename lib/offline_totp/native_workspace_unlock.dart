@@ -69,6 +69,60 @@ final class NativeWorkspaceUnlockSession {
     }
   }
 
+  static Future<void> advanceRetiredEpoch({
+    required SecretStore keys,
+    required String namespace,
+    required String path,
+    required String owner,
+    required String install,
+    required int previous,
+    required int next,
+    required bool discard,
+    required bool Function() current,
+  }) async {
+    if (!current() || next != previous + 1) {
+      throw StateError('Workspace transition ended');
+    }
+    final key = await keys.read(namespace);
+    try {
+      if (!current() || key == null) {
+        throw StateError('Workspace transition unavailable');
+      }
+      EncryptedWorkspaceDatabase at(int epoch) =>
+          EncryptedWorkspaceDatabase.open(
+            path: path,
+            key: key,
+            owner: owner,
+            install: install,
+            epoch: epoch,
+            allowCreate: false,
+          );
+      EncryptedWorkspaceDatabase? predecessor;
+      try {
+        predecessor = at(previous);
+      } on WorkspaceDatabaseException catch (e) {
+        if (e.error != WorkspaceDatabaseError.scopeMismatch) rethrow;
+        // An authenticated retry can find the committed successor, but it
+        // must prove the exact predecessor and choice, never infer freshness.
+      }
+      try {
+        if (!current()) throw StateError('Workspace transition ended');
+        predecessor?.advanceRetiredEpoch(next: next, discard: discard);
+      } finally {
+        predecessor?.close();
+      }
+      final successor = at(next);
+      try {
+        successor.rolloverUploadOnly(previous: previous, discard: discard);
+        if (!current()) throw StateError('Workspace transition ended');
+      } finally {
+        successor.close();
+      }
+    } finally {
+      key?.fillRange(0, key.length, 0);
+    }
+  }
+
   void close() => database.close();
   @override
   String toString() => 'NativeWorkspaceUnlockSession(redacted)';

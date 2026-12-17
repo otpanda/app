@@ -13,6 +13,7 @@ enum SeedSyncFailureKind {
   metadataUnavailable,
   invalidInput,
   eraseIncomplete,
+  disableRefused,
   installIdUnreadable,
   installIdMismatch,
   busy,
@@ -89,6 +90,13 @@ final class SeedEraseResult {
   bool get complete => seedsPurged && keyDeleted;
 }
 
+typedef SeedDisableNotice = ({
+  String keyId,
+  String installId,
+  int generation,
+  String signature,
+});
+
 enum SeedEraseReason { signOut, disable, ownerSwitch }
 
 final class SeedBatchEntry {
@@ -141,6 +149,7 @@ final class SeedSyncChannel {
     'METADATA_UNAVAILABLE': SeedSyncFailureKind.metadataUnavailable,
     'INVALID_INPUT': SeedSyncFailureKind.invalidInput,
     'ERASE_INCOMPLETE': SeedSyncFailureKind.eraseIncomplete,
+    'DISABLE_REFUSED': SeedSyncFailureKind.disableRefused,
     'INSTALL_ID_UNREADABLE': SeedSyncFailureKind.installIdUnreadable,
     'INSTALL_ID_MISMATCH': SeedSyncFailureKind.installIdMismatch,
     'BUSY': SeedSyncFailureKind.busy,
@@ -342,6 +351,14 @@ final class SeedSyncChannel {
     });
   }
 
+  /// The durable preflight for enrollment without a new passkey assertion.
+  Future<bool> permitsAutomaticEnrollment(String owner) async {
+    _owner(owner);
+    final raw = await _call('syncPermitsAutomaticEnrollment', {'owner': owner});
+    if (raw is! bool) _bad();
+    return raw;
+  }
+
   /// Durable read. Null means no enrollment key exists for the owner.
   Future<SeedEnrollmentJournal?> enrollmentJournal(String owner) async {
     _owner(owner);
@@ -499,6 +516,82 @@ final class SeedSyncChannel {
         through,
       );
     });
+  }
+
+  /// Explicit OFF, bound to the confirmed enrollment that the user saw.
+  Future<SeedEraseResult> disableBound({
+    required String owner,
+    required String install,
+    required int epoch,
+    required String keyId,
+    required bool discardQueue,
+  }) => _mutation(() async {
+    _owner(owner);
+    _number(epoch);
+    if (!_install.hasMatch(install) || !_hex.hasMatch(keyId)) _input();
+    final m = _map(
+      await _call('syncDisableBound', {
+        'owner': owner,
+        'install': install,
+        'epoch': epoch,
+        'keyId': keyId,
+        'queue': discardQueue ? 'discard' : 'keep',
+      }, mutation: true),
+      {'seedsPurged', 'keyDeleted', 'epoch', 'retiredThrough'},
+    );
+    final next = _num(m['epoch']);
+    if (_num(m['retiredThrough']) != epoch || next != epoch + 1) _bad();
+    return SeedEraseResult(
+      _bool(m['seedsPurged']),
+      _bool(m['keyDeleted']),
+      next,
+      epoch,
+    );
+  });
+
+  Future<List<SeedDisableNotice>> disableNotices(String owner) async {
+    _owner(owner);
+    final rows = _map(await _call('syncDisableNotices', {'owner': owner}), {
+      'notices',
+    })['notices'];
+    if (rows is! List || rows.length > 16) _bad();
+    final results = <SeedDisableNotice>[];
+    final installs = <String>{};
+    for (final row in rows) {
+      final value = _map(row, {
+        'keyId',
+        'installId',
+        'generation',
+        'signature',
+      });
+      final install = _str(value['installId'], _install);
+      if (!installs.add(install)) _bad();
+      results.add((
+        keyId: _str(value['keyId'], _hex),
+        installId: install,
+        generation: _num(value['generation']),
+        signature: _signature(value['signature']),
+      ));
+    }
+    return List.unmodifiable(results);
+  }
+
+  Future<void> acknowledgeDisabled(
+    String owner,
+    SeedDisableNotice notice,
+  ) async {
+    _owner(owner);
+    _str(notice.keyId, _hex);
+    _str(notice.installId, _install);
+    _number(notice.generation);
+    _bool(
+      await _call('syncAcknowledgeDisabled', {
+        'owner': owner,
+        'keyId': notice.keyId,
+        'installId': notice.installId,
+        'generation': notice.generation,
+      }, mutation: true),
+    );
   }
 
   Future<SeedBatchStart> begin({

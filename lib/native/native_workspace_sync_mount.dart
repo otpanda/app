@@ -69,6 +69,7 @@ final class NativeWorkspaceSyncMount {
   /// bootstrap, which never includes shared entries). Returns false when the
   /// edit cannot be kept offline, so the caller reports the failure as usual.
   bool queueTextEdit(String entryId, String field, String value) {
+    if (!runtime.canPresentOrEdit) return false;
     try {
       if (field != 'label' && field != 'account') return false;
       final store = runtime.syncStore, snap = runtime.snapshot;
@@ -130,6 +131,7 @@ final class NativeWorkspaceSyncMount {
       _queueOrganization(entryId, 'tag/$tagId', on);
 
   bool _queueOrganization(String entryId, String field, bool value) {
+    if (!runtime.canPresentOrEdit) return false;
     try {
       final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
       if (outbox == null || snap == null) return false;
@@ -209,6 +211,7 @@ final class NativeWorkspaceSyncMount {
   /// sends: confirmed state plus queued offline edits (the optimistic
   /// projection), so the screen shows pending work. Null when unavailable.
   String? savedOrganizationBody() {
+    if (!runtime.canPresentOrEdit) return null;
     try {
       final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
       if (outbox == null || snap == null) return null;
@@ -230,6 +233,7 @@ final class NativeWorkspaceSyncMount {
   /// stamped intents in the outbox, including tags created, renamed or
   /// deleted offline; they replay when connectivity returns. True when kept.
   bool saveOrganizationOffline(String body) {
+    if (!runtime.canPresentOrEdit) return false;
     try {
       final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
       if (outbox == null || snap == null || body.length > 131072) return false;
@@ -267,6 +271,7 @@ final class NativeWorkspaceSyncMount {
   /// same transaction. Never throws: offline copy problems must not break the
   /// online screen.
   void observeOrganization(String body) {
+    if (!runtime.canPresentOrEdit) return;
     _observeOrganization(body);
   }
 
@@ -343,6 +348,9 @@ final class NativeWorkspaceSyncMount {
   /// Adds keys typed or pasted in the offline view, one otpauth link per line.
   /// Returns null when every key was kept, or a plain-language reason.
   Future<String?> addKeysFromText(String text) async {
+    if (!runtime.canPresentOrEdit) {
+      return 'This could not be saved on this device. Nothing was added.';
+    }
     final lines = [
       for (final l in text.split(RegExp(r'[\r\n]+')))
         if (l.trim().isNotEmpty) l.trim(),
@@ -374,6 +382,7 @@ final class NativeWorkspaceSyncMount {
     String secret, [
     String? catalogId,
   ]) async {
+    if (!runtime.canPresentOrEdit) return null;
     try {
       final before = {
         for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[])

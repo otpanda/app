@@ -12,6 +12,7 @@ import 'dart:math';
 import '../browser_session_contract.dart';
 import '../offline_totp/seed_sync_http.dart'
     show seedSyncPullBase, seedSyncPullRequestAllowed;
+import '../offline_totp/seed_sync_channel.dart' show SeedDisableNotice;
 import '../offline_totp/seed_enrollment_http.dart'
     show seedSyncRequestAllowed, seedSyncBase;
 import '../entry_domains.dart';
@@ -1102,12 +1103,13 @@ class NativeSessionBridge
   /// saver owns the nonce/outcome recovery; export requires a new ceremony.
   Future<({int status, Map<String, dynamic>? body})> transferPost(
     String path,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    bool Function()? current,
+  }) async {
     if (!transferRequestAllowed(path, body)) {
       throw StateError('Transfer request required');
     }
-    return _nonReplayTransferPost(path, body);
+    return _nonReplayTransferPost(path, body, current: current);
   }
 
   /// Export has a distinct exact-shape allowlist. No automatic refresh/replay:
@@ -1124,12 +1126,15 @@ class NativeSessionBridge
 
   Future<({int status, Map<String, dynamic>? body})> _nonReplayTransferPost(
     String path,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    bool Function()? current,
+  }) async {
     final identityEpoch = controller.identityEpoch;
     final deviceId = controller.session?.deviceId;
+    if (current?.call() == false) return (status: 503, body: null);
     final token = await controller.accessToken();
-    if (controller.identityEpoch != identityEpoch ||
+    if (current?.call() == false ||
+        controller.identityEpoch != identityEpoch ||
         controller.session?.deviceId != deviceId ||
         controller.phase != NativeSessionPhase.signedIn) {
       return (status: 503, body: null);
@@ -1141,7 +1146,8 @@ class NativeSessionBridge
       body: jsonEncode(body),
       bearer: token,
     );
-    if (controller.identityEpoch != identityEpoch ||
+    if (current?.call() == false ||
+        controller.identityEpoch != identityEpoch ||
         controller.session?.deviceId != deviceId ||
         controller.phase != NativeSessionPhase.signedIn) {
       return (status: 503, body: null);
@@ -1205,16 +1211,42 @@ class NativeSessionBridge
     return (status: r.status, body: parsed);
   }
 
+  /// Upload a signed notice made by the old enrollment before local OFF.
+  /// Nothing here can generate a signature or revoke by session alone.
+  Future<SessionResponse> reportOfflineDisabled(
+    SeedDisableNotice notice,
+    bool Function() current,
+  ) => _call(
+    'POST',
+    '/v1/manage/seed-sync/report-disabled',
+    body: jsonEncode({
+      'keyId': notice.keyId,
+      'installId': notice.installId,
+      'generation': notice.generation,
+      'signature': notice.signature,
+    }),
+    canDispatch: current,
+  );
+
   /// Offline metadata edit upload: exactly one POST path, bearer from the
   /// session, raw reply returned for the strict transport to validate.
   Future<WorkspaceMetadataReply> workspaceMetadataPost(
     String path,
-    Map<String, Object?> body,
-  ) async {
+    Map<String, Object?> body, {
+    bool Function()? current,
+  }) async {
     if (path != WorkspaceMetadataTransport.path) {
       throw StateError('Unsupported workspace request');
     }
-    final r = await _call('POST', path, body: jsonEncode(body));
+    final r = await _call(
+      'POST',
+      path,
+      body: jsonEncode(body),
+      canDispatch: current,
+    );
+    if (current?.call() == false) {
+      return const WorkspaceMetadataReply(409, '{}');
+    }
     return WorkspaceMetadataReply(r.status, r.body);
   }
 

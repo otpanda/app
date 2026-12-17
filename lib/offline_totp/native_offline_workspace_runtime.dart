@@ -35,6 +35,25 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   List<ReceivedCode> _local = const [];
   NativeSeedCustody? _custody;
   int _epoch = 0;
+  bool _uploadOnly = false, _settlingRetiredQueue = false;
+  bool get uploadOnly => _uploadOnly;
+
+  /// Local presentation and new user edits are separate from replaying the
+  /// old outbox. Even before an upload-only reopen, an erased or unconfirmed
+  /// epoch must not fall back to its cache or accept fresh work.
+  bool get canPresentOrEdit {
+    final saved = snapshot;
+    return !_uploadOnly &&
+        saved != null &&
+        !_localDenied(saved.ownerId, saved.epoch);
+  }
+
+  bool get _queueBlocked {
+    final saved = _snapshot;
+    return _settlingRetiredQueue ||
+        (saved != null && _eraseCheckPending(saved.ownerId, saved.epoch));
+  }
+
   final _retiredThrough = <String, int>{};
   final _checkingErase = <String, int>{};
 
@@ -93,6 +112,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   DurableWorkspaceSyncStore? get syncStore {
     final session = _session;
     if (session == null ||
+        _queueBlocked ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       return null;
@@ -159,6 +179,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   DurableOrganizationOutbox? get organizationOutbox {
     final session = _session;
     if (session == null ||
+        _queueBlocked ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       return null;
@@ -190,6 +211,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   PendingAddStore? get pendingAdds {
     final session = _session;
     if (session == null ||
+        _queueBlocked ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       return null;
@@ -326,7 +348,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     try {
       while (true) {
         final session = _session, store = pendingAdds;
-        if (session == null || store == null || _disposed) return confirmed;
+        if (session == null || store == null || snapshot == null || _disposed) {
+          return confirmed;
+        }
         final all = store.list();
         if (all.isEmpty) return confirmed;
         final nonce = all.first.batchNonce;
@@ -438,8 +462,11 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       final catalog = await custody.readCatalog(saved.ownerId);
       final have = {for (final e in catalog.entries) e.entryId};
       final pending = store.list();
+      final uploadOnly = store.database.rolloverUploadOnly();
       for (final p in pending) {
-        if (!have.contains(p.localId)) await _provision(custody, p);
+        if (!have.contains(p.localId) && !uploadOnly.contains(p.localId)) {
+          await _provision(custody, p);
+        }
       }
       // Left over from a crash after the server confirmed a key.
       final keep = {for (final p in pending) p.localId};
@@ -455,11 +482,14 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// A fresh server snapshot must not drop keys that only exist here yet.
   NativeWorkspaceSnapshot _keepPending(NativeWorkspaceSnapshot incoming) {
     try {
-      final pending = pendingAdds?.list() ?? const <PendingAdd>[];
+      final store = pendingAdds;
+      final pending = store?.list() ?? const <PendingAdd>[];
+      final frozen = store?.database.rolloverUploadOnly() ?? const <String>{};
       final have = {for (final e in incoming.entries) e.id};
       final extra = [
         for (final p in pending)
-          if (!have.contains(p.localId)) p.toEntry(),
+          if (!have.contains(p.localId) && !frozen.contains(p.localId))
+            p.toEntry(),
       ];
       return extra.isEmpty ? incoming : _withEntries(incoming, extra);
     } catch (_) {
@@ -510,12 +540,21 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     required int epoch,
     required bool admittedFreshWorkspace,
     required bool Function() stillLocallyUnlocked,
+    bool uploadOnly = false,
+    bool discardRetired = false,
   }) async {
     lock();
     if (_disposed) return;
     final generation = _generation;
     _unlocked = stillLocallyUnlocked;
-    _custody = custody;
+    if (discardRetired && !uploadOnly || uploadOnly && admittedFreshWorkspace) {
+      throw ArgumentError(
+        'A retired scope opens existing storage for cleanup only',
+      );
+    }
+    _uploadOnly = uploadOnly;
+    _settlingRetiredQueue = discardRetired;
+    _custody = uploadOnly ? null : custody;
     _epoch = epoch;
     bool active() =>
         !_disposed && generation == _generation && stillLocallyUnlocked();
@@ -540,6 +579,18 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       }
       _session = opened;
       _snapshot = saved;
+      if (uploadOnly) {
+        // Retired storage exists only to settle previous queue work. Avoid
+        // creating code readers or provisioning from pending additions.
+        phase = NativeOfflineWorkspacePhase.ready;
+        if (discardRetired && !await discardPendingLocalWork(owner)) {
+          throw StateError('Retired queue cleanup incomplete');
+        }
+        if (!active()) return;
+        _settlingRetiredQueue = false;
+        notifyListeners();
+        return;
+      }
       _codes = NativeWorkspaceCodeReader(
         custody: custody,
         owner: owner,
@@ -909,6 +960,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     _session?.close();
     _session = null;
     _unlocked = null;
+    _uploadOnly = false;
+    _settlingRetiredQueue = false;
     _snapshot = null;
     _local = const [];
     phase = NativeOfflineWorkspacePhase.locked;

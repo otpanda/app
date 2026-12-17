@@ -64,6 +64,68 @@ void main() {
     expect(db.read('edit', 'op1'), isNull);
     db.close();
   });
+  for (final discard in [false, true]) {
+    test(
+      'epoch advance clears cached codes, preserves exact choice on restart: $discard',
+      () {
+        final db = open();
+        const local = 'local-abcdefghijklmnop';
+        db.transaction(() {
+          db.put('snapshot', 'ui', {'code': 'SYNTHETIC_PREDECESSOR_CACHE'});
+          db.put('profile', 'ui', {'name': 'Old profile'});
+          db.put('syncState', 'organization-optimistic', {'revision': 2});
+          db.put('settings', 'stable', {'keep': true});
+          db.put('edit', 'unsent', {'pending': true});
+          db.put('edit', 'committed', {'pending': false});
+          db.put('organizationIntent', 'unsent', {'action': 'synthetic'});
+          db.put(EncryptedWorkspaceDatabase.pendingAddKind, local, {
+            'localId': local,
+            'batchNonce': 'v2:${'A' * 22}',
+            'admissionId': 'B' * 22,
+            'account': 'Synthetic',
+            'algorithm': 'sha1',
+            'digits': 6,
+            'period': 30,
+            'secretBase32': 'A' * 32,
+            'createdAtMs': 1,
+            'state': 'queued',
+          });
+        });
+        expect(
+          () => db.advanceRetiredEpoch(next: 4, discard: discard),
+          throwsA(isA<WorkspaceDatabaseException>()),
+        );
+        expect(db.read('snapshot', 'ui'), isNotNull);
+        db.advanceRetiredEpoch(next: 3, discard: discard);
+        db.close();
+        expect(
+          () => open(create: false),
+          throwsA(isA<WorkspaceDatabaseException>()),
+        );
+        final newer = open(create: false, epoch: 3);
+        expect(
+          newer.rolloverUploadOnly(previous: 2, discard: discard),
+          discard ? isEmpty : {local},
+        );
+        expect(
+          () => newer.rolloverUploadOnly(previous: 2, discard: !discard),
+          throwsFormatException,
+        );
+        expect(newer.read('snapshot', 'ui'), isNull);
+        expect(newer.read('profile', 'ui'), isNull);
+        expect(newer.read('syncState', 'organization-optimistic'), isNull);
+        expect(newer.read('edit', 'committed'), isNotNull);
+        expect(newer.read('edit', 'unsent') == null, discard);
+        expect(newer.read('organizationIntent', 'unsent') == null, discard);
+        expect(
+          newer.read(EncryptedWorkspaceDatabase.pendingAddKind, local) == null,
+          discard,
+        );
+        expect(newer.read('settings', 'stable'), {'keep': true});
+        newer.close();
+      },
+    );
+  }
   test('wrong key, scope or epoch never resets file', () {
     final db = open();
     db.transaction(() => db.put('settings', 'one', {'enabled': true}));

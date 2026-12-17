@@ -181,6 +181,94 @@ final class EncryptedWorkspaceDatabase {
     }
   }
 
+  static const rolloverRecord = 'epoch-rollover';
+
+  /// Advance only the exact admitted database after native authorizes fresh
+  /// enrollment. Keep preserves queued records and freezes pending key adds
+  /// for upload only. Discard applies the already-durable native choice.
+  /// Do not use this connection for further operations after the commit.
+  void advanceRetiredEpoch({required int next, required bool discard}) {
+    _ready();
+    if (next != epoch + 1 || _inTransaction) {
+      throw const WorkspaceDatabaseException(
+        WorkspaceDatabaseError.scopeMismatch,
+      );
+    }
+    _db.execute('PRAGMA secure_delete=ON');
+    transaction(() {
+      final pending = records(pendingAddKind).keys.toList()..sort();
+      if (pending.length > 500) {
+        throw const FormatException('Invalid retired queue');
+      }
+      if (discard) {
+        final edits = records('edit');
+        for (final e in edits.entries) {
+          final pending = e.value['pending'];
+          if (pending is! bool) {
+            throw const FormatException('Invalid saved edit');
+          }
+          if (pending) {
+            _db.execute(
+              "DELETE FROM workspace_records WHERE kind='edit' AND id=?",
+              [e.key],
+            );
+          }
+        }
+        _db.execute(
+          "DELETE FROM workspace_records WHERE kind IN ('pendingAdd','organizationIntent')",
+        );
+      }
+      // No old code digits, snapshots, identities or optimistic projection
+      // can be hydrated as fresh; bootstrap rebuilds from the live account.
+      _db.execute(
+        "DELETE FROM workspace_records WHERE kind IN ('snapshot','profile') OR (kind='syncState' AND id IN ('bootstrap','organization','organization-optimistic'))",
+      );
+      put('settings', rolloverRecord, {
+        'previous': epoch,
+        'next': next,
+        'discard': discard,
+        'uploadOnly': discard ? <String>[] : pending,
+      });
+      _db.execute(
+        'UPDATE workspace_scope SET epoch=? WHERE one=1 AND owner=? AND install=? AND epoch=?',
+        [next, owner, install, epoch],
+      );
+      if (_db.updatedRows != 1) {
+        throw const WorkspaceDatabaseException(
+          WorkspaceDatabaseError.scopeMismatch,
+        );
+      }
+    });
+  }
+
+  /// Strict durable freeze marker. Bad metadata must not be treated as an
+  /// empty set, because that would allow reprovisioning an upload-only key.
+  Set<String> rolloverUploadOnly({int? previous, bool? discard}) {
+    final row = read('settings', rolloverRecord);
+    if (row == null && previous == null) return const {};
+    final ids = row?['uploadOnly'];
+    if (row == null ||
+        row.length != 4 ||
+        row['previous'] is! int ||
+        row['previous'] != epoch - 1 ||
+        row['next'] != epoch ||
+        row['discard'] is! bool ||
+        (previous != null && row['previous'] != previous) ||
+        (discard != null && row['discard'] != discard) ||
+        ids is! List ||
+        ids.length > 500 ||
+        ids.any(
+          (v) =>
+              v is! String ||
+              !RegExp(r'^local-[A-Za-z0-9_-]{16,64}$').hasMatch(v),
+        ) ||
+        ids.toSet().length != ids.length ||
+        (row['discard'] == true && ids.isNotEmpty)) {
+      throw const FormatException('Invalid retired queue proof');
+    }
+    return Set.unmodifiable(ids.cast<String>());
+  }
+
   /// Writes require an outer transaction to prevent a caller accidentally
   /// committing the UI change without its journal/floor record.
   void put(String kind, String id, Map<String, Object?> payload) {

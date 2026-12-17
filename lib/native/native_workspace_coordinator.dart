@@ -6,6 +6,7 @@ import '../local_codes_display.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
+import '../offline_totp/native_workspace_unlock.dart';
 import '../offline_totp/secret_store.dart';
 import '../read_workspace_controller.dart';
 import 'native_workspace_admission.dart';
@@ -41,7 +42,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     return next;
   }
 
-  bool get hasLocalView => scope != null && runtime.snapshot != null;
+  bool get uploadOnly => runtime.uploadOnly;
+  bool get hasLocalView =>
+      !uploadOnly && scope != null && runtime.snapshot != null;
 
   /// True while the regular screen shows the saved copy.
   bool get offlineView => _controller?.offlineView ?? false;
@@ -68,6 +71,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     String owner, {
     Map<String, int>? periodStarts,
   }) async {
+    if (uploadOnly) return null;
     final s = scope, saved = runtime.snapshot, generation = _generation;
     final c = _controller;
     if (c == null ||
@@ -177,9 +181,17 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<void> _open(
     NativeWorkspaceScope found,
     bool create,
-    int generation,
-  ) async {
-    if (!active(generation)) return;
+    int generation, {
+    bool uploadOnly = false,
+    bool discardRetired = false,
+    bool Function()? authenticated,
+  }) async {
+    bool current() => active(generation) && (authenticated?.call() ?? true);
+    if (!current()) return;
+    var opening = true;
+    bool localLease() =>
+        active(generation) &&
+        ((!opening && !uploadOnly) || (authenticated?.call() ?? true));
     await runtime.open(
       keys: keys,
       custody: custody,
@@ -189,12 +201,21 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       install: found.install,
       epoch: found.epoch,
       admittedFreshWorkspace: create,
-      stillLocallyUnlocked: () => active(generation),
+      uploadOnly: uploadOnly,
+      discardRetired: discardRetired,
+      stillLocallyUnlocked: localLease,
     );
-    if (!active(generation)) return;
+    if (!current()) {
+      if (active(generation)) runtime.lock();
+      return;
+    }
     if (runtime.phase != NativeOfflineWorkspacePhase.ready) {
       throw StateError('Workspace unavailable');
     }
+    // Authentication authorizes opening this successor, not its lifetime.
+    // A normal scope now uses the local admission/unlock fence like a cold
+    // open. The retired upload-only scope continues to require live auth.
+    opening = false;
     scope = found;
     _admittedOwner = found.owner;
     unavailable = false;
@@ -251,6 +272,94 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
+  Future<({NativeWorkspaceScope scope, bool discard})?> openRetiredForUpload(
+    String owner,
+    String sessionId,
+    bool Function() authenticated,
+  ) async {
+    final generation = _generation;
+    ({NativeWorkspaceScope scope, bool discard})? settled;
+    await _serial(() async {
+      bool current() => active(generation) && authenticated();
+      if (!current()) return;
+      final old = await admission.retiredForUpload(owner, sessionId);
+      if (!current() || old == null) return;
+      if (scope?.same(old.scope) != true ||
+          !uploadOnly ||
+          runtime.phase != NativeOfflineWorkspacePhase.ready ||
+          runtime.snapshot == null) {
+        await _open(
+          old.scope,
+          false,
+          generation,
+          uploadOnly: true,
+          discardRetired: old.discard,
+          authenticated: authenticated,
+        );
+      }
+      if (current() && uploadOnly && scope?.same(old.scope) == true) {
+        settled = old;
+      }
+    });
+    return active(generation) && authenticated() ? settled : null;
+  }
+
+  Future<bool> rolloverAuthenticated(
+    String owner,
+    String sessionId,
+    bool Function() authenticated,
+  ) async {
+    final generation = _generation;
+    var published = false;
+    await _serial(() async {
+      bool current() => active(generation) && authenticated();
+      if (!current()) return;
+      final state = await custody.readOwnerState(owner);
+      if (!current() || !state.enabled || scope?.epoch == state.epoch) return;
+      final prepared = await admission.prepareRollover(
+        owner,
+        state.epoch,
+        sessionId,
+      );
+      if (!current() || prepared == null) return;
+      final previous = prepared.scope;
+      // Close old database and remove its dispatch authority before changing
+      // its epoch. A response for the retired mount cannot update the new one.
+      scope = null;
+      _localDisplayGeneration++;
+      runtime.lock();
+      await NativeWorkspaceUnlockSession.advanceRetiredEpoch(
+        keys: keys,
+        namespace: previous.namespace,
+        path: previous.path,
+        owner: owner,
+        install: previous.install,
+        previous: previous.epoch,
+        next: state.epoch,
+        discard: prepared.discard,
+        current: current,
+      );
+      if (!current()) return;
+      final next = await admission.finishRollover(
+        previous,
+        state.epoch,
+        sessionId,
+      );
+      if (!current()) return;
+      // Do not stage any previously published Codes view as new data. Wait
+      // for the first genuinely refreshed authenticated result for this scope.
+      final controller = _controller;
+      _savedRevision = controller?.publishedRevision ?? -1;
+      await _open(next, false, generation, authenticated: authenticated);
+      if (!current() || scope?.same(next) != true) return;
+      published = true;
+      if (controller != null && !controller.suspended) {
+        unawaited(controller.refresh());
+      }
+    });
+    return published;
+  }
+
   void bind(ReadWorkspaceController controller) {
     if (_controller == controller) return;
     _controller?.removeListener(_published);
@@ -269,6 +378,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   /// Shows the copy saved on this device on the regular screen until the
   /// server's own list arrives. Never replaces a list that already loaded.
   void _hydrate() {
+    if (uploadOnly) return;
     final c = _controller, s = scope, saved = runtime.snapshot;
     if (c == null ||
         s == null ||
@@ -290,6 +400,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   void _published() {
+    if (uploadOnly) return;
     _hydrate();
     final c = _controller, s = scope, generation = _generation;
     if (c == null ||
