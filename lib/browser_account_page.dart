@@ -1,3 +1,4 @@
+import 'codes_frequency.dart';
 import 'local_codes_display.dart';
 import 'otp_error_message.dart';
 import 'otp_error.dart';
@@ -121,7 +122,7 @@ class BrowserAccountPage extends StatefulWidget {
 
   /// Native Codes loads its last encrypted use order with its first entries.
   /// Null keeps non-native clients on their existing organization provider.
-  final Future<Map<String, double>?> Function(String owner)?
+  final Future<CachedCodesFrequency?> Function(String owner)?
   initialCodesFrequency;
 
   /// Reports catalog readiness for the current owner's managed TOTP entries.
@@ -1908,6 +1909,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final epoch = organizationEpoch;
     final request = ++organizationRequest;
     final owner = tagOwner;
+    final rankScope = workspace.codesFrequencyScope;
+    final rankLoad = workspace.codesFrequencyLoad;
     final scope = widget.sharingIdentity;
     final admission = widget.organizationAdmission?.call();
     if (admission != null && admission.owner == owner) {
@@ -1952,7 +1955,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       _restoreOrganization(document);
       final authoritative = response is! CachedOrganizationResponse;
       if (authoritative && !checkOnly && owner != null) {
-        workspace.acceptAuthenticatedCodesFrequency(owner, document['ranking']);
+        workspace.acceptAuthenticatedCodesFrequency(
+          owner,
+          document['ranking'],
+          requestedScope: rankScope,
+          requestedLoad: rankLoad,
+        );
       }
       if (authoritative &&
           needsCheck != null &&

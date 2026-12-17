@@ -27,3 +27,11 @@ Map<String, double> parseCodesFrequency(Object? input) {
 List<Map<String, Object?>> encodeCodesFrequency(Map<String, double> scores) => [
   for (final row in scores.entries) {'entryId': row.key, 'score': row.value},
 ];
+
+/// A native rank belongs to this exact admitted workspace, not just its owner.
+typedef CodesFrequencyScope = ({String owner, String install, int epoch});
+typedef CachedCodesFrequency = ({
+  CodesFrequencyScope scope,
+  Map<String, double> scores,
+  bool Function() current,
+});

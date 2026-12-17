@@ -1974,6 +1974,7 @@ void main() {
     'native frequency uses cached order and only one fresh ranking per view',
     (t) async {
       final first = Completer<SessionResponse>();
+      const rankScope = (owner: 'synthetic', install: 'fixture', epoch: 0);
       final admission = ValueNotifier<Object?>(null);
       addTearDown(admission.dispose);
       final b = _OrganizationContinuityFixture()
@@ -2026,7 +2027,10 @@ void main() {
             bridge: b,
             workspaceEnabled: true,
             clock: () => 200000,
-            initialCodesFrequency: (owner) async => {'z': 8},
+            initialCodesFrequency: (owner) async =>
+                (scope: rankScope, scores: {'z': 8.0}, current: () => true),
+            onWorkspaceReady: (controller) =>
+                controller.setCodesFrequencyScope(rankScope),
             organizationAdmissionChanges: admission,
             organizationAdmission: () => admission.value == null
                 ? null

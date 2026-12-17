@@ -109,6 +109,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   bool _eraseCheckPending(String owner, int epoch) =>
       epoch <= (_checkingErase[owner] ?? -1);
 
+  bool isLocalEpochRetired(String owner, int epoch) =>
+      epoch <= (_retiredThrough[owner] ?? -1);
+
   void retireLocalCodesThrough(String owner, int epoch) {
     if (_disposed || epoch <= (_retiredThrough[owner] ?? -1)) return;
     _retiredThrough[owner] = epoch;

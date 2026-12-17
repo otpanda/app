@@ -28,7 +28,7 @@ class _BrowserReadTransport implements SessionTransport {
 class ReadWorkspaceController extends ChangeNotifier {
   final BrowserSessionBridge bridge;
   final int Function() clock;
-  final Future<Map<String, double>?> Function(String owner)?
+  final Future<CachedCodesFrequency?> Function(String owner)?
   initialCodesFrequency;
   late CodeStore store = CodeStore(_BrowserReadTransport(bridge));
   bool loading = false, suspended = false, _disposed = false;
@@ -179,6 +179,8 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   String? _frequencyOwner;
+  CodesFrequencyScope? _codesFrequencyScope;
+  Object _codesFrequencyLoad = Object();
   Map<String, double>? _codesFrequency;
   bool _authenticatedFrequency = false;
 
@@ -195,21 +197,47 @@ class ReadWorkspaceController extends ChangeNotifier {
     _authenticatedFrequency = false;
   }
 
-  void _seedCachedFrequency(String owner, Map<String, double>? cached) {
+  CodesFrequencyScope? get codesFrequencyScope => _codesFrequencyScope;
+  Object get codesFrequencyLoad => _codesFrequencyLoad;
+
+  /// A normal suspension/reopen has no effect when this admitted tuple is
+  /// unchanged. A different epoch/install/owner starts a new rank load.
+  void setCodesFrequencyScope(CodesFrequencyScope? scope) {
+    if (_disposed || _codesFrequencyScope == scope) return;
+    _codesFrequencyScope = scope;
+    _codesFrequencyLoad = Object();
+    if (_codesFrequency == null) return;
+    _clearCodesFrequency();
+    _notify();
+  }
+
+  void _seedCachedFrequency(String owner, CachedCodesFrequency? cached) {
     if (_frequencyOwner != owner) _clearCodesFrequency();
-    if (_codesFrequency == null && cached != null) {
+    if (_codesFrequency == null &&
+        cached != null &&
+        cached.scope.owner == owner &&
+        cached.scope == _codesFrequencyScope &&
+        cached.current()) {
       _frequencyOwner = owner;
-      _codesFrequency = Map.unmodifiable(cached);
+      _codesFrequency = Map.unmodifiable(cached.scores);
     }
   }
 
   /// One validated online ranking per Codes view/owner. Organization may
   /// refresh pins and tags afterward, but it cannot reorder this view again.
-  void acceptAuthenticatedCodesFrequency(String owner, Object? ranking) {
+  void acceptAuthenticatedCodesFrequency(
+    String owner,
+    Object? ranking, {
+    required CodesFrequencyScope? requestedScope,
+    required Object requestedLoad,
+  }) {
     if (_disposed ||
         initialCodesFrequency == null ||
         !signedIn ||
         store.ownerId != owner ||
+        requestedScope != _codesFrequencyScope ||
+        !identical(requestedLoad, _codesFrequencyLoad) ||
+        (requestedScope != null && requestedScope.owner != owner) ||
         authenticatedCodesFrequency != null) {
       return;
     }
@@ -353,7 +381,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     required String owner,
     required String install,
     required int epoch,
-    Map<String, double>? cachedCodesFrequency,
+    CachedCodesFrequency? cachedCodesFrequency,
   }) {
     if (_disposed ||
         !signedIn ||
@@ -624,7 +652,7 @@ class ReadWorkspaceController extends ChangeNotifier {
       }
       if (_disposed || epoch != _epoch) return;
       final nextOwner = staged.ownerId;
-      Map<String, double>? cachedFrequency;
+      CachedCodesFrequency? cachedFrequency;
       final initialFrequency = initialCodesFrequency;
       if (signedIn &&
           nextOwner != null &&
@@ -753,6 +781,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     _confirmed.clear();
     _confirmedRemovals.clear();
     _cancelReadRetry();
+    _codesFrequencyLoad = Object();
     _clearCodesFrequency();
     store.clear();
     contexts = const [];
