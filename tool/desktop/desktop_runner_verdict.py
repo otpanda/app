@@ -16,9 +16,13 @@ MAC = 'desktop (macos-latest, macos)'
 ACQUISITION_FAILURE = (
     'the job was not acquired by runner of type hosted even after multiple attempts'
 )
+CAPACITY_NOTICE = (
+    'due to capacity constraints, jobs targeting macos arm64 runners '
+    'may experience longer queue times'
+)
 
 
-def unassigned_mac_job(payload, run_id, attempt):
+def unassigned_mac_job(payload, repo, run_id, attempt):
     """Require one complete, unambiguous row for each expected matrix leg."""
     if not isinstance(payload, dict):
         return None
@@ -52,6 +56,7 @@ def unassigned_mac_job(payload, run_id, attempt):
     job_id = mac.get('id')
     if (
         type(job_id) is int and job_id > 0
+        and mac.get('check_run_url') == f'https://api.github.com/repos/{repo}/check-runs/{job_id}'
         and mac['run_attempt'] == attempt
         and mac.get('conclusion') == 'cancelled'
         and (runner_id is None or (type(runner_id) is int and runner_id == 0))
@@ -69,13 +74,19 @@ def has_hosted_acquisition_failure(annotations):
     if (not isinstance(annotations, list) or not 0 < len(annotations) < 100
             or any(not isinstance(row, dict) for row in annotations)):
         return False
-    failures = [row.get('message') for row in annotations
-                if row.get('annotation_level') == 'failure']
-    return bool(failures) and all(
-        isinstance(text, str)
-        and text.strip().lower().rstrip('.') == ACQUISITION_FAILURE
-        for text in failures
-    )
+    acquisition_failed = False
+    for row in annotations:
+        level, text = row.get('annotation_level'), row.get('message')
+        if not isinstance(text, str):
+            return False
+        normalized = text.strip().lower().rstrip('.')
+        if level == 'failure' and normalized == ACQUISITION_FAILURE:
+            acquisition_failed = True
+        elif level != 'notice' or normalized != CAPACITY_NOTICE:
+            # Unknown/malformed annotations could be a conflicting reason.
+            # Keep the exception limited to the proven acquisition outcome.
+            return False
+    return acquisition_failed
 
 
 def api(path):
@@ -111,7 +122,7 @@ def main():
             raise ValueError('Invalid workflow identity')
         root = f'repos/{repo}'
         jobs = api(f'{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
-        mac_id = unassigned_mac_job(jobs, run_id, attempt)
+        mac_id = unassigned_mac_job(jobs, repo, run_id, attempt)
         if mac_id is not None and has_hosted_acquisition_failure(
                 api(f'{root}/check-runs/{mac_id}/annotations?per_page=100')):
             job = f'https://github.com/{repo}/actions/runs/{run_id}/job/{mac_id}'

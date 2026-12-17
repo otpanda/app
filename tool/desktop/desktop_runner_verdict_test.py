@@ -12,6 +12,7 @@ from desktop_runner_verdict import (
 )
 
 
+REPO = 'otpanda/app'
 RUN = 12345678
 MAC_ID = 1234503
 FAILURE = {
@@ -33,12 +34,13 @@ def catalogue(attempt=1):
     ]
     mac = next(row for row in jobs if row['name'] == MAC)
     mac.update(conclusion='cancelled', runner_id=0, runner_name='', steps=[],
-               run_attempt=attempt, started_at='2026-12-16T19:24:04Z')
+               run_attempt=attempt, started_at='2026-12-16T19:24:04Z',
+               check_run_url=f'https://api.github.com/repos/{REPO}/check-runs/{MAC_ID}')
     return {'jobs': jobs, 'total_count': len(jobs)}, mac
 
 
 def env(summary_path, attempt=1):
-    return {'GITHUB_REPOSITORY': 'otpanda/app', 'GITHUB_RUN_ID': str(RUN),
+    return {'GITHUB_REPOSITORY': REPO, 'GITHUB_RUN_ID': str(RUN),
             'GITHUB_RUN_ATTEMPT': str(attempt), 'DESKTOP_MATRIX_RESULT': 'failure',
             'GITHUB_STEP_SUMMARY': str(summary_path)}
 
@@ -46,12 +48,12 @@ def env(summary_path, attempt=1):
 class DesktopRunnerVerdictTest(unittest.TestCase):
     def test_exact_pre_assignment_cancellation_is_a_candidate_not_evidence_of_capacity(self):
         data, mac = catalogue(attempt=2)
-        self.assertEqual(unassigned_mac_job(data, RUN, 2), MAC_ID)
+        self.assertEqual(unassigned_mac_job(data, REPO, RUN, 2), MAC_ID)
         # started_at can be present despite zero steps. Linux and Windows may
         # be carried from a previous attempt when retrying just the Mac job.
         mac.update(runner_id=None, runner_name=None)
-        self.assertEqual(unassigned_mac_job(data, RUN, 2), MAC_ID)
-        self.assertIsNone(unassigned_mac_job(data, RUN, 3))
+        self.assertEqual(unassigned_mac_job(data, REPO, RUN, 2), MAC_ID)
+        self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 3))
 
     def test_non_capacity_and_ambiguous_mac_results_stay_blocking(self):
         cases = [dict(conclusion='failure'), dict(conclusion='skipped'),
@@ -64,27 +66,41 @@ class DesktopRunnerVerdictTest(unittest.TestCase):
             with self.subTest(change=change):
                 data, mac = catalogue()
                 mac.update(change)
-                self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+                self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
         for key in ('id', 'runner_id', 'runner_name', 'steps'):
             with self.subTest(missing=key):
                 data, mac = catalogue()
                 del mac[key]
-                self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+                self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
+
+    def test_missing_or_contradictory_checks_api_link_blocks(self):
+        for link in ('https://api.github.com/repos/other/app/check-runs/1234503',
+                     'https://api.github.com/repos/otpanda/app/check-runs/1234504',
+                     'https://api.github.com/repos/otpanda/app/check-runs/1234503?x=1',
+                     'https://api.github.com.invalid.test/repos/otpanda/app/check-runs/1234503',
+                     None):
+            with self.subTest(link=link):
+                data, mac = catalogue()
+                mac['check_run_url'] = link
+                self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
+        data, mac = catalogue()
+        del mac['check_run_url']
+        self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
 
     def test_missing_duplicate_partial_and_non_mac_failure_stay_blocking(self):
         for conclusion in ('failure', 'cancelled', 'skipped'):
             data, mac = catalogue()
             next(row for row in data['jobs'] if row is not mac)['conclusion'] = conclusion
-            self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+            self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
         data, mac = catalogue()
         data['jobs'].append(copy.copy(mac))
-        self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+        self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
         data['total_count'] += 1
-        self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+        self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
         data, mac = catalogue()
         data['jobs'].remove(mac)
         data['total_count'] -= 1
-        self.assertIsNone(unassigned_mac_job(data, RUN, 1))
+        self.assertIsNone(unassigned_mac_job(data, REPO, RUN, 1))
 
     def test_only_explicit_hosted_acquisition_failure_is_positive_evidence(self):
         self.assertTrue(has_hosted_acquisition_failure([FAILURE]))
@@ -94,6 +110,17 @@ class DesktopRunnerVerdictTest(unittest.TestCase):
                             [FAILURE, {'annotation_level': 'failure', 'message': 'compile failed'}]):
             with self.subTest(annotations=annotations[:2] if isinstance(annotations, list) else annotations):
                 self.assertFalse(has_hosted_acquisition_failure(annotations))
+
+    def test_one_matching_annotation_cannot_hide_competing_or_malformed_evidence(self):
+        for row in ({}, {'annotation_level': 'notice'},
+                    {'annotation_level': 'warning', 'message': 5},
+                    {'message': CAPACITY_NOTICE['message']},
+                    {'annotation_level': 'warning', 'message': 'Canceled by user'},
+                    {'annotation_level': 'notice', 'message': 'Canceled by user'},
+                    {'annotation_level': 'notice', 'message': 'Runner lost while executing'},
+                    {'annotation_level': 'failure', 'message': ''}):
+            with self.subTest(row=row):
+                self.assertFalse(has_hosted_acquisition_failure([FAILURE, CAPACITY_NOTICE, row]))
 
     def test_confirmed_capacity_cancellation_keeps_gate_green_but_coverage_unverified(self):
         data, _ = catalogue(attempt=2)
