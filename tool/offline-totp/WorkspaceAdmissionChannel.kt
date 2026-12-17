@@ -17,7 +17,7 @@ class WorkspaceAdmissionChannelHandler(private val core: WorkspaceAdmissionCore)
     private fun Map<*, *>.long(k: String): Long = when (val v = this[k]) { is Long -> v; is Int -> v.toLong(); else -> throw Bad() }
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
     private fun scopeMap(s: WorkspaceScope) = mapOf("owner" to s.owner, "install" to s.install, "epoch" to s.epoch, "namespace" to s.namespace, "path" to s.path)
-    private val known = setOf("discover", "admit", "confirm", "invalidate")
+    private val known = setOf("discover", "admit", "confirm", "invalidate", "bindSession", "requireBoundSession")
 
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) return ChannelReply.NotImplemented
@@ -31,6 +31,8 @@ class WorkspaceAdmissionChannelHandler(private val core: WorkspaceAdmissionCore)
                 } }
                 "admit" -> { a.exact("owner", "epoch"); core.admit(a.str("owner"), a.long("epoch")).let { ChannelReply.Ok(mapOf("scope" to scopeMap(it.scope), "createAllowed" to it.createAllowed)) } }
                 "confirm" -> { a.exact("owner", "epoch"); ChannelReply.Ok(mapOf("scope" to scopeMap(core.confirm(a.str("owner"), a.long("epoch"))))) }
+                "bindSession" -> { a.exact("owner", "epoch", "sessionId"); ChannelReply.Ok(mapOf("scope" to scopeMap(core.bindSession(a.str("owner"), a.long("epoch"), a.str("sessionId"))))) }
+                "requireBoundSession" -> { a.exact("owner", "install", "epoch"); ChannelReply.Ok(mapOf("scope" to scopeMap(core.requireBoundSession(a.str("owner"), a.str("install"), a.long("epoch"))))) }
                 "invalidate" -> { a.exact("owner"); ChannelReply.Ok(mapOf("invalidated" to core.invalidate(a.str("owner")))) }
                 else -> ChannelReply.NotImplemented
             }

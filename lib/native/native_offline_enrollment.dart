@@ -4,6 +4,15 @@ import '../offline_totp/native_seed_custody.dart';
 import '../offline_totp/seed_enrollment_coordinator.dart';
 import '../offline_totp/seed_sync_channel.dart';
 
+typedef LocalOfflineDisable = ({
+  String owner,
+  String install,
+  int epoch,
+  String keyId,
+  bool Function() current,
+  Future<bool> Function() validate,
+});
+
 /// Explicit enrollment UI lifetime. It does not create a replacement key, infer
 /// account identity or enable opted-out custody. The root supplies its verified
 /// owner and local-unlock fence, which are checked throughout the coordinator.
@@ -14,6 +23,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     required this.sync,
     required this.isCurrent,
     required this.installId,
+    this.hasLocalAuthority,
     this.onRetired,
     this.onEraseCheck,
   });
@@ -22,6 +32,9 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   final SeedSyncChannel sync;
   final Future<bool> Function(String) isCurrent;
   final Future<String> Function() installId;
+  final bool Function(String owner)? hasLocalAuthority;
+  Future<bool> _canReadState(String owner) async =>
+      hasLocalAuthority?.call(owner) == true || await isCurrent(owner);
   final void Function(String owner, int through)? onRetired;
   final void Function(String owner, int? through)? onEraseCheck;
   final _unconfirmedErase = <String, int>{};
@@ -50,7 +63,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     try {
       final state = await custody.readOwnerState(who);
       final journal = await sync.enrollmentJournal(who);
-      if (!await isCurrent(who) ||
+      if (!await _canReadState(who) ||
           _disposed ||
           generation != _generation ||
           busy ||
@@ -222,10 +235,17 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   /// offline key and seed, locally and (through the owed server delete the
   /// status loop retries) on the server. The UI confirms before calling.
   /// Works offline: the local erase commits now, the server catches up.
-  Future<void> disable() async {
+  Future<void> disable({
+    LocalOfflineDisable? proof,
+    Future<bool> Function()? discard,
+  }) async {
     final who = owner, generation = _generation;
-    if (who == null ||
-        !await isCurrent(who) ||
+    if (who == null) return;
+    Future<bool> current() async => proof == null
+        ? await isCurrent(who)
+        : proof.owner == who && proof.current() && await proof.validate();
+    bool sameOwner() => !_disposed && generation == _generation;
+    if (!await current() ||
         _disposed ||
         generation != _generation ||
         busy ||
@@ -238,29 +258,50 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     int? before;
     try {
       final state = await custody.readOwnerState(who);
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
+      if (!await current() || !sameOwner()) return;
+      if (proof != null && (!state.enabled || state.epoch != proof.epoch)) {
         return;
       }
+      if (discard != null && !await discard()) {
+        if (sameOwner()) {
+          message =
+              'Could not discard the queued changes. Nothing was turned off.';
+        }
+        return;
+      }
+      if (!await current() || !sameOwner()) return;
       before = state.epoch;
       _unconfirmedErase[who] = before;
       onEraseCheck?.call(who, before);
-      final erased = await sync.erase(
-        owner: who,
-        epoch: before,
-        reason: SeedEraseReason.disable,
-      );
+      final erased = proof == null
+          ? await sync.erase(
+              owner: who,
+              epoch: before,
+              reason: SeedEraseReason.disable,
+            )
+          : await sync.disableBound(
+              owner: who,
+              install: proof.install,
+              epoch: proof.epoch,
+              keyId: proof.keyId,
+            );
       onRetired?.call(who, erased.retiredThrough);
       _finishEraseCheck(who);
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
-        return;
-      }
+      if (!sameOwner()) return;
       enabled = false;
       confirmed = false;
       message = erased.complete
           ? null
           : 'Offline codes are off. Key cleanup is still pending.';
-    } catch (_) {
-      if (before != null) {
+    } catch (e) {
+      if (before != null &&
+          e is SeedSyncFailure &&
+          e.kind == SeedSyncFailureKind.disableRefused) {
+        _finishEraseCheck(who);
+        if (sameOwner()) {
+          message = 'The offline setup changed. Nothing was turned off.';
+        }
+      } else if (before != null) {
         await _reconcileErase(who, generation, before);
       } else if (!_disposed && generation == _generation) {
         message = 'Could not check offline storage. No erase was started.';
@@ -308,7 +349,9 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
     if (_disposed || _unconfirmedErase[who] != before) return;
     if (reconciled) _finishEraseCheck(who);
-    if (!await isCurrent(who) || _disposed || generation != _generation) return;
+    if (!await _canReadState(who) || _disposed || generation != _generation) {
+      return;
+    }
     if (!reconciled || state == null) {
       message = _unknown;
     } else {

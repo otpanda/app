@@ -10,6 +10,8 @@ import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/offline_totp/encrypted_workspace_database.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_cache.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/pending_add_store.dart';
+import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/session_contract.dart';
 
 class _Keys implements NativeKeystore {
@@ -52,9 +54,18 @@ void main() {
     await font.load();
   });
 
-  testWidgets(
-    'cold offline root reads its admitted workspace only while unlocked',
-    (t) async {
+  for (final action in [
+    'codes',
+    'off',
+    'legacy',
+    'mismatch',
+    'keep',
+    'discard',
+    'stale',
+  ]) {
+    testWidgets('cold offline root, admitted synthetic workspace: $action', (
+      t,
+    ) async {
       const owner = 'synthetic-owner';
       const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       const entry = 'synthetic-entry';
@@ -84,6 +95,22 @@ void main() {
           unassigned: const [],
         ),
       );
+      final hasPending = action == 'keep' || action == 'discard';
+      if (hasPending) {
+        PendingAddStore(db).addBatch([
+          PendingAdd.fromAccount(
+            OtpAccount(
+              issuer: 'Fixture',
+              accountName: 'Pending',
+              secret: Uint8List.fromList(List.filled(20, 5)),
+            ),
+            localId: 'local-fixturefixturefixture',
+            batchNonce: 'v2:BBBBBBBBBBBBBBBBBBBBBB',
+            admissionId: 'AAAAAAAAAAAAAAAAAAAAAA',
+            createdAtMs: 10,
+          ),
+        ]);
+      }
       db.close();
 
       final messenger =
@@ -97,23 +124,31 @@ void main() {
       for (final name in ['google', 'passkey', 'native', 'app-lock']) {
         native(name, (_) async => false);
       }
-      var otherWorkspace = false;
+      var otherWorkspace = false, cleared = false, stale = false;
+      final bound = action == 'off' || hasPending || action == 'stale';
+      final erases = <Object?>[];
+      Map<String, Object?> scope() => {
+        'owner': owner,
+        'install': install,
+        'epoch': 0,
+        'namespace': 'fixture',
+        'path': otherWorkspace ? '$path.other' : path,
+      };
       native(
         'workspace-admission',
-        (call) async => call.method == 'discover'
-            ? {
-                'status': 'ready',
-                'createAllowed': false,
-                'reason': null,
-                'scope': {
-                  'owner': owner,
-                  'install': install,
-                  'epoch': 0,
-                  'namespace': 'fixture',
-                  'path': otherWorkspace ? '$path.other' : path,
-                },
-              }
-            : throw StateError('Unexpected workspace mutation'),
+        (call) async => switch (call.method) {
+          'discover' => {
+            'status': 'ready',
+            'createAllowed': false,
+            'reason': null,
+            'scope': scope(),
+          },
+          'requireBoundSession' when bound && !cleared => {'scope': scope()},
+          'requireBoundSession' when action == 'mismatch' => {
+            'scope': {...scope(), 'owner': 'different-owner'},
+          },
+          _ => throw PlatformException(code: 'SESSION_MISMATCH'),
+        },
       );
       native(
         'wrapping-key',
@@ -124,6 +159,28 @@ void main() {
       var nativeGenerations = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
+          case 'readOwnerState':
+            return {'enabled': !cleared, 'epoch': cleared ? 1 : 0};
+          case 'syncEnrollmentJournal':
+            return cleared
+                ? null
+                : {
+                    'keyId': (stale ? 'b' : 'a') * 32,
+                    'publicKey': Uint8List.fromList([4, ...List.filled(64, 1)]),
+                    'generation': 1,
+                    'installId': install,
+                    'phase': 'confirmed',
+                    'actionDigest': 'b' * 64,
+                  };
+          case 'syncDisableBound':
+            erases.add(call.arguments);
+            cleared = true;
+            return {
+              'seedsPurged': true,
+              'keyDeleted': true,
+              'epoch': 1,
+              'retiredThrough': 0,
+            };
           case 'readCatalog':
             return {
               'enabled': true,
@@ -191,6 +248,90 @@ void main() {
       expect(session.phase, NativeSessionPhase.offline);
       expect(session.session, isNull);
       expect(find.text('Synthetic service'), findsOneWidget);
+      if (action != 'codes') {
+        t.view.physicalSize = const Size(390, 1240);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        Future<void> settleUI() async {
+          for (var i = 0; i < 12; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        await t.tap(find.byTooltip('Account & security'));
+        await settleUI();
+        await t.tap(find.text('Account & security'));
+        await settleUI();
+        final tile = find.byKey(const Key('offline-setting-toggle'));
+        final setting = t.widget<SwitchListTile>(tile);
+        if (bound) {
+          expect(setting.value, isTrue);
+          expect(setting.onChanged, isNotNull);
+          await t.ensureVisible(tile);
+          await t.tap(find.text('Offline authenticator codes'));
+          await settleUI();
+          expect(find.text('Turn off offline codes?'), findsOneWidget);
+          expect(
+            find.text('Sync when online'),
+            hasPending ? findsOneWidget : findsNothing,
+          );
+          if (hasPending) {
+            expect(
+              find.textContaining('encrypted for upload only'),
+              findsOneWidget,
+            );
+          }
+          if (action == 'stale') stale = true;
+          await t.tap(
+            find.text(switch (action) {
+              'keep' => 'Sync when online',
+              'discard' => 'Discard',
+              _ => 'Delete and turn off',
+            }),
+          );
+          await settleUI();
+          expect(
+            erases,
+            action == 'stale'
+                ? isEmpty
+                : [
+                    {
+                      'owner': owner,
+                      'install': install,
+                      'epoch': 0,
+                      'keyId': 'a' * 32,
+                    },
+                  ],
+          );
+          final after = t.widget<SwitchListTile>(tile);
+          expect(after.value, action == 'stale');
+          expect(
+            t.widget<SwitchListTile>(tile).onChanged == null,
+            action != 'stale',
+          );
+        } else {
+          expect(setting.onChanged, isNull);
+          expect(erases, isEmpty);
+        }
+        expect(bearerCalls, 0);
+        await t.pumpWidget(const SizedBox.shrink());
+        if (hasPending) {
+          final reopened = EncryptedWorkspaceDatabase.open(
+            path: path,
+            key: key(),
+            owner: owner,
+            install: install,
+            epoch: 0,
+            allowCreate: false,
+          );
+          expect(
+            PendingAddStore(reopened).list(),
+            action == 'keep' ? hasLength(1) : isEmpty,
+          );
+          reopened.close();
+        }
+        return;
+      }
       final read = t
           .widget<BrowserAccountPage>(find.byType(BrowserAccountPage))
           .localWorkspaceCodes!;
@@ -221,6 +362,6 @@ void main() {
       expect(restored?.current(), isFalse);
       expect(bearerCalls, 0);
       await t.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    });
+  }
 }

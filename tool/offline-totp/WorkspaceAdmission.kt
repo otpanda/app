@@ -21,7 +21,7 @@ import java.security.MessageDigest
 // UNVERIFIED: real file semantics on a device (see AndroidWorkspaceAdmissionStore), and rollback of the private directory by someone who can replace app files.
 
 enum class AdmissionError {
-    INVALID_INPUT, UNAVAILABLE, DISABLED, EPOCH_MISMATCH, INSTALL_MISSING, INSTALL_CHANGED, OWNER_CONFLICT, NOT_ADMITTED, CORRUPT, AMBIGUOUS, LEDGER_FULL,
+    INVALID_INPUT, UNAVAILABLE, DISABLED, EPOCH_MISMATCH, INSTALL_MISSING, INSTALL_CHANGED, OWNER_CONFLICT, NOT_ADMITTED, CORRUPT, AMBIGUOUS, LEDGER_FULL, SESSION_MISMATCH,
 }
 /** Carries only the kind. */
 class AdmissionFailure(val error: AdmissionError) : Exception(error.name)
@@ -58,11 +58,18 @@ fun workspaceScopeKey(owner: String, install: String): String {
 }
 fun workspaceNamespace(scopeKey: String) = "ws-" + scopeKey.substring(0, 48) // 51 chars
 
-internal class LedgerScope(val key: String, val owner: String, val install: String, val epoch: Long, var ready: Boolean, var armed: Boolean = ready)
+internal class LedgerScope(
+    val key: String, val owner: String, val install: String, val epoch: Long,
+    var ready: Boolean, var armed: Boolean = ready, var sessionBinding: String? = null,
+)
 internal class AdmissionDoc(val canary: String, val scopes: MutableList<LedgerScope>, var active: String?) {
     fun encode(): String = buildString {
         append(DOC_HEADER).append('\n').append("canary ").append(canary).append('\n').append("active ").append(active ?: "none").append('\n')
-        for (s in scopes) append("scope ").append(s.key).append(' ').append(b64(s.owner)).append(' ').append(s.install).append(' ').append(s.epoch).append(' ').append(if (s.ready) "ready" else if (s.armed) "armed" else "pending").append('\n')
+        for (s in scopes) {
+            append("scope ").append(s.key).append(' ').append(b64(s.owner)).append(' ').append(s.install).append(' ').append(s.epoch).append(' ').append(if (s.ready) "ready" else if (s.armed) "armed" else "pending")
+            s.sessionBinding?.let { append(' ').append(it) }
+            append('\n')
+        }
     }
     companion object {
         fun decode(text: String): AdmissionDoc {
@@ -75,11 +82,13 @@ internal class AdmissionDoc(val canary: String, val scopes: MutableList<LedgerSc
             try {
                 for (l in lines.drop(3)) {
                     val p = l.split(' ')
-                    if (p.size != 6 || p[0] != "scope" || !hex64.matches(p[1]) || !validInstallId(p[3])) throw AdmissionFailure(AdmissionError.CORRUPT)
+                    if (p.size !in 6..7 || p[0] != "scope" || !hex64.matches(p[1]) || !validInstallId(p[3])) throw AdmissionFailure(AdmissionError.CORRUPT)
                     val owner = unb64(p[2]); val epoch = p[4].toLong()
                     if (!validCustodyId(owner) || epoch < 0 || epoch >= CUSTODY_MAX_SAFE_INT || p[5] !in setOf("ready", "armed", "pending")) throw AdmissionFailure(AdmissionError.CORRUPT)
                     if (workspaceScopeKey(owner, p[3]) != p[1] || scopes.any { it.key == p[1] }) throw AdmissionFailure(AdmissionError.CORRUPT)
-                    scopes.add(LedgerScope(p[1], owner, p[3], epoch, p[5] == "ready", p[5] != "pending"))
+                    val binding = p.getOrNull(6)
+                    if (binding != null && (!hex64.matches(binding) || p[5] != "ready")) throw AdmissionFailure(AdmissionError.CORRUPT)
+                    scopes.add(LedgerScope(p[1], owner, p[3], epoch, p[5] == "ready", p[5] != "pending", binding))
                 }
             } catch (e: AdmissionFailure) { throw e } catch (_: Exception) { throw AdmissionFailure(AdmissionError.CORRUPT) }
             val active = if (activeText == "none") null else activeText
@@ -101,6 +110,8 @@ class WorkspaceAdmissionCore(
     private val randomCanaryId: () -> String,
     /** Creates the private database directory and confirms it durable. Throws on failure. Called by admit only, before it returns a scope. */
     private val prepareStorage: () -> Unit = {},
+    /** The current app-local renewal registration. Never a bearer or a cached inferred owner. */
+    private val localDeviceId: () -> String? = { null },
 ) {
     private val lock = Any()
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
@@ -197,6 +208,47 @@ class WorkspaceAdmissionCore(
         scope(s)
     }
 
+    private fun exactActive(d: AdmissionDoc, owner: String, epoch: Long): LedgerScope {
+        checkInput(owner, epoch)
+        checkCanary(d, false)
+        val key = workspaceScopeKey(owner, install())
+        val active = d.scopes.firstOrNull { it.key == key && it.ready && it.epoch == epoch }
+            ?: fail(AdmissionError.NOT_ADMITTED)
+        if (d.active != key) fail(AdmissionError.NOT_ADMITTED)
+        custodyOk(owner, epoch)
+        return active
+    }
+
+    // Same stable session id as the authenticated cache-v1 response. The
+    // server supplies the binding online; a local registration supplies the
+    // session component. Neither a legacy ledger nor cold discovery can mint it.
+    private fun sessionBinding(owner: String): String {
+        val device = try { localDeviceId() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+        if (device == null || !validCustodyId(device) || !validCustodyId(owner)) fail(AdmissionError.SESSION_MISMATCH)
+        return hex(MessageDigest.getInstance("SHA-256").digest("otpanda-session-id-v1\n$owner\n$device".toByteArray(Charsets.UTF_8)))
+    }
+
+    /** Called only after a live cache-v1 response for the exact admitted scope. */
+    fun bindSession(owner: String, epoch: Long, serverSessionId: String): WorkspaceScope = synchronized(lock) {
+        val d = loadDoc() ?: fail(AdmissionError.NOT_ADMITTED)
+        val active = exactActive(d, owner, epoch)
+        if (!hex64.matches(serverSessionId) || sessionBinding(owner) != serverSessionId) fail(AdmissionError.SESSION_MISMATCH)
+        if (active.sessionBinding != serverSessionId) {
+            active.sessionBinding = serverSessionId
+            saveDoc(d)
+        }
+        scope(active)
+    }
+
+    /** Read-only validation. Unlike discover, refuses an unbound legacy scope. */
+    fun requireBoundSession(owner: String, install: String, epoch: Long): WorkspaceScope = synchronized(lock) {
+        val d = loadDoc() ?: fail(AdmissionError.NOT_ADMITTED)
+        val active = exactActive(d, owner, epoch)
+        if (active.install != install) fail(AdmissionError.INSTALL_CHANGED)
+        if (active.sessionBinding == null || active.sessionBinding != sessionBinding(owner)) fail(AdmissionError.SESSION_MISMATCH)
+        scope(active)
+    }
+
     /** Logout, opt-out or owner switch: durably removes ONLY the cold selection when [owner] is the active one. Never touches the scope, canary, key or database. True when it changed. */
     fun invalidate(owner: String): Boolean = synchronized(lock) {
         if (!validCustodyId(owner)) fail(AdmissionError.INVALID_INPUT)
@@ -204,6 +256,7 @@ class WorkspaceAdmissionCore(
         val a = d.active?.let { k -> d.scopes.first { it.key == k } } ?: return false
         if (a.owner != owner) return false
         d.active = null
+        a.sessionBinding = null
         saveDoc(d)
         true
     }

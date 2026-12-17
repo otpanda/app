@@ -20,6 +20,9 @@ class NativeOfflineSetting extends StatefulWidget {
     this.pendingOfflineWork,
     this.pendingOfflineKeys,
     this.discardPendingOfflineWork,
+    this.captureDisable,
+    this.canSetUp = true,
+    this.canDisable = true,
   });
   final NativeOfflineEnrollment enrollment;
 
@@ -38,6 +41,11 @@ class NativeOfflineSetting extends StatefulWidget {
 
   /// The Discard choice: forgets the whole queue. True only when it ran.
   final Future<bool> Function()? discardPendingOfflineWork;
+
+  /// Production requires a current, bound workspace before showing the OFF
+  /// dialog. A supplied capture callback returning null is a refusal.
+  final Future<LocalOfflineDisable?> Function()? captureDisable;
+  final bool canSetUp, canDisable;
 
   @override
   State<NativeOfflineSetting> createState() => _NativeOfflineSettingState();
@@ -129,6 +137,9 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
       _ready == true;
 
   Future<void> _turnOff() async {
+    final capture = widget.captureDisable;
+    final proof = capture == null ? null : await capture();
+    if (!mounted || (capture != null && proof == null)) return;
     final pending = widget.pendingOfflineWork?.call() ?? 0;
     final keys = widget.pendingOfflineKeys?.call() ?? false;
     final choice = await showDialog<String>(
@@ -162,18 +173,13 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
       ),
     );
     if (choice == null || !mounted) return;
-    if (choice == 'discard') {
-      final dropped = await widget.discardPendingOfflineWork?.call() ?? false;
-      if (!mounted) return;
-      if (!dropped) {
-        setState(
-          () => widget.enrollment.message =
-              'Could not discard the queued changes. Nothing was turned off.',
-        );
-        return;
-      }
-    }
-    await widget.enrollment.disable();
+    if (proof != null && !proof.current()) return;
+    await widget.enrollment.disable(
+      proof: proof,
+      discard: choice == 'discard'
+          ? (widget.discardPendingOfflineWork ?? () async => false)
+          : null,
+    );
   }
 
   @override
@@ -195,7 +201,8 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
             onChanged:
                 enrollment.owner == null ||
                     enrollment.busy ||
-                    enrollment.eraseUnknown
+                    enrollment.eraseUnknown ||
+                    (_on ? !widget.canDisable : !widget.canSetUp)
                 ? null
                 : (on) => on ? enrollment.setUp() : _turnOff(),
           ),

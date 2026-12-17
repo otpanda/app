@@ -189,6 +189,10 @@ class SeedSyncKeyCore(
     /** Unresolved deny records (keys whose deletion is not confirmed). No aliases are exposed. */
     fun pendingKeyDeletes(owner: String): Int = synchronized(lock) { checkOwner(owner); load(owner).deny.size }
 
+    /** Cold workspace admission fails closed during deny-first erase, even
+     * before custody records the advanced epoch. This is a read, not a replay. */
+    fun erasePending(owner: String): Boolean = synchronized(lock) { checkOwner(owner); owner in intents || load(owner).owed != Owed.NONE }
+
     /** True while a seed purge or opt-out is still owed for the owner (durable). */
     fun purgeOwed(owner: String): Boolean = synchronized(lock) { checkOwner(owner); load(owner).owed != Owed.NONE }
 
@@ -345,6 +349,17 @@ class SeedSyncKeyCore(
         if (owner in intents) return null
         val st = try { load(owner) } catch (_: SyncKeyFailure) { return null }
         if (st.owed != Owed.NONE || st.active == null) null else st.activeInstall
+    }
+
+    /** Explicit Settings OFF must never follow an old dialog into a newer
+     * enrollment. Refuse before recording any intent or deleting anything. */
+    internal fun disableConfirmed(owner: String, install: String, epoch: Long, keyId: String): EraseOutcome? = synchronized(lock) {
+        noReentry()
+        val journal = enrollmentJournal(owner) ?: return@synchronized null
+        if (journal.phase != "confirmed" || journal.keyId != keyId || journal.installId != install) return@synchronized null
+        val state = custody.readOwnerState(owner)
+        if (!state.enabled || state.epoch != epoch) return@synchronized null
+        eraseLocked(owner, epoch, EraseTrigger.DISABLE)
     }
 
     /** The one erase sequence captures the real native epoch to erase all owner records even with a stale caller bound.

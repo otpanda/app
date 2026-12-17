@@ -13,6 +13,7 @@ enum SeedSyncFailureKind {
   metadataUnavailable,
   invalidInput,
   eraseIncomplete,
+  disableRefused,
   installIdUnreadable,
   installIdMismatch,
   busy,
@@ -141,6 +142,7 @@ final class SeedSyncChannel {
     'METADATA_UNAVAILABLE': SeedSyncFailureKind.metadataUnavailable,
     'INVALID_INPUT': SeedSyncFailureKind.invalidInput,
     'ERASE_INCOMPLETE': SeedSyncFailureKind.eraseIncomplete,
+    'DISABLE_REFUSED': SeedSyncFailureKind.disableRefused,
     'INSTALL_ID_UNREADABLE': SeedSyncFailureKind.installIdUnreadable,
     'INSTALL_ID_MISMATCH': SeedSyncFailureKind.installIdMismatch,
     'BUSY': SeedSyncFailureKind.busy,
@@ -500,6 +502,35 @@ final class SeedSyncChannel {
       );
     });
   }
+
+  /// Explicit OFF, bound to the confirmed enrollment that the user saw.
+  Future<SeedEraseResult> disableBound({
+    required String owner,
+    required String install,
+    required int epoch,
+    required String keyId,
+  }) => _mutation(() async {
+    _owner(owner);
+    _number(epoch);
+    if (!_install.hasMatch(install) || !_hex.hasMatch(keyId)) _input();
+    final m = _map(
+      await _call('syncDisableBound', {
+        'owner': owner,
+        'install': install,
+        'epoch': epoch,
+        'keyId': keyId,
+      }, mutation: true),
+      {'seedsPurged', 'keyDeleted', 'epoch', 'retiredThrough'},
+    );
+    final next = _num(m['epoch']);
+    if (_num(m['retiredThrough']) != epoch || next != epoch + 1) _bad();
+    return SeedEraseResult(
+      _bool(m['seedsPurged']),
+      _bool(m['keyDeleted']),
+      next,
+      epoch,
+    );
+  });
 
   Future<SeedBatchStart> begin({
     required String owner,

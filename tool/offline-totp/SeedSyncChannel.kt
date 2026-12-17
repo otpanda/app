@@ -67,6 +67,8 @@ class SeedSyncChannelHandler(
     },
     /** Optional install id store. null: the two install id methods are NotImplemented and syncEnroll does not consult it. Present: syncEnroll requires the stored id. */
     private val installIds: InstallIdStore? = null,
+    /** Host checks the exact bound workspace on the same serial worker as custody. */
+    private val authorizeDisable: ((String, String, Long) -> Boolean)? = null,
 ) {
     companion object { const val MAX_HANDLES = 4; const val HANDLE_TTL_MS = 150_000L }
 
@@ -85,7 +87,7 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
-        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncErase", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
+        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncErase", "syncDisableBound", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
         val it = handles.entries.iterator()
@@ -163,6 +165,18 @@ class SeedSyncChannelHandler(
                         if (outcome == SeedSyncWire.StatusOutcome.PURGED) { discardOwner(owner); enrolled.remove(owner) }
                         ChannelReply.Ok(if (retiredThrough == null) mapOf("outcome" to outcome.name.lowercase()) else mapOf("outcome" to outcome.name.lowercase(), "retiredThrough" to retiredThrough))
                     } }
+                "syncDisableBound" -> {
+                    a.exact("owner", "install", "epoch", "keyId")
+                    val owner = a.str("owner"); val install = a.str("install"); val epoch = a.long("epoch"); val keyId = a.str("keyId")
+                    synchronized(lock) {
+                        if (authorizeDisable?.invoke(owner, install, epoch) != true) return ChannelReply.Err("DISABLE_REFUSED")
+                        val outcome = try { core.disableConfirmed(owner, install, epoch, keyId) }
+                            catch (e: Throwable) { discardOwner(owner); enrolled.remove(owner); throw e }
+                            ?: return ChannelReply.Err("DISABLE_REFUSED")
+                        discardOwner(owner); enrolled.remove(owner)
+                        ChannelReply.Ok(mapOf("seedsPurged" to outcome.seedsPurged, "keyDeleted" to outcome.keyDeleted, "epoch" to outcome.epoch, "retiredThrough" to outcome.retiredThrough))
+                    }
+                }
                 "syncErase" -> { a.exact("owner", "epoch", "trigger"); val owner = a.str("owner"); val tr = trigger(a.str("trigger"))
                     synchronized(lock) {
                         try { core.erase(owner, a.long("epoch"), tr).let { ChannelReply.Ok(mapOf("seedsPurged" to it.seedsPurged, "keyDeleted" to it.keyDeleted, "epoch" to it.epoch, "retiredThrough" to it.retiredThrough)) } }

@@ -20,17 +20,28 @@ object SeedCustodyHost {
         val custody = NativeSeedCustodyCore(AndroidSeedVault(), OwnerStateFileStore(context))
         val custodyChannel = NativeCustodyChannelHandler(custody)
         val installIds = NoBackupInstallIdStore(context)
+        val syncCore = SeedSyncKeyCore(AndroidSyncKeyVault(), SeedSyncStateFileStore(context), custody)
+        // Both channels and the fused proof + erase run on the same worker.
+        val admissionCore = WorkspaceAdmissionCore(
+            AndroidWorkspaceAdmissionDocs(context), NoBackupWorkspaceCanary(context), installIds,
+            { owner ->
+                // A durable erase intent can precede the seed custody epoch write.
+                // Do not reopen that old workspace in the crash gap.
+                if (syncCore.erasePending(owner)) throw CustodyFailure(CustodyError.UNAVAILABLE)
+                custody.readOwnerState(owner)
+            },
+            androidWorkspacePathFor(context), ::newCanaryId, androidPrepareWorkspaceDir(context),
+            localDeviceId = { context.getSharedPreferences("otpanda_native", Context.MODE_PRIVATE).getString("device_id", null) },
+        )
+        val admission = WorkspaceAdmissionChannelHandler(admissionCore)
         val sync = SeedSyncChannelHandler(
-            SeedSyncKeyCore(AndroidSyncKeyVault(), SeedSyncStateFileStore(context), custody),
+            syncCore,
             custody, System::currentTimeMillis,
             installIds = installIds,
-        )
-        // Workspace admission shares this worker, the custody core and the install id store. It stores no secret and never touches the database or its key.
-        val admission = WorkspaceAdmissionChannelHandler(
-            WorkspaceAdmissionCore(
-                AndroidWorkspaceAdmissionDocs(context), NoBackupWorkspaceCanary(context), installIds,
-                custody::readOwnerState, androidWorkspacePathFor(context), ::newCanaryId, androidPrepareWorkspaceDir(context),
-            ),
+            authorizeDisable = { owner, install, epoch ->
+                try { admissionCore.requireBoundSession(owner, install, epoch); true }
+                catch (_: AdmissionFailure) { false }
+            },
         )
         fun handle(method: String, args: Any?): ChannelReply =
             if (method.startsWith("sync")) sync.handle(method, args)

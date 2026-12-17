@@ -100,6 +100,29 @@ class NativeWorkspaceAdmission {
     }
   }
 
+  Future<void> bindSession(NativeWorkspaceScope scope, String sessionId) =>
+      _validateScope('bindSession', scope, {'sessionId': sessionId});
+
+  Future<void> requireBoundSession(NativeWorkspaceScope scope) =>
+      _validateScope('requireBoundSession', scope, {'install': scope.install});
+
+  Future<void> _validateScope(
+    String method,
+    NativeWorkspaceScope scope,
+    Map<String, Object> fields,
+  ) async {
+    final raw = await channel.invokeMapMethod<Object?, Object?>(method, {
+      'owner': scope.owner,
+      'epoch': scope.epoch,
+      ...fields,
+    });
+    if (raw == null ||
+        raw.length != 1 ||
+        !scope.same(NativeWorkspaceScope.parse(raw['scope']))) {
+      throw StateError('Workspace binding mismatch');
+    }
+  }
+
   Future<void> invalidate(String owner) async {
     final raw = await channel.invokeMapMethod<Object?, Object?>('invalidate', {
       'owner': owner,

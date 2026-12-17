@@ -22,12 +22,13 @@ private class Install : InstallIdStore {
 }
 private class Rig {
     val docs = Docs(); val canary = Canary(); val install = Install()
+    var localDevice: String? = null
     val owners = HashMap<String, CustodyOwnerState>(); var ownersDown = false; var prepareDown = false; var prepared = 0; var n = 0
     fun core() = WorkspaceAdmissionCore(docs, canary, install,
         { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) },
         { k -> "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
-        { if (prepareDown) throw java.io.IOException("down"); prepared++ })
+        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice })
 }
 private fun err(w: () -> Any?): AdmissionError? = try { w(); null } catch (e: AdmissionFailure) { e.error }
 private fun want(e: AdmissionError, w: () -> Any?) { val got = err(w); chk(got == e, "expected $e got $got") }
@@ -209,6 +210,37 @@ fun main() {
         chk(!r.docs.text!!.lines().any { it.startsWith("scope") && it.endsWith(" pending") })
         val r2 = Rig(); val c2 = r2.core(); r2.canary.createDown = true; want(AdmissionError.UNAVAILABLE) { c2.admit(A, 0) }; r2.canary.createDown = false
         chk(c2.admit(A, 0).createAllowed); chk(!c2.admit(A, 0).createAllowed)
+    }
+    // Cold read admission and cold mutation authority are intentionally distinct.
+    run {
+        val r = Rig(); val c = r.core(); val s = c.admit(A, 0).scope; c.confirm(A, 0)
+        val legacy = r.docs.text
+        r.localDevice = "device-a"
+        chk(c.discover() is DiscoverResult.Ready)
+        want(AdmissionError.SESSION_MISMATCH) { c.requireBoundSession(A, s.install, 0) }
+        want(AdmissionError.SESSION_MISMATCH) { c.bindSession(A, 0, "a".repeat(64)) }
+        chk(r.docs.text == legacy)
+        val id = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        chk(c.bindSession(A, 0, id) == s)
+        val restarted = r.core()
+        chk(restarted.requireBoundSession(A, s.install, 0) == s)
+        val bound = r.docs.text
+        r.localDevice = "device-b"
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+        r.localDevice = null
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+        r.localDevice = "device-a"
+        want(AdmissionError.INSTALL_CHANGED) { restarted.requireBoundSession(A, "J".repeat(22), 0) }
+        want(AdmissionError.NOT_ADMITTED) { restarted.requireBoundSession(A, s.install, 1) }
+        want(AdmissionError.NOT_ADMITTED) { restarted.requireBoundSession(B, s.install, 0) }
+        r.owners[A] = CustodyOwnerState(1, true)
+        want(AdmissionError.EPOCH_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+        chk(r.docs.text == bound)
+        r.owners.clear()
+        restarted.invalidate(A); restarted.admit(A, 0); restarted.confirm(A, 0)
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
     }
     println("PASS workspace admission core and channel tests (JVM fakes; not device file-system evidence)")
 }

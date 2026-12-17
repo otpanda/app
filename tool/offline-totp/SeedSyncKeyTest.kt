@@ -1077,6 +1077,29 @@ fun main() {
         r.ss.down = false // the document is readable again: the retry now commits the erase that was requested earlier and deletes the key
         check(r.c.retryPending().clean && r.sv.keys.isEmpty() && !r.c.enrolled("o"))
     }
+    // An explicit OFF confirmation cannot follow the owner into a later key,
+    // an epoch change, another install, or unconfirmed enrollment.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        check(r.c.disableConfirmed("o", INST, 0, en.keyId) == null)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed(); r.c.enroll("other", INST, 1)
+        val docs = r.ss.docs.toMap(); val aliases = r.sv.keys.keys.toSet()
+        check(r.c.disableConfirmed("o", INST, 1, en.keyId) == null)
+        check(r.c.disableConfirmed("o", INST, 0, "f".repeat(32)) == null)
+        check(r.c.disableConfirmed("o", "J".repeat(22), 0, en.keyId) == null)
+        var permitted = false
+        val handler = SeedSyncChannelHandler(r.c, r.custody, { 0L }, authorizeDisable = { _, _, _ -> permitted })
+        val args = mapOf("owner" to "o", "install" to INST, "epoch" to 0L, "keyId" to en.keyId)
+        check(handler.handle("syncDisableBound", args) == ChannelReply.Err("DISABLE_REFUSED"))
+        check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
+        permitted = true
+        val erased = handler.handle("syncDisableBound", args) as ChannelReply.Ok
+        check((erased.value as Map<*, *>)["retiredThrough"] == 0L)
+        check(!r.custody.readOwnerState("o").enabled && r.cv.keys.isEmpty() && r.c.enrolled("other"))
+    }
     // 10. owners are independent; the sweep only touches seed-sync aliases that no document references.
     run {
         val r = Rig(); r.c.enroll("a", INST, 1); r.c.enroll("b", INST, 1)
