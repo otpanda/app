@@ -183,7 +183,7 @@ class ReadWorkspaceController extends ChangeNotifier {
   Object _codesFrequencyLoad = Object();
   Map<String, double>? _codesFrequency;
   bool _authenticatedFrequency = false, _sawFrequencyScope = false;
-  CodesFrequencyScope? _authenticatedFrequencyScope;
+  Map<String, double>? _scopedFrequency;
 
   Map<String, double>? get codesFrequency =>
       _frequencyOwner != null && _frequencyOwner == store.ownerId
@@ -193,16 +193,13 @@ class ReadWorkspaceController extends ChangeNotifier {
       _authenticatedFrequency ? codesFrequency : null;
 
   Map<String, double>? get persistableCodesFrequency =>
-      _authenticatedFrequencyScope != null &&
-          _authenticatedFrequencyScope == _codesFrequencyScope
-      ? authenticatedCodesFrequency
-      : null;
+      _codesFrequencyScope?.owner == store.ownerId ? _scopedFrequency : null;
 
   void _clearCodesFrequency() {
     _frequencyOwner = null;
     _codesFrequency = null;
     _authenticatedFrequency = false;
-    _authenticatedFrequencyScope = null;
+    _scopedFrequency = null;
   }
 
   CodesFrequencyScope? get codesFrequencyScope => _codesFrequencyScope;
@@ -221,6 +218,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     _codesFrequencyScope = scope;
     _sawFrequencyScope |= scope != null;
     _codesFrequencyLoad = Object();
+    _scopedFrequency = null;
     // A rank seen before the first local admission already orders this live
     // view. Keep it, including its unbound provenance: it may never be saved.
     if (_codesFrequency == null || preserveBootstrapDisplay) return;
@@ -255,15 +253,20 @@ class ReadWorkspaceController extends ChangeNotifier {
         requestedScope != _codesFrequencyScope ||
         !identical(requestedLoad, _codesFrequencyLoad) ||
         (requestedScope != null && requestedScope.owner != owner) ||
-        authenticatedCodesFrequency != null) {
+        (_authenticatedFrequency &&
+            (requestedScope == null || _scopedFrequency != null))) {
       return;
     }
     try {
       final parsed = parseCodesFrequency(ranking);
-      _frequencyOwner = owner;
-      _codesFrequency = parsed;
-      _authenticatedFrequency = true;
-      _authenticatedFrequencyScope = requestedScope;
+      if (!_authenticatedFrequency) {
+        _frequencyOwner = owner;
+        _codesFrequency = parsed;
+        _authenticatedFrequency = true;
+      }
+      // A fresh exact response after bootstrap can seed the next view, but
+      // must neither copy the detached display rank nor change its order.
+      if (requestedScope != null) _scopedFrequency = parsed;
       _notify();
     } on FormatException {
       // A bad/auth-incomplete response must not replace the cached order.

@@ -255,112 +255,142 @@ void main() {
       );
     },
   );
-  test(
-    'first local admission cannot unset or persist an online-only rank',
-    () async {
-      const owner = 'rank-owner';
-      final dir = Directory.systemTemp.createTempSync();
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
-      const channel = MethodChannel('test/rank-bootstrap');
-      final scope = {
-        'owner': owner,
-        'install': 'I' * 43,
-        'epoch': 0,
-        'namespace': 'rank',
-        'path': '${dir.path}/db',
-      };
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(
-        channel,
-        (m) async => switch (m.method) {
-          'admit' => {'scope': scope, 'createAllowed': true},
-          'confirm' => {'scope': scope},
-          'discover' => {
-            'status': 'ready',
-            'scope': scope,
-            'reason': null,
-            'createAllowed': false,
-          },
-          _ => throw StateError('Unexpected method'),
+  test('first admission seeds only the exact rank', () async {
+    const owner = 'rank-owner';
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    const channel = MethodChannel('test/rank-bootstrap');
+    final scope = {
+      'owner': owner,
+      'install': 'I' * 43,
+      'epoch': 0,
+      'namespace': 'rank',
+      'path': '${dir.path}/db',
+    };
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (m) async => switch (m.method) {
+        'admit' => {'scope': scope, 'createAllowed': true},
+        'confirm' => {'scope': scope},
+        'discover' => {
+          'status': 'ready',
+          'scope': scope,
+          'reason': null,
+          'createAllowed': false,
         },
+        _ => throw StateError('Unexpected method'),
+      },
+    );
+    final c = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(channel: channel),
+      custody: FakeSeedCustody(),
+      keys: FakeSecretStore(),
+      runtime: runtime,
+      locallyUnlocked: () => true,
+    );
+    final transport = FakeTransport(
+      routes(
+        entries: const [
+          {
+            'entry_id': 'entry',
+            'service_name': 'Fixture',
+            'capabilities': {'manage': true},
+          },
+        ],
+      )..['/v1/manage/session'] = ok({'ownerId': owner, 'expiresAt': 120000}),
+    );
+    final codes = ReadWorkspaceController(
+      bridge: transport,
+      clock: () => 59000,
+      initialCodesFrequency: c.initialCodesFrequency,
+    );
+    try {
+      c.bind(codes);
+      await codes.refresh();
+      expect(codes.codesFrequencyScope, isNull);
+      final detachedLoad = codes.codesFrequencyLoad;
+      codes.acceptAuthenticatedCodesFrequency(
+        owner,
+        [
+          {'entryId': 'entry', 'score': 9},
+        ],
+        requestedScope: null,
+        requestedLoad: codes.codesFrequencyLoad,
       );
-      final c = NativeWorkspaceCoordinator(
-        admission: NativeWorkspaceAdmission(channel: channel),
-        custody: FakeSeedCustody(),
-        keys: FakeSecretStore(),
-        runtime: runtime,
-        locallyUnlocked: () => true,
+      final displayed = codes.codesFrequency;
+      expect(displayed, {'entry': 9});
+      final subsequent = <Map<String, double>?>[];
+      codes.addListener(() => subsequent.add(codes.codesFrequency));
+      await c.admitAuthenticated(owner);
+      expect(codes.codesFrequencyScope?.epoch, 0);
+      expect(codes.codesFrequency, same(displayed));
+      expect(
+        subsequent,
+        isNot(contains(null)),
+        reason: 'no fallback-order frame on equivalent bootstrap',
       );
-      final transport = FakeTransport(
-        routes(
-          entries: const [
-            {
-              'entry_id': 'entry',
-              'service_name': 'Fixture',
-              'capabilities': {'manage': true},
-            },
+      expect(codes.persistableCodesFrequency, isNull);
+      expect(runtime.readCodesFrequency(owner), isNull);
+      void deliver(int score, {bool detached = false}) {
+        codes.acceptAuthenticatedCodesFrequency(
+          owner,
+          [
+            {'entryId': 'entry', 'score': score},
           ],
-        )..['/v1/manage/session'] = ok({'ownerId': owner, 'expiresAt': 120000}),
+          requestedScope: detached ? null : codes.codesFrequencyScope,
+          requestedLoad: detached ? detachedLoad : codes.codesFrequencyLoad,
+        );
+      }
+
+      deliver(13, detached: true);
+      expect(
+        runtime.readCodesFrequency(owner),
+        isNull,
+        reason: 'never persist any detached response',
       );
-      final codes = ReadWorkspaceController(
+      deliver(21);
+      expect(codes.codesFrequency, same(displayed));
+      expect(codes.persistableCodesFrequency, {'entry': 21});
+      expect(runtime.readCodesFrequency(owner), {'entry': 21});
+      deliver(42);
+      expect(runtime.readCodesFrequency(owner), {
+        'entry': 21,
+      }, reason: 'only the first independently scoped response seeds cache');
+      expect(
+        subsequent,
+        everyElement(same(displayed)),
+        reason: 'no repaint changes order in the open view',
+      );
+      final reopened = ReadWorkspaceController(
         bridge: transport,
         clock: () => 59000,
         initialCodesFrequency: c.initialCodesFrequency,
       );
       try {
-        c.bind(codes);
-        await codes.refresh();
-        expect(codes.codesFrequencyScope, isNull);
-        codes.acceptAuthenticatedCodesFrequency(
-          owner,
-          [
-            {'entryId': 'entry', 'score': 9},
-          ],
-          requestedScope: null,
-          requestedLoad: codes.codesFrequencyLoad,
-        );
-        final displayed = codes.codesFrequency;
-        expect(displayed, {'entry': 9});
-        final subsequent = <Map<String, double>?>[];
-        codes.addListener(() => subsequent.add(codes.codesFrequency));
-        await c.admitAuthenticated(owner);
-        expect(codes.codesFrequencyScope?.epoch, 0);
-        expect(codes.codesFrequency, same(displayed));
-        expect(
-          subsequent,
-          isNot(contains(null)),
-          reason: 'no fallback-order frame on equivalent bootstrap',
-        );
-        expect(codes.persistableCodesFrequency, isNull);
-        expect(runtime.readCodesFrequency(owner), isNull);
-        codes.acceptAuthenticatedCodesFrequency(
-          owner,
-          [
-            {'entryId': 'entry', 'score': 21},
-          ],
-          requestedScope: codes.codesFrequencyScope,
-          requestedLoad: codes.codesFrequencyLoad,
-        );
-        expect(
-          codes.codesFrequency,
-          same(displayed),
-          reason: 'a second network result cannot reorder the same live view',
-        );
-        expect(
-          runtime.readCodesFrequency(owner),
-          isNull,
-          reason: 'never promote the prior detached response',
-        );
+        c.bind(reopened);
+        final paint = <Map<String, double>?>[];
+        reopened.addListener(() {
+          if (reopened.store.entries.isNotEmpty) {
+            paint.add(reopened.codesFrequency);
+          }
+        });
+        await reopened.refresh();
+        expect(paint, isNotEmpty);
+        expect(paint.first, {'entry': 21});
       } finally {
-        c.dispose();
-        codes.dispose();
-        runtime.dispose();
-        messenger.setMockMethodCallHandler(channel, null);
+        c.unbind(reopened);
+        reopened.dispose();
       }
-    },
-  );
+    } finally {
+      c.dispose();
+      codes.dispose();
+      runtime.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
 
   test('verified re-ON resumes an interrupted epoch write without reprovisioning the retained queue', () async {
     const owner = 'owner';
