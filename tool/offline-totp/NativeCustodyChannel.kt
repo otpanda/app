@@ -22,7 +22,11 @@ sealed class ChannelReply {
     object NotImplemented : ChannelReply()
 }
 
-class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
+class NativeCustodyChannelHandler(
+    private val core: NativeSeedCustodyCore,
+    private val onPositiveKeyLoss: ((String) -> Unit)? = null,
+    private val allowLocalUse: (String) -> Boolean = { true },
+) {
     private class Bad : Exception()
     private fun Map<*, *>.str(k: String) = (this[k] as? String) ?: throw Bad()
     private fun Map<*, *>.long(k: String): Long = when (val v = this[k]) { is Long -> v; is Int -> v.toLong(); else -> throw Bad() }
@@ -41,6 +45,7 @@ class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
         return out.toSet()
     }
 
+    private val localUse = setOf("provision", "generate", "generateBatch", "readCatalog", "enableOwner", "reconcile")
     private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) { ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0); return ChannelReply.NotImplemented }
@@ -62,14 +67,32 @@ class NativeCustodyChannelHandler(private val core: NativeSeedCustodyCore) {
                 "clearOwner", "purgeOwner", "enableOwner" -> a.exact("owner", "epoch")
                 "reconcile" -> { a.exact("owner", "snapshot"); a.map("snapshot").exact("epoch", "revision", "complete", "versions", "tombstones", "preserve") }
             }
+            if (method in localUse) {
+                val owner = a.str("owner")
+                if (!validCustodyId(owner)) throw Bad()
+                if (!allowLocalUse(owner)) throw CustodyFailure(CustodyError.DENIED)
+            }
             when (method) {
                 "readOwnerState" -> core.readOwnerState(a.str("owner")).let { ChannelReply.Ok(mapOf("epoch" to it.epoch, "enabled" to it.enabled)) }
                 "capability" -> core.capability().let { ChannelReply.Ok(mapOf("protection" to it.protection.name, "reason" to it.reason)) }
                 "provision" -> { core.provision(a.str("owner"), a.str("entry"), a.long("seedVersion"), a.alg(), a.int("digits"), a.int("periodSeconds"), a.bytes("seed"), a.long("epoch")); ChannelReply.Ok(null) }
-                "generate" -> ChannelReply.Ok(core.generate(a.str("owner"), a.str("entry"), a.long("seedVersion"), a.long("unixSeconds")))
+                "generate" -> {
+                    val owner = a.str("owner")
+                    try { ChannelReply.Ok(core.generate(owner, a.str("entry"), a.long("seedVersion"), a.long("unixSeconds"))) }
+                    catch (e: CustodyFailure) {
+                        if (e.error == CustodyError.MISSING_KEY) onPositiveKeyLoss?.invoke(owner)
+                        throw e
+                    }
+                }
                 "generateBatch" -> {
                     val items = (a["items"] as List<*>).map { it as Map<*, *> }
-                    ChannelReply.Ok(core.generateBatch(a.str("owner"), items.map { NativeSeedCustodyCore.BatchRequest(it.str("entry"), it.long("seedVersion"), it.long("unixSeconds")) }).map {
+                    val owner = a.str("owner")
+                    val batch = core.generateBatch(owner, items.map { NativeSeedCustodyCore.BatchRequest(it.str("entry"), it.long("seedVersion"), it.long("unixSeconds")) })
+                    if (onPositiveKeyLoss != null && batch.any { it.error == CustodyError.MISSING_KEY.name }) {
+                        onPositiveKeyLoss.invoke(owner)
+                        throw CustodyFailure(CustodyError.MISSING_KEY) // do not return other codes from the revoked epoch
+                    }
+                    ChannelReply.Ok(batch.map {
                         if (it.code != null) mapOf("entry" to it.entry, "unixSeconds" to it.unixSeconds, "code" to it.code)
                         else mapOf("entry" to it.entry, "unixSeconds" to it.unixSeconds, "error" to it.error)
                     })

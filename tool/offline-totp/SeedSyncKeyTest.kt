@@ -22,8 +22,9 @@ private class ProcessDeath : Error("simulated process death")
 private class SVault : SyncKeyVault {
     val keys = LinkedHashMap<String, PrivateKey>(); val pubs = HashMap<String, ByteArray>()
     var deleteDown = false; var ignoreDelete = false; var deleteDeath = false; var listDown = false; var goneThenThrow = false
+    var hiddenAliasMetadata = false; var signingFailure: VaultException.Kind? = null
     val log = ArrayList<String>(); var onDelete: (String) -> Unit = {}
-    override fun containsAlias(alias: String) = alias in keys
+    override fun containsAlias(alias: String) = !hiddenAliasMetadata && alias in keys
     override fun aliases(): Set<String> { if (listDown) throw VaultException(VaultException.Kind.UNAVAILABLE, "l"); return keys.keys.toSet() }
     override fun generate(alias: String): ByteArray {
         val g = KeyPairGenerator.getInstance("EC"); g.initialize(ECGenParameterSpec("secp256r1")); val kp = g.generateKeyPair()
@@ -33,6 +34,7 @@ private class SVault : SyncKeyVault {
         keys[alias] = kp.private; pubs[alias] = pub; return pub
     }
     override fun sign(alias: String, message: ByteArray): ByteArray {
+        signingFailure?.let { throw VaultException(it, "lookup failure") }
         val k = keys[alias] ?: throw VaultException(VaultException.Kind.INVALIDATED, "gone")
         return Signature.getInstance("SHA256withECDSA").run { initSign(k); update(message); sign() }
     }
@@ -65,11 +67,11 @@ private class SStore : SyncStateStore {
 }
 
 private class CVault : KeyVault {
-    val keys = HashMap<String, SecretKeySpec>(); var deleteDeath = false; var deleteDown = false; var deleteRuntime = false
+    val keys = HashMap<String, SecretKeySpec>(); var deleteDeath = false; var deleteDown = false; var deleteRuntime = false; var readFailure: VaultException.Kind? = null
     override fun containsAlias(alias: String) = alias in keys
     override fun aliases(): Set<String> = keys.keys.toSet()
     override fun importSeed(alias: String, seed: ByteArray, algorithm: TotpCalculator.Algorithm): ProtectionReport { keys[alias] = SecretKeySpec(seed.copyOf(), algorithm.jcaName); return ProtectionReport(true, "secure_hardware") }
-    override fun key(alias: String): SecretKey? = keys[alias]
+    override fun key(alias: String): SecretKey? { readFailure?.let { throw VaultException(it, "fixture") }; return keys[alias] }
     override fun delete(alias: String) { if (deleteDeath) throw ProcessDeath(); if (deleteRuntime) throw IllegalStateException("boom"); if (deleteDown) throw VaultException(VaultException.Kind.UNAVAILABLE, "d"); keys.remove(alias) }
     override fun probe() = ProtectionReport(true, "x")
 }
@@ -1083,6 +1085,149 @@ fun main() {
         want(SyncKeyError.METADATA_UNAVAILABLE) { r.c.retryPending() }
         r.ss.down = false // the document is readable again: the retry now commits the erase that was requested earlier and deletes the key
         check(r.c.retryPending().clean && r.sv.keys.isEmpty() && !r.c.enrolled("o"))
+    }
+    // A grant captured before retirement cannot create, sign or confirm the
+    // successor, even if the same owner and server generation are still live.
+    run {
+        val r = Rig(); val old = r.c.prepareEnrollment("o", INST, 1, grantEpoch = 0)
+        check(SeedSyncWire.applyStatus(r.c, "o", old.keyId, "key-revoked") == SeedSyncWire.StatusOutcome.PURGED)
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.prepareEnrollment("o", INST, 1, grantEpoch = 0) }
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.prepareEnrollment("o", INST, 1, grantEpoch = 1) }
+        val explicit = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, explicit.keyId, explicit.publicKey, 1)
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.signEnrollment("o", explicit.keyId, action, grantEpoch = 0) { byteArrayOf(1) } }
+        r.c.signEnrollment("o", explicit.keyId, action) { byteArrayOf(1) }
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.confirmEnrollment("o", explicit.keyId, action, grantEpoch = 0) }
+        check(r.c.enrollmentJournal("o")?.phase == "signed")
+        check(r.c.confirmEnrollment("o", explicit.keyId, action))
+    }
+    // Alias metadata false on error is not a positive signing-key loss.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1); r.seed()
+        val now = 1_800_000_000_000L
+        val h = SeedSyncChannelHandler(r.c, r.custody, { now })
+        val args = mapOf("owner" to "o", "keyId" to en.keyId, "challenge" to "A".repeat(43), "expiresAt" to now + 60_000)
+        r.sv.hiddenAliasMetadata = true
+        r.sv.signingFailure = VaultException.Kind.UNAVAILABLE
+        check(h.handle("syncStatusSign", args) == ChannelReply.Err("UNAVAILABLE"))
+        check(r.c.enrolled("o") && r.custody.readOwnerState("o").epoch == 0L && r.cv.keys.size == 1)
+        r.sv.signingFailure = null
+        check(h.handle("syncStatusSign", args) is ChannelReply.Ok)
+        check(r.c.enrolled("o") && r.cv.keys.size == 1)
+        r.sv.keys.clear() // actual authoritative signing-key loss
+        check(h.handle("syncStatusSign", args) == ChannelReply.Err("MISSING_KEY"))
+        check(r.c.automaticPredecessor("o", INST, 0) == AutomaticRetirement.KEY_LOST)
+    }
+    // An offline add can provision a seed before enrollment. Its exact native
+    // install still gets a checked, retryable retirement with no fake key ID.
+    for (knownInstall in listOf<String?>(INST, null)) {
+        val r = Rig(); r.seed(); r.seed("other")
+        val h = NativeCustodyChannelHandler(r.custody, onPositiveKeyLoss = { r.c.retireAfterNativeKeyLoss(it, installedId = knownInstall) })
+        val req = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        r.cv.readFailure = VaultException.Kind.INVALIDATED
+        r.ss.confirmDown = true
+        want(SyncKeyError.ERASE_INCOMPLETE) { h.handle("generate", req) }
+        check(r.c.erasePending("o") && r.cv.keys.size == 2)
+        val cold = r.restart()
+        check(!cold.retryPending().clean && r.cv.keys.size == 2 && !cold.permitsAutomaticEnrollment("o"))
+        r.ss.confirmDown = false; r.cv.readFailure = null
+        check(cold.retryPending().clean && r.cv.keys.size == 1)
+        check(!cold.permitsAutomaticEnrollment("o") && cold.retiredOfflineQueue("o", INST, 0) == null)
+        check(cold.automaticPredecessor("o", INST, 0) == if (knownInstall != null) AutomaticRetirement.KEY_LOST else null)
+    }
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1); r.seed()
+        check(r.c.enrollmentJournal("o")?.phase == "prepared")
+        check(SeedSyncWire.applyStatus(r.c, "o", en.keyId, "key-revoked") == SeedSyncWire.StatusOutcome.PURGED)
+        check(r.custody.readOwnerState("o").enabled && !r.c.permitsAutomaticEnrollment("o"))
+        check(r.c.automaticPredecessor("o", INST, 0) == AutomaticRetirement.REVOKED)
+    }
+    // Automatic status retirement carries an exact predecessor, not a queue mode.
+    for (visible in listOf(false, true)) {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed(); r.seed("other")
+        val original = r.ss.docs.getValue(ownerKey("o"))
+        check(SeedSyncWire.applyStatus(r.c, "o", "f".repeat(32), "key-revoked") == SeedSyncWire.StatusOutcome.NOOP)
+        check(r.ss.docs.getValue(ownerKey("o")) == original)
+        r.ss.confirmDown = visible; r.ss.writeDown = !visible
+        want(SyncKeyError.ERASE_INCOMPLETE) { SeedSyncWire.applyStatus(r.c, "o", en.keyId, "key-revoked") }
+        check(r.c.erasePending("o") && r.sv.keys.size == 1 && r.cv.keys.size == 2)
+        check(r.c.automaticPredecessor("o", INST, 0) == null)
+        check(!r.c.permitsAutomaticEnrollment("o"))
+        val custodyChannel = NativeCustodyChannelHandler(r.custody) { !r.c.erasePending(it) }
+        val generateArgs = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        check(custodyChannel.handle("generate", generateArgs) == ChannelReply.Err("DENIED"))
+        check(custodyChannel.handle("generate", generateArgs + ("owner" to "other")) is ChannelReply.Ok)
+        check(custodyChannel.handle("readOwnerState", mapOf("owner" to "o")) is ChannelReply.Ok)
+        val retry = if (visible) r.restart() else r.c
+        check(!retry.retryPending().clean && r.sv.keys.size == 1 && r.cv.keys.size == 2)
+        r.ss.writeDown = false; r.ss.confirmDown = false
+        check(retry.retryPending().clean)
+        val finished = r.restart()
+        check(r.sv.keys.isEmpty() && r.cv.keys.size == 1)
+        check(finished.automaticPredecessor("o", INST, 0) == AutomaticRetirement.REVOKED)
+        check(finished.automaticPredecessor("o", INST, 1) == null)
+        check(finished.automaticPredecessor("o", "J".repeat(22), 0) == null)
+        check(finished.automaticPredecessor("other", INST, 0) == null)
+        check(finished.retiredOfflineQueue("o", INST, 0) == null)
+        check(finished.disableNotices("o").isEmpty())
+        check(!finished.permitsAutomaticEnrollment("o"))
+    }
+    // A positive native custody lookup is the only local signal for key-loss proof.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed(); r.seed("other")
+        val locked = NativeCustodyChannelHandler(r.custody, onPositiveKeyLoss = { r.c.retireAfterNativeKeyLoss(it) })
+        val request = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        check(locked.handle("generate", request + ("entry" to "no-entry")) == ChannelReply.Err("NOT_FOUND"))
+        for (failure in listOf(VaultException.Kind.LOCKED, VaultException.Kind.UNAVAILABLE)) {
+            r.cv.readFailure = failure
+            check(locked.handle("generate", request) == ChannelReply.Err(failure.name))
+            check(r.c.enrolled("o") && r.custody.readOwnerState("o").epoch == 0L)
+        }
+        r.cv.readFailure = null
+        val ownSeed = r.cv.keys.keys.first()
+        val correct = r.cv.keys.getValue(ownSeed)
+        val baseline = r.cv.keys.toMap()
+        for (alias in baseline.keys) r.cv.keys[alias] = SecretKeySpec(correct.encoded, "HmacSHA256")
+        check(locked.handle("generate", request) == ChannelReply.Err("TAMPER"))
+        r.cv.keys.putAll(baseline)
+        r.c.retireAfterNativeKeyLoss("o", "f".repeat(32))
+        check(r.c.enrolled("o") && r.c.automaticPredecessor("o", INST, 0) == null)
+        // Only the exact old owner's alias is removed from the fixture vault.
+        val actualAlias = r.cv.keys.keys.toList().single { alias ->
+            val key = r.cv.keys.remove(alias)!!
+            val observed = NativeCustodyChannelHandler(r.custody).handle("generate", request) == ChannelReply.Err("MISSING_KEY")
+            r.cv.keys[alias] = key
+            observed
+        }
+        r.cv.keys.remove(actualAlias)
+        check(locked.handle("generate", request) == ChannelReply.Err("MISSING_KEY"))
+        val c = r.restart()
+        check(!c.enrolled("o") && !r.custody.readOwnerState("o").enabled)
+        check(c.automaticPredecessor("o", INST, 0) == AutomaticRetirement.KEY_LOST)
+        check(c.nativeLossReceipt("o", INST) == SeedSyncKeyCore.NativeLossReceipt(0, true, true))
+        check(c.nativeLossReceipt("o", "J".repeat(22)) == null)
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == null)
+        r.custody.enableOwner("o", 1)
+        val successor = c.prepareEnrollment("o", INST, 1)
+        val successorAction = SeedSyncWire.enrollActionDigest("o", INST, successor.keyId, successor.publicKey, 1)
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == null)
+        c.signEnrollment("o", successor.keyId, successorAction) { byteArrayOf(1) }
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == null)
+        check(c.confirmEnrollment("o", successor.keyId, successorAction))
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == AutomaticRetirement.KEY_LOST)
+        check(c.confirmedAutomaticSuccessor("o", "J".repeat(22), 0, 1) == null)
+        check(c.confirmedSuccessor("o", INST, 0, 1) == null)
+
+        check(c.retiredOfflineQueue("o", INST, 0) == null && c.disableNotices("o").isEmpty())
+        check(!c.permitsAutomaticEnrollment("o") && r.cv.keys.size == 1)
     }
     // An explicit OFF confirmation cannot follow the owner into a later key,
     // an epoch change, another install, or unconfirmed enrollment.

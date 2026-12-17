@@ -175,6 +175,27 @@ fun main() {
     check(classifyKeyFailure(java.security.InvalidKeyException("x", KeyPermanentlyInvalidatedException())) == CodeResult.Invalidated("key_invalidated"))
     check(classifyKeyFailure(java.security.InvalidKeyException(java.security.ProviderException(UserNotAuthenticatedException()))) == CodeResult.Locked)
     check(classifyKeyFailure(java.security.InvalidKeyException("other")) == CodeResult.Unavailable("key_rejected"))
+    // A certificate-only alias is present but yields no key. So does an
+    // opaque missing/error result. Both must leave live custody untouched.
+    for (certificateAliasPresent in listOf(true, false)) {
+        val androidGetKeyWhenNoUsableKey: java.security.Key? = null
+        val seed = runCatching { requireTypedVaultKey<javax.crypto.SecretKey>(androidGetKeyWhenNoUsableKey) }.exceptionOrNull()
+        val signing = runCatching { requireTypedVaultKey<java.security.PrivateKey>(androidGetKeyWhenNoUsableKey) }.exceptionOrNull()
+        check((seed as? VaultException)?.kind == VaultException.Kind.UNAVAILABLE)
+        check((signing as? VaultException)?.kind == VaultException.Kind.UNAVAILABLE)
+        // A seemingly successful delete plus positive certificate presence
+        // keeps the deny. Verified command success permits idempotent retry.
+        check(runCatching { confirmAndroidAliasDelete({}, { certificateAliasPresent }) }.isSuccess == !certificateAliasPresent)
+    }
+    var metadataReads = 0
+    reject { confirmAndroidAliasDelete({ throw java.security.KeyStoreException("provider unavailable") }, { metadataReads++; false }) }
+    check(metadataReads == 0) // a second lossy lookup can't certify a failed command
+    val opaque = java.security.UnrecoverableKeyException("provider refused")
+    check(vaultKeyReadFailure(opaque).kind == VaultException.Kind.UNAVAILABLE)
+    val temporarilyLocked = java.security.UnrecoverableKeyException("wrapped lock").apply { initCause(UserNotAuthenticatedException()) }
+    check(vaultKeyReadFailure(temporarilyLocked).kind == VaultException.Kind.LOCKED)
+    val permanentlyInvalid = java.security.UnrecoverableKeyException("wrapped permanent loss").apply { initCause(KeyPermanentlyInvalidatedException()) }
+    check(vaultKeyReadFailure(permanentlyInvalid).kind == VaultException.Kind.INVALIDATED)
     // Record codec: canonical only, exact version and field count, no duplicates or extras, alias derived, bounded.
     val record = SeedRecord("acct_1", SeedRecord.aliasFor("acct_1"), TotpCalculator.Algorithm.SHA256, 8, 60, "secure_hardware", 5)
     check(SeedRecord.decode(record.encode()) == record)

@@ -135,50 +135,59 @@ void main() {
       c.dispose();
     },
   );
-  test('eraseUnreadable deletes offline copies even while offline', () async {
-    const channel2 = MethodChannel('otpanda.seedSync.keyLossTest');
-    final erased = <Map<Object?, Object?>>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel2, (call) async {
-          if (call.method == 'syncErase') {
-            erased.add(call.arguments as Map<Object?, Object?>);
-            return {
-              'seedsPurged': true,
-              'keyDeleted': true,
-              'epoch': 1,
-              'retiredThrough': 0,
-            };
-          }
-          return null;
-        });
-    addTearDown(() {
+  test(
+    'native positive-loss receipt hides offline copies without re-erasing',
+    () async {
+      const channel2 = MethodChannel('otpanda.seedSync.keyLossTest');
+      final calls = <String>[];
+      final retired = <int>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel2, null);
-    });
-    final api = FakeApi();
-    var online = true;
-    final c = NativeOfflineEnrollment(
-      enrollment: SeedEnrollmentCoordinator(
-        native: FakeNative(),
-        api: api,
-        passkey: FakePasskey(),
+          .setMockMethodCallHandler(channel2, (call) async {
+            calls.add(call.method);
+            expect(call.method, 'syncNativeLossReceipt');
+            return {'through': 0, 'denied': true, 'complete': true};
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel2, null);
+      });
+      final api = FakeApi(), custody = FakeSeedCustody();
+      var online = true;
+      final c = NativeOfflineEnrollment(
+        enrollment: SeedEnrollmentCoordinator(
+          native: FakeNative(),
+          api: api,
+          passkey: FakePasskey(),
+          isCurrent: (_) async => online,
+        ),
+        custody: custody,
+        sync: SeedSyncChannel(channel2),
         isCurrent: (_) async => online,
-      ),
-      custody: FakeSeedCustody(),
-      sync: SeedSyncChannel(channel2),
-      isCurrent: (_) async => online,
-      installId: () async => 'I' * 43,
-    )..bindOwner('owner');
-    addTearDown(c.dispose);
-    await c.setUp();
-    expect(c.confirmed, isTrue);
-    online = false;
-    await c.eraseUnreadable('owner');
-    expect(erased, hasLength(1));
-    expect(c.enabled, isFalse);
-    expect(c.confirmed, isFalse);
-    expect(c.message, isNull);
-  });
+        installId: () async => 'I' * 43,
+        onRetired: (_, through) => retired.add(through),
+      )..bindOwner('owner');
+      addTearDown(c.dispose);
+      await c.setUp();
+      expect(c.confirmed, isTrue);
+      online = false;
+      await custody.clearOwner(
+        'owner',
+        epoch: 0,
+      ); // Native already proved loss and erased.
+      await c.eraseUnreadable('owner');
+      expect(calls, ['syncNativeLossReceipt']);
+      expect(retired, [0]);
+      expect(c.enabled, isFalse);
+      expect(c.confirmed, isFalse);
+      expect(c.message, isNull);
+      await custody.enableOwner('owner', epoch: 1);
+      await c.eraseUnreadable(
+        'owner',
+      ); // Stale receipt cannot touch new custody.
+      expect(retired, [0]);
+      expect((await custody.readOwnerState('owner')).enabled, isTrue);
+    },
+  );
 
   test('a sign-in grant never reverses an opt-out', () async {
     final custody = FakeSeedCustody();

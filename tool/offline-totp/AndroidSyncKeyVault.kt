@@ -1,9 +1,7 @@
 package org.otpanda.totp
 
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.security.keystore.UserNotAuthenticatedException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -23,12 +21,15 @@ class AndroidSyncKeyVault : SyncKeyVault {
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun unavailable(e: Exception, why: String) = VaultException(VaultException.Kind.UNAVAILABLE, why, e)
 
-    override fun containsAlias(alias: String) = try { store().containsAlias(alias) } catch (e: Exception) { throw unavailable(e, "keystore") }
+    // Use alias metadata for positive presence, never for physical-delete proof.
+    override fun containsAlias(alias: String): Boolean = try {
+        store().containsAlias(alias)
+    } catch (e: Exception) { throw vaultKeyReadFailure(e) }
     override fun aliases(): Set<String> = try { store().aliases().toList().toSet() } catch (e: Exception) { throw unavailable(e, "keystore") }
 
     override fun generate(alias: String): ByteArray {
         try {
-            if (store().containsAlias(alias)) throw VaultException(VaultException.Kind.UNAVAILABLE, "alias_exists")
+            if (containsAlias(alias)) throw VaultException(VaultException.Kind.UNAVAILABLE, "alias_exists")
             val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
@@ -54,16 +55,20 @@ class AndroidSyncKeyVault : SyncKeyVault {
 
     override fun sign(alias: String, message: ByteArray): ByteArray {
         try {
-            val key = store().getKey(alias, null) as? PrivateKey ?: throw VaultException(VaultException.Kind.INVALIDATED, "missing")
+            val key = requireTypedVaultKey<PrivateKey>(store().getKey(alias, null))
             return Signature.getInstance("SHA256withECDSA").run { initSign(key); update(message); sign() }
-        } catch (e: VaultException) { throw e
-        } catch (e: KeyPermanentlyInvalidatedException) { throw VaultException(VaultException.Kind.INVALIDATED, "invalidated", e)
-        } catch (e: UserNotAuthenticatedException) { throw VaultException(VaultException.Kind.LOCKED, "locked", e)
-        } catch (e: java.security.UnrecoverableKeyException) { throw VaultException(VaultException.Kind.INVALIDATED, "unrecoverable", e)
-        } catch (e: Exception) { throw unavailable(e, "sign_failed") }
+        } catch (e: VaultException) { throw e }
+        catch (e: Exception) { throw vaultKeyReadFailure(e) }
+    }
+
+    // The provider's acknowledged delete, not a negative metadata lookup,
+    // proves completion. If the command failed, keep the deny and retry.
+    override fun deleteConfirmed(alias: String): Boolean {
+        delete(alias)
+        return true
     }
 
     override fun delete(alias: String) {
-        try { store().deleteEntry(alias) } catch (e: Exception) { throw unavailable(e, "delete_failed") }
+        try { deleteAndroidAlias(store(), alias) } catch (e: Exception) { throw unavailable(e, "delete_failed") }
     }
 }

@@ -18,9 +18,18 @@ object SeedCustodyHost {
     private val main = Handler(Looper.getMainLooper())
     private class State(context: Context) {
         val custody = NativeSeedCustodyCore(AndroidSeedVault(), OwnerStateFileStore(context))
-        val custodyChannel = NativeCustodyChannelHandler(custody)
         val installIds = NoBackupInstallIdStore(context)
         val syncCore = SeedSyncKeyCore(AndroidSyncKeyVault(), SeedSyncStateFileStore(context), custody)
+        // The same worker coordinates seed use and retirement. A deny-first
+        // automatic intent must suppress native use even before the custody
+        // state advances or its checked write can be retried.
+        val custodyChannel = NativeCustodyChannelHandler(custody,
+            onPositiveKeyLoss = { owner ->
+                val knownInstall = try { installIds.read() } catch (_: Exception) { null }
+                try { syncCore.retireAfterNativeKeyLoss(owner, installedId = knownInstall) } catch (_: Exception) {} // original typed loss reaches Dart
+            },
+            allowLocalUse = { owner -> try { !syncCore.erasePending(owner) } catch (_: SyncKeyFailure) { false } },
+        )
         // Both channels and the fused proof + erase run on the same worker.
         val admissionCore = WorkspaceAdmissionCore(
             AndroidWorkspaceAdmissionDocs(context), NoBackupWorkspaceCanary(context), installIds,
@@ -34,6 +43,8 @@ object SeedCustodyHost {
             localDeviceId = { context.getSharedPreferences("otpanda_native", Context.MODE_PRIVATE).getString("device_id", null) },
             retiredQueue = { owner, install, epoch -> syncCore.retiredOfflineQueue(owner, install, epoch)?.name?.lowercase() },
             confirmedSuccessor = { owner, install, previous, next -> syncCore.confirmedSuccessor(owner, install, previous, next)?.name?.lowercase() },
+            automaticPredecessor = { owner, install, previous -> syncCore.automaticPredecessor(owner, install, previous)?.name?.lowercase() },
+            automaticSuccessor = { owner, install, previous, next -> syncCore.confirmedAutomaticSuccessor(owner, install, previous, next)?.name?.lowercase() },
         )
         val admission = WorkspaceAdmissionChannelHandler(admissionCore)
         val sync = SeedSyncChannelHandler(

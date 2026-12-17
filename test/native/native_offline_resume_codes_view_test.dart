@@ -603,7 +603,7 @@ void main() {
           admission.absent = true;
           await t.runAsync(coordinator.discover);
           await t.pump();
-          expect(coordinator.hasLocalView, isTrue);
+          expect(coordinator.hasLocalView, isFalse);
           expect(
             batch.tileCurrent('entry'),
             isNotNull,
@@ -620,7 +620,7 @@ void main() {
         } else if (mode == 'local-native-observed-loss') {
           await t.runAsync(coordinator.discover);
           await t.pump(); // No time elapsed: an observed failure revokes now.
-          expect(coordinator.hasLocalView, isTrue);
+          expect(coordinator.hasLocalView, isFalse);
           expect(localGlyphs, findsNothing);
           tap();
           await t.pump();

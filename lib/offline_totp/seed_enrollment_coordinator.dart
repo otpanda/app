@@ -164,6 +164,7 @@ abstract interface class SeedEnrollmentNative {
     required String owner,
     required String installId,
     required int generation,
+    int? grantEpoch,
   });
   Future<String> signEnroll({
     required String owner,
@@ -171,11 +172,13 @@ abstract interface class SeedEnrollmentNative {
     required String challenge,
     required String actionDigest,
     required int expiresAt,
+    int? grantEpoch,
   });
   Future<bool> confirm({
     required String owner,
     required String keyId,
     required String actionDigest,
+    int? grantEpoch,
   });
 }
 
@@ -190,10 +193,12 @@ final class SeedEnrollmentNativeAdapter implements SeedEnrollmentNative {
     required String owner,
     required String installId,
     required int generation,
+    int? grantEpoch,
   }) => channel.prepareEnrollment(
     owner: owner,
     installId: installId,
     generation: generation,
+    grantEpoch: grantEpoch,
   );
   @override
   Future<String> signEnroll({
@@ -202,22 +207,26 @@ final class SeedEnrollmentNativeAdapter implements SeedEnrollmentNative {
     required String challenge,
     required String actionDigest,
     required int expiresAt,
+    int? grantEpoch,
   }) => channel.enrollProof(
     owner: owner,
     keyId: keyId,
     challenge: challenge,
     actionDigest: actionDigest,
     expiresAt: expiresAt,
+    grantEpoch: grantEpoch,
   );
   @override
   Future<bool> confirm({
     required String owner,
     required String keyId,
     required String actionDigest,
+    int? grantEpoch,
   }) => channel.confirmEnrollment(
     owner: owner,
     keyId: keyId,
     actionDigest: actionDigest,
+    grantEpoch: grantEpoch,
   );
 }
 
@@ -253,9 +262,10 @@ final class SeedEnrollmentCoordinator {
     required String owner,
     required String installId,
     SeedEnrollGrant? grant,
+    int? grantEpoch,
   }) => _running.putIfAbsent(
     owner,
-    () => _run(owner, installId, grant).whenComplete(() {
+    () => _run(owner, installId, grant, grantEpoch).whenComplete(() {
       _running.remove(owner);
     }),
   );
@@ -295,7 +305,11 @@ final class SeedEnrollmentCoordinator {
     String owner,
     String installId,
     SeedEnrollGrant? grant,
+    int? grantEpoch,
   ) async {
+    if ((grant == null) != (grantEpoch == null)) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     SeedEnrollmentJournal? journal;
     try {
       journal = await native.journal(owner);
@@ -316,6 +330,7 @@ final class SeedEnrollmentCoordinator {
           owner: owner,
           installId: installId,
           generation: generation,
+          grantEpoch: grantEpoch,
         );
       } on SeedSyncFailure catch (e) {
         // A lost reply may still have created the key. Read the journal and go on
@@ -341,16 +356,26 @@ final class SeedEnrollmentCoordinator {
         SeedEnrollOutcome.alreadyConfirmed,
         journal.keyId,
       ),
-      SeedEnrollmentPhase.signed => _reconcile(owner, journal),
-      SeedEnrollmentPhase.prepared => _enroll(owner, journal, grant: grant),
+      SeedEnrollmentPhase.signed => _reconcile(
+        owner,
+        journal,
+        grantEpoch: grantEpoch,
+      ),
+      SeedEnrollmentPhase.prepared => _enroll(
+        owner,
+        journal,
+        grant: grant,
+        grantEpoch: grantEpoch,
+      ),
     };
   }
 
   /// Signed: the signature may have reached the server. Never sign or finish again.
   Future<SeedEnrollResult> _reconcile(
     String owner,
-    SeedEnrollmentJournal j,
-  ) async {
+    SeedEnrollmentJournal j, {
+    int? grantEpoch,
+  }) async {
     final SeedServerKeyState state;
     try {
       state = await api.keyStatus(owner: owner, keyId: j.keyId);
@@ -360,27 +385,36 @@ final class SeedEnrollmentCoordinator {
     switch (state) {
       case SeedServerKeyState.active:
         if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
-        return _confirm(owner, j.keyId, j.actionDigest!);
+        return _confirm(
+          owner,
+          j.keyId,
+          j.actionDigest!,
+          grantEpoch: grantEpoch,
+        );
       case SeedServerKeyState.revoked:
         return _r(SeedEnrollOutcome.revokedUnconfirmed, j.keyId);
       case SeedServerKeyState.generationChanged:
         return _r(SeedEnrollOutcome.generationChangedUnconfirmed, j.keyId);
       case SeedServerKeyState.unknown:
         // Not provably committed and not provably absent. Retry the same key.
-        return _enroll(owner, j, resumed: true);
+        return grantEpoch == null
+            ? _enroll(owner, j, resumed: true)
+            : _r(SeedEnrollOutcome.pendingServerOutcome, j.keyId);
     }
   }
 
   Future<SeedEnrollResult> _confirm(
     String owner,
     String keyId,
-    String digest,
-  ) async {
+    String digest, {
+    int? grantEpoch,
+  }) async {
     try {
       final ok = await native.confirm(
         owner: owner,
         keyId: keyId,
         actionDigest: digest,
+        grantEpoch: grantEpoch,
       );
       return ok
           ? _r(SeedEnrollOutcome.confirmed, keyId)
@@ -397,6 +431,7 @@ final class SeedEnrollmentCoordinator {
     SeedEnrollmentJournal j, {
     bool resumed = false,
     SeedEnrollGrant? grant,
+    int? grantEpoch,
   }) async {
     final jwk = seedPublicJwk(j.publicKey);
     final int generation;
@@ -469,6 +504,7 @@ final class SeedEnrollmentCoordinator {
         challenge: challenge.challenge,
         actionDigest: challenge.actionDigest,
         expiresAt: challenge.expiresAt,
+        grantEpoch: grantEpoch,
       );
     } on SeedSyncFailure catch (e) {
       if (e.kind == SeedSyncFailureKind.wire) {
@@ -500,6 +536,11 @@ final class SeedEnrollmentCoordinator {
       committed = false;
     }
     if (!committed) return _r(SeedEnrollOutcome.pendingServerOutcome, j.keyId);
-    return _confirm(owner, j.keyId, challenge.actionDigest);
+    return _confirm(
+      owner,
+      j.keyId,
+      challenge.actionDigest,
+      grantEpoch: grantEpoch,
+    );
   }
 }

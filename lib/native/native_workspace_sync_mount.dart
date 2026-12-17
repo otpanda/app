@@ -63,6 +63,7 @@ final class NativeWorkspaceSyncMount {
   DurableWorkspaceSyncStore? _store;
   bool _uploadingOrganizationPass = false;
   bool _reconnectPending = false;
+  bool _bootstrapHadSnapshot = false;
 
   /// Queues a rename or account change made while the server is unreachable.
   /// Only entries the viewer owns qualify (their incarnation is known from the
@@ -508,9 +509,16 @@ final class NativeWorkspaceSyncMount {
       _stop();
       return;
     }
-    if (_nudger != null && _store?.scope == ready.scope) return;
+    if (_nudger != null && _store?.scope == ready.scope) {
+      if (!_bootstrapHadSnapshot && runtime.snapshot != null) {
+        _bootstrapHadSnapshot = true;
+        unawaited(_bootstrap(_store!));
+      }
+      return;
+    }
     _stop();
     final store = ready;
+    _bootstrapHadSnapshot = runtime.snapshot != null;
     store.onMerged = reproject;
     final transport = WorkspaceMetadataTransport(
       request: request,
@@ -579,6 +587,7 @@ final class NativeWorkspaceSyncMount {
   }
 
   void _stop() {
+    _bootstrapHadSnapshot = false;
     _nudger?.stop();
     _nudger = null;
     _store = null;

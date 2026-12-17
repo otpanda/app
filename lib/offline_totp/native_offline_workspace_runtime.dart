@@ -51,11 +51,28 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   bool get _queueBlocked {
     final saved = _snapshot;
     return _settlingRetiredQueue ||
-        (saved != null && _eraseCheckPending(saved.ownerId, saved.epoch));
+        (saved != null &&
+            (_eraseCheckPending(saved.ownerId, saved.epoch) ||
+                (!_uploadOnly && _localDenied(saved.ownerId, saved.epoch))));
   }
 
   final _retiredThrough = <String, int>{};
   final _checkingErase = <String, int>{};
+  // Native admission observations are an independent fence. Confirming that
+  // admission is current cannot clear an unsettled manual Discard fence.
+  ({String owner, int epoch})? _admissionSuspended;
+
+  void suspendNativeAdmission(String owner, int epoch, bool suspended) {
+    final old = _admissionSuspended;
+    if (suspended) {
+      if (old?.owner == owner && old?.epoch == epoch) return;
+      _admissionSuspended = (owner: owner, epoch: epoch);
+    } else {
+      if (old?.owner != owner || old?.epoch != epoch) return;
+      _admissionSuspended = null;
+    }
+    notifyListeners();
+  }
 
   /// The device key is gone, so stored copies can never be read again. The
   /// listener deletes them (settled #526 behavior). Only [CustodyError
@@ -85,7 +102,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   bool _localDenied(String owner, int epoch) =>
       epoch <= (_retiredThrough[owner] ?? -1) ||
-      _eraseCheckPending(owner, epoch);
+      _eraseCheckPending(owner, epoch) ||
+      (_admissionSuspended?.owner == owner &&
+          _admissionSuspended?.epoch == epoch);
 
   bool _eraseCheckPending(String owner, int epoch) =>
       epoch <= (_checkingErase[owner] ?? -1);

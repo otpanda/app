@@ -2,10 +2,8 @@ package org.otpanda.totp
 
 import android.os.Build
 import android.security.keystore.KeyInfo
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
-import android.security.keystore.UserNotAuthenticatedException
 import java.security.KeyStore
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
@@ -23,7 +21,10 @@ class AndroidSeedVault : KeyVault {
         TotpCalculator.Algorithm.SHA256 -> KeyProperties.DIGEST_SHA256
         TotpCalculator.Algorithm.SHA512 -> KeyProperties.DIGEST_SHA512
     }
-    override fun containsAlias(alias: String) = try { store().containsAlias(alias) } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "keystore", e) }
+    // Use alias metadata for positive presence, never for physical-delete proof.
+    override fun containsAlias(alias: String): Boolean = try {
+        store().containsAlias(alias)
+    } catch (e: Exception) { throw vaultKeyReadFailure(e) }
     override fun aliases(): Set<String> = try { store().aliases().toList().toSet() } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "keystore", e) }
 
     override fun importSeed(alias: String, seed: ByteArray, algorithm: TotpCalculator.Algorithm): ProtectionReport {
@@ -58,14 +59,12 @@ class AndroidSeedVault : KeyVault {
         finally { throwaway.fill(0); runCatching { store().deleteEntry(alias) } }
     }
 
-    override fun key(alias: String): SecretKey? = try {
-        store().getKey(alias, null) as SecretKey?
-    } catch (e: KeyPermanentlyInvalidatedException) { throw VaultException(VaultException.Kind.INVALIDATED, "invalidated", e)
-    } catch (e: UserNotAuthenticatedException) { throw VaultException(VaultException.Kind.LOCKED, "locked", e)
-    } catch (e: java.security.UnrecoverableKeyException) { throw VaultException(VaultException.Kind.INVALIDATED, "unrecoverable", e)
-    } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "keystore", e) }
+    override fun key(alias: String): SecretKey = try {
+        requireTypedVaultKey<SecretKey>(store().getKey(alias, null))
+    } catch (e: VaultException) { throw e }
+    catch (e: Exception) { throw vaultKeyReadFailure(e) }
 
     override fun delete(alias: String) {
-        try { store().deleteEntry(alias) } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "delete_failed", e) }
+        try { deleteAndroidAlias(store(), alias) } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "delete_failed", e) }
     }
 }

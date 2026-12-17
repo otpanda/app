@@ -182,6 +182,30 @@ fun classifyKeyFailure(error: Throwable): CodeResult {
     return CodeResult.Unavailable("key_rejected")
 }
 
+/** getKey null can mean absent, certificate-only, or an opaque provider
+ * failure. Neither null nor a second negative metadata read proves loss. */
+internal inline fun <reified K : java.security.Key> requireTypedVaultKey(key: java.security.Key?): K =
+    key as? K ?: throw VaultException(VaultException.Kind.UNAVAILABLE, "key_lookup_inconclusive")
+
+/** Android's deleteEntry covers all alias types and propagates failures
+ * other than not-found. A positive readback vetoes success. A negative
+ * metadata read is never allowed to turn a thrown delete into success. */
+internal fun deleteAndroidAlias(store: java.security.KeyStore, alias: String) {
+    confirmAndroidAliasDelete({ store.deleteEntry(alias) }, { store.containsAlias(alias) })
+}
+
+internal fun confirmAndroidAliasDelete(deleteEntry: () -> Unit, aliasPresent: () -> Boolean) {
+    deleteEntry()
+    if (aliasPresent()) throw VaultException(VaultException.Kind.UNAVAILABLE, "alias_still_present")
+}
+
+/** An opaque UnrecoverableKeyException alone is not proof a key is gone. */
+internal fun vaultKeyReadFailure(error: Exception): VaultException = when (classifyKeyFailure(error)) {
+    CodeResult.Locked -> VaultException(VaultException.Kind.LOCKED, "locked", error)
+    is CodeResult.Invalidated -> VaultException(VaultException.Kind.INVALIDATED, "invalidated", error)
+    else -> VaultException(VaultException.Kind.UNAVAILABLE, "key_lookup_unavailable", error)
+}
+
 /** Bounded read for API 30-32 (InputStream.readNBytes needs API 33). Returns at most [limit] bytes; the caller checks for overflow with limit+1. */
 fun readBounded(stream: java.io.InputStream, limit: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream()

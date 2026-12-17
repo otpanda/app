@@ -1504,6 +1504,68 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('native cache denial withdraws held and late organization', (
+    t,
+  ) async {
+    final b = Bridge()..status = 'session-paused';
+    final changes = ValueNotifier<int>(0);
+    addTearDown(changes.dispose);
+    var admitted = true;
+    Completer<String?>? held;
+    final body = jsonEncode({
+      'revision': 4,
+      'tags': [],
+      'ranking': [],
+      'entries': [
+        {'entryId': 'z', 'pinned': true, 'tagIds': []},
+      ],
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: b,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          cachedOrganizationChanges: changes,
+          cachedOrganizationAllowed: (owner) =>
+              admitted && owner == 'synthetic',
+          cachedOrganizationRead: (_) => held?.future ?? Future.value(body),
+          onWorkspaceReady: (c) {
+            Future<void>.microtask(
+              () => c.hydrateUnlocked(
+                NativeWorkspaceSnapshot(
+                  ownerId: 'synthetic',
+                  installId: 'install',
+                  epoch: 2,
+                  savedAtMs: 100000,
+                  entries: const [ManagedEntry('z', 'Zulu', 'one', true)],
+                  codes: const [],
+                  sources: const [],
+                  unassigned: const [],
+                ),
+                owner: 'synthetic',
+                install: 'install',
+                epoch: 2,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    final late = held = Completer<String?>();
+    changes.value++;
+    await t.pump();
+    admitted = false;
+    changes.value++;
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsNothing);
+    late.complete(body);
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('mounted Codes uses admitted pins when restored becomes paused', (
     t,
   ) async {

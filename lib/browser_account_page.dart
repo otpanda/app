@@ -107,7 +107,8 @@ class BrowserAccountPage extends StatefulWidget {
   final Widget? localSecuritySetting, pendingSignIns;
   final Widget? localDeviceUnlockSetting;
   final LocalCodesDisplay? localWorkspaceCodes;
-  final String? Function(String owner)? cachedOrganizationRead;
+  final FutureOr<String?> Function(String owner)? cachedOrganizationRead;
+  final bool Function(String owner)? cachedOrganizationAllowed;
   final Listenable? cachedOrganizationChanges;
 
   /// Total queued pin/tag edits the server proved irreconcilable and that
@@ -163,6 +164,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.localDeviceUnlockSetting,
     this.localWorkspaceCodes,
     this.cachedOrganizationRead,
+    this.cachedOrganizationAllowed,
     this.cachedOrganizationChanges,
     this.organizationRollbacks,
     this.reconciledOrganization,
@@ -419,8 +421,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   void didUpdateWidget(BrowserAccountPage old) {
     super.didUpdateWidget(old);
     final readinessScopeChanged =
-        !identical(old.organizationAdmissionChanges, widget.organizationAdmissionChanges) ||
-        !identical(old.cachedOrganizationChanges, widget.cachedOrganizationChanges) ||
+        !identical(
+          old.organizationAdmissionChanges,
+          widget.organizationAdmissionChanges,
+        ) ||
+        !identical(
+          old.cachedOrganizationChanges,
+          widget.cachedOrganizationChanges,
+        ) ||
         (old.offlineReadiness == null) != (widget.offlineReadiness == null);
     if (!identical(
       old.organizationAdmissionChanges,
@@ -531,30 +539,61 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool organizationReady = false, organizationBusy = false;
   OrganizationStore? _offlineOrganization;
 
+  int _cachedOrganizationReadVersion = 0;
+
+  bool _canShowCachedOrganization(String owner) =>
+      widget.cachedOrganizationAllowed?.call(owner) ?? true;
+
+  OrganizationStore? get _visibleOfflineOrganization {
+    final owner = workspace.store.ownerId;
+    return owner != null && _canShowCachedOrganization(owner)
+        ? _offlineOrganization
+        : null;
+  }
+
   void _updateCachedOrganization() {
     final owner = workspace.store.ownerId;
     final source = widget.cachedOrganizationRead;
-    final wasVisible = _offlineOrganization != null;
-    _offlineOrganization = null;
+    final version = ++_cachedOrganizationReadVersion;
+    final epoch = organizationEpoch;
+    void show(String? body) {
+      if (!mounted ||
+          version != _cachedOrganizationReadVersion ||
+          epoch != organizationEpoch ||
+          owner != workspace.store.ownerId) {
+        return;
+      }
+      final wasVisible = _offlineOrganization != null;
+      _offlineOrganization = null;
+      if (owner != null && body != null && _canShowCachedOrganization(owner)) {
+        try {
+          final ids = workspace.store.entries.map((entry) => entry.id);
+          _offlineOrganization = OrganizationStore()
+            ..restore(jsonDecode(body) as Map<String, dynamic>, ids);
+        } catch (_) {
+          // The persisted document is a fallback, not a grant for writes.
+        }
+      }
+      if (wasVisible || _offlineOrganization != null) setState(() {});
+    }
+
     if (owner == null ||
         source == null ||
         !workspace.hasLoaded ||
-        !workspace.signedIn) {
-      if (wasVisible && mounted) setState(() {});
+        !workspace.signedIn ||
+        !_canShowCachedOrganization(owner)) {
+      show(null);
       return;
     }
     try {
       final body = source(owner);
-      if (body != null) {
-        final ids = workspace.store.entries.map((entry) => entry.id);
-        _offlineOrganization = OrganizationStore()
-          ..restore(jsonDecode(body) as Map<String, dynamic>, ids);
+      if (body is Future<String?>) {
+        unawaited(body.then(show, onError: (Object _) => show(null)));
+      } else {
+        show(body);
       }
     } catch (_) {
-      // The persisted document is a fallback, not a grant for writes.
-    }
-    if (mounted && (wasVisible || _offlineOrganization != null)) {
-      setState(() {});
+      show(null);
     }
   }
 
@@ -564,10 +603,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// when connectivity returns.
   OrganizationStore? get _editingOrganization =>
       status != 'restored' && widget.cachedOrganizationRead != null
-      ? _offlineOrganization
+      ? _visibleOfflineOrganization
       : organizationReady
       ? organization
-      : _offlineOrganization;
+      : _visibleOfflineOrganization;
 
   void _acceptReconciledOrganization() {
     final event = widget.reconciledOrganization?.value;
@@ -1875,7 +1914,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!checkOnly) organizationReady = false;
       return false;
     }
-    if (checkOnly && response is CachedOrganizationResponse) return false;
+    if (response is CachedOrganizationResponse) {
+      if (!checkOnly && widget.cachedOrganizationRead != null) {
+        // Never promote the native fallback to the authenticated projection.
+        // Read it through the scoped cache lane, which can withdraw it.
+        _updateCachedOrganization();
+        return false;
+      }
+      if (checkOnly) return false;
+    }
     try {
       final document = jsonDecode(response.body) as Map<String, dynamic>;
       if (organizationReady &&
@@ -3126,7 +3173,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             : widget.pendingSignIns,
         // One clear readiness card instead of unexplained dashes when this
         // device cannot generate codes offline; Codes keep working online.
-        statusCard: widget.offlineReadiness != null &&
+        statusCard:
+            widget.offlineReadiness != null &&
                 _offlineReadyOwner == workspace.store.ownerId &&
                 _offlineReady == false
             ? const Padding(
@@ -3175,10 +3223,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         onNavigate: widget.onNavigate,
         organization:
             status != 'restored' && widget.cachedOrganizationRead != null
-            ? _offlineOrganization
+            ? _visibleOfflineOrganization
             : organizationReady
             ? organization
-            : _offlineOrganization,
+            : _visibleOfflineOrganization,
         organizationBusy:
             organizationBusy ||
             tagWriteInFlight ||

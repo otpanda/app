@@ -796,6 +796,7 @@ class NativeSessionBridge
     Map<String, String>? query,
     Map<String, String>? headers,
     bool Function()? canDispatch,
+    Future<bool> Function()? verify,
   }) async {
     const retiredRead = SessionResponse(409, '{}');
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -807,6 +808,8 @@ class NativeSessionBridge
             ? _paused
             : const SessionResponse(401, '{}');
       }
+      if (verify != null && !await verify()) return retiredRead;
+      if (canDispatch?.call() == false) return retiredRead;
       final h = headers;
       final r = h == null
           ? await _request(
@@ -825,6 +828,8 @@ class NativeSessionBridge
               bearer: token,
               headers: h,
             );
+      if (verify != null && !await verify()) return retiredRead;
+      if (canDispatch?.call() == false) return retiredRead;
       if (r.status != 401) return r;
       if (canDispatch?.call() == false) return retiredRead;
       await controller.forceRenew();
@@ -866,6 +871,9 @@ class NativeSessionBridge
   /// Keeps a rename offline when the server cannot be reached. Null in
   /// builds without an offline workspace.
   bool Function(String entryId, String field, String value)? offlineTextEdit;
+  Future<bool> Function()? verifyLocalWorkspace;
+  Future<bool> _canUseLocalWorkspace() async =>
+      await verifyLocalWorkspace?.call() ?? true;
 
   /// Count of changes still waiting to sync, from the offline queue.
   int Function()? unsyncedWork;
@@ -937,7 +945,8 @@ class NativeSessionBridge
         'label': v,
       }, unreachableAsOffline: true);
     } on _EntryEditUnreachable {
-      if (!(offlineTextEdit?.call(entryId, 'label', v) ?? false)) {
+      if (!await _canUseLocalWorkspace() ||
+          !(offlineTextEdit?.call(entryId, 'label', v) ?? false)) {
         throw StateError('Not confirmed');
       }
     }
@@ -957,6 +966,7 @@ class NativeSessionBridge
       }, unreachableAsOffline: true);
     } on _EntryEditUnreachable {
       if (v == null ||
+          !await _canUseLocalWorkspace() ||
           !(offlineTextEdit?.call(entryId, 'account', v) ?? false)) {
         throw StateError('Not confirmed');
       }
@@ -1105,11 +1115,12 @@ class NativeSessionBridge
     String path,
     Map<String, dynamic> body, {
     bool Function()? current,
+    Future<bool> Function()? verify,
   }) async {
     if (!transferRequestAllowed(path, body)) {
       throw StateError('Transfer request required');
     }
-    return _nonReplayTransferPost(path, body, current: current);
+    return _nonReplayTransferPost(path, body, current: current, verify: verify);
   }
 
   /// Export has a distinct exact-shape allowlist. No automatic refresh/replay:
@@ -1128,6 +1139,7 @@ class NativeSessionBridge
     String path,
     Map<String, dynamic> body, {
     bool Function()? current,
+    Future<bool> Function()? verify,
   }) async {
     final identityEpoch = controller.identityEpoch;
     final deviceId = controller.session?.deviceId;
@@ -1140,12 +1152,15 @@ class NativeSessionBridge
       return (status: 503, body: null);
     }
     if (token == null) return (status: 401, body: null);
+    if (verify != null && !await verify()) return (status: 503, body: null);
+    if (current?.call() == false) return (status: 503, body: null);
     final response = await _request(
       'POST',
       path,
       body: jsonEncode(body),
       bearer: token,
     );
+    if (verify != null && !await verify()) return (status: 503, body: null);
     if (current?.call() == false ||
         controller.identityEpoch != identityEpoch ||
         controller.session?.deviceId != deviceId ||
@@ -1234,6 +1249,7 @@ class NativeSessionBridge
     String path,
     Map<String, Object?> body, {
     bool Function()? current,
+    Future<bool> Function()? verify,
   }) async {
     if (path != WorkspaceMetadataTransport.path) {
       throw StateError('Unsupported workspace request');
@@ -1243,6 +1259,7 @@ class NativeSessionBridge
       path,
       body: jsonEncode(body),
       canDispatch: current,
+      verify: verify,
     );
     if (current?.call() == false) {
       return const WorkspaceMetadataReply(409, '{}');
@@ -1251,18 +1268,25 @@ class NativeSessionBridge
   }
 
   /// Authenticated workspace bootstrap read: one fixed GET path.
-  Future<WorkspaceMetadataReply> workspaceBootstrapGet(String path) async {
+  Future<WorkspaceMetadataReply> workspaceBootstrapGet(
+    String path, {
+    Future<bool> Function()? verify,
+  }) async {
     if (path != WorkspaceBootstrap.path) {
       throw StateError('Unsupported workspace request');
     }
-    return _workspaceScopedGet(path);
+    return _workspaceScopedGet(path, verify: verify);
   }
 
   /// A scoped, live-only organization read for resolving queued conflicts.
-  Future<WorkspaceMetadataReply> workspaceOrganizationGet() =>
-      _workspaceScopedGet('/v1/manage/organization');
+  Future<WorkspaceMetadataReply> workspaceOrganizationGet({
+    Future<bool> Function()? verify,
+  }) => _workspaceScopedGet('/v1/manage/organization', verify: verify);
 
-  Future<WorkspaceMetadataReply> _workspaceScopedGet(String path) async {
+  Future<WorkspaceMetadataReply> _workspaceScopedGet(
+    String path, {
+    Future<bool> Function()? verify,
+  }) async {
     final scope = organizationReadScope?.call();
     final identity = controller.identityEpoch;
     bool current() =>
@@ -1270,7 +1294,12 @@ class NativeSessionBridge
         controller.identityEpoch == identity &&
         status == 'restored';
     if (!current()) return const WorkspaceMetadataReply(409, '{}');
-    final reply = await _call('GET', path, canDispatch: current);
+    final reply = await _call(
+      'GET',
+      path,
+      canDispatch: current,
+      verify: verify,
+    );
     return current()
         ? WorkspaceMetadataReply(reply.status, reply.body)
         : const WorkspaceMetadataReply(409, '{}');
@@ -1313,8 +1342,9 @@ class NativeSessionBridge
     }
     final epoch = controller.identityEpoch;
     bool current() => epoch == controller.identityEpoch;
-    SessionResponse offline() {
-      if (!current() ||
+    Future<SessionResponse> offline() async {
+      if (!await _canUseLocalWorkspace() ||
+          !current() ||
           controller.phase == NativeSessionPhase.signedOut ||
           controller.phase == NativeSessionPhase.signInRequired) {
         return const SessionResponse(401, '{}');
@@ -1380,14 +1410,23 @@ class NativeSessionBridge
       // The server cannot be reached: the same screen keeps working from the
       // copy saved on this device, and a pin or tag change waits in the queue.
       if (method == 'GET') {
-        final saved = readScope?.cached();
+        final saved = await _canUseLocalWorkspace() && current()
+            ? readScope?.cached()
+            : null;
         if (saved != null) return CachedOrganizationResponse(saved);
-      } else if (offlineOrganizationSave?.call(body) ?? false) {
+      } else if (await _canUseLocalWorkspace() &&
+          current() &&
+          (offlineOrganizationSave?.call(body) ?? false)) {
         return const SessionResponse(200, '{"ok":true}');
       }
       return r;
     }
-    if (method == 'GET' && r.status == 200) readScope?.observe(r.body);
+    if (method == 'GET' &&
+        r.status == 200 &&
+        await _canUseLocalWorkspace() &&
+        current()) {
+      readScope?.observe(r.body);
+    }
     return r;
   }
 
@@ -1685,7 +1724,7 @@ class NativeSessionBridge
     } catch (_) {
       done = _paused;
     }
-    if (identical(done, _paused)) {
+    if (identical(done, _paused) && await _canUseLocalWorkspace()) {
       // The server cannot be reached: the key is saved on this device and the
       // server part waits in the queue.
       final id = await offlineAddTotp?.call(label, account, secret, catalogId);

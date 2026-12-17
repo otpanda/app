@@ -182,14 +182,26 @@ final class EncryptedWorkspaceDatabase {
   }
 
   static const rolloverRecord = 'epoch-rollover';
+  static const _automaticReasons = {
+    'revoked',
+    'generation_changed',
+    'key_lost',
+  };
 
   /// Advance only the exact admitted database after native authorizes fresh
   /// enrollment. Keep preserves queued records and freezes pending key adds
   /// for upload only. Discard applies the already-durable native choice.
   /// Do not use this connection for further operations after the commit.
-  void advanceRetiredEpoch({required int next, required bool discard}) {
+  void advanceRetiredEpoch({
+    required int next,
+    required bool discard,
+    String? automaticReason,
+  }) {
     _ready();
-    if (next != epoch + 1 || _inTransaction) {
+    if (next != epoch + 1 ||
+        _inTransaction ||
+        (automaticReason != null &&
+            (discard || !_automaticReasons.contains(automaticReason)))) {
       throw const WorkspaceDatabaseException(
         WorkspaceDatabaseError.scopeMismatch,
       );
@@ -228,6 +240,7 @@ final class EncryptedWorkspaceDatabase {
         'next': next,
         'discard': discard,
         'uploadOnly': discard ? <String>[] : pending,
+        'automaticReason': ?automaticReason,
       });
       _db.execute(
         'UPDATE workspace_scope SET epoch=? WHERE one=1 AND owner=? AND install=? AND epoch=?',
@@ -243,12 +256,20 @@ final class EncryptedWorkspaceDatabase {
 
   /// Strict durable freeze marker. Bad metadata must not be treated as an
   /// empty set, because that would allow reprovisioning an upload-only key.
-  Set<String> rolloverUploadOnly({int? previous, bool? discard}) {
+  Set<String> rolloverUploadOnly({
+    int? previous,
+    bool? discard,
+    String? automaticReason,
+  }) {
     final row = read('settings', rolloverRecord);
     if (row == null && previous == null) return const {};
     final ids = row?['uploadOnly'];
+    final reason = row?['automaticReason'];
     if (row == null ||
-        row.length != 4 ||
+        row.length != (reason == null ? 4 : 5) ||
+        (reason != null &&
+            (!_automaticReasons.contains(reason) || row['discard'] != false)) ||
+        (previous != null && reason != automaticReason) ||
         row['previous'] is! int ||
         row['previous'] != epoch - 1 ||
         row['next'] != epoch ||

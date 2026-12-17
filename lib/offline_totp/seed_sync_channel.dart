@@ -330,6 +330,7 @@ final class SeedSyncChannel {
     required String owner,
     required String installId,
     required int generation,
+    int? grantEpoch,
   }) async {
     return _mutation(() async {
       _owner(owner);
@@ -340,6 +341,7 @@ final class SeedSyncChannel {
           'owner': owner,
           'installId': installId,
           'generation': generation,
+          'grantEpoch': ?grantEpoch,
         }, mutation: true),
         {'keyId', 'publicKey', 'generation', 'installId'},
       );
@@ -402,6 +404,7 @@ final class SeedSyncChannel {
     required String owner,
     required String keyId,
     required String actionDigest,
+    int? grantEpoch,
   }) async {
     return _mutation(() async {
       _owner(owner);
@@ -414,6 +417,7 @@ final class SeedSyncChannel {
           'owner': owner,
           'keyId': keyId,
           'actionDigest': actionDigest,
+          'grantEpoch': ?grantEpoch,
         }, mutation: true),
       );
     });
@@ -425,8 +429,10 @@ final class SeedSyncChannel {
     required String challenge,
     required String actionDigest,
     required int expiresAt,
+    int? grantEpoch,
   }) => _proof('syncSignEnrollProof', owner, keyId, challenge, expiresAt, {
     'actionDigest': actionDigest,
+    'grantEpoch': ?grantEpoch,
   });
   Future<String> snapshotProof({
     required String owner,
@@ -462,7 +468,7 @@ final class SeedSyncChannel {
   ) async {
     _owner(owner);
     _number(expiresAt);
-    for (final field in ['generation', 'epoch']) {
+    for (final field in ['generation', 'epoch', 'grantEpoch']) {
       if (extra.containsKey(field)) _number(extra[field] as int);
     }
     if (extra.containsKey('deviceId')) _owner(extra['deviceId'] as String);
@@ -483,6 +489,19 @@ final class SeedSyncChannel {
         ...extra,
       }),
     );
+  }
+
+  /// Read a native-observed loss; Dart never asks to delete from this path.
+  Future<({int through, bool denied, bool complete})?> nativeLossReceipt(
+    String owner,
+  ) async {
+    _owner(owner);
+    final raw = await _call('syncNativeLossReceipt', {'owner': owner});
+    if (raw == null) return null;
+    final m = _map(raw, {'through', 'denied', 'complete'});
+    final denied = _bool(m['denied']), complete = _bool(m['complete']);
+    if (complete && !denied) _bad();
+    return (through: _num(m['through']), denied: denied, complete: complete);
   }
 
   Future<SeedEraseResult> erase({

@@ -320,10 +320,10 @@ class CodeStore {
     _codes = _codes.where((code) => code.entryId != id).toList();
   }
 
-  void clear() {
+  void clear({bool keepOwner = false}) {
     _generation++;
     _sessionExpiresAt = null;
-    _ownerId = null;
+    if (!keepOwner) _ownerId = null;
     _entries = const [];
     _codes = const [];
     _sources = const [];
