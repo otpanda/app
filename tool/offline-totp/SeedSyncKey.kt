@@ -10,7 +10,8 @@ import java.util.Base64
 //   a. commit, in ONE atomic write: the key moved from `active` to a deny record AND an `owed` purge (or opt-out) obligation. Every use of a key reads the
 //      durable document, so a denied key is never used again, in this process or after a restart.
 //      If this commit fails, an in-memory erase INTENT for the owner is kept for the life of the process: sign and enroll refuse (ERASE_INCOMPLETE) until a later
-//      erase or [retryPending] commits it. The alias is also deleted best effort and the seeds are still purged, then ERASE_INCOMPLETE is thrown.
+//      erase or [retryPending] commits it. Legacy unscoped cleanup keeps its best-effort retry; exact manual and automatic records must be checked before
+//      physical deletion. A visible but unconfirmed checked record is re-verified before native retry consumes it.
 //      WIRING REQUIREMENT (unproven here): the caller persists its own sign-out/disable/switch intent and re-runs erase or [retryPending] until it succeeds,
 //      because a process death in that window (commit failed and delete failed) leaves the durable document saying `active`.
 //   b. purge the owner's seeds (sign-out, owner switch, definitive remote code) or opt the owner out (disable) through NativeSeedCustodyCore. `owed` is cleared only

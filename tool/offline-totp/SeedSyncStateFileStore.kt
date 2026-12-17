@@ -26,7 +26,16 @@ class SeedSyncStateFileStore(context: Context, private val dirSync: DirSync = An
             require(bytes.size <= 65_536)
             bytes.toString(Charsets.UTF_8)
         }
-    } catch (_: java.io.FileNotFoundException) { null }
+    } catch (e: java.io.FileNotFoundException) {
+        // An inaccessible existing record or unresolved AtomicFile sidecar
+        // cannot be used as evidence that this owner lacks enrollment.
+        val base = dir.toPath()
+        if (Files.notExists(base, LinkOption.NOFOLLOW_LINKS) ||
+            (Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS) &&
+                listOf("$key.state", "$key.state.bak", "$key.state.new").all {
+                    Files.notExists(base.resolve(it), LinkOption.NOFOLLOW_LINKS)
+                })) null else throw e
+    }
 
     override fun write(key: String, text: String) {
         check(dir.isDirectory || dir.mkdirs()) { "State directory unavailable" }
