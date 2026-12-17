@@ -284,6 +284,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     unawaited(_admitWorkspace());
   }
 
+  void _observeNativeWorkspaceAfterStatus() {
+    final scope = workspace.scope;
+    if (scope == null || workspace.uploadOnly) return;
+    unawaited(() async {
+      if (!await workspace.verifyMountedAuthority(
+            scope,
+            permitRetiredUpload: false,
+          ) &&
+          identical(workspace.scope, scope)) {
+        unawaited(_admitWorkspace());
+      }
+    }());
+  }
+
   NativeWorkspaceScope? _boundOffScope;
   NativeWorkspaceScope? _pendingOffScope;
   bool _signingOut = false;
@@ -753,6 +767,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       statusNative,
       onRetired: _automaticRetirementObserved,
       onKeyLoss: eraseUnreadableOfflineCopies,
+      onNativeStateChanged: _observeNativeWorkspaceAfterStatus,
     );
     final seedApi = SeedEnrollmentHttp(
       post: bridge.seedEnrollmentPost,
@@ -825,14 +840,52 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           offlineRuntime.syncStore != null;
     }
 
+    Future<bool> Function() verifyQueue() {
+      final scope = workspace.scope;
+      final current = queueAuthority();
+      return () async =>
+          scope != null &&
+          current() &&
+          await workspace.verifyMountedAuthority(
+            scope,
+            permitRetiredUpload: true,
+          ) &&
+          current();
+    }
+
+    bridge.verifyLocalWorkspace = () async {
+      final scope = workspace.scope;
+      final identity = controller.identityEpoch,
+          lock = localLock.lockGeneration;
+      return scope != null &&
+          await workspace.verifyMountedAuthority(
+            scope,
+            permitRetiredUpload: false,
+          ) &&
+          mounted &&
+          identical(workspace.scope, scope) &&
+          offlineRuntime.canPresentOrEdit &&
+          controller.identityEpoch == identity &&
+          localLock.lockGeneration == lock;
+    };
     workspaceSync = NativeWorkspaceSyncMount(
       runtime: offlineRuntime,
-      request: (path, body) =>
-          bridge.workspaceMetadataPost(path, body, current: queueAuthority()),
-      bootstrap: bridge.workspaceBootstrapGet,
-      organizationRefresh: bridge.workspaceOrganizationGet,
-      upload: (path, body) =>
-          bridge.transferPost(path, body, current: queueAuthority()),
+      request: (path, body) => bridge.workspaceMetadataPost(
+        path,
+        body,
+        current: queueAuthority(),
+        verify: verifyQueue(),
+      ),
+      bootstrap: (path) =>
+          bridge.workspaceBootstrapGet(path, verify: verifyQueue()),
+      organizationRefresh: () =>
+          bridge.workspaceOrganizationGet(verify: verifyQueue()),
+      upload: (path, body) => bridge.transferPost(
+        path,
+        body,
+        current: queueAuthority(),
+        verify: verifyQueue(),
+      ),
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.organizationReadScope = () {

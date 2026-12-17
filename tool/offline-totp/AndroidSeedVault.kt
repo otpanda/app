@@ -21,7 +21,13 @@ class AndroidSeedVault : KeyVault {
         TotpCalculator.Algorithm.SHA256 -> KeyProperties.DIGEST_SHA256
         TotpCalculator.Algorithm.SHA512 -> KeyProperties.DIGEST_SHA512
     }
-    override fun containsAlias(alias: String) = try { store().containsAlias(alias) } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "keystore", e) }
+    override fun containsAlias(alias: String): Boolean = try {
+        val ks = store()
+        if (definiteLookup(ks)) ks.getKey(alias, null) != null else ks.containsAlias(alias)
+    } catch (e: Exception) { throw vaultKeyReadFailure(e) }
+    private fun definiteLookup(ks: KeyStore): Boolean = androidGetKeyNullIsDefiniteAbsence(
+        Build.VERSION.SDK_INT, ks.provider.getService("KeyStore", "AndroidKeyStore")?.className,
+    )
     override fun aliases(): Set<String> = try { store().aliases().toList().toSet() } catch (e: Exception) { throw VaultException(VaultException.Kind.UNAVAILABLE, "keystore", e) }
 
     override fun importSeed(alias: String, seed: ByteArray, algorithm: TotpCalculator.Algorithm): ProtectionReport {
@@ -59,7 +65,7 @@ class AndroidSeedVault : KeyVault {
     override fun key(alias: String): SecretKey? = try {
         val ks = store()
         val key = ks.getKey(alias, null)
-        if (key == null && !ks.containsAlias(alias)) null
+        if (key == null && definiteLookup(ks)) null
         else (key as? SecretKey) ?: throw VaultException(VaultException.Kind.UNAVAILABLE, "key_lookup_inconclusive")
     } catch (e: VaultException) { throw e }
     catch (e: Exception) { throw vaultKeyReadFailure(e) }

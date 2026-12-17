@@ -1,5 +1,6 @@
 package org.otpanda.totp
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyPairGenerator
@@ -21,12 +22,18 @@ class AndroidSyncKeyVault : SyncKeyVault {
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun unavailable(e: Exception, why: String) = VaultException(VaultException.Kind.UNAVAILABLE, why, e)
 
-    override fun containsAlias(alias: String) = try { store().containsAlias(alias) } catch (e: Exception) { throw unavailable(e, "keystore") }
+    override fun containsAlias(alias: String): Boolean = try {
+        val ks = store()
+        if (definiteLookup(ks)) ks.getKey(alias, null) != null else ks.containsAlias(alias)
+    } catch (e: Exception) { throw vaultKeyReadFailure(e) }
+    private fun definiteLookup(ks: KeyStore): Boolean = androidGetKeyNullIsDefiniteAbsence(
+        Build.VERSION.SDK_INT, ks.provider.getService("KeyStore", "AndroidKeyStore")?.className,
+    )
     override fun aliases(): Set<String> = try { store().aliases().toList().toSet() } catch (e: Exception) { throw unavailable(e, "keystore") }
 
     override fun generate(alias: String): ByteArray {
         try {
-            if (store().containsAlias(alias)) throw VaultException(VaultException.Kind.UNAVAILABLE, "alias_exists")
+            if (containsAlias(alias)) throw VaultException(VaultException.Kind.UNAVAILABLE, "alias_exists")
             val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
@@ -54,7 +61,7 @@ class AndroidSyncKeyVault : SyncKeyVault {
         try {
             val ks = store()
             val loaded = ks.getKey(alias, null)
-            if (loaded == null && !ks.containsAlias(alias)) throw VaultException(VaultException.Kind.INVALIDATED, "missing")
+            if (loaded == null && definiteLookup(ks)) throw VaultException(VaultException.Kind.INVALIDATED, "missing")
             val key = loaded as? PrivateKey ?: throw VaultException(VaultException.Kind.UNAVAILABLE, "key_lookup_inconclusive")
             return Signature.getInstance("SHA256withECDSA").run { initSign(key); update(message); sign() }
         } catch (e: VaultException) { throw e }

@@ -175,6 +175,12 @@ fun main() {
     check(classifyKeyFailure(java.security.InvalidKeyException("x", KeyPermanentlyInvalidatedException())) == CodeResult.Invalidated("key_invalidated"))
     check(classifyKeyFailure(java.security.InvalidKeyException(java.security.ProviderException(UserNotAuthenticatedException()))) == CodeResult.Locked)
     check(classifyKeyFailure(java.security.InvalidKeyException("other")) == CodeResult.Unavailable("key_rejected"))
+    check(!androidGetKeyNullIsDefiniteAbsence(30, "android.security.keystore.AndroidKeyStoreSpi"))
+    check(!androidGetKeyNullIsDefiniteAbsence(30, "android.security.keystore2.AndroidKeyStoreSpi"))
+    check(!androidGetKeyNullIsDefiniteAbsence(35, null))
+    check(!androidGetKeyNullIsDefiniteAbsence(35, "android.security.keystore.AndroidKeyStoreSpi"))
+    check(androidGetKeyNullIsDefiniteAbsence(31, "android.security.keystore2.AndroidKeyStoreSpi"))
+    check(androidGetKeyNullIsDefiniteAbsence(35, "android.security.keystore2.AndroidKeyStoreSpi"))
     val opaque = java.security.UnrecoverableKeyException("provider refused")
     check(vaultKeyReadFailure(opaque).kind == VaultException.Kind.UNAVAILABLE)
     val temporarilyLocked = java.security.UnrecoverableKeyException("wrapped lock").apply { initCause(UserNotAuthenticatedException()) }

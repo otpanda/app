@@ -25,7 +25,8 @@ object SeedCustodyHost {
         // state advances or its checked write can be retried.
         val custodyChannel = NativeCustodyChannelHandler(custody,
             onPositiveKeyLoss = { owner ->
-                try { syncCore.retireAfterNativeKeyLoss(owner) } catch (_: Exception) {} // the original typed loss still reaches Dart
+                val knownInstall = try { installIds.read() } catch (_: Exception) { null }
+                try { syncCore.retireAfterNativeKeyLoss(owner, installedId = knownInstall) } catch (_: Exception) {} // original typed loss reaches Dart
             },
             allowLocalUse = { owner -> try { !syncCore.erasePending(owner) } catch (_: SyncKeyFailure) { false } },
         )

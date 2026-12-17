@@ -70,6 +70,7 @@ final class SeedStatusCoordinator {
     double Function()? jitter,
     this.onRetired,
     this.onKeyLoss,
+    this.onNativeStateChanged,
   }) : _clock = clock ?? DateTime.now,
        _jitter = jitter ?? Random.secure().nextDouble;
   final SeedStatusTransport transport;
@@ -80,6 +81,14 @@ final class SeedStatusCoordinator {
   /// again. The listener deletes them (settled #526 behavior); transient
   /// errors never reach here.
   final void Function(String owner)? onKeyLoss;
+  final void Function()? onNativeStateChanged;
+
+  void _observeNativeState() {
+    try {
+      onNativeStateChanged?.call();
+    } catch (_) {}
+  }
+
   final DateTime Function() _clock;
   final double Function() _jitter;
   final _failures = <String, int>{};
@@ -91,7 +100,10 @@ final class SeedStatusCoordinator {
     try {
       try {
         await native.retryPending();
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        _observeNativeState();
+      }
       final found = await native.owners();
       final results = <String, SeedStatusResult>{};
       for (final owner in found.owners) {
@@ -231,6 +243,8 @@ final class SeedStatusCoordinator {
       return SeedStatusResult.retry;
     } catch (_) {
       return SeedStatusResult.retry;
+    } finally {
+      _observeNativeState();
     }
   }
 }

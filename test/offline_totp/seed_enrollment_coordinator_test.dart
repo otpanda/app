@@ -32,6 +32,7 @@ class FakeNative implements SeedEnrollmentNative {
     required String owner,
     required String installId,
     required int generation,
+    int? grantEpoch,
   }) async {
     calls.add('prepare');
     if (stored != null) {
@@ -59,6 +60,7 @@ class FakeNative implements SeedEnrollmentNative {
     required String challenge,
     required String actionDigest,
     required int expiresAt,
+    int? grantEpoch,
   }) async {
     calls.add('sign');
     final j = stored;
@@ -89,6 +91,7 @@ class FakeNative implements SeedEnrollmentNative {
     required String owner,
     required String keyId,
     required String actionDigest,
+    int? grantEpoch,
   }) async {
     calls.add('confirm');
     if (confirmFail != null) throw SeedSyncFailure(confirmFail!);
@@ -338,6 +341,7 @@ void main() {
       owner: 'owner',
       installId: _install,
       grant: SeedEnrollGrant('otpda_${'A' * 55}', 'S' * 43),
+      grantEpoch: 0,
     );
     expect(r.outcome, SeedEnrollOutcome.confirmed);
     expect(api.calls, ['context', 'context', 'enrollBeginWithGrant', 'finish']);
@@ -350,6 +354,7 @@ void main() {
       owner: 'owner',
       installId: _install,
       grant: SeedEnrollGrant('otpda_${'A' * 55}', 'S' * 43),
+      grantEpoch: 0,
     );
     expect(r.outcome, isNot(SeedEnrollOutcome.confirmed));
     expect(passkey.count, 0);

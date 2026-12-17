@@ -17,6 +17,97 @@ import '../offline_totp/fake_seed_custody.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+    'warm normal authority is revoked independently of a retirement callback',
+    () async {
+      final dir = Directory.systemTemp.createTempSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final keys = FakeSecretStore(), custody = FakeSeedCustody();
+      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+      const channel = MethodChannel('test/warm-native-retirement');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final native = {
+        'owner': 'owner',
+        'install': 'I' * 43,
+        'epoch': 0,
+        'namespace': 'fixture',
+        'path': '${dir.path}/db',
+      };
+      var discovered = true;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (m) async => switch (m.method) {
+          'admit' => {'scope': native, 'createAllowed': true},
+          'confirm' => {'scope': native},
+          'discover' => {
+            'status': discovered ? 'ready' : 'unavailable',
+            'scope': discovered ? native : null,
+            'reason': discovered ? null : 'UNAVAILABLE',
+            'createAllowed': false,
+          },
+          _ => throw StateError('Unexpected method'),
+        },
+      );
+      final c = NativeWorkspaceCoordinator(
+        admission: NativeWorkspaceAdmission(channel: channel),
+        custody: custody,
+        keys: keys,
+        runtime: runtime,
+        locallyUnlocked: () => true,
+      );
+      try {
+        await c.admitAuthenticated('owner');
+        runtime.publishAuthenticated(
+          NativeWorkspaceSnapshot(
+            ownerId: 'owner',
+            installId: 'I' * 43,
+            epoch: 0,
+            savedAtMs: 59000,
+            entries: const [],
+            codes: const [],
+            sources: const [],
+            unassigned: const [],
+          ),
+        );
+        final scope = c.scope!;
+        expect(
+          await c.verifyMountedAuthority(scope, permitRetiredUpload: false),
+          isTrue,
+        );
+        expect(runtime.canPresentOrEdit, isTrue);
+        discovered = false;
+        expect(
+          await c.verifyMountedAuthority(scope, permitRetiredUpload: true),
+          isFalse,
+        );
+        expect(runtime.canPresentOrEdit, isFalse);
+        expect(runtime.syncStore, isNull);
+        expect(
+          c.scope,
+          same(scope),
+          reason: 'the native check alone fenced the still-mounted old scope',
+        );
+        discovered = true;
+        runtime.setEraseCheck('owner', 0);
+        expect(
+          await c.verifyMountedAuthority(scope, permitRetiredUpload: false),
+          isTrue,
+        );
+        expect(
+          runtime.syncStore,
+          isNull,
+          reason: 'an independent manual erase check must stay fenced',
+        );
+        runtime.setEraseCheck('owner', null);
+        expect(runtime.canPresentOrEdit, isTrue);
+      } finally {
+        c.dispose();
+        runtime.dispose();
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
+  test(
     'automatic proof cannot be parsed as a manual choice or changed scope',
     () async {
       const channel = MethodChannel('test/automatic-recovery-proof');

@@ -189,8 +189,12 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
       }
-      Future<SeedEnrollResult> run() =>
-          enrollment.run(owner: who, installId: id, grant: grant);
+      Future<SeedEnrollResult> run() => enrollment.run(
+        owner: who,
+        installId: id,
+        grant: grant,
+        grantEpoch: grant == null ? null : state.epoch,
+      );
       final explicit = runExplicitEnrollment;
       final result = await (grant == null && explicit != null
           ? explicit(who, run)

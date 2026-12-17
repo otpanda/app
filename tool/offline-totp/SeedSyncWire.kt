@@ -208,9 +208,9 @@ object SeedSyncWire {
     /** Enrollment proof. installId and generation come from the durable enrollment record, never from a caller. The action digest is recomputed here from the new
      * key's own public point and those recorded values, and must equal the server's challenge value: never blind-accepted. [enrollment] must be the enrollment of the
      * key that actually signs. */
-    fun signEnrollProof(core: SeedSyncKeyCore, owner: String, enrollment: Enrollment, challenge: String, serverActionDigest: String, expiresAt: Long, nowMs: Long): String {
+    fun signEnrollProof(core: SeedSyncKeyCore, owner: String, enrollment: Enrollment, challenge: String, serverActionDigest: String, expiresAt: Long, nowMs: Long, grantEpoch: Long? = null): String {
         if (nowMs < 0 || expiresAt <= nowMs || expiresAt > nowMs + PROOF_MAX_AHEAD_MS || expiresAt > MAX_SAFE) bad("expiresAt")
-        val der = core.signEnrollment(owner, enrollment.keyId, serverActionDigest) { ctx ->
+        val der = core.signEnrollment(owner, enrollment.keyId, serverActionDigest, grantEpoch) { ctx ->
             if (ctx.keyId != enrollment.keyId) bad("key")
             if (enrollActionDigest(owner, ctx.installId, ctx.keyId, enrollment.publicKey, ctx.generation) != serverActionDigest) bad("actionDigest")
             proofMessage(SyncPurpose.ENROLL, mapOf("ownerId" to owner, "keyId" to ctx.keyId, "installId" to ctx.installId, "generation" to ctx.generation, "challenge" to challenge,

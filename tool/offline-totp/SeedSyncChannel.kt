@@ -84,6 +84,11 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.str(k: String) = (this[k] as? String) ?: throw Bad()
     private fun Map<*, *>.long(k: String): Long = when (val v = this[k]) { is Long -> v; is Int -> v.toLong(); else -> throw Bad() }
     private fun Map<*, *>.int(k: String): Int { val v = long(k); if (v < Int.MIN_VALUE || v > Int.MAX_VALUE) throw Bad(); return v.toInt() }
+    private fun Map<*, *>.optionalGrant(vararg keys: String): Long? {
+        if (!containsKey("grantEpoch")) { exact(*keys); return null }
+        exact(*keys, "grantEpoch")
+        return long("grantEpoch").also { if (it !in 0 until CUSTODY_MAX_SAFE_INT) throw Bad() }
+    }
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
@@ -119,9 +124,9 @@ class SeedSyncChannelHandler(
                     ChannelReply.Ok(core.enrollmentJournal(a.str("owner"))?.let { mapOf("keyId" to it.keyId, "publicKey" to it.publicKey.copyOf(), "installId" to it.installId, "generation" to it.generation, "phase" to it.phase, "actionDigest" to it.actionDigest) }) } }
                 "syncPermitsAutomaticEnrollment" -> { a.exact("owner"); synchronized(lock) {
                     ChannelReply.Ok(core.permitsAutomaticEnrollment(a.str("owner"))) } }
-                "syncConfirmEnrollment" -> { a.exact("owner", "keyId", "actionDigest"); synchronized(lock) {
-                    ChannelReply.Ok(core.confirmEnrollment(a.str("owner"), a.str("keyId"), a.str("actionDigest"))) } }
-                "syncEnroll", "syncPrepareEnrollment" -> { a.exact("owner", "installId", "generation"); val owner = a.str("owner"); val install = a.str("installId")
+                "syncConfirmEnrollment" -> { val grant = a.optionalGrant("owner", "keyId", "actionDigest"); synchronized(lock) {
+                    ChannelReply.Ok(core.confirmEnrollment(a.str("owner"), a.str("keyId"), a.str("actionDigest"), grant)) } }
+                "syncEnroll", "syncPrepareEnrollment" -> { val grant = a.optionalGrant("owner", "installId", "generation"); if (method == "syncEnroll" && grant != null) throw Bad(); val owner = a.str("owner"); val install = a.str("installId")
                     synchronized(lock) {
                         // Dart is the single source of installId (a random per-install id it persists). Native pins it in the enrollment record and refuses a different one
                         // for the same owner while an enrollment is active: an id that changes inside one install is a bug or tampering, never a repair.
@@ -134,21 +139,21 @@ class SeedSyncChannelHandler(
                             if (stored != install) return ChannelReply.Err("INSTALL_ID_MISMATCH") }
                         core.installIdFor(owner)?.let { if (it != install) return ChannelReply.Err("INSTALL_ID_MISMATCH") }
                         try {
-                            (if (method == "syncPrepareEnrollment") core.prepareEnrollment(owner, install, a.long("generation")) else core.enroll(owner, install, a.long("generation"))).let { enrolled[owner] = it
+                            (if (method == "syncPrepareEnrollment") core.prepareEnrollment(owner, install, a.long("generation"), grant) else core.enroll(owner, install, a.long("generation"))).let { enrolled[owner] = it
                                 ChannelReply.Ok(mapOf("keyId" to it.keyId, "publicKey" to it.publicKey.copyOf(), "generation" to it.generation, "installId" to it.installId)) }
                         } finally { discardOwner(owner) } // a new key invalidates every batch begun under the old one
                     } }
                 "syncEnrollmentState" -> { a.exact("owner"); val owner = a.str("owner"); synchronized(lock) {
                     val kid = SeedSyncWire.statusKeyId(core, owner)
                     ChannelReply.Ok(mapOf("keyId" to kid, "provable" to (kid != null && enrolled[owner]?.keyId == kid))) } }
-                "syncSignEnrollProof" -> { a.exact("owner", "challenge", "actionDigest", "expiresAt", "keyId"); val owner = a.str("owner")
+                "syncSignEnrollProof" -> { val grant = a.optionalGrant("owner", "challenge", "actionDigest", "expiresAt", "keyId"); val owner = a.str("owner")
                     // the asked keyId must be the enrollment this process made; signEnrollProof then requires it to still be the ACTIVE key
                     // After a restart the in-memory enrollment is gone; the durable journal holds the same key id and public point, so an unconfirmed (prepared or
                     // signed) attempt can be signed again for the SAME key. A confirmed journal is refused inside signEnrollment.
                     val en = synchronized(lock) { enrolled[owner] }?.takeIf { it.keyId == a.str("keyId") }
                         ?: synchronized(lock) { core.enrollmentJournal(owner) }?.takeIf { it.keyId == a.str("keyId") && it.phase != "confirmed" }
                             ?.let { Enrollment(it.keyId, it.publicKey, it.generation, it.installId) } ?: throw WireException("key")
-                    ChannelReply.Ok(SeedSyncWire.signEnrollProof(core, owner, en, a.str("challenge"), a.str("actionDigest"), a.long("expiresAt"), now)) }
+                    ChannelReply.Ok(SeedSyncWire.signEnrollProof(core, owner, en, a.str("challenge"), a.str("actionDigest"), a.long("expiresAt"), now, grant)) }
                 "syncSignSnapshotProof" -> { a.exact("owner", "deviceId", "generation", "epoch", "challenge", "expiresAt", "keyId")
                     ChannelReply.Ok(SeedSyncWire.signProof(core, a.str("owner"), SyncPurpose.SNAPSHOT, mapOf("deviceId" to a.str("deviceId"), "generation" to a.long("generation"),
                         "epoch" to a.long("epoch"), "challenge" to a.str("challenge"), "expiresAt" to a.long("expiresAt")), now, a.str("keyId"))) }

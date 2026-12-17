@@ -182,6 +182,11 @@ fun classifyKeyFailure(error: Throwable): CodeResult {
     return CodeResult.Unavailable("key_rejected")
 }
 
+/** Android 11's old provider can collapse lookup failures into null. Only
+ * the AOSP Keystore2 SPI uses a typed KEY_NOT_FOUND result for getKey null. */
+internal fun androidGetKeyNullIsDefiniteAbsence(api: Int, spiClass: String?): Boolean =
+    api >= 31 && spiClass == "android.security.keystore2.AndroidKeyStoreSpi"
+
 /** An opaque UnrecoverableKeyException alone is not proof a key is gone. */
 internal fun vaultKeyReadFailure(error: Exception): VaultException = when (classifyKeyFailure(error)) {
     CodeResult.Locked -> VaultException(VaultException.Kind.LOCKED, "locked", error)

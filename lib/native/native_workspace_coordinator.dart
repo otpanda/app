@@ -42,6 +42,51 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     return next;
   }
 
+  ({NativeWorkspaceScope scope, String sessionId, bool automatic})?
+  _retiredQueueProof;
+
+  /// Check at the point of each externally visible queue operation, not only
+  /// on the callback reporting retirement. Native blocks an owed or newly
+  /// retired epoch even when its method response was lost or retry did it.
+  Future<bool> verifyMountedAuthority(
+    NativeWorkspaceScope expected, {
+    required bool permitRetiredUpload,
+  }) async {
+    final generation = _generation;
+    final retired = uploadOnly;
+    bool current() =>
+        active(generation) &&
+        identical(scope, expected) &&
+        uploadOnly == retired;
+    if (!current() || (retired && !permitRetiredUpload)) return false;
+    NativeWorkspaceScope? native;
+    try {
+      if (!retired) {
+        native = await admission.discover();
+      } else {
+        final prior = _retiredQueueProof;
+        if (prior == null || !prior.scope.same(expected)) return false;
+        native = prior.automatic
+            ? (await admission.automaticRecovery(
+                expected.owner,
+                prior.sessionId,
+              ))?.scope
+            : (await admission.retiredForUpload(
+                expected.owner,
+                prior.sessionId,
+              ))?.scope;
+      }
+    } catch (_) {
+      /* An unreadable proof grants nothing. */
+    }
+    if (!current()) return false;
+    final allowed = native != null && expected.same(native);
+    if (!retired) {
+      runtime.suspendNativeAdmission(expected.owner, expected.epoch, !allowed);
+    }
+    return allowed;
+  }
+
   bool get uploadOnly => runtime.uploadOnly;
   bool get hasLocalView =>
       !uploadOnly && scope != null && runtime.snapshot != null;
@@ -217,6 +262,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     // open. The retired upload-only scope continues to require live auth.
     opening = false;
     scope = found;
+    if (!uploadOnly) _retiredQueueProof = null;
     _admittedOwner = found.owner;
     unavailable = false;
     _hydrate();
@@ -284,6 +330,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       if (!current()) return;
       final old = await admission.retiredForUpload(owner, sessionId);
       if (!current() || old == null) return;
+      _retiredQueueProof = (
+        scope: old.scope,
+        sessionId: sessionId,
+        automatic: false,
+      );
       if (scope?.same(old.scope) != true ||
           !uploadOnly ||
           runtime.phase != NativeOfflineWorkspacePhase.ready ||
@@ -298,6 +349,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         );
       }
       if (current() && uploadOnly && scope?.same(old.scope) == true) {
+        _retiredQueueProof = (
+          scope: scope!,
+          sessionId: sessionId,
+          automatic: false,
+        );
         settled = old;
       }
     });
@@ -316,6 +372,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       if (!current()) return;
       final proof = await admission.automaticRecovery(owner, sessionId);
       if (!current() || proof == null) return;
+      _retiredQueueProof = (
+        scope: proof.scope,
+        sessionId: sessionId,
+        automatic: true,
+      );
       if (scope?.same(proof.scope) != true ||
           !uploadOnly ||
           runtime.phase != NativeOfflineWorkspacePhase.ready ||
@@ -329,6 +390,13 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         );
       }
       opened = current() && uploadOnly && scope?.same(proof.scope) == true;
+      if (opened) {
+        _retiredQueueProof = (
+          scope: scope!,
+          sessionId: sessionId,
+          automatic: true,
+        );
+      }
     });
     return opened && active(generation) && authenticated();
   }

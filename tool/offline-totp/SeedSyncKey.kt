@@ -108,7 +108,7 @@ internal enum class OffQueueChoice { KEEP, DISCARD }
 internal data class RetiredOffWorkspace(val install: String, val epoch: Long, val queue: OffQueueChoice)
 /** A checked automatic predecessor is evidence of retirement, never a queue choice. */
 internal enum class AutomaticRetirement { REVOKED, GENERATION_CHANGED, KEY_LOST }
-internal data class RetiredAutomaticWorkspace(val install: String, val epoch: Long, val keyId: String, val reason: AutomaticRetirement)
+internal data class RetiredAutomaticWorkspace(val install: String?, val epoch: Long, val keyId: String?, val reason: AutomaticRetirement)
 internal data class SeedDisableNotice(val keyId: String, val install: String, val generation: Long, val signature: String)
 
 internal class SyncState(val owner: String) {
@@ -134,7 +134,7 @@ internal class SyncState(val owner: String) {
         for (d in deny.sortedWith(compareBy({ it.alias }, { it.keyId }))) append("deny ${d.keyId} ${d.alias}\n")
         for (n in disableNotices.sortedBy { it.install }) append("disable ${n.keyId} ${n.install} ${n.generation} ${n.signature}\n")
         for (r in retiredOff.sortedBy { it.install }) append("offline-off ${r.install} ${r.epoch} ${r.queue.name.lowercase()}\n")
-        for (r in retiredAutomatic.sortedBy { it.install }) append("offline-auto ${r.install} ${r.epoch} ${r.keyId} ${r.reason.name.lowercase()}\n")
+        for (r in retiredAutomatic.sortedBy { it.install }) append("offline-auto ${r.install ?: "none"} ${r.epoch} ${r.keyId ?: "none"} ${r.reason.name.lowercase()}\n")
         append("end\n")
     }
 
@@ -189,11 +189,17 @@ internal class SyncState(val owner: String) {
                         s.retiredOff.add(RetiredOffWorkspace(p[1], epoch, mode))
                     }
                     "offline-auto" -> {
-                        require(p.size == 5 && p[1].matches(SYNC_INSTALL) && p[2].matches(Regex("0|[1-9][0-9]{0,15}")) && p[3].matches(SYNC_KEY_ID))
+                        require(p.size == 5 && p[2].matches(Regex("0|[1-9][0-9]{0,15}")))
                         val epoch = p[2].toLong()
-                        require(epoch in 0 until CUSTODY_MAX_SAFE_INT && s.retiredAutomatic.none { it.install == p[1] } && s.active?.keyId != p[3])
                         val reason = AutomaticRetirement.values().single { it.name.lowercase() == p[4] }
-                        s.retiredAutomatic.add(RetiredAutomaticWorkspace(p[1], epoch, p[3], reason))
+                        val install = p[1].takeUnless { it == "none" }
+                        val key = p[3].takeUnless { it == "none" }
+                        require(install == null || install.matches(SYNC_INSTALL))
+                        require(key == null || (key.matches(SYNC_KEY_ID) && s.active?.keyId != key))
+                        require((install != null && key != null) || reason == AutomaticRetirement.KEY_LOST)
+                        require(install != null || key == null)
+                        require(epoch in 0 until CUSTODY_MAX_SAFE_INT && s.retiredAutomatic.none { it.install == install })
+                        s.retiredAutomatic.add(RetiredAutomaticWorkspace(install, epoch, key, reason))
                     }
                     else -> throw IllegalArgumentException("Unknown sync record")
                 }
@@ -275,9 +281,18 @@ class SeedSyncKeyCore(
         Enrollment(ref.keyId, pub, generation, installId)
     }
 
+    /** The sign-in grant is bound to the exact custody epoch captured before
+     * its ceremony; a completed retirement never converts it into explicit authority. */
+    private fun requireGrantEpoch(owner: String, grantEpoch: Long?) {
+        if (grantEpoch != null && (!permitsAutomaticEnrollment(owner) || custody.readOwnerState(owner).epoch != grantEpoch)) {
+            fail(SyncKeyError.ERASE_INCOMPLETE)
+        }
+    }
+
     /** Feature enrollment is create-only. Existing/pending keys are never replacement candidates. */
-    fun prepareEnrollment(owner: String, installId: String, generation: Long): Enrollment = synchronized(lock) {
+    fun prepareEnrollment(owner: String, installId: String, generation: Long, grantEpoch: Long? = null): Enrollment = synchronized(lock) {
         checkOwner(owner)
+        requireGrantEpoch(owner, grantEpoch)
         if (load(owner).active != null) fail(SyncKeyError.ERASE_INCOMPLETE)
         enroll(owner, installId, generation)
     }
@@ -295,7 +310,8 @@ class SeedSyncKeyCore(
 
     /** The signature cannot leave native until its full tuple is durably journaled.
      * The outer lock also fences erase between signature creation and the journal write. */
-    internal fun signEnrollment(owner: String, keyId: String, actionDigest: String, build: (SignContext) -> ByteArray): ByteArray = synchronized(lock) {
+    internal fun signEnrollment(owner: String, keyId: String, actionDigest: String, grantEpoch: Long? = null, build: (SignContext) -> ByteArray): ByteArray = synchronized(lock) {
+        requireGrantEpoch(owner, grantEpoch)
         val j = enrollmentJournal(owner) ?: fail(SyncKeyError.NOT_ENROLLED)
         if (j.keyId != keyId) throw WireException("key")
         if (j.phase == "confirmed") fail(SyncKeyError.INVALID_INPUT)
@@ -307,7 +323,8 @@ class SeedSyncKeyCore(
     }
 
     /** Called only after exact successful finish or key-signed status active. No KEEP result is authority here. */
-    fun confirmEnrollment(owner: String, keyId: String, actionDigest: String): Boolean = synchronized(lock) {
+    fun confirmEnrollment(owner: String, keyId: String, actionDigest: String, grantEpoch: Long? = null): Boolean = synchronized(lock) {
+        requireGrantEpoch(owner, grantEpoch)
         val j = enrollmentJournal(owner) ?: return false
         if (j.keyId != keyId || j.actionDigest != actionDigest || j.phase !in setOf("signed", "confirmed")) return false
         val s = load(owner)
@@ -328,8 +345,8 @@ class SeedSyncKeyCore(
         val state = load(owner)
         if (state.owed != Owed.NONE) fail(SyncKeyError.ERASE_INCOMPLETE)
         val active = state.active ?: fail(SyncKeyError.NOT_ENROLLED)
-        val present = try { vault.containsAlias(active.alias) } catch (_: Exception) { fail(SyncKeyError.UNAVAILABLE) }
-        if (!present) fail(SyncKeyError.MISSING_KEY)
+        // A metadata boolean is not a loss proof. The vault's signing path
+        // must use a key lookup that distinguishes absent keys from errors.
         val message = build(SignContext(active.keyId, state.activeGeneration, state.activeInstall) {
             try { custody.readOwnerState(owner).epoch } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
         })
@@ -399,10 +416,9 @@ class SeedSyncKeyCore(
         val reason = when (trigger) {
             EraseTrigger.REMOTE_KEY_REVOKED -> AutomaticRetirement.REVOKED
             EraseTrigger.GENERATION_CHANGED -> AutomaticRetirement.GENERATION_CHANGED
-            else -> null
+            else -> fail(SyncKeyError.INVALID_INPUT)
         }
-        val predecessor = if (reason != null && st.enrollmentPhase == "confirmed")
-            RetiredAutomaticWorkspace(st.activeInstall, real, act.keyId, reason) else null
+        val predecessor = RetiredAutomaticWorkspace(st.activeInstall, real, act.keyId, reason)
         val erase = eraseLocked(owner, real, trigger, automatic = predecessor)
         StatusEraseResult(StatusErase.ERASED, erase.retiredThrough)
     }
@@ -451,7 +467,7 @@ class SeedSyncKeyCore(
     /** Host-only entry from a positively identified native vault failure.
      * No Dart owner/epoch assertion can invoke it. If this came from seed-sync
      * signing, the exact losing key must still be active. */
-    internal fun retireAfterNativeKeyLoss(owner: String, expectedKeyId: String? = null): Unit = synchronized(lock) {
+    internal fun retireAfterNativeKeyLoss(owner: String, expectedKeyId: String? = null, installedId: String? = null): Unit = synchronized(lock) {
         noReentry()
         checkOwner(owner)
         if (owner in intents) return@synchronized
@@ -460,8 +476,12 @@ class SeedSyncKeyCore(
         val opaque = custody.readOwnerState(owner)
         if (!opaque.enabled) return@synchronized
         val active = st.active
-        val predecessor = if (active != null && st.enrollmentPhase == "confirmed")
-            RetiredAutomaticWorkspace(st.activeInstall, opaque.epoch, active.keyId, AutomaticRetirement.KEY_LOST) else null
+        // A seed may have been queued and provisioned before enrollment. Use
+        // only the native installation ID in that case, never a Dart value.
+        // If even that is unavailable, still persist deny/owed, but the
+        // unbound marker cannot reopen an encrypted queue.
+        val knownInstall = if (active != null) st.activeInstall else installedId?.takeIf(SYNC_INSTALL::matches)
+        val predecessor = RetiredAutomaticWorkspace(knownInstall, opaque.epoch, active?.keyId, AutomaticRetirement.KEY_LOST)
         eraseLocked(owner, opaque.epoch, EraseTrigger.DISABLE, automatic = predecessor)
         Unit
     }
@@ -591,8 +611,8 @@ class SeedSyncKeyCore(
         }
         if (automatic != null) {
             val current = custody.readOwnerState(owner)
-            if (victim?.keyId != automatic.keyId || state.activeInstall != automatic.install ||
-                state.enrollmentPhase != "confirmed" || state.owed != Owed.NONE || current.epoch != automatic.epoch) {
+            if (victim?.keyId != automatic.keyId || (victim != null && state.activeInstall != automatic.install) ||
+                state.owed != Owed.NONE || current.epoch != automatic.epoch) {
                 fail(SyncKeyError.ERASE_INCOMPLETE)
             }
             state.retiredAutomatic.removeAll { it.install == automatic.install }
