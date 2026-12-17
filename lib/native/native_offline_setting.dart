@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../otp_notice.dart';
 import 'native_offline_enrollment.dart';
 
 /// One yes/no answer to "can this device genuinely generate codes offline?",
@@ -187,6 +188,9 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
             key: const Key('offline-setting-toggle'),
             contentPadding: EdgeInsets.zero,
             title: const Text('Offline authenticator codes'),
+            subtitle: const Text(
+              'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
+            ),
             value: _on,
             onChanged:
                 enrollment.owner == null ||
@@ -195,14 +199,13 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
                 ? null
                 : (on) => on ? enrollment.setUp() : _turnOff(),
           ),
-          Text(
-            'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          if (enrollment.message != null)
-            Text(
-              enrollment.message!,
-              style: Theme.of(context).textTheme.bodyMedium,
+          if (enrollment.message case final message?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: OtpNotice(
+                message: message,
+                dismiss: OtpNoticeDismiss.persistent,
+              ),
             ),
           if (enrollment.eraseUnknown && !enrollment.busy)
             Align(

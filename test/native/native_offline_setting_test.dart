@@ -91,7 +91,7 @@ void main() {
         home: MediaQuery(
           data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
           child: Scaffold(
-            body: Padding(
+            body: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
                 children: [
@@ -99,6 +99,7 @@ void main() {
                   const SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text('Device unlock'),
+                    subtitle: Text('Ask for your screen lock.'),
                     value: false,
                     onChanged: null,
                   ),
@@ -112,6 +113,22 @@ void main() {
     final offline = find.text('Offline authenticator codes');
     final other = find.text('Device unlock');
     expect(t.getTopLeft(offline).dx, t.getTopLeft(other).dx);
+    final offlineRow = t.widget<SwitchListTile>(toggle);
+    final otherTile = find.widgetWithText(SwitchListTile, 'Device unlock');
+    final otherRow = t.widget<SwitchListTile>(otherTile);
+    final offlineSubtitle = find.byWidget(offlineRow.subtitle!);
+    final otherSubtitle = find.byWidget(otherRow.subtitle!);
+    expect(t.getTopLeft(offlineSubtitle).dx, t.getTopLeft(otherSubtitle).dx);
+    expect(
+      t.getTopLeft(offlineSubtitle).dy - t.getBottomLeft(offline).dy,
+      t.getTopLeft(otherSubtitle).dy - t.getBottomLeft(other).dy,
+    );
+    Finder switchIn(Finder row) =>
+        find.descendant(of: row, matching: find.byType(Switch));
+    expect(
+      t.getRect(switchIn(toggle)).right,
+      t.getRect(switchIn(otherTile)).right,
+    );
     expect(t.getRect(toggle).right, lessThanOrEqualTo(304));
     expect(t.takeException(), isNull);
   });
@@ -126,7 +143,7 @@ void main() {
     expect(c.confirmed, isFalse);
     expect(switchValue(t), isFalse);
     await t.runAsync(() async {
-      await t.tap(toggle);
+      await t.tap(find.textContaining('Your own saved authenticator codes'));
       await Future<void>.delayed(Duration.zero);
     });
     await t.pumpAndSettle();
