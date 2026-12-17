@@ -182,7 +182,8 @@ class ReadWorkspaceController extends ChangeNotifier {
   CodesFrequencyScope? _codesFrequencyScope;
   Object _codesFrequencyLoad = Object();
   Map<String, double>? _codesFrequency;
-  bool _authenticatedFrequency = false;
+  bool _authenticatedFrequency = false, _sawFrequencyScope = false;
+  CodesFrequencyScope? _authenticatedFrequencyScope;
 
   Map<String, double>? get codesFrequency =>
       _frequencyOwner != null && _frequencyOwner == store.ownerId
@@ -191,10 +192,17 @@ class ReadWorkspaceController extends ChangeNotifier {
   Map<String, double>? get authenticatedCodesFrequency =>
       _authenticatedFrequency ? codesFrequency : null;
 
+  Map<String, double>? get persistableCodesFrequency =>
+      _authenticatedFrequencyScope != null &&
+          _authenticatedFrequencyScope == _codesFrequencyScope
+      ? authenticatedCodesFrequency
+      : null;
+
   void _clearCodesFrequency() {
     _frequencyOwner = null;
     _codesFrequency = null;
     _authenticatedFrequency = false;
+    _authenticatedFrequencyScope = null;
   }
 
   CodesFrequencyScope? get codesFrequencyScope => _codesFrequencyScope;
@@ -204,9 +212,18 @@ class ReadWorkspaceController extends ChangeNotifier {
   /// unchanged. A different epoch/install/owner starts a new rank load.
   void setCodesFrequencyScope(CodesFrequencyScope? scope) {
     if (_disposed || _codesFrequencyScope == scope) return;
+    final preserveBootstrapDisplay =
+        !_sawFrequencyScope &&
+        _codesFrequencyScope == null &&
+        scope != null &&
+        _frequencyOwner == scope.owner &&
+        _authenticatedFrequency;
     _codesFrequencyScope = scope;
+    _sawFrequencyScope |= scope != null;
     _codesFrequencyLoad = Object();
-    if (_codesFrequency == null) return;
+    // A rank seen before the first local admission already orders this live
+    // view. Keep it, including its unbound provenance: it may never be saved.
+    if (_codesFrequency == null || preserveBootstrapDisplay) return;
     _clearCodesFrequency();
     _notify();
   }
@@ -246,6 +263,7 @@ class ReadWorkspaceController extends ChangeNotifier {
       _frequencyOwner = owner;
       _codesFrequency = parsed;
       _authenticatedFrequency = true;
+      _authenticatedFrequencyScope = requestedScope;
       _notify();
     } on FormatException {
       // A bad/auth-incomplete response must not replace the cached order.
@@ -782,6 +800,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     _confirmedRemovals.clear();
     _cancelReadRetry();
     _codesFrequencyLoad = Object();
+    _sawFrequencyScope = _codesFrequencyScope != null;
     _clearCodesFrequency();
     store.clear();
     contexts = const [];

@@ -255,6 +255,113 @@ void main() {
       );
     },
   );
+  test(
+    'first local admission cannot unset or persist an online-only rank',
+    () async {
+      const owner = 'rank-owner';
+      final dir = Directory.systemTemp.createTempSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+      const channel = MethodChannel('test/rank-bootstrap');
+      final scope = {
+        'owner': owner,
+        'install': 'I' * 43,
+        'epoch': 0,
+        'namespace': 'rank',
+        'path': '${dir.path}/db',
+      };
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (m) async => switch (m.method) {
+          'admit' => {'scope': scope, 'createAllowed': true},
+          'confirm' => {'scope': scope},
+          'discover' => {
+            'status': 'ready',
+            'scope': scope,
+            'reason': null,
+            'createAllowed': false,
+          },
+          _ => throw StateError('Unexpected method'),
+        },
+      );
+      final c = NativeWorkspaceCoordinator(
+        admission: NativeWorkspaceAdmission(channel: channel),
+        custody: FakeSeedCustody(),
+        keys: FakeSecretStore(),
+        runtime: runtime,
+        locallyUnlocked: () => true,
+      );
+      final transport = FakeTransport(
+        routes(
+          entries: const [
+            {
+              'entry_id': 'entry',
+              'service_name': 'Fixture',
+              'capabilities': {'manage': true},
+            },
+          ],
+        )..['/v1/manage/session'] = ok({'ownerId': owner, 'expiresAt': 120000}),
+      );
+      final codes = ReadWorkspaceController(
+        bridge: transport,
+        clock: () => 59000,
+        initialCodesFrequency: c.initialCodesFrequency,
+      );
+      try {
+        c.bind(codes);
+        await codes.refresh();
+        expect(codes.codesFrequencyScope, isNull);
+        codes.acceptAuthenticatedCodesFrequency(
+          owner,
+          [
+            {'entryId': 'entry', 'score': 9},
+          ],
+          requestedScope: null,
+          requestedLoad: codes.codesFrequencyLoad,
+        );
+        final displayed = codes.codesFrequency;
+        expect(displayed, {'entry': 9});
+        final subsequent = <Map<String, double>?>[];
+        codes.addListener(() => subsequent.add(codes.codesFrequency));
+        await c.admitAuthenticated(owner);
+        expect(codes.codesFrequencyScope?.epoch, 0);
+        expect(codes.codesFrequency, same(displayed));
+        expect(
+          subsequent,
+          isNot(contains(null)),
+          reason: 'no fallback-order frame on equivalent bootstrap',
+        );
+        expect(codes.persistableCodesFrequency, isNull);
+        expect(runtime.readCodesFrequency(owner), isNull);
+        codes.acceptAuthenticatedCodesFrequency(
+          owner,
+          [
+            {'entryId': 'entry', 'score': 21},
+          ],
+          requestedScope: codes.codesFrequencyScope,
+          requestedLoad: codes.codesFrequencyLoad,
+        );
+        expect(
+          codes.codesFrequency,
+          same(displayed),
+          reason: 'a second network result cannot reorder the same live view',
+        );
+        expect(
+          runtime.readCodesFrequency(owner),
+          isNull,
+          reason: 'never promote the prior detached response',
+        );
+      } finally {
+        c.dispose();
+        codes.dispose();
+        runtime.dispose();
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
+
   test('verified re-ON resumes an interrupted epoch write without reprovisioning the retained queue', () async {
     const owner = 'owner';
     final dir = Directory.systemTemp.createTempSync('workspace-rollover-');

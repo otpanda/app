@@ -711,7 +711,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       changed = true;
     }
     final rankScope = _rankScope(s);
-    final frequency = c.authenticatedCodesFrequency;
+    final frequency = c.persistableCodesFrequency;
     if (frequency != null &&
         c.codesFrequencyScope == rankScope &&
         _frequencyScope == rankScope &&
