@@ -803,6 +803,11 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         invalidated: read.invalidated,
         current: current,
       );
+    } on CustodyException catch (e) {
+      if (e.error == CustodyError.missingKey && current()) {
+        _reportKeyLoss(owner);
+      }
+      return null;
     } catch (_) {
       return null;
     } finally {
