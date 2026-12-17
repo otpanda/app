@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../session_contract.dart';
@@ -19,10 +20,47 @@ final class SeedDisableReporter {
     bool Function() current,
   )
   post;
-  final _running = <String>{};
+  final _running = <String, Future<void>>{};
+  final _manual = <String>{};
+  final _deferred = <String, bool Function()>{};
 
-  Future<void> drain(String owner, bool Function() current) async {
-    if (!current() || !_running.add(owner)) return;
+  /// The server pins the predecessor throughout enrollment. Do not dispatch
+  /// an old OFF notice in the middle of that ceremony; wait for any existing
+  /// attempt to settle, without requiring a receipt or a deployed endpoint.
+  Future<T> duringExplicitEnrollment<T>(
+    String owner,
+    Future<T> Function() enroll,
+  ) async {
+    if (!_manual.add(owner)) {
+      throw StateError('Offline enrollment already active');
+    }
+    try {
+      await _running[owner];
+      return await enroll();
+    } finally {
+      _manual.remove(owner);
+      final current = _deferred.remove(owner);
+      if (current != null) unawaited(drain(owner, current));
+    }
+  }
+
+  Future<void> drain(String owner, bool Function() current) {
+    if (!current()) return Future.value();
+    if (_manual.contains(owner)) {
+      _deferred[owner] = current;
+      return Future.value();
+    }
+    return _running.putIfAbsent(
+      owner,
+      () =>
+          Future<void>.microtask(() => _drain(owner, current)).whenComplete(() {
+            _running.remove(owner);
+          }),
+    );
+  }
+
+  Future<void> _drain(String owner, bool Function() current) async {
+    if (!current()) return;
     try {
       final notices = await list(owner);
       for (final notice in notices) {
@@ -47,8 +85,6 @@ final class SeedDisableReporter {
       }
     } catch (_) {
       // Native keeps the old proof. No guessed ack, no polling or new signature.
-    } finally {
-      _running.remove(owner);
     }
   }
 }

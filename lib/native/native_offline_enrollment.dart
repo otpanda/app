@@ -25,6 +25,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     required this.installId,
     this.hasLocalAuthority,
     this.allowManualEnable,
+    this.runExplicitEnrollment,
     this.onRetired,
     this.onEraseCheck,
     this.onLocalDisabled,
@@ -36,6 +37,11 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   final Future<String> Function() installId;
   final bool Function(String owner)? hasLocalAuthority;
   final bool Function(String owner, int epoch)? allowManualEnable;
+  final Future<SeedEnrollResult> Function(
+    String,
+    Future<SeedEnrollResult> Function(),
+  )?
+  runExplicitEnrollment;
   Future<bool> _canReadState(String owner) async =>
       hasLocalAuthority?.call(owner) == true || await isCurrent(owner);
   final void Function(String owner, int through)? onRetired;
@@ -181,11 +187,12 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
       }
-      final result = await enrollment.run(
-        owner: who,
-        installId: id,
-        grant: grant,
-      );
+      Future<SeedEnrollResult> run() =>
+          enrollment.run(owner: who, installId: id, grant: grant);
+      final explicit = runExplicitEnrollment;
+      final result = await (grant == null && explicit != null
+          ? explicit(who, run)
+          : run());
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
       }

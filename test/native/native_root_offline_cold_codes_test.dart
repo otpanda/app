@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/native/native_auth.dart';
+import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
 import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/offline_totp/durable_organization_outbox.dart';
@@ -113,6 +115,12 @@ void main() {
       const textOp = 'fixture-text-operation';
       const tagOp = 'fixture-tag-operation';
       if (fullQueue) {
+        db.transaction(
+          () => db.put('syncState', 'bootstrap', {
+            'revision': 1,
+            'incarnations': {entry: incarnation},
+          }),
+        );
         DurableWorkspaceEdits(db).applyLocal(snapshot, [
           WorkspaceEdit(
             ownerId: owner,
@@ -203,7 +211,8 @@ void main() {
           hasPending ||
           action == 'stale' ||
           action == 'report';
-      var online = false, queuedReport = false;
+      var online = false, queuedReport = false, liveOrganization = false;
+      final overlapReport = Completer<SessionResponse>();
       final restart = fullQueue || reenabling;
       final acknowledged = <Object?>[],
           sent = <Object?>[],
@@ -355,7 +364,7 @@ void main() {
             return true;
           case 'syncDisableBound':
             erases.add(call.arguments);
-            queuedReport = action == 'report';
+            queuedReport = action == 'report' || reenabling;
             cleared = true;
             if (action == 'discard-restart' || liveRecovery) {
               throw PlatformException(code: 'INTERRUPTED_FIXTURE');
@@ -552,10 +561,20 @@ void main() {
               }),
             );
           }
+          if (online &&
+              liveOrganization &&
+              method == 'GET' &&
+              path == '/v1/manage/organization') {
+            return const SessionResponse(
+              200,
+              '{"revision":2,"tags":[],"entries":[]}',
+            );
+          }
           if (online && path == '/v1/manage/seed-sync/report-disabled') {
             expectSync(method, 'POST');
             expectSync(bearer, 'synthetic-bearer');
             sent.add(jsonDecode(body!));
+            if (reenabling) return overlapReport.future;
             return SessionResponse(
               200,
               jsonEncode({
@@ -706,6 +725,40 @@ void main() {
             );
           }
           expect(nativeGenerations, generationsAtOff);
+          if (action == 'keep-restart') {
+            final account = t.widget<BrowserAccountPage>(
+              find.byType(BrowserAccountPage),
+            );
+            final bridge = account.bridge! as NativeSessionBridge;
+            expect(session.phase, NativeSessionPhase.signedIn);
+            expect(account.cachedOrganizationRead!(owner), isNull);
+            expect((await bridge.organize('GET', '')).status, 503);
+            expect(
+              (await bridge.organize(
+                'PUT',
+                jsonEncode({
+                  'document': {
+                    'tags': [
+                      {'id': 'blocked-tag', 'label': 'Blocked tag'},
+                    ],
+                    'entries': [],
+                  },
+                }),
+              )).status,
+              503,
+            );
+            await expectLater(
+              bridge.renameEntry(entry, 'Blocked rename'),
+              throwsStateError,
+            );
+            expect(bridge.unsyncedCount, 0);
+            liveOrganization = true;
+            expect(
+              (await bridge.organize('GET', '')).status,
+              200,
+              reason: 'retired storage restrictions do not block a fresh online response',
+            );
+          }
           if (reenabling) {
             await t.tap(find.byTooltip('Account & security'));
             await settleUI();
@@ -716,6 +769,20 @@ void main() {
             await t.ensureVisible(tile);
             await t.tap(find.text('Offline authenticator codes'));
             await settleUI();
+            expect(sent, [notice]);
+            expect(
+              steps,
+              ['enable'],
+              reason: 'no server enrollment begin while the OFF report is unresolved',
+            );
+            overlapReport.complete(const SessionResponse(404, '{}'));
+            await settleUI();
+            expect(acknowledged, isEmpty);
+            expect(
+              queuedReport,
+              isTrue,
+              reason: 'old server did not acknowledge the notice',
+            );
             expect(steps, [
               'enable',
               'context',

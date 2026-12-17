@@ -37,6 +37,17 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   int _epoch = 0;
   bool _uploadOnly = false, _settlingRetiredQueue = false;
   bool get uploadOnly => _uploadOnly;
+
+  /// Local presentation and new user edits are separate from replaying the
+  /// old outbox. Even before an upload-only reopen, an erased or unconfirmed
+  /// epoch must not fall back to its cache or accept fresh work.
+  bool get canPresentOrEdit {
+    final saved = snapshot;
+    return !_uploadOnly &&
+        saved != null &&
+        !_localDenied(saved.ownerId, saved.epoch);
+  }
+
   bool get _queueBlocked {
     final saved = _snapshot;
     return _settlingRetiredQueue ||

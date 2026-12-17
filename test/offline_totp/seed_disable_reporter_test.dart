@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,61 @@ void main() {
       expect(pending, isEmpty);
       await reporter.drain('owner', () => true);
       expect(posted, hasLength(3));
+    },
+  );
+
+  test(
+    'manual enrollment waits for an old report and defers later reports',
+    () async {
+      final firstReport = Completer<SessionResponse>();
+      final firstStarted = Completer<void>();
+      final enrollmentStarted = Completer<void>();
+      final enrollmentDone = Completer<void>();
+      final deferredStarted = Completer<void>();
+      final step = <String>[];
+      int visits = 0;
+      final reporter = SeedDisableReporter(
+        list: (_) async => [proof],
+        acknowledge: (_, _) async => fail('No endpoint receipt was sent'),
+        post: (_, _) async {
+          if (++visits == 1) {
+            step.add('first report started');
+            firstStarted.complete();
+            final response = await firstReport.future;
+            step.add('first report returned');
+            return response;
+          }
+          step.add('deferred report started');
+          deferredStarted.complete();
+          return const SessionResponse(404, '{}');
+        },
+      );
+      final pending = reporter.drain('owner', () => true);
+      await firstStarted.future;
+      final manual = reporter.duringExplicitEnrollment('owner', () async {
+        step.add('passkey enrollment started');
+        enrollmentStarted.complete();
+        await enrollmentDone.future;
+        step.add('passkey enrollment finished');
+        return 'done';
+      });
+      await reporter.drain('owner', () => true);
+      expect(enrollmentStarted.isCompleted, isFalse);
+      expect(visits, 1);
+      firstReport.complete(const SessionResponse(404, '{}'));
+      await pending;
+      await enrollmentStarted.future;
+      expect(visits, 1);
+      enrollmentDone.complete();
+      expect(await manual, 'done');
+      await deferredStarted.future;
+      expect(step, [
+        'first report started',
+        'first report returned',
+        'passkey enrollment started',
+        'passkey enrollment finished',
+        'deferred report started',
+      ]);
     },
   );
 

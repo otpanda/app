@@ -748,6 +748,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         unawaited(_admitWorkspace());
       },
       allowManualEnable: _manualEnableBound,
+      runExplicitEnrollment: offlineDisableReporter.duringExplicitEnrollment,
       isCurrent: _enrollmentCurrent,
       hasLocalAuthority: _hasLocalOfflineAuthority,
 
@@ -799,7 +800,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       final scope = workspace.scope;
       final owner = scope?.owner;
       final hadSnapshot =
-          owner != null && offlineRuntime.snapshot?.ownerId == owner;
+          offlineRuntime.canPresentOrEdit &&
+          owner != null &&
+          offlineRuntime.snapshot?.ownerId == owner;
       bool stillSameGeneration() =>
           mounted &&
           controller.identityEpoch == identity &&
@@ -813,7 +816,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         );
       }
       bool current() =>
-          stillSameGeneration() && offlineRuntime.snapshot?.ownerId == owner;
+          stillSameGeneration() &&
+          offlineRuntime.canPresentOrEdit &&
+          offlineRuntime.snapshot?.ownerId == owner;
       return (
         current: current,
         cached: () => current() ? workspaceSync.savedOrganizationBody() : null,
@@ -833,6 +838,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     workspaceSync.onOrganizationReconciled = (body) {
       final scope = workspace.scope;
       if (mounted &&
+          offlineRuntime.canPresentOrEdit &&
           scope != null &&
           offlineRuntime.snapshot?.ownerId == scope.owner &&
           _onlineOwner == scope.owner) {
@@ -1206,7 +1212,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
                 organizationAdmission: () {
-                  if (workspace.uploadOnly) return null;
+                  if (!offlineRuntime.canPresentOrEdit) return null;
                   final scope = workspace.scope;
                   final owner = scope?.owner;
                   if (controller.identityEpoch != identityEpoch ||
@@ -1218,7 +1224,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   return (owner: owner, token: scope!);
                 },
                 cachedOrganizationRead: (owner) {
-                  if (controller.identityEpoch != identityEpoch ||
+                  if (!offlineRuntime.canPresentOrEdit ||
+                      controller.identityEpoch != identityEpoch ||
                       localLock.lockGeneration != lockGeneration ||
                       workspace.scope?.owner != owner ||
                       offlineRuntime.snapshot?.ownerId != owner) {
