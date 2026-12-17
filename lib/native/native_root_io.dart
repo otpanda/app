@@ -206,13 +206,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   Future<void> _reportOfflineDisabled(String owner) async {
-    final identity = controller.identityEpoch;
+    final identity = controller.identityEpoch, lock = localLock.lockGeneration;
     bool current() =>
         mounted &&
         !_signingOut &&
         _onlineOwner == owner &&
         controller.phase == NativeSessionPhase.signedIn &&
         controller.identityEpoch == identity &&
+        localLock.lockGeneration == lock &&
         localLock.ready &&
         !localLock.locked &&
         localLock.foreground;

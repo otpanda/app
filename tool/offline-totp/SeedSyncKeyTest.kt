@@ -48,11 +48,18 @@ private class SVault : SyncKeyVault {
 private class SStore : SyncStateStore {
     val docs = HashMap<String, String>()
     var down = false; var writeDown = false; var writeDeathAt = -1; var writes = 0
-    override fun read(key: String): String? { if (down) throw java.io.IOException("down"); return docs[key] }
+    override fun read(key: String): String? { if (down || reads++ == staleReadAt) throw java.io.IOException("down"); return docs[key] }
     override fun write(key: String, text: String) {
         if (down || writeDown) throw java.io.IOException("down")
         if (writes++ == writeDeathAt) throw ProcessDeath()
         docs[key] = text
+    }
+    var confirmDown = false
+    var staleReadAt = -1
+    var reads = 0
+    override fun writeChecked(key: String, text: String) { write(key, text); confirmChecked(key, text) }
+    override fun confirmChecked(key: String, text: String) {
+        if (confirmDown || docs[key] != text) throw java.io.IOException("durability unconfirmed")
     }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("down"); return docs.keys.toSet() }
 }
@@ -1096,6 +1103,10 @@ fun main() {
         check(handler.handle("syncDisableBound", args) == ChannelReply.Err("DISABLE_REFUSED"))
         check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
         permitted = true
+        r.ss.staleReadAt = r.ss.reads + 2 // third read: after the old key signed
+        check(handler.handle("syncDisableBound", args) == ChannelReply.Err("METADATA_UNAVAILABLE"))
+        check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
+        check(!r.c.erasePending("o"))
         r.ss.writeDown = true
         check(handler.handle("syncDisableBound", args) == ChannelReply.Err("ERASE_INCOMPLETE"))
         r.ss.writeDown = false
@@ -1118,6 +1129,25 @@ fun main() {
         check(restarted.disableNotices("o") == listOf(n))
         check(restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
         check(r.restart().disableNotices("o").isEmpty())
+    }
+    // A rename may be visible despite a failed confirm. No physical delete
+    // before a subsequent checked flush proves that exact notice+deny state.
+    run {
+        val r = Rig(); val en = r.c.prepareEnrollment("o", INST, 1)
+        val action = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+        r.c.signEnrollment("o", en.keyId, action) { byteArrayOf(1) }
+        check(r.c.confirmEnrollment("o", en.keyId, action))
+        r.seed()
+        r.ss.confirmDown = true
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.disableConfirmed("o", INST, 0, en.keyId) }
+        check(r.c.erasePending("o") && r.sv.keys.size == 1 && r.cv.keys.size == 1)
+        val restarted = r.restart()
+        want(SyncKeyError.METADATA_UNAVAILABLE) { restarted.disableNotices("o") }
+        check(!restarted.retryPending().clean && r.sv.keys.size == 1 && r.cv.keys.size == 1)
+        check(!restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
+        r.ss.confirmDown = false
+        check(restarted.retryPending().clean && r.sv.keys.isEmpty() && r.cv.keys.isEmpty())
+        check(restarted.disableNotices("o").single().keyId == en.keyId)
     }
     // 10. owners are independent; the sweep only touches seed-sync aliases that no document references.
     run {
