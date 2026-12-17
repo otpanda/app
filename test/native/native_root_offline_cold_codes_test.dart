@@ -67,6 +67,7 @@ void main() {
     'frequency-cached',
     'disconnect',
     'disconnect-catalog-unavailable',
+    'disconnect-remount-unavailable',
     'off',
     'legacy',
     'mismatch',
@@ -784,10 +785,26 @@ void main() {
         if (disconnect) {
           expect(setting.value, isTrue, reason: 'confirmed while online');
           expect(setting.onChanged, isNotNull);
+          final remount = action == 'disconnect-remount-unavailable';
+          if (remount) {
+            await t.tap(find.byTooltip('Back to settings'));
+            await settleUI();
+            await t.tap(find.byTooltip('Back to codes'));
+            await settleUI();
+            expect(tile, findsNothing, reason: 'real route unmount');
+          }
           online = false;
           await session.forceRenew();
           await settleUI();
           expect(session.phase, NativeSessionPhase.offline);
+          if (remount) {
+            unreadableCatalog = true;
+            await t.tap(find.byTooltip('Account & security'));
+            await settleUI();
+            await t.tap(find.text('Account & security'));
+            await settleUI();
+            expect(unreadableCatalogReads, greaterThan(0));
+          }
           expect(t.widget<SwitchListTile>(tile).value, isTrue);
           expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
           if (action == 'disconnect-catalog-unavailable') {
@@ -812,7 +829,7 @@ void main() {
           expect(erases, isEmpty, reason: 'never erase absent confirmation');
           await t.tap(find.text('Cancel'));
           await settleUI();
-          if (action == 'disconnect-catalog-unavailable') {
+          if (action.endsWith('unavailable')) {
             unreadableCatalog = false;
             verifiedCatalogMissing = true;
             t.binding.handleAppLifecycleStateChanged(
