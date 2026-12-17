@@ -64,6 +64,7 @@ void main() {
     'codes',
     'warm-readiness-match',
     'warm-readiness-mismatch',
+    'frequency-cached',
     'off',
     'legacy',
     'mismatch',
@@ -86,6 +87,7 @@ void main() {
       const owner = 'synthetic-owner';
       const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       const entry = 'synthetic-entry';
+      final cachedOrder = action == 'frequency-cached';
       final dir = Directory.systemTemp.createTempSync('otpanda-offline-root-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/workspace.db';
@@ -103,14 +105,17 @@ void main() {
         installId: install,
         epoch: 0,
         savedAtMs: DateTime.now().millisecondsSinceEpoch,
-        entries: const [
-          ManagedEntry(entry, 'Synthetic service', '', true, true),
+        entries: [
+          const ManagedEntry(entry, 'Synthetic service', '', true, true),
+          if (cachedOrder)
+            const ManagedEntry('ranked', 'Frequent service', '', true, true),
         ],
         codes: const [],
         sources: const [],
         unassigned: const [],
       );
-      NativeWorkspaceCache(db).save(snapshot);
+      final cache = NativeWorkspaceCache(db)..save(snapshot);
+      if (cachedOrder) cache.saveCodesFrequency({'ranked': 19});
       final warmReadiness = action.startsWith('warm-readiness-');
       final automatic = action.startsWith('auto-');
       final wrongRegistration = action == 'auto-mismatched-registration';
@@ -668,6 +673,17 @@ void main() {
       await t.pumpWidget(root());
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
+        if (cachedOrder &&
+            find.text('Synthetic service').evaluate().isNotEmpty) {
+          final frequent = t.getTopLeft(find.text('Frequent service'));
+          final other = t.getTopLeft(find.text('Synthetic service'));
+          expect(
+            frequent.dy < other.dy ||
+                (frequent.dy == other.dy && frequent.dx < other.dx),
+            isTrue,
+            reason: 'the cached order applies in the same frame as the cached entries',
+          );
+        }
       }
       expect(session.phase, NativeSessionPhase.offline);
       expect(session.session, isNull);
@@ -719,6 +735,12 @@ void main() {
             reason: 'same-scope settle explicitly retried readiness',
           );
         }
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
+      }
+      if (cachedOrder) {
+        expect(find.text('Frequent service'), findsOneWidget);
+        expect(bearerCalls, 0);
         await t.pumpWidget(const SizedBox.shrink());
         return;
       }

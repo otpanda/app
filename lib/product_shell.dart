@@ -115,6 +115,10 @@ class ProductShell extends StatefulWidget {
   /// Pull-down action on the web: reload the whole page. Null on native
   /// clients, which refresh their data in place instead.
   final Future<void> Function()? pageReload;
+  /// A native load's fixed use-frequency input. Other sort keys, pins and
+  /// tags keep their own live behavior. Null retains the organization source.
+  final Map<String, double>? frequencyScores;
+
   const ProductShell({
     super.key,
     required this.controller,
@@ -125,6 +129,7 @@ class ProductShell extends StatefulWidget {
     this.navigation,
     this.onNavigate,
     this.organization,
+    this.frequencyScores,
     this.onOrganizationChanged,
     this.saveOrganization,
     this.saveOrganizationQuietly,
@@ -1317,7 +1322,9 @@ class _ProductShellState extends State<ProductShell>
           id: e.id,
           name: e.service,
           pinned: pinned(e.id),
-          score: org?.scoreFor(e.id) ?? 0,
+          score: widget.frequencyScores == null
+              ? org?.scoreFor(e.id) ?? 0
+              : widget.frequencyScores![e.id] ?? 0,
           createdAt: e.createdAt,
           lastUsedAt: localLastUsed[e.id] ?? org?.lastUsedDayFor(e.id),
         ),

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../codes_frequency.dart';
 import '../local_codes_display.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
@@ -37,6 +38,20 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Object? _hydrationFlight;
   ReadWorkspaceController? _controller;
   int _savedRevision = -1;
+  CodesFrequencyScope? _frequencyScope;
+  ({CodesFrequencyScope scope, Map<String, double> scores})? _savedFrequency;
+
+  CodesFrequencyScope _rankScope(NativeWorkspaceScope s) =>
+      (owner: s.owner, install: s.install, epoch: s.epoch);
+
+  void _setFrequencyScope(NativeWorkspaceScope? s) {
+    final next = s == null ? null : _rankScope(s);
+    if (_frequencyScope == next) return;
+    _frequencyScope = next;
+    _savedFrequency = null;
+    _controller?.setCodesFrequencyScope(next);
+  }
+
   String? _admittedOwner;
   Future<void> _operations = Future.value();
   ({int generation, Future<void> done})? _discovery;
@@ -108,8 +123,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   void _runtimeProjectionChanged() {
     if (_disposed) return;
+    final rankScope = _frequencyScope;
+    if (rankScope != null &&
+        runtime.isLocalEpochRetired(rankScope.owner, rankScope.epoch)) {
+      _setFrequencyScope(null);
+    }
     if (!hasLocalView) {
       _controller?.withdrawLocalHydration();
+      _controller?.withdrawCachedCodesFrequency();
     } else {
       _hydrate();
     }
@@ -222,6 +243,43 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     return read();
   }
 
+  /// Read the same securely admitted workspace as the entry cache. If startup
+  /// discovery is already in flight, the first server paint can await it.
+  Future<CachedCodesFrequency?> initialCodesFrequency(String owner) =>
+      localCodesAfterReopen(() async {
+        final currentScope = scope;
+        if (currentScope == null ||
+            currentScope.owner != owner ||
+            !hasLocalView) {
+          return null;
+        }
+        if (!await verifyMountedAuthority(
+              currentScope,
+              permitRetiredUpload: false,
+            ) ||
+            !identical(scope, currentScope) ||
+            !hasLocalView) {
+          return null;
+        }
+        return _readMountedFrequency(currentScope);
+      });
+
+  CachedCodesFrequency? _readMountedFrequency(NativeWorkspaceScope s) {
+    final generation = _generation, displayGeneration = _localDisplayGeneration;
+    final rankScope = _rankScope(s);
+    bool current() =>
+        active(generation) &&
+        _localDisplayGeneration == displayGeneration &&
+        identical(scope, s) &&
+        _frequencyScope == rankScope &&
+        hasLocalView;
+    if (!current()) return null;
+    final scores = runtime.readCodesFrequency(s.owner);
+    return scores == null
+        ? null
+        : (scope: rankScope, scores: scores, current: current);
+  }
+
   Future<void> _discover(int generation) async {
     if (_opening || !active(generation)) return;
     _opening = true;
@@ -301,6 +359,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     // open. The retired upload-only scope continues to require live auth.
     opening = false;
     scope = found;
+    _setFrequencyScope(
+      uploadOnly || runtime.isLocalEpochRetired(found.owner, found.epoch)
+          ? null
+          : found,
+    );
     if (!uploadOnly) _retiredQueueProof = null;
     _admittedOwner = found.owner;
     unavailable = false;
@@ -509,6 +572,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       // Close old database and remove its dispatch authority before changing
       // its epoch. A response for the retired mount cannot update the new one.
       scope = null;
+      _setFrequencyScope(null);
       _localDisplayGeneration++;
       runtime.lock();
       await NativeWorkspaceUnlockSession.advanceRetiredEpoch(
@@ -553,6 +617,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _hydrationFlight = null;
     _controller = controller;
     _savedRevision = -1;
+    _savedFrequency = null;
+    controller.setCodesFrequencyScope(_frequencyScope);
     controller.addListener(_published);
     _published();
   }
@@ -594,6 +660,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
           owner: s.owner,
           install: s.install,
           epoch: s.epoch,
+          cachedCodesFrequency: _readMountedFrequency(s),
         );
       } catch (_) {
         // No usable proof or no longer the same controller.
@@ -619,28 +686,41 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         !c.hasLoaded ||
         c.locallyHydrated ||
         c.message.isNotEmpty ||
-        c.store.ownerId != s.owner ||
-        c.publishedRevision == _savedRevision) {
+        c.store.ownerId != s.owner) {
       return;
     }
-    final saved = NativeWorkspaceSnapshot(
-      ownerId: s.owner,
-      installId: s.install,
-      epoch: s.epoch,
-      savedAtMs: c.clock(),
-      entries: c.store.entries,
-      codes: c.store.visibleCodes(c.clock()),
-      sources: c.store.sources,
-      unassigned: c.store.visibleUnassigned(c.clock()),
-    );
-    try {
-      runtime.publishAuthenticated(saved);
-      _savedRevision = c.publishedRevision;
-      unavailable = false;
-    } catch (_) {
-      unavailable = true;
+    bool changed = false;
+    if (c.publishedRevision != _savedRevision) {
+      final saved = NativeWorkspaceSnapshot(
+        ownerId: s.owner,
+        installId: s.install,
+        epoch: s.epoch,
+        savedAtMs: c.clock(),
+        entries: c.store.entries,
+        codes: c.store.visibleCodes(c.clock()),
+        sources: c.store.sources,
+        unassigned: c.store.visibleUnassigned(c.clock()),
+      );
+      try {
+        runtime.publishAuthenticated(saved);
+        _savedRevision = c.publishedRevision;
+        unavailable = false;
+      } catch (_) {
+        unavailable = true;
+      }
+      changed = true;
     }
-    notifyListeners();
+    final rankScope = _rankScope(s);
+    final frequency = c.persistableCodesFrequency;
+    if (frequency != null &&
+        c.codesFrequencyScope == rankScope &&
+        _frequencyScope == rankScope &&
+        (_savedFrequency?.scope != rankScope ||
+            !identical(frequency, _savedFrequency?.scores)) &&
+        runtime.saveCodesFrequency(s.owner, frequency)) {
+      _savedFrequency = (scope: rankScope, scores: frequency);
+    }
+    if (changed) notifyListeners();
   }
 
   void localLockChanged() {
@@ -656,12 +736,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _discovery = null;
     scope = null;
     _savedRevision = -1;
+    _savedFrequency = null;
     runtime.lock();
     if (!_disposed) notifyListeners();
   }
 
   Future<void> invalidate() {
     lock();
+    _setFrequencyScope(null);
     // Queue after every in-flight admit, including one whose native reply has
     // not arrived. Read its owner at execution, never lose that durable grant.
     return _serial(() async {

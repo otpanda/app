@@ -74,6 +74,7 @@ void main() {
       final next = ReadWorkspaceController(
         bridge: transport,
         clock: () => 59000,
+        initialCodesFrequency: c.initialCodesFrequency,
       );
       final hydrated = Completer<void>();
       loaded.addListener(() {
@@ -176,6 +177,23 @@ void main() {
         );
         runtime.setEraseCheck('owner', null);
         expect(runtime.canPresentOrEdit, isTrue);
+        next.acceptAuthenticatedCodesFrequency(
+          'owner',
+          [
+            {'entryId': 'server', 'score': 7},
+            {'entryId': 'not-in-the-verified-list', 'score': 11},
+          ],
+          requestedScope: next.codesFrequencyScope,
+          requestedLoad: next.codesFrequencyLoad,
+        );
+        expect((await c.initialCodesFrequency('owner'))?.scores, {'server': 7});
+        expect(await c.initialCodesFrequency('other'), isNull);
+        c.lock();
+        expect(await c.initialCodesFrequency('owner'), isNull);
+        await c.discover();
+        expect((await c.initialCodesFrequency('owner'))?.scores, {
+          'server': 7,
+        }, reason: 'exact workspace reopen reads the authenticated saved rank');
       } finally {
         c.dispose();
         loaded.dispose();
@@ -237,11 +255,149 @@ void main() {
       );
     },
   );
+  test('first admission seeds only the exact rank', () async {
+    const owner = 'rank-owner';
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    const channel = MethodChannel('test/rank-bootstrap');
+    final scope = {
+      'owner': owner,
+      'install': 'I' * 43,
+      'epoch': 0,
+      'namespace': 'rank',
+      'path': '${dir.path}/db',
+    };
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (m) async => switch (m.method) {
+        'admit' => {'scope': scope, 'createAllowed': true},
+        'confirm' => {'scope': scope},
+        'discover' => {
+          'status': 'ready',
+          'scope': scope,
+          'reason': null,
+          'createAllowed': false,
+        },
+        _ => throw StateError('Unexpected method'),
+      },
+    );
+    final c = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(channel: channel),
+      custody: FakeSeedCustody(),
+      keys: FakeSecretStore(),
+      runtime: runtime,
+      locallyUnlocked: () => true,
+    );
+    final transport = FakeTransport(
+      routes(
+        entries: const [
+          {
+            'entry_id': 'entry',
+            'service_name': 'Fixture',
+            'capabilities': {'manage': true},
+          },
+        ],
+      )..['/v1/manage/session'] = ok({'ownerId': owner, 'expiresAt': 120000}),
+    );
+    final codes = ReadWorkspaceController(
+      bridge: transport,
+      clock: () => 59000,
+      initialCodesFrequency: c.initialCodesFrequency,
+    );
+    try {
+      c.bind(codes);
+      await codes.refresh();
+      expect(codes.codesFrequencyScope, isNull);
+      final detachedLoad = codes.codesFrequencyLoad;
+      codes.acceptAuthenticatedCodesFrequency(
+        owner,
+        [
+          {'entryId': 'entry', 'score': 9},
+        ],
+        requestedScope: null,
+        requestedLoad: codes.codesFrequencyLoad,
+      );
+      final displayed = codes.codesFrequency;
+      expect(displayed, {'entry': 9});
+      final subsequent = <Map<String, double>?>[];
+      codes.addListener(() => subsequent.add(codes.codesFrequency));
+      await c.admitAuthenticated(owner);
+      expect(codes.codesFrequencyScope?.epoch, 0);
+      expect(codes.codesFrequency, same(displayed));
+      expect(
+        subsequent,
+        isNot(contains(null)),
+        reason: 'no fallback-order frame on equivalent bootstrap',
+      );
+      expect(codes.persistableCodesFrequency, isNull);
+      expect(runtime.readCodesFrequency(owner), isNull);
+      void deliver(int score, {bool detached = false}) {
+        codes.acceptAuthenticatedCodesFrequency(
+          owner,
+          [
+            {'entryId': 'entry', 'score': score},
+          ],
+          requestedScope: detached ? null : codes.codesFrequencyScope,
+          requestedLoad: detached ? detachedLoad : codes.codesFrequencyLoad,
+        );
+      }
+
+      deliver(13, detached: true);
+      expect(
+        runtime.readCodesFrequency(owner),
+        isNull,
+        reason: 'never persist any detached response',
+      );
+      deliver(21);
+      expect(codes.codesFrequency, same(displayed));
+      expect(codes.persistableCodesFrequency, {'entry': 21});
+      expect(runtime.readCodesFrequency(owner), {'entry': 21});
+      deliver(42);
+      expect(runtime.readCodesFrequency(owner), {
+        'entry': 21,
+      }, reason: 'only the first independently scoped response seeds cache');
+      expect(
+        subsequent,
+        everyElement(same(displayed)),
+        reason: 'no repaint changes order in the open view',
+      );
+      final reopened = ReadWorkspaceController(
+        bridge: transport,
+        clock: () => 59000,
+        initialCodesFrequency: c.initialCodesFrequency,
+      );
+      try {
+        c.bind(reopened);
+        final paint = <Map<String, double>?>[];
+        reopened.addListener(() {
+          if (reopened.store.entries.isNotEmpty) {
+            paint.add(reopened.codesFrequency);
+          }
+        });
+        await reopened.refresh();
+        expect(paint, isNotEmpty);
+        expect(paint.first, {'entry': 21});
+      } finally {
+        c.unbind(reopened);
+        reopened.dispose();
+      }
+    } finally {
+      c.dispose();
+      codes.dispose();
+      runtime.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
+
   test('verified re-ON resumes an interrupted epoch write without reprovisioning the retained queue', () async {
     const owner = 'owner';
     final dir = Directory.systemTemp.createTempSync('workspace-rollover-');
     final keys = FakeSecretStore(), custody = FakeSeedCustody();
-    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    var now = 59000;
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => now);
     final install = 'A' * 43, sessionId = 'b' * 64;
     final scope = {
       'owner': owner,
@@ -268,6 +424,13 @@ void main() {
           return reply;
         case 'confirm':
           return {'scope': visible};
+        case 'discover':
+          return {
+            'status': 'ready',
+            'scope': visible,
+            'reason': null,
+            'createAllowed': false,
+          };
         case 'retiredForUpload':
           expect(args, {'owner': owner, 'sessionId': sessionId});
           return {'scope': scope, 'queue': 'keep'};
@@ -306,9 +469,41 @@ void main() {
       sources: const [],
       unassigned: const [],
     );
+    final transport = FakeTransport(
+      routes(
+        entries: const [
+          {
+            'entry_id': 'server-entry',
+            'service_name': 'Service',
+            'capabilities': {'manage': true},
+          },
+        ],
+      )..['/v1/manage/session'] = ok({'ownerId': owner, 'expiresAt': 240000}),
+    );
+    final codes = ReadWorkspaceController(
+      bridge: transport,
+      clock: () => now,
+      initialCodesFrequency: c.initialCodesFrequency,
+    );
     try {
       await c.admitAuthenticated(owner);
       runtime.publishAuthenticated(live(0));
+      await codes.refresh();
+      c.bind(codes);
+      final predecessor = codes.codesFrequencyScope;
+      final oldLoad = codes.codesFrequencyLoad;
+      expect(predecessor?.epoch, 0);
+      codes.acceptAuthenticatedCodesFrequency(
+        owner,
+        [
+          {'entryId': 'server-entry', 'score': 17},
+        ],
+        requestedScope: predecessor,
+        requestedLoad: oldLoad,
+      );
+      expect(runtime.readCodesFrequency(owner), {'server-entry': 17});
+      expect(codes.codesFrequency, {'server-entry': 17});
+      codes.suspend(preserve: true);
       expect(
         await runtime.addKeysOffline([
           OtpAccount(
@@ -357,7 +552,47 @@ void main() {
         reason: 'old snapshot must never hydrate the successor',
       );
       expect(runtime.pendingAddIds, {oldPending});
-      runtime.publishAuthenticated(live(1));
+      expect(codes.codesFrequencyScope?.epoch, 1);
+      expect(
+        codes.codesFrequency,
+        isNull,
+        reason: 'the same open controller cannot hold the predecessor rank',
+      );
+      // Reopening the successor after a real lock resets the save memo. A new
+      // authenticated snapshot must not write the old in-memory rank back.
+      c.lock();
+      await c.discover();
+      expect(c.scope?.epoch, 1);
+      expect(codes.codesFrequency, isNull);
+      now += 30000;
+      codes.resume();
+      await codes.refresh();
+      expect(runtime.snapshot?.epoch, 1);
+      expect(runtime.readCodesFrequency(owner), isNull);
+      codes.acceptAuthenticatedCodesFrequency(
+        owner,
+        [
+          {'entryId': 'server-entry', 'score': 99},
+        ],
+        requestedScope: predecessor,
+        requestedLoad: oldLoad,
+      );
+      expect(
+        codes.codesFrequency,
+        isNull,
+        reason: 'late predecessor network result cannot claim successor latch',
+      );
+      expect(runtime.readCodesFrequency(owner), isNull);
+      codes.acceptAuthenticatedCodesFrequency(
+        owner,
+        [
+          {'entryId': 'server-entry', 'score': 23},
+        ],
+        requestedScope: codes.codesFrequencyScope,
+        requestedLoad: codes.codesFrequencyLoad,
+      );
+      expect(codes.codesFrequency, {'server-entry': 23});
+      expect(runtime.readCodesFrequency(owner), {'server-entry': 23});
       await runtime.restorePendingCustody();
       expect(
         (await custody.readCatalog(owner)).entries,
@@ -419,6 +654,7 @@ void main() {
       ]);
     } finally {
       c.dispose();
+      codes.dispose();
       runtime.dispose();
       messenger.setMockMethodCallHandler(channel, null);
       dir.deleteSync(recursive: true);

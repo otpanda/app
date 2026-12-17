@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'browser_session_contract.dart';
+import 'codes_frequency.dart';
 import 'session_contract.dart';
 
 class _BrowserReadTransport implements SessionTransport {
@@ -27,6 +28,8 @@ class _BrowserReadTransport implements SessionTransport {
 class ReadWorkspaceController extends ChangeNotifier {
   final BrowserSessionBridge bridge;
   final int Function() clock;
+  final Future<CachedCodesFrequency?> Function(String owner)?
+  initialCodesFrequency;
   late CodeStore store = CodeStore(_BrowserReadTransport(bridge));
   bool loading = false, suspended = false, _disposed = false;
   String message = '';
@@ -48,8 +51,11 @@ class ReadWorkspaceController extends ChangeNotifier {
   bool _away = false, _awayDirty = false, _returnClean = false;
   bool mutationUpdating = false;
   int _mutationRevision = 0;
-  ReadWorkspaceController({required this.bridge, int Function()? clock})
-    : clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch);
+  ReadWorkspaceController({
+    required this.bridge,
+    this.initialCodesFrequency,
+    int Function()? clock,
+  }) : clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   // A Sources settings read stays separate from the suspended code workspace.
   // No socket or code/inbox reads are started by this view.
@@ -170,6 +176,109 @@ class ReadWorkspaceController extends ChangeNotifier {
     _settingsSources = null;
     sourcesMessage = '';
     _sourcesFailures = 0;
+  }
+
+  String? _frequencyOwner;
+  CodesFrequencyScope? _codesFrequencyScope;
+  Object _codesFrequencyLoad = Object();
+  Map<String, double>? _codesFrequency;
+  bool _authenticatedFrequency = false, _sawFrequencyScope = false;
+  Map<String, double>? _scopedFrequency;
+
+  Map<String, double>? get codesFrequency =>
+      _frequencyOwner != null && _frequencyOwner == store.ownerId
+      ? _codesFrequency
+      : null;
+  Map<String, double>? get authenticatedCodesFrequency =>
+      _authenticatedFrequency ? codesFrequency : null;
+
+  Map<String, double>? get persistableCodesFrequency =>
+      _codesFrequencyScope?.owner == store.ownerId ? _scopedFrequency : null;
+
+  void _clearCodesFrequency() {
+    _frequencyOwner = null;
+    _codesFrequency = null;
+    _authenticatedFrequency = false;
+    _scopedFrequency = null;
+  }
+
+  CodesFrequencyScope? get codesFrequencyScope => _codesFrequencyScope;
+  Object get codesFrequencyLoad => _codesFrequencyLoad;
+
+  /// A normal suspension/reopen has no effect when this admitted tuple is
+  /// unchanged. A different epoch/install/owner starts a new rank load.
+  void setCodesFrequencyScope(CodesFrequencyScope? scope) {
+    if (_disposed || _codesFrequencyScope == scope) return;
+    final preserveBootstrapDisplay =
+        !_sawFrequencyScope &&
+        _codesFrequencyScope == null &&
+        scope != null &&
+        _frequencyOwner == scope.owner &&
+        _authenticatedFrequency;
+    _codesFrequencyScope = scope;
+    _sawFrequencyScope |= scope != null;
+    _codesFrequencyLoad = Object();
+    _scopedFrequency = null;
+    // A rank seen before the first local admission already orders this live
+    // view. Keep it, including its unbound provenance: it may never be saved.
+    if (_codesFrequency == null || preserveBootstrapDisplay) return;
+    _clearCodesFrequency();
+    _notify();
+  }
+
+  void _seedCachedFrequency(String owner, CachedCodesFrequency? cached) {
+    if (_frequencyOwner != owner) _clearCodesFrequency();
+    if (_codesFrequency == null &&
+        cached != null &&
+        cached.scope.owner == owner &&
+        cached.scope == _codesFrequencyScope &&
+        cached.current()) {
+      _frequencyOwner = owner;
+      _codesFrequency = Map.unmodifiable(cached.scores);
+    }
+  }
+
+  /// One validated online ranking per Codes view/owner. Organization may
+  /// refresh pins and tags afterward, but it cannot reorder this view again.
+  void acceptAuthenticatedCodesFrequency(
+    String owner,
+    Object? ranking, {
+    required CodesFrequencyScope? requestedScope,
+    required Object requestedLoad,
+  }) {
+    if (_disposed ||
+        initialCodesFrequency == null ||
+        !signedIn ||
+        store.ownerId != owner ||
+        requestedScope != _codesFrequencyScope ||
+        !identical(requestedLoad, _codesFrequencyLoad) ||
+        (requestedScope != null && requestedScope.owner != owner) ||
+        (_authenticatedFrequency &&
+            (requestedScope == null || _scopedFrequency != null))) {
+      return;
+    }
+    try {
+      final parsed = parseCodesFrequency(ranking);
+      if (!_authenticatedFrequency) {
+        _frequencyOwner = owner;
+        _codesFrequency = parsed;
+        _authenticatedFrequency = true;
+      }
+      // A fresh exact response after bootstrap can seed the next view, but
+      // must neither copy the detached display rank nor change its order.
+      if (requestedScope != null) _scopedFrequency = parsed;
+      _notify();
+    } on FormatException {
+      // A bad/auth-incomplete response must not replace the cached order.
+    }
+  }
+
+  /// Cached ranks are scoped local projection data, even if the server has
+  /// independently replaced the cached entry list.
+  void withdrawCachedCodesFrequency() {
+    if (_disposed || _authenticatedFrequency || _codesFrequency == null) return;
+    _clearCodesFrequency();
+    _notify();
   }
 
   /// Shared best-effort duplicate keys from the current owned TOTP snapshot.
@@ -293,6 +402,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     required String owner,
     required String install,
     required int epoch,
+    CachedCodesFrequency? cachedCodesFrequency,
   }) {
     if (_disposed ||
         !signedIn ||
@@ -313,6 +423,7 @@ class ReadWorkspaceController extends ChangeNotifier {
       sources: snapshot.sources,
       unassigned: snapshot.activeUnassigned(clock()),
     );
+    _seedCachedFrequency(owner, cachedCodesFrequency);
     locallyHydrated = true;
     hasLoaded = true;
     publishedRevision++;
@@ -330,6 +441,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     // Keep the existing owner identity, not the local rows. Consumers use it
     // to distinguish withdrawal from an account change or sign-out.
     store.clear(keepOwner: true);
+    if (!_authenticatedFrequency) _clearCodesFrequency();
     _cancelSettingsProbe();
     publishedRevision++;
     _notify();
@@ -560,7 +672,24 @@ class ReadWorkspaceController extends ChangeNotifier {
         /* Optional context never blocks usable codes. No raw fallback. */
       }
       if (_disposed || epoch != _epoch) return;
+      final nextOwner = staged.ownerId;
+      CachedCodesFrequency? cachedFrequency;
+      final initialFrequency = initialCodesFrequency;
+      if (signedIn &&
+          nextOwner != null &&
+          initialFrequency != null &&
+          (_frequencyOwner != nextOwner || _codesFrequency == null) &&
+          (!hasLoaded || store.ownerId != nextOwner)) {
+        try {
+          cachedFrequency = await initialFrequency(nextOwner)
+              .timeout(const Duration(seconds: 2));
+        } catch (_) {
+          // A ranking cache failure must not fail the authenticated Codes read.
+        }
+      }
+      if (_disposed || epoch != _epoch) return;
       if (!signedIn) {
+        _clearCodesFrequency();
         store.clear();
       } else {
         if (bridge is SessionContinuityBridge) {
@@ -584,6 +713,11 @@ class ReadWorkspaceController extends ChangeNotifier {
           staged.removeEntry(id);
         }
         contexts = List.unmodifiable(reviews);
+        if (nextOwner == null) {
+          _clearCodesFrequency();
+        } else {
+          _seedCachedFrequency(nextOwner, cachedFrequency);
+        }
         store = staged;
         locallyHydrated = false;
         offlineView = false;
@@ -595,6 +729,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     } on ClientFailure catch (error) {
       if (_disposed || epoch != _epoch) return;
       if (error.signedOut) {
+        _clearCodesFrequency();
         store.clear();
         contexts = const [];
         hasLoaded = false;
@@ -667,6 +802,9 @@ class ReadWorkspaceController extends ChangeNotifier {
     _confirmed.clear();
     _confirmedRemovals.clear();
     _cancelReadRetry();
+    _codesFrequencyLoad = Object();
+    _sawFrequencyScope = _codesFrequencyScope != null;
+    _clearCodesFrequency();
     store.clear();
     contexts = const [];
     _notify();

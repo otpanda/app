@@ -62,14 +62,23 @@ void main() {
         allowCreate: !File(path).existsSync(),
       );
       var db = open();
-      NativeWorkspaceCache(db).save(snap());
+      final initialCache = NativeWorkspaceCache(db);
+      initialCache.save(snap());
+      expect(initialCache.readCodesFrequency(), isNull);
+      initialCache.saveCodesFrequency({'entry': 4.5});
+      expect(
+        () => initialCache.saveCodesFrequency({'entry': double.nan}),
+        throwsFormatException,
+      );
       db.close();
       expect(
         String.fromCharCodes(File(path).readAsBytesSync()),
         isNot(contains('PRIVATE_LABEL')),
       );
       db = open();
-      final restored = NativeWorkspaceCache(db).read()!;
+      final cache = NativeWorkspaceCache(db);
+      final restored = cache.read()!;
+      expect(cache.readCodesFrequency(), {'entry': 4.5});
       expect(restored.entries.single.service, 'PRIVATE_LABEL');
       expect(restored.entries.single.manage, false);
       expect(restored.entries.single.catalogId, 'example.com');
@@ -78,6 +87,17 @@ void main() {
       expect(restored.activeCodes(30000), isEmpty);
       expect(restored.activeUnassigned(30000), isEmpty);
       expect(restored.activeCodes(999), isEmpty);
+      db.advanceRetiredEpoch(next: 2, discard: false);
+      db.close();
+      db = EncryptedWorkspaceDatabase.open(
+        path: path,
+        key: key,
+        owner: 'owner',
+        install: 'install',
+        epoch: 2,
+        allowCreate: false,
+      );
+      expect(NativeWorkspaceCache(db).readCodesFrequency(), isNull);
       db.close();
       dir.deleteSync(recursive: true);
     },

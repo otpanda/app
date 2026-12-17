@@ -109,6 +109,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   bool _eraseCheckPending(String owner, int epoch) =>
       epoch <= (_checkingErase[owner] ?? -1);
 
+  bool isLocalEpochRetired(String owner, int epoch) =>
+      epoch <= (_retiredThrough[owner] ?? -1);
+
   void retireLocalCodesThrough(String owner, int epoch) {
     if (_disposed || epoch <= (_retiredThrough[owner] ?? -1)) return;
     _retiredThrough[owner] = epoch;
@@ -931,6 +934,35 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     _snapshot = kept;
     _local = const [];
     notifyListeners();
+  }
+
+  Map<String, double>? readCodesFrequency(String owner) {
+    if (!canPresentOrEdit || snapshot?.ownerId != owner) return null;
+    try {
+      return _session?.cache.readCodesFrequency();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool saveCodesFrequency(String owner, Map<String, double> scores) {
+    final saved = snapshot, cache = _session?.cache;
+    if (!canPresentOrEdit ||
+        saved == null ||
+        saved.ownerId != owner ||
+        cache == null) {
+      return false;
+    }
+    try {
+      // Store only scores for entries in this authenticated UI snapshot.
+      cache.saveCodesFrequency({
+        for (final entry in saved.entries)
+          if (scores.containsKey(entry.id)) entry.id: scores[entry.id]!,
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// After a local edit was committed together with its pending intent, show it.
