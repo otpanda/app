@@ -158,6 +158,16 @@ class _Boot extends StatefulWidget {
   State<_Boot> createState() => _BootState();
 }
 
+typedef _OfflineSettingScope = ({
+  int identity,
+  String lock,
+  String owner,
+  String install,
+  int epoch,
+  String namespace,
+  String path,
+});
+
 class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeSessionController controller;
 
@@ -205,6 +215,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   void _offlineEnrollmentChanged() {
+    if (!offlineEnrollment.confirmed ||
+        !offlineEnrollment.enabled ||
+        offlineEnrollment.eraseUnknown) {
+      _clearOfflineSetting();
+    }
     if (offlineEnrollment.confirmed) {
       if (!offlineEnrollment.busy &&
           (workspace.uploadOnly || workspace.scope == null)) {
@@ -272,6 +287,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   void _automaticRetirementObserved(String owner, int through) {
+    final lastSetting = _lastOfflineSetting?.scope;
+    if (lastSetting != null &&
+        lastSetting.owner == owner &&
+        lastSetting.epoch <= through) {
+      _clearOfflineSetting();
+    }
     final bound = _boundOffScope;
     if (bound != null && bound.owner == owner && bound.epoch <= through) {
       _boundOffScope = null;
@@ -296,6 +317,51 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         unawaited(_admitWorkspace());
       }
     }());
+  }
+
+  // Root lifetime, not Settings route lifetime. The tuple includes the full
+  // admitted native scope and the app identity/unlock lifetime.
+  _OfflineSettingScope? get _offlineSettingScope {
+    final scope = workspace.scope;
+    return scope == null
+        ? null
+        : (
+            identity: controller.identityEpoch,
+            lock: localLock.lockGeneration,
+            owner: scope.owner,
+            install: scope.install,
+            epoch: scope.epoch,
+            namespace: scope.namespace,
+            path: scope.path,
+          );
+  }
+
+  ({_OfflineSettingScope scope, bool ready})? _lastOfflineSetting;
+  int _offlineSettingRead = 0;
+
+  void _clearOfflineSetting() {
+    _offlineSettingRead++;
+    _lastOfflineSetting = null;
+  }
+
+  Future<bool?> _readOfflineSetting(String owner) async {
+    final scope = _offlineSettingScope;
+    bool applicable() =>
+        mounted &&
+        !_signingOut &&
+        workspace.hasLocalView &&
+        _offlineSettingScope == scope &&
+        offlineEnrollment.owner == owner &&
+        offlineEnrollment.confirmed &&
+        offlineEnrollment.enabled &&
+        !offlineEnrollment.eraseUnknown;
+    if (scope == null || scope.owner != owner || !applicable()) return null;
+    final read = ++_offlineSettingRead;
+    final ready = await workspace.offlineReadiness(owner);
+    if (read != _offlineSettingRead || !applicable()) return null;
+    if (ready != null) _lastOfflineSetting = (scope: scope, ready: ready);
+    final last = _lastOfflineSetting;
+    return last?.scope == scope ? last?.ready : null;
   }
 
   NativeWorkspaceScope? _boundOffScope;
@@ -405,6 +471,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   void _workspaceChanged() {
     if (!mounted) return;
+    if (!workspace.hasLocalView ||
+        (_lastOfflineSetting != null &&
+            _lastOfflineSetting!.scope != _offlineSettingScope)) {
+      _clearOfflineSetting();
+    }
     final scope = workspace.scope;
     if (!identical(_boundOffScope, scope)) _boundOffScope = null;
     if (scope != null) unawaited(_readBoundOfflineAuthority(scope));
@@ -1355,6 +1426,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   controller: localLock,
                 ),
                 localSecuritySetting: NativeOfflineSetting(
+                  key: ValueKey(_offlineSettingScope),
                   enrollment: offlineEnrollment,
                   canSetUp:
                       controller.phase == NativeSessionPhase.signedIn &&
@@ -1366,7 +1438,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       !_signingOut,
                   canDisable: _boundOffScope != null,
                   captureDisable: _captureOfflineDisable,
-                  readiness: (owner) => workspace.offlineReady(owner),
+                  readiness: _readOfflineSetting,
                   readinessChanges: workspace,
                   pendingOfflineWork: () => workspaceSync.pendingCount(),
                   pendingOfflineKeys: () =>
