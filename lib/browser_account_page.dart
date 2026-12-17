@@ -121,7 +121,7 @@ class BrowserAccountPage extends StatefulWidget {
 
   /// Reports catalog readiness for the current owner's managed TOTP entries.
   /// False shows one clear offline-readiness card; null means no signal.
-  final Future<bool> Function(String owner)? offlineReadiness;
+  final Future<bool?> Function(String owner)? offlineReadiness;
 
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
@@ -655,17 +655,24 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   String? _offlineReadyOwner;
   int _offlineReadyEpoch = 0;
   bool _offlineReadyBusy = false;
+  bool _offlineReadinessForeground = true;
 
   void _offlineReadinessChanged() {
     if (!mounted) return;
     _offlineReadyEpoch++;
+    if (_offlineReady == false) {
+      setState(() {
+        _offlineReady = null;
+        _offlineReadyOwner = null;
+      });
+    }
     _readOfflineReadiness();
   }
 
   void _readOfflineReadiness() {
     final read = widget.offlineReadiness;
     final owner = workspace.store.ownerId;
-    if (read == null || owner == null) {
+    if (read == null || owner == null || !_offlineReadinessForeground) {
       if (_offlineReady != null) {
         setState(() {
           _offlineReady = null;
@@ -2123,7 +2130,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    workspace.setForeground(state == AppLifecycleState.resumed);
+    _offlineReadinessForeground = state == AppLifecycleState.resumed;
+    _offlineReadinessChanged();
+    workspace.setForeground(_offlineReadinessForeground);
     if (state == AppLifecycleState.resumed) {
       if (widget.workspaceEnabled && !accountOpen) {
         workspace.resume();

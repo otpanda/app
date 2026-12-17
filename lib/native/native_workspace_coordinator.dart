@@ -297,8 +297,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Catalog readiness for the current admitted workspace. Does not generate
-  /// any codes. Do not publish the old workspace's result after a scope change.
+  // The Settings switch still requires a positive readiness result for On.
   Future<bool> offlineReady(String owner) async {
     final s = scope, generation = _generation;
     final displayGeneration = _localDisplayGeneration;
@@ -308,6 +307,23 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         active(generation) &&
         identical(scope, s) &&
         _localDisplayGeneration == displayGeneration;
+  }
+
+  /// Catalog eligibility for the exact current scope, with uncertainty kept
+  /// separate for the Codes banner. Never generates codes.
+  Future<bool?> offlineReadiness(String owner) async {
+    final s = scope, generation = _generation;
+    final displayGeneration = _localDisplayGeneration;
+    bool current() =>
+        s != null &&
+        s.owner == owner &&
+        active(generation) &&
+        identical(scope, s) &&
+        _localDisplayGeneration == displayGeneration &&
+        hasLocalView;
+    if (!current()) return null;
+    final ready = await runtime.catalogOfflineReadiness(owner);
+    return current() ? ready : null;
   }
 
   /// Caller has verified this owner from a fresh authenticated session response.
