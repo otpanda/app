@@ -1711,8 +1711,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (!mounted) return;
       messageIsError = true;
       message = committed
-          ? 'That change went through, but the current setting could not be confirmed. Use Retry to check it before changing anything again.'
-          : 'Your request was accepted, but the current settings could not be confirmed. Use Retry to check them before sending another request.';
+          ? 'That change went through, but the current setting could not be confirmed. Wait for the setting to refresh before making another change.'
+          : 'Your request was accepted, but the current settings could not be confirmed. Wait for the settings to refresh before sending another request.';
     }
   }
 

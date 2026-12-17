@@ -235,7 +235,23 @@ void main() {
     // The change committed but the read-back fails: the page says so (existing
     // run() wording) instead of showing an unverified state as current.
     expect(find.textContaining('could not be confirmed'), findsOneWidget);
+    expect(
+      find.textContaining('Wait for the setting to refresh'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Use Retry'), findsNothing);
     expect(find.textContaining('Try again'), findsNothing);
+    b.failStatus = false;
+    final reads = b.statusReads;
+    await t.pump(const Duration(seconds: 30));
+    await t.pumpAndSettle();
+    expect(b.statusReads, greaterThan(reads));
+    expect(
+      b.toggles,
+      1,
+      reason: 'refresh only reads the already accepted change',
+    );
+    expect(_switchOn(t), isTrue);
   });
 
   testWidgets('changes arriving during every read stay bounded (cap 4)', (
