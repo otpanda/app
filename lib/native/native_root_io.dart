@@ -1355,6 +1355,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   controller: localLock,
                 ),
                 localSecuritySetting: NativeOfflineSetting(
+                  // Readiness may survive a temporary check only within this
+                  // exact unlocked native workspace and identity lifetime.
+                  key: ValueKey((
+                    identityEpoch,
+                    lockGeneration,
+                    workspace.scope?.owner,
+                    workspace.scope?.install,
+                    workspace.scope?.epoch,
+                    workspace.scope?.namespace,
+                    workspace.scope?.path,
+                  )),
                   enrollment: offlineEnrollment,
                   canSetUp:
                       controller.phase == NativeSessionPhase.signedIn &&
@@ -1366,7 +1377,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       !_signingOut,
                   canDisable: _boundOffScope != null,
                   captureDisable: _captureOfflineDisable,
-                  readiness: (owner) => workspace.offlineReady(owner),
+                  readiness: workspace.offlineReadiness,
                   readinessChanges: workspace,
                   pendingOfflineWork: () => workspaceSync.pendingCount(),
                   pendingOfflineKeys: () =>

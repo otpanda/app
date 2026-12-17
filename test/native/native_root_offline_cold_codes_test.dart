@@ -65,6 +65,8 @@ void main() {
     'warm-readiness-match',
     'warm-readiness-mismatch',
     'frequency-cached',
+    'disconnect',
+    'disconnect-catalog-unavailable',
     'off',
     'legacy',
     'mismatch',
@@ -117,6 +119,7 @@ void main() {
       final cache = NativeWorkspaceCache(db)..save(snapshot);
       if (cachedOrder) cache.saveCodesFrequency({'ranked': 19});
       final warmReadiness = action.startsWith('warm-readiness-');
+      final disconnect = action.startsWith('disconnect');
       final automatic = action.startsWith('auto-');
       final wrongRegistration = action == 'auto-mismatched-registration';
       final noWrappingKey = action == 'auto-missing-workspace-key';
@@ -230,13 +233,15 @@ void main() {
       Completer<void>? heldDiscovery;
       var heldDiscoveries = 0;
       var readNegativeCatalog = 0;
-      var verifiedCatalogMissing = false;
+      var verifiedCatalogMissing = false, unreadableCatalog = false;
+      var unreadableCatalogReads = 0;
       final bound =
           action == 'off' ||
+          disconnect ||
           hasPending ||
           action == 'stale' ||
           action == 'report';
-      var online = false, queuedReport = false, liveOrganization = false;
+      var online = disconnect, queuedReport = false, liveOrganization = false;
       final overlapReport = Completer<SessionResponse>();
       final restart = fullQueue || reenabling || automatic;
       final acknowledged = <Object?>[],
@@ -340,6 +345,8 @@ void main() {
               'scope': scope(),
             };
           }(),
+          'admit' when disconnect => {'scope': scope(), 'createAllowed': false},
+          'confirm' when disconnect => {'scope': scope()},
           'requireBoundSession' when bound && !cleared => {'scope': scope()},
           'requireBoundSession' when action == 'mismatch' => {
             'scope': {...scope(), 'owner': 'different-owner'},
@@ -449,6 +456,9 @@ void main() {
               'pendingPurge': [],
               'entries': [],
             };
+          case 'readCatalog' when unreadableCatalog:
+            unreadableCatalogReads++;
+            throw PlatformException(code: 'UNAVAILABLE');
           case 'readCatalog' when verifiedCatalogMissing:
             readNegativeCatalog++;
             return {
@@ -526,7 +536,14 @@ void main() {
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
           if (online && path == '/v1/manage/session') {
-            return SessionResponse(200, jsonEncode({'ownerId': owner}));
+            return SessionResponse(
+              200,
+              jsonEncode({
+                'ownerId': owner,
+                if (disconnect)
+                  'expiresAt': DateTime.now().millisecondsSinceEpoch + 3600000,
+              }),
+            );
           }
           if (online && path == '/v1/manage/session?view=cache-v1') {
             return SessionResponse(
@@ -685,9 +702,13 @@ void main() {
           );
         }
       }
-      expect(session.phase, NativeSessionPhase.offline);
-      expect(session.session, isNull);
-      expect(find.text('Synthetic service'), findsOneWidget);
+      if (disconnect) {
+        expect(session.phase, NativeSessionPhase.signedIn);
+      } else {
+        expect(session.phase, NativeSessionPhase.offline);
+        expect(session.session, isNull);
+        expect(find.text('Synthetic service'), findsOneWidget);
+      }
       if (automatic) {
         final account = t.widget<BrowserAccountPage>(
           find.byType(BrowserAccountPage),
@@ -760,7 +781,57 @@ void main() {
         await settleUI();
         final tile = find.byKey(const Key('offline-setting-toggle'));
         final setting = t.widget<SwitchListTile>(tile);
-        if (automatic) {
+        if (disconnect) {
+          expect(setting.value, isTrue, reason: 'confirmed while online');
+          expect(setting.onChanged, isNotNull);
+          online = false;
+          await session.forceRenew();
+          await settleUI();
+          expect(session.phase, NativeSessionPhase.offline);
+          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          if (action == 'disconnect-catalog-unavailable') {
+            unreadableCatalog = true;
+            t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            await settleUI();
+            expect(unreadableCatalogReads, greaterThan(0));
+            expect(
+              t.widget<SwitchListTile>(tile).value,
+              isTrue,
+              reason: 'a temporarily unreadable catalog must not assert Off',
+            );
+            expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          }
+          await t.ensureVisible(tile);
+          await t.tap(find.text('Offline authenticator codes'));
+          await settleUI();
+          expect(find.text('Turn off offline codes?'), findsOneWidget);
+          expect(erases, isEmpty, reason: 'never erase absent confirmation');
+          await t.tap(find.text('Cancel'));
+          await settleUI();
+          if (action == 'disconnect-catalog-unavailable') {
+            unreadableCatalog = false;
+            verifiedCatalogMissing = true;
+            t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            await settleUI();
+            expect(readNegativeCatalog, greaterThan(0));
+            expect(
+              t.widget<SwitchListTile>(tile).value,
+              isFalse,
+              reason: 'an exact negative must still turn the switch Off',
+            );
+            expect(t.widget<SwitchListTile>(tile).onChanged, isNull);
+            expect(erases, isEmpty);
+          }
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        } else if (automatic) {
           expect(setting.value, isFalse);
           expect(setting.onChanged, isNull);
           expect(find.text('Turn off offline codes?'), findsNothing);

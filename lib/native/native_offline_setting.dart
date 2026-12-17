@@ -27,8 +27,9 @@ class NativeOfflineSetting extends StatefulWidget {
   final NativeOfflineEnrollment enrollment;
 
   /// Catalog readiness for the current owner, shared with the Codes notice.
-  /// Null means this client exposes no offline readiness signal (web).
-  final Future<bool> Function(String owner)? readiness;
+  /// A null result means the catalog could not be checked. An already checked
+  /// value stays available for this exact widget scope; unknown never sets On.
+  final Future<bool?> Function(String owner)? readiness;
 
   /// Notifies when the inputs to [readiness] may have changed.
   final Listenable? readinessChanges;
@@ -109,7 +110,8 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
     unawaited(
       Future.sync(() => read(owner))
           .then((ready) {
-            if (mounted &&
+            if (ready != null &&
+                mounted &&
                 epoch == _epoch &&
                 widget.enrollment.owner == owner &&
                 (ready != _ready || owner != _readyOwner)) {
@@ -128,8 +130,8 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
     );
   }
 
-  /// On only ever means genuinely usable right now. No readiness answer, no
-  /// On — a confirmed setup alone says nothing about usable codes.
+  /// Confirmed setup alone never sets On. A transient recheck cannot flip a
+  /// previously checked switch for the same owner and workspace.
   bool get _on =>
       widget.enrollment.confirmed &&
       widget.enrollment.enabled &&
