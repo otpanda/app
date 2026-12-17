@@ -485,6 +485,19 @@ final class SeedSyncChannel {
     );
   }
 
+  /// Read a native-observed loss; Dart never asks to delete from this path.
+  Future<({int through, bool denied, bool complete})?> nativeLossReceipt(
+    String owner,
+  ) async {
+    _owner(owner);
+    final raw = await _call('syncNativeLossReceipt', {'owner': owner});
+    if (raw == null) return null;
+    final m = _map(raw, {'through', 'denied', 'complete'});
+    final denied = _bool(m['denied']), complete = _bool(m['complete']);
+    if (complete && !denied) _bad();
+    return (through: _num(m['through']), denied: denied, complete: complete);
+  }
+
   Future<SeedEraseResult> erase({
     required String owner,
     required int epoch,

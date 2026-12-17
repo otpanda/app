@@ -220,36 +220,43 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
-  /// Automatic cleanup after positive key loss (Abraham's settled #526
-  /// behavior): the device key is gone, so this owner's offline copies can
-  /// never be read again. Delete them now — offline allowed, no server notice
-  /// owed, same local erase as [disable]. Never called for a locked,
-  /// unavailable or tampered store: those are recoverable or unproven.
+  /// Update the switch and local fence after an actual native vault loss.
+  /// Native owns the proof and cleanup; a delayed callback can never erase
+  /// a newer enrollment or manufacture a queue disposition.
   Future<void> eraseUnreadable(String who) async {
     final generation = _generation;
     if (who != owner || _disposed || busy || eraseUnknown) return;
     busy = true;
     _emit();
     try {
+      final receipt = await sync.nativeLossReceipt(who);
       final state = await custody.readOwnerState(who);
       if (_disposed || generation != _generation) return;
-      _unconfirmedErase[who] = state.epoch;
-      onEraseCheck?.call(who, state.epoch);
-      final erased = await sync.erase(
-        owner: who,
-        epoch: state.epoch,
-        reason: SeedEraseReason.disable,
-      );
-      onRetired?.call(who, erased.retiredThrough);
-      _finishEraseCheck(who);
-      if (_disposed || generation != _generation) return;
-      enabled = false;
-      confirmed = false;
-      message = erased.complete
-          ? null
-          : 'Offline codes are off. Key cleanup is still pending.';
+      if (receipt != null &&
+          receipt.denied &&
+          !state.enabled &&
+          receipt.through + 1 == state.epoch) {
+        onRetired?.call(who, receipt.through);
+        enabled = false;
+        confirmed = false;
+        message = receipt.complete
+            ? null
+            : 'Offline codes are off. Key cleanup is still pending.';
+      } else if (receipt != null &&
+          !receipt.denied &&
+          receipt.through == state.epoch) {
+        _unconfirmedErase[who] = receipt.through;
+        onEraseCheck?.call(who, receipt.through);
+        message = _unknown;
+      } else if (receipt == null && !state.enabled && state.epoch > 0) {
+        // Older local enrollment without an exact successor proof. The
+        // disabled custody epoch is still enough to suppress the old display.
+        onRetired?.call(who, state.epoch - 1);
+        enabled = false;
+        confirmed = false;
+      }
     } catch (_) {
-      // Leave the state for the unconfirmed-erase reconciliation to settle.
+      // Do not infer retirement or issue any cleanup command from Dart.
     } finally {
       busy = false;
       _emit();

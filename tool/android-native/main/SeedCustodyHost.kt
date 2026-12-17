@@ -23,9 +23,12 @@ object SeedCustodyHost {
         // The same worker coordinates seed use and retirement. A deny-first
         // automatic intent must suppress native use even before the custody
         // state advances or its checked write can be retried.
-        val custodyChannel = NativeCustodyChannelHandler(custody) { owner ->
-            try { !syncCore.erasePending(owner) } catch (_: SyncKeyFailure) { false }
-        }
+        val custodyChannel = NativeCustodyChannelHandler(custody,
+            onPositiveKeyLoss = { owner ->
+                try { syncCore.retireAfterNativeKeyLoss(owner) } catch (_: Exception) {} // the original typed loss still reaches Dart
+            },
+            allowLocalUse = { owner -> try { !syncCore.erasePending(owner) } catch (_: SyncKeyFailure) { false } },
+        )
         // Both channels and the fused proof + erase run on the same worker.
         val admissionCore = WorkspaceAdmissionCore(
             AndroidWorkspaceAdmissionDocs(context), NoBackupWorkspaceCanary(context), installIds,

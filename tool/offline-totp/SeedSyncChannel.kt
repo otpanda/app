@@ -87,7 +87,7 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
-        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
+        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
         val it = handles.entries.iterator()
@@ -159,7 +159,24 @@ class SeedSyncChannelHandler(
                     ChannelReply.Ok(mapOf("owners" to d.owners.map { mapOf("owner" to it.owner, "keyId" to it.keyId, "pending" to it.pending) }, "unreadable" to d.unreadable.toLong(), "complete" to d.complete)) } }
                 "syncStatusKeyId" -> { a.exact("owner"); ChannelReply.Ok(SeedSyncWire.statusKeyId(core, a.str("owner"))) }
                 "syncStatusSign" -> { a.exact("owner", "keyId", "challenge", "expiresAt")
-                    ChannelReply.Ok(SeedSyncWire.signStatusProof(core, a.str("owner"), a.str("challenge"), a.long("expiresAt"), now, a.str("keyId"))) }
+                    val owner = a.str("owner"); val key = a.str("keyId")
+                    synchronized(lock) {
+                        try { ChannelReply.Ok(SeedSyncWire.signStatusProof(core, owner, a.str("challenge"), a.long("expiresAt"), now, key)) }
+                        catch (e: SyncKeyFailure) {
+                            if (e.error == SyncKeyError.MISSING_KEY) {
+                                try { core.retireAfterNativeKeyLoss(owner, key) } catch (_: Exception) {} // native retry owns unsettled proof
+                                discardOwner(owner); enrolled.remove(owner)
+                            }
+                            throw e
+                        }
+                    } }
+                "syncNativeLossReceipt" -> {
+                    a.exact("owner")
+                    val install = installIds?.read() ?: return ChannelReply.Err("INSTALL_ID_MISMATCH")
+                    ChannelReply.Ok(core.nativeLossReceipt(a.str("owner"), install)?.let {
+                        mapOf("through" to it.through, "denied" to it.denied, "complete" to it.complete)
+                    })
+                }
                 "syncStatusApply" -> { a.exact("owner", "keyId", "state"); val owner = a.str("owner")
                     synchronized(lock) {
                         val (outcome, retiredThrough) = try { SeedSyncWire.applyStatusScoped(core, owner, a.str("keyId"), a["state"] as? String ?: throw Bad()) }

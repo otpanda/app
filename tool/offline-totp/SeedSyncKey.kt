@@ -465,6 +465,21 @@ class SeedSyncKeyCore(
         Unit
     }
 
+    internal data class NativeLossReceipt(val through: Long, val denied: Boolean, val complete: Boolean)
+    /** Read only. In-flight intent fences use but is not proof of deletion. */
+    internal fun nativeLossReceipt(owner: String, install: String): NativeLossReceipt? = synchronized(lock) {
+        checkOwner(owner)
+        if (!SYNC_INSTALL.matches(install)) return@synchronized null
+        val pending = automaticIntents[owner]?.takeIf { it.install == install && it.reason == AutomaticRetirement.KEY_LOST }
+        if (pending != null) return@synchronized NativeLossReceipt(pending.epoch, false, false)
+        val st = load(owner)
+        val state = custody.readOwnerState(owner)
+        val proof = st.retiredAutomatic.singleOrNull { it.install == install && it.reason == AutomaticRetirement.KEY_LOST && (it.epoch == state.epoch || it.epoch + 1 == state.epoch) } ?: return@synchronized null
+        try { store.confirmChecked(ownerKey(owner), st.encode()) } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+        val denied = !state.enabled && proof.epoch + 1 == state.epoch
+        NativeLossReceipt(proof.epoch, denied, denied && st.owed == Owed.NONE && st.deny.isEmpty())
+    }
+
     /** Read-only exact proof for a later explicit recovery. No queue mode. */
     internal fun automaticPredecessor(owner: String, install: String, previous: Long): AutomaticRetirement? = synchronized(lock) {
         checkOwner(owner)

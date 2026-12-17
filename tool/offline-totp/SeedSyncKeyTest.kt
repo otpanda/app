@@ -1154,6 +1154,8 @@ fun main() {
         val c = r.restart()
         check(!c.enrolled("o") && !r.custody.readOwnerState("o").enabled)
         check(c.automaticPredecessor("o", INST, 0) == AutomaticRetirement.KEY_LOST)
+        check(c.nativeLossReceipt("o", INST) == SeedSyncKeyCore.NativeLossReceipt(0, true, true))
+        check(c.nativeLossReceipt("o", "J".repeat(22)) == null)
         check(c.retiredOfflineQueue("o", INST, 0) == null && c.disableNotices("o").isEmpty())
         check(!c.permitsAutomaticEnrollment("o") && r.cv.keys.size == 1)
     }
