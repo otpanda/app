@@ -1671,6 +1671,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   int? securityFlightEpoch;
   Object? securityFlightToken;
   bool securityRerun = false;
+  ({int epoch, String text, Object token})? _securityAwaitingReadback;
 
   /// Reads the security status. A call that lands while a read is already in
   /// flight does not return early on that read: the read may have started
@@ -1705,14 +1706,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// never invites repeating it. [committed] is true only when the call changed
   /// the setting itself, not when it only created a request to approve.
   Future<void> confirmSecurity({bool committed = true}) async {
+    final epoch = organizationEpoch, attempt = revision;
     try {
       await loadSecurity();
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || epoch != organizationEpoch || attempt != revision) {
+        return;
+      }
       messageIsError = true;
       message = committed
           ? 'That change went through, but the current setting could not be confirmed. Wait for the setting to refresh before making another change.'
           : 'Your request was accepted, but the current settings could not be confirmed. Wait for the settings to refresh before sending another request.';
+      _securityAwaitingReadback = (epoch: epoch, text: message, token: Object());
     }
   }
 
@@ -1737,6 +1742,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       do {
         securityRerun = false;
         reads++;
+        final waiting = _securityAwaitingReadback;
         try {
           final value = jsonDecode(
             await (bridge as AuthEntryBridge).security('status'),
@@ -1762,6 +1768,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               securityOpen = true;
               lastExtraVerification = value['enabled'] as bool;
               lastExtraVerificationOwner = sessionOwner;
+              // Only a current, valid read dispatched after this exact wait
+              // notice resolves it. Leave unrelated messages alone.
+              if (waiting != null &&
+                  waiting.epoch == epoch &&
+                  identical(waiting.token, _securityAwaitingReadback?.token)) {
+                _securityAwaitingReadback = null;
+                if (message == waiting.text) message = '';
+              }
             });
           }
         } catch (e) {

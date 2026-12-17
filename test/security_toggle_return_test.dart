@@ -222,6 +222,13 @@ void main() {
       ),
     );
     expect(banner.notice, isFalse);
+    // A later valid read does not dismiss an unrelated change error.
+    final reads = b.statusReads;
+    b.hint();
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(b.statusReads, greaterThan(reads));
+    expect(find.textContaining('did not go through'), findsOneWidget);
   });
 
   testWidgets('a failing fresh read is reported, not hidden', (t) async {
@@ -243,7 +250,8 @@ void main() {
     expect(find.textContaining('Try again'), findsNothing);
     b.failStatus = false;
     final reads = b.statusReads;
-    await t.pump(const Duration(seconds: 30));
+    b.hint();
+    await t.pump(const Duration(seconds: 2));
     await t.pumpAndSettle();
     expect(b.statusReads, greaterThan(reads));
     expect(
@@ -252,6 +260,8 @@ void main() {
       reason: 'refresh only reads the already accepted change',
     );
     expect(_switchOn(t), isTrue);
+    expect(find.textContaining('could not be confirmed'), findsNothing);
+    expect(find.textContaining('Wait for the setting to refresh'), findsNothing);
   });
 
   testWidgets('changes arriving during every read stay bounded (cap 4)', (
