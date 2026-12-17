@@ -98,6 +98,7 @@ private const val MAX_DENY = 16
 internal enum class Owed { NONE, PURGE, DISABLE }
 
 internal data class SyncKeyRef(val keyId: String, val alias: String)
+internal data class SeedDisableNotice(val keyId: String, val install: String, val generation: Long, val signature: String)
 
 internal class SyncState(val owner: String) {
     var active: SyncKeyRef? = null
@@ -109,6 +110,7 @@ internal class SyncState(val owner: String) {
     var owed = Owed.NONE
     var owedEpoch: Long? = null
     val deny = ArrayList<SyncKeyRef>()
+    val disableNotices = ArrayList<SeedDisableNotice>()
 
     fun encode(): String = buildString {
         append(SYNC_HEADER).append('\n').append("owner ").append(Base64.getUrlEncoder().withoutPadding().encodeToString(owner.toByteArray(Charsets.UTF_8))).append('\n')
@@ -117,6 +119,7 @@ internal class SyncState(val owner: String) {
         append("epoch ").append(owedEpoch?.toString() ?: "none").append('\n')
         if (active != null && publicPoint != null) append("enrollment $enrollmentPhase $publicPoint ${signedAction ?: "none"}\n")
         for (d in deny.sortedWith(compareBy({ it.alias }, { it.keyId }))) append("deny ${d.keyId} ${d.alias}\n")
+        for (n in disableNotices.sortedBy { it.install }) append("disable ${n.keyId} ${n.install} ${n.generation} ${n.signature}\n")
         append("end\n")
     }
 
@@ -149,10 +152,24 @@ internal class SyncState(val owner: String) {
                 if (s.signedAction != null) require(s.signedAction == SeedSyncWire.enrollActionDigest(owner, s.activeInstall, s.active!!.keyId, raw, s.activeGeneration))
             }
             for (i in start until lines.size - 2) {
-                val p = lines[i].split(' '); require(p.size == 3 && p[0] == "deny" && p[1].matches(SYNC_KEY_ID) && p[2].matches(SYNC_ALIAS))
-                s.deny.add(SyncKeyRef(p[1], p[2]))
+                val p = lines[i].split(' ')
+                when (p[0]) {
+                    "deny" -> {
+                        require(p.size == 3 && p[1].matches(SYNC_KEY_ID) && p[2].matches(SYNC_ALIAS))
+                        s.deny.add(SyncKeyRef(p[1], p[2]))
+                    }
+                    "disable" -> {
+                        require(p.size == 5 && p[3].matches(Regex("0|[1-9][0-9]{0,15}")))
+                        val generation = p[3].toLong()
+                        SeedSyncWire.disableNoticeMessage(owner, p[1], p[2], generation)
+                        SeedSyncWire.unb64(p[4], 64)
+                        require(s.disableNotices.none { it.install == p[2] || it.keyId == p[1] } && s.active?.keyId != p[1])
+                        s.disableNotices.add(SeedDisableNotice(p[1], p[2], generation, p[4]))
+                    }
+                    else -> throw IllegalArgumentException("Unknown sync record")
+                }
             }
-            require(s.deny.size <= MAX_DENY)
+            require(s.deny.size <= MAX_DENY && s.disableNotices.size <= MAX_DENY)
             require(s.deny.map { it.alias }.toSet().size == s.deny.size && s.active?.let { a -> s.deny.none { it.alias == a.alias } } != false)
             require(s.encode() == text) { "not canonical" }
             return s
@@ -359,7 +376,22 @@ class SeedSyncKeyCore(
         if (journal.phase != "confirmed" || journal.keyId != keyId || journal.installId != install) return@synchronized null
         val state = custody.readOwnerState(owner)
         if (!state.enabled || state.epoch != epoch) return@synchronized null
-        eraseLocked(owner, epoch, EraseTrigger.DISABLE)
+        val text = SeedSyncWire.disableNoticeMessage(owner, keyId, install, journal.generation)
+        val signature = SeedSyncWire.b64(SeedSyncWire.derToP1363(signBuilt(owner) { text }))
+        eraseLocked(owner, epoch, EraseTrigger.DISABLE, SeedDisableNotice(keyId, install, journal.generation, signature))
+    }
+
+    internal fun disableNotices(owner: String): List<SeedDisableNotice> = synchronized(lock) {
+        checkOwner(owner)
+        load(owner).disableNotices.toList()
+    }
+
+    internal fun acknowledgeDisabled(owner: String, keyId: String, install: String, generation: Long): Boolean = synchronized(lock) {
+        checkOwner(owner)
+        val st = load(owner)
+        if (!st.disableNotices.removeAll { it.keyId == keyId && it.install == install && it.generation == generation }) return@synchronized false
+        save(st)
+        true
     }
 
     /** The one erase sequence captures the real native epoch to erase all owner records even with a stale caller bound.
@@ -371,7 +403,7 @@ class SeedSyncKeyCore(
         eraseLocked(owner, epoch, trigger)
     }
 
-    private fun eraseLocked(owner: String, epoch: Long, trigger: EraseTrigger): EraseOutcome {
+    private fun eraseLocked(owner: String, epoch: Long, trigger: EraseTrigger, notice: SeedDisableNotice? = null): EraseOutcome {
         // The intent comes first and is in memory only: from here no use of this owner's key is possible in this process until the durable commit lands.
         intents[owner] = if (intents[owner] == EraseTrigger.DISABLE) EraseTrigger.DISABLE else trigger
         val state = try { load(owner) } catch (e: SyncKeyFailure) {
@@ -381,6 +413,16 @@ class SeedSyncKeyCore(
         }
         // a. deny and owed, one atomic write. Nothing is used from this key afterwards.
         val victim = state.active
+        if (notice != null) {
+            // A confirmed successor for this install already superseded its
+            // previous enrollment on the server. Only the newest needs notice.
+            state.disableNotices.removeAll { it.install == notice.install }
+            if (state.disableNotices.size >= MAX_DENY) {
+                intents.remove(owner)
+                fail(SyncKeyError.METADATA_UNAVAILABLE)
+            }
+            state.disableNotices.add(notice)
+        }
         val wantOwed = if (trigger == EraseTrigger.DISABLE || state.owed == Owed.DISABLE) Owed.DISABLE else Owed.PURGE
         if (victim != null) { state.deny.add(victim); state.active = null }
         // This layer erases the whole owner, not an epoch-scoped work ticket.
@@ -390,6 +432,12 @@ class SeedSyncKeyCore(
         state.owed = wantOwed
         var commitFailed = false
         try { save(state) } catch (_: SyncKeyFailure) {
+            if (notice != null) {
+                // An uncertain write is reconciled from disk. Do not delete the
+                // signing key if we cannot prove the deny + notice is durable.
+                intents.remove(owner)
+                fail(SyncKeyError.ERASE_INCOMPLETE)
+            }
             commitFailed = true
             if (victim != null) try { vault.delete(victim.alias) } catch (_: Exception) {} // intent not durable: remove the key itself anyway
         }

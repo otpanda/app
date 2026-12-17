@@ -219,6 +219,13 @@ object SeedSyncWire {
         return b64(derToP1363(der))
     }
 
+    /** Immutable own-install OFF notice; the only permitted effect of replay
+     * is acknowledging retirement of this same key. No online nonce needed. */
+    fun disableNoticeMessage(owner: String, keyId: String, install: String, generation: Long): ByteArray {
+        if (!ID.matches(owner) || !Regex("[0-9a-f]{32}").matches(keyId) || !INSTALL.matches(install) || generation !in 0..MAX_SAFE) bad("disable")
+        return "[\"otpanda-seed-sync-disable-v1\",\"$owner\",\"$keyId\",\"$install\",$generation]".toByteArray(Charsets.UTF_8)
+    }
+
     // ---- P-256 point validation and sealing ----
     private val P = BigInteger("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", 16)
     private val B = BigInteger("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", 16)

@@ -87,7 +87,7 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
-        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncErase", "syncDisableBound", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
+        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
         val it = handles.entries.iterator()
@@ -165,6 +165,16 @@ class SeedSyncChannelHandler(
                         if (outcome == SeedSyncWire.StatusOutcome.PURGED) { discardOwner(owner); enrolled.remove(owner) }
                         ChannelReply.Ok(if (retiredThrough == null) mapOf("outcome" to outcome.name.lowercase()) else mapOf("outcome" to outcome.name.lowercase(), "retiredThrough" to retiredThrough))
                     } }
+                "syncDisableNotices" -> {
+                    a.exact("owner")
+                    ChannelReply.Ok(mapOf("notices" to core.disableNotices(a.str("owner")).map { n ->
+                        mapOf("keyId" to n.keyId, "installId" to n.install, "generation" to n.generation, "signature" to n.signature)
+                    }))
+                }
+                "syncAcknowledgeDisabled" -> {
+                    a.exact("owner", "keyId", "installId", "generation")
+                    ChannelReply.Ok(core.acknowledgeDisabled(a.str("owner"), a.str("keyId"), a.str("installId"), a.long("generation")))
+                }
                 "syncDisableBound" -> {
                     a.exact("owner", "install", "epoch", "keyId")
                     val owner = a.str("owner"); val install = a.str("install"); val epoch = a.long("epoch"); val keyId = a.str("keyId")

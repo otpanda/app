@@ -12,6 +12,7 @@ import 'dart:math';
 import '../browser_session_contract.dart';
 import '../offline_totp/seed_sync_http.dart'
     show seedSyncPullBase, seedSyncPullRequestAllowed;
+import '../offline_totp/seed_sync_channel.dart' show SeedDisableNotice;
 import '../offline_totp/seed_enrollment_http.dart'
     show seedSyncRequestAllowed, seedSyncBase;
 import '../entry_domains.dart';
@@ -1204,6 +1205,23 @@ class NativeSessionBridge
     }
     return (status: r.status, body: parsed);
   }
+
+  /// Upload a signed notice made by the old enrollment before local OFF.
+  /// Nothing here can generate a signature or revoke by session alone.
+  Future<SessionResponse> reportOfflineDisabled(
+    SeedDisableNotice notice,
+    bool Function() current,
+  ) => _call(
+    'POST',
+    '/v1/manage/seed-sync/report-disabled',
+    body: jsonEncode({
+      'keyId': notice.keyId,
+      'installId': notice.installId,
+      'generation': notice.generation,
+      'signature': notice.signature,
+    }),
+    canDispatch: current,
+  );
 
   /// Offline metadata edit upload: exactly one POST path, bearer from the
   /// session, raw reply returned for the strict transport to validate.

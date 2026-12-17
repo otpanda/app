@@ -90,6 +90,13 @@ final class SeedEraseResult {
   bool get complete => seedsPurged && keyDeleted;
 }
 
+typedef SeedDisableNotice = ({
+  String keyId,
+  String installId,
+  int generation,
+  String signature,
+});
+
 enum SeedEraseReason { signOut, disable, ownerSwitch }
 
 final class SeedBatchEntry {
@@ -531,6 +538,51 @@ final class SeedSyncChannel {
       epoch,
     );
   });
+
+  Future<List<SeedDisableNotice>> disableNotices(String owner) async {
+    _owner(owner);
+    final rows = _map(await _call('syncDisableNotices', {'owner': owner}), {
+      'notices',
+    })['notices'];
+    if (rows is! List || rows.length > 16) _bad();
+    final results = <SeedDisableNotice>[];
+    final installs = <String>{};
+    for (final row in rows) {
+      final value = _map(row, {
+        'keyId',
+        'installId',
+        'generation',
+        'signature',
+      });
+      final install = _str(value['installId'], _install);
+      if (!installs.add(install)) _bad();
+      results.add((
+        keyId: _str(value['keyId'], _hex),
+        installId: install,
+        generation: _num(value['generation']),
+        signature: _signature(value['signature']),
+      ));
+    }
+    return List.unmodifiable(results);
+  }
+
+  Future<void> acknowledgeDisabled(
+    String owner,
+    SeedDisableNotice notice,
+  ) async {
+    _owner(owner);
+    _str(notice.keyId, _hex);
+    _str(notice.installId, _install);
+    _number(notice.generation);
+    _bool(
+      await _call('syncAcknowledgeDisabled', {
+        'owner': owner,
+        'keyId': notice.keyId,
+        'installId': notice.installId,
+        'generation': notice.generation,
+      }, mutation: true),
+    );
+  }
 
   Future<SeedBatchStart> begin({
     required String owner,

@@ -26,6 +26,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     this.hasLocalAuthority,
     this.onRetired,
     this.onEraseCheck,
+    this.onLocalDisabled,
   });
   final SeedEnrollmentCoordinator enrollment;
   final NativeSeedCustody custody;
@@ -36,6 +37,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   Future<bool> _canReadState(String owner) async =>
       hasLocalAuthority?.call(owner) == true || await isCurrent(owner);
   final void Function(String owner, int through)? onRetired;
+  final void Function(String owner)? onLocalDisabled;
   final void Function(String owner, int? through)? onEraseCheck;
   final _unconfirmedErase = <String, int>{};
   bool get eraseUnknown => _unconfirmedErase.containsKey(owner);
@@ -231,10 +233,8 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     }
   }
 
-  /// Toggle off: stop offline capability for this owner and delete every
-  /// offline key and seed, locally and (through the owed server delete the
-  /// status loop retries) on the server. The UI confirms before calling.
-  /// Works offline: the local erase commits now, the server catches up.
+  /// The UI confirms first. Local erase never waits on the network; for a
+  /// bound manual OFF native queues a proof scoped to the old enrollment.
   Future<void> disable({
     LocalOfflineDisable? proof,
     Future<bool> Function()? discard,
@@ -288,6 +288,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       onRetired?.call(who, erased.retiredThrough);
       _finishEraseCheck(who);
       if (!sameOwner()) return;
+      if (proof != null) onLocalDisabled?.call(who);
       enabled = false;
       confirmed = false;
       message = erased.complete

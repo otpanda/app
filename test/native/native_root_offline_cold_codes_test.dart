@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -62,6 +63,7 @@ void main() {
     'keep',
     'discard',
     'stale',
+    'report',
   ]) {
     testWidgets('cold offline root, admitted synthetic workspace: $action', (
       t,
@@ -125,7 +127,19 @@ void main() {
         native(name, (_) async => false);
       }
       var otherWorkspace = false, cleared = false, stale = false;
-      final bound = action == 'off' || hasPending || action == 'stale';
+      final bound =
+          action == 'off' ||
+          hasPending ||
+          action == 'stale' ||
+          action == 'report';
+      var online = false, queuedReport = false;
+      final acknowledged = <Object?>[], sent = <Object?>[];
+      final notice = {
+        'keyId': 'a' * 32,
+        'installId': install,
+        'generation': 1,
+        'signature': 'A' * 86,
+      };
       final erases = <Object?>[];
       Map<String, Object?> scope() => {
         'owner': owner,
@@ -159,6 +173,8 @@ void main() {
       var nativeGenerations = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
+          case 'syncInstallIdGet':
+            return {'installId': install};
           case 'readOwnerState':
             return {'enabled': !cleared, 'epoch': cleared ? 1 : 0};
           case 'syncEnrollmentJournal':
@@ -172,8 +188,18 @@ void main() {
                     'phase': 'confirmed',
                     'actionDigest': 'b' * 64,
                   };
+          case 'syncDisableNotices':
+            expectSync(call.arguments, {'owner': owner});
+            return {
+              'notices': [if (queuedReport) notice],
+            };
+          case 'syncAcknowledgeDisabled':
+            acknowledged.add(call.arguments);
+            queuedReport = false;
+            return true;
           case 'syncDisableBound':
             erases.add(call.arguments);
+            queuedReport = action == 'report';
             cleared = true;
             return {
               'seedsPurged': true,
@@ -218,6 +244,14 @@ void main() {
                 'expires_at': 5,
               },
             ),
+            '/auth/native/renew' when online => (
+              status: 200,
+              body: {
+                'access': 'synthetic-bearer',
+                'access_expires_at':
+                    DateTime.now().millisecondsSinceEpoch + 3600000,
+              },
+            ),
             '/auth/native/renew' => (status: 503, body: null),
             _ => throw StateError('Unexpected auth network path $path'),
           },
@@ -236,8 +270,25 @@ void main() {
       await t.pumpWidget(
         buildAndroidNativeRootForTest(
           session: session,
-          request: (_, _, {body, query, required bearer}) async {
+          request: (method, path, {body, query, required bearer}) async {
             bearerCalls++;
+            if (online && path == '/v1/manage/session') {
+              return SessionResponse(200, jsonEncode({'ownerId': owner}));
+            }
+            if (online && path == '/v1/manage/seed-sync/report-disabled') {
+              expectSync(method, 'POST');
+              expectSync(bearer, 'synthetic-bearer');
+              sent.add(jsonDecode(body!));
+              return SessionResponse(
+                200,
+                jsonEncode({
+                  'state': 'retired',
+                  'keyId': notice['keyId'],
+                  'installId': install,
+                  'generation': 1,
+                }),
+              );
+            }
             return const SessionResponse(503, '{}');
           },
         ),
@@ -314,6 +365,25 @@ void main() {
           expect(erases, isEmpty);
         }
         expect(bearerCalls, 0);
+        if (action == 'report') {
+          expect(queuedReport, isTrue);
+          expect(sent, isEmpty);
+          expect(acknowledged, isEmpty);
+          online = true;
+          await session.forceRenew();
+          await settleUI();
+          expect(session.phase, NativeSessionPhase.signedIn);
+          expect(sent, [notice]);
+          expect(acknowledged, [
+            {
+              'owner': owner,
+              'keyId': notice['keyId'],
+              'installId': install,
+              'generation': 1,
+            },
+          ]);
+          expect(queuedReport, isFalse);
+        }
         await t.pumpWidget(const SizedBox.shrink());
         if (hasPending) {
           final reopened = EncryptedWorkspaceDatabase.open(

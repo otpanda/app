@@ -25,6 +25,7 @@ import 'native_workspace_admission.dart';
 import 'native_workspace_coordinator.dart';
 import 'native_workspace_sync_mount.dart';
 import 'native_offline_enrollment.dart';
+import '../offline_totp/seed_disable_reporter.dart';
 import '../offline_totp/seed_sync_coordinator.dart';
 import '../offline_totp/seed_sync_http.dart';
 import 'native_offline_setting.dart';
@@ -176,6 +177,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   bool _admitting = false;
   late final NativeOfflineEnrollment offlineEnrollment;
   late final SeedStatusCoordinator offlineStatus;
+  late final SeedDisableReporter offlineDisableReporter;
   late final SeedSyncCoordinator offlinePull;
   bool _pulling = false;
   Future<void> _pullOfflineCodes() async {
@@ -201,6 +203,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   void _offlineEnrollmentChanged() {
     if (offlineEnrollment.confirmed) unawaited(_pullOfflineCodes());
+  }
+
+  Future<void> _reportOfflineDisabled(String owner) async {
+    final identity = controller.identityEpoch;
+    bool current() =>
+        mounted &&
+        !_signingOut &&
+        _onlineOwner == owner &&
+        controller.phase == NativeSessionPhase.signedIn &&
+        controller.identityEpoch == identity &&
+        localLock.ready &&
+        !localLock.locked &&
+        localLock.foreground;
+    await offlineDisableReporter.drain(owner, current);
   }
 
   String? _onlineOwner;
@@ -366,6 +382,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           return;
         }
         _onlineOwner = owner;
+        unawaited(_reportOfflineDisabled(owner));
         offlineEnrollment.bindOwner(owner);
         await offlineEnrollment.refresh();
         // A sign-in that left an offline-key grant enrolls this phone now, with no
@@ -622,6 +639,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     );
     const seedChannel = MethodChannel('app.otpanda/seed-custody');
     final seedNative = SeedSyncChannel(seedChannel);
+    offlineDisableReporter = SeedDisableReporter(
+      list: seedNative.disableNotices,
+      acknowledge: seedNative.acknowledgeDisabled,
+      post: bridge.reportOfflineDisabled,
+    );
     final statusNative = SeedStatusChannel(seedChannel);
     final statusTransport = SeedStatusHttp();
     offlineStatus = SeedStatusCoordinator(
@@ -658,6 +680,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       sync: seedNative,
       onRetired: offlineRuntime.retireLocalCodesThrough,
       onEraseCheck: offlineRuntime.setEraseCheck,
+      onLocalDisabled: (owner) => unawaited(_reportOfflineDisabled(owner)),
       isCurrent: _enrollmentCurrent,
       hasLocalAuthority: _hasLocalOfflineAuthority,
 

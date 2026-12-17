@@ -1096,9 +1096,28 @@ fun main() {
         check(handler.handle("syncDisableBound", args) == ChannelReply.Err("DISABLE_REFUSED"))
         check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
         permitted = true
+        r.ss.writeDown = true
+        check(handler.handle("syncDisableBound", args) == ChannelReply.Err("ERASE_INCOMPLETE"))
+        r.ss.writeDown = false
+        check(r.ss.docs == docs && r.sv.keys.keys == aliases && r.cv.keys.isNotEmpty())
+        check(r.c.disableNotices("o").isEmpty() && !r.c.erasePending("o"))
+        var noticeAtDelete = false
+        r.sv.onDelete = { noticeAtDelete = r.c.disableNotices("o").single().keyId == en.keyId }
         val erased = handler.handle("syncDisableBound", args) as ChannelReply.Ok
         check((erased.value as Map<*, *>)["retiredThrough"] == 0L)
         check(!r.custody.readOwnerState("o").enabled && r.cv.keys.isEmpty() && r.c.enrolled("other"))
+        check(noticeAtDelete)
+        val restarted = r.restart()
+        val n = restarted.disableNotices("o").single()
+        check(n.keyId == en.keyId && n.install == INST && n.generation == 1L)
+        val expected = "[\"otpanda-seed-sync-disable-v1\",\"o\",\"${en.keyId}\",\"$INST\",1]".toByteArray()
+        val der = SeedSyncWire.p1363ToDer(SeedSyncWire.unb64(n.signature, 64))
+        check(verifies(en.publicKey, expected, der) && !verifies(en.publicKey, expected + 0, der))
+        check(!restarted.acknowledgeDisabled("other", en.keyId, INST, 1))
+        check(!restarted.acknowledgeDisabled("o", en.keyId, INST, 2))
+        check(restarted.disableNotices("o") == listOf(n))
+        check(restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
+        check(r.restart().disableNotices("o").isEmpty())
     }
     // 10. owners are independent; the sweep only touches seed-sync aliases that no document references.
     run {
