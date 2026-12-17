@@ -175,6 +175,12 @@ fun main() {
     check(classifyKeyFailure(java.security.InvalidKeyException("x", KeyPermanentlyInvalidatedException())) == CodeResult.Invalidated("key_invalidated"))
     check(classifyKeyFailure(java.security.InvalidKeyException(java.security.ProviderException(UserNotAuthenticatedException()))) == CodeResult.Locked)
     check(classifyKeyFailure(java.security.InvalidKeyException("other")) == CodeResult.Unavailable("key_rejected"))
+    val opaque = java.security.UnrecoverableKeyException("provider refused")
+    check(vaultKeyReadFailure(opaque).kind == VaultException.Kind.UNAVAILABLE)
+    val temporarilyLocked = java.security.UnrecoverableKeyException("wrapped lock").apply { initCause(UserNotAuthenticatedException()) }
+    check(vaultKeyReadFailure(temporarilyLocked).kind == VaultException.Kind.LOCKED)
+    val permanentlyInvalid = java.security.UnrecoverableKeyException("wrapped permanent loss").apply { initCause(KeyPermanentlyInvalidatedException()) }
+    check(vaultKeyReadFailure(permanentlyInvalid).kind == VaultException.Kind.INVALIDATED)
     // Record codec: canonical only, exact version and field count, no duplicates or extras, alias derived, bounded.
     val record = SeedRecord("acct_1", SeedRecord.aliasFor("acct_1"), TotpCalculator.Algorithm.SHA256, 8, 60, "secure_hardware", 5)
     check(SeedRecord.decode(record.encode()) == record)

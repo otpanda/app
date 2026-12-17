@@ -182,6 +182,13 @@ fun classifyKeyFailure(error: Throwable): CodeResult {
     return CodeResult.Unavailable("key_rejected")
 }
 
+/** An opaque UnrecoverableKeyException alone is not proof a key is gone. */
+internal fun vaultKeyReadFailure(error: Exception): VaultException = when (classifyKeyFailure(error)) {
+    CodeResult.Locked -> VaultException(VaultException.Kind.LOCKED, "locked", error)
+    is CodeResult.Invalidated -> VaultException(VaultException.Kind.INVALIDATED, "invalidated", error)
+    else -> VaultException(VaultException.Kind.UNAVAILABLE, "key_lookup_unavailable", error)
+}
+
 /** Bounded read for API 30-32 (InputStream.readNBytes needs API 33). Returns at most [limit] bytes; the caller checks for overflow with limit+1. */
 fun readBounded(stream: java.io.InputStream, limit: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream()
