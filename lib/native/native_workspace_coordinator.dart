@@ -20,7 +20,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required this.keys,
     required this.runtime,
     required this.locallyUnlocked,
-  });
+  }) {
+    runtime.addListener(_runtimeProjectionChanged);
+  }
   final NativeWorkspaceAdmission admission;
   final NativeSeedCustody custody;
   final SecretStore keys;
@@ -31,6 +33,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   bool _disposed = false, _opening = false;
   int _generation = 0;
   int _localDisplayGeneration = 0;
+  int _issuedAuthorityCheck = 0, _settledAuthorityCheck = 0;
+  Object? _hydrationFlight;
   ReadWorkspaceController? _controller;
   int _savedRevision = -1;
   String? _admittedOwner;
@@ -59,6 +63,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         identical(scope, expected) &&
         uploadOnly == retired;
     if (!current() || (retired && !permitRetiredUpload)) return false;
+    final check = ++_issuedAuthorityCheck;
     NativeWorkspaceScope? native;
     try {
       if (!retired) {
@@ -79,7 +84,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     } catch (_) {
       /* An unreadable proof grants nothing. */
     }
-    if (!current()) return false;
+    if (!current() || check < _settledAuthorityCheck) return false;
+    _settledAuthorityCheck = check;
     final allowed = native != null && expected.same(native);
     if (!retired) {
       runtime.suspendNativeAdmission(expected.owner, expected.epoch, !allowed);
@@ -88,8 +94,24 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   bool get uploadOnly => runtime.uploadOnly;
-  bool get hasLocalView =>
-      !uploadOnly && scope != null && runtime.snapshot != null;
+  bool get hasLocalView {
+    final s = scope, saved = runtime.snapshot;
+    return s != null &&
+        saved != null &&
+        runtime.canPresentOrEdit &&
+        saved.ownerId == s.owner &&
+        saved.installId == s.install &&
+        saved.epoch == s.epoch;
+  }
+
+  void _runtimeProjectionChanged() {
+    if (_disposed) return;
+    if (!hasLocalView) {
+      _controller?.withdrawLocalHydration();
+    } else {
+      _hydrate();
+    }
+  }
 
   /// True while the regular screen shows the saved copy.
   bool get offlineView => _controller?.offlineView ?? false;
@@ -108,6 +130,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         identical(scope, expected) &&
         (found == null || !expected.same(found))) {
       _localDisplayGeneration++;
+      if (!uploadOnly) {
+        _settledAuthorityCheck = ++_issuedAuthorityCheck;
+        runtime.suspendNativeAdmission(expected.owner, expected.epoch, true);
+      }
       notifyListeners();
     }
   }
@@ -194,7 +220,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<void> _discover(int generation) async {
     if (_opening || !active(generation)) return;
     _opening = true;
-    final expected = scope;
+    final expected = scope, check = ++_issuedAuthorityCheck;
     try {
       NativeWorkspaceScope? found;
       try {
@@ -204,12 +230,20 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         rethrow;
       }
       _observeLocalDisplayAdmission(expected, found, generation);
-      if (!active(generation) || found == null) return;
+      if (!active(generation) ||
+          found == null ||
+          check < _settledAuthorityCheck) {
+        return;
+      }
       // The root and lock listener can both request discovery on resume.
       // Recheck native admission, but do not close a ready workspace to
       // reopen the exact same scope during the same unlocked generation.
       if (scope?.same(found) == true &&
           runtime.phase == NativeOfflineWorkspacePhase.ready) {
+        if (!uploadOnly && identical(expected, scope)) {
+          _settledAuthorityCheck = check;
+          runtime.suspendNativeAdmission(found.owner, found.epoch, false);
+        }
         return;
       }
       await _open(found, false, generation);
@@ -482,6 +516,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   void bind(ReadWorkspaceController controller) {
     if (_controller == controller) return;
     _controller?.removeListener(_published);
+    _controller?.withdrawLocalHydration();
+    _hydrationFlight = null;
     _controller = controller;
     _savedRevision = -1;
     controller.addListener(_published);
@@ -492,39 +528,59 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (_controller != controller) return;
     controller.removeListener(_published);
     _controller = null;
+    _hydrationFlight = null;
   }
 
   /// Shows the copy saved on this device on the regular screen until the
   /// server's own list arrives. Never replaces a list that already loaded.
   void _hydrate() {
-    if (uploadOnly) return;
     final c = _controller, s = scope, saved = runtime.snapshot;
-    if (c == null ||
-        s == null ||
-        saved == null ||
-        c.hasLoaded ||
-        c.locallyHydrated ||
-        !c.signedIn ||
-        saved.ownerId != s.owner) {
+    if (c == null || s == null || saved == null || _hydrationFlight != null) {
       return;
     }
-    try {
-      c.hydrateUnlocked(
-        saved,
-        owner: s.owner,
-        install: s.install,
-        epoch: s.epoch,
-      );
-    } catch (_) {}
+    final generation = _generation;
+    bool current() =>
+        active(generation) &&
+        identical(_controller, c) &&
+        identical(scope, s) &&
+        identical(runtime.snapshot, saved) &&
+        hasLocalView &&
+        !c.hasLoaded &&
+        !c.locallyHydrated &&
+        c.signedIn;
+    if (!current()) return;
+    final flight = _hydrationFlight = Object();
+    unawaited(() async {
+      try {
+        if (!await verifyMountedAuthority(s, permitRetiredUpload: false) ||
+            !current()) {
+          return;
+        }
+        c.hydrateUnlocked(
+          saved,
+          owner: s.owner,
+          install: s.install,
+          epoch: s.epoch,
+        );
+      } catch (_) {
+        // No usable proof or no longer the same controller.
+      } finally {
+        if (identical(_hydrationFlight, flight)) _hydrationFlight = null;
+      }
+    }());
   }
 
   void _published() {
-    if (uploadOnly) return;
+    if (!hasLocalView) {
+      _controller?.withdrawLocalHydration();
+      if (uploadOnly) return;
+    }
     _hydrate();
     final c = _controller, s = scope, generation = _generation;
     if (c == null ||
         s == null ||
         !active(generation) ||
+        (runtime.snapshot != null && !hasLocalView) ||
         c.loading ||
         !c.signedIn ||
         !c.hasLoaded ||
@@ -586,6 +642,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    runtime.removeListener(_runtimeProjectionChanged);
     _controller?.removeListener(_published);
     lock();
     super.dispose();

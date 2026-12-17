@@ -120,8 +120,8 @@ class FixtureV3(private val ctx: Context, private val out: (String) -> Unit) {
             val alias = seedAliases().single()
             real.delete(alias) // behind the core's back: the closest available analogue of a lost key, NOT OS invalidation
             need(errc(call("syncSignSnapshotProof", mapOf("owner" to o, "deviceId" to "device", "generation" to 1L, "epoch" to custody.readOwnerState(o).epoch,
-                "challenge" to chl, "expiresAt" to now + 60_000, "keyId" to keyId))) == "MISSING_KEY", "sign with a deleted key reports MISSING_KEY")
-            need(core.enrolled(o), "a missing key alone does not purge or unenroll")
+                "challenge" to chl, "expiresAt" to now + 60_000, "keyId" to keyId))) == "UNAVAILABLE", "sign with an opaque null lookup fails closed without inferring loss")
+            need(core.enrolled(o), "an ambiguous lookup alone does not purge or unenroll")
             okv(call("syncErase", mapOf("owner" to o, "epoch" to custody.readOwnerState(o).epoch, "trigger" to "sign_out")))
             need(!core.enrolled(o) && statusKey(o) == null, "erase clears the enrollment state")
         }

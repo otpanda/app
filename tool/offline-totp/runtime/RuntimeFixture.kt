@@ -64,7 +64,7 @@ class Fixture(ctx: Context, private val out: (String) -> Unit) {
         }
         "seam-loss" -> {
             vault.delete(SeedRecord.aliasFor("fxsha1")) // simulated key loss; uninstall/reinstall is NOT simulated here
-            need(secure.generate("fxsha1", 59) == CodeResult.KeyMissing, "record without key reports KeyMissing")
+            need(secure.generate("fxsha1", 59) is CodeResult.Unavailable, "opaque Keystore absence fails closed without inferred loss")
             need(!vault.containsAlias(SeedRecord.aliasFor("fxsha1")), "missing key was not recreated")
             need(code("fxsha256") == "46119246", "other accounts unaffected")
             need(secure.reconcile().isEmpty(), "reconcile does not touch records or live keys")

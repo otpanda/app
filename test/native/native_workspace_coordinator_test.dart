@@ -11,8 +11,10 @@ import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/offline_totp/secret_store.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/read_workspace_controller.dart';
 
 import '../offline_totp/fake_seed_custody.dart';
+import '../product_shell_test.dart' show FakeTransport, routes, ok;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -55,6 +57,30 @@ void main() {
         runtime: runtime,
         locallyUnlocked: () => true,
       );
+      final serverRoutes = routes(
+        entries: const [
+          {
+            'entry_id': 'server',
+            'service_name': 'Authenticated',
+            'capabilities': {'manage': true},
+          },
+        ],
+      )..['/v1/manage/session'] = ok({'ownerId': 'owner', 'expiresAt': 120000});
+      final transport = FakeTransport(serverRoutes)..state = 'session-paused';
+      final loaded = ReadWorkspaceController(
+        bridge: transport,
+        clock: () => 59000,
+      );
+      final next = ReadWorkspaceController(
+        bridge: transport,
+        clock: () => 59000,
+      );
+      final hydrated = Completer<void>();
+      loaded.addListener(() {
+        if (loaded.locallyHydrated && !hydrated.isCompleted) {
+          hydrated.complete();
+        }
+      });
       try {
         await c.admitAuthenticated('owner');
         runtime.publishAuthenticated(
@@ -63,12 +89,34 @@ void main() {
             installId: 'I' * 43,
             epoch: 0,
             savedAtMs: 59000,
-            entries: const [],
-            codes: const [],
-            sources: const [],
-            unassigned: const [],
+            entries: const [
+              ManagedEntry('cached', 'Old locally cached entry', 'local', true),
+            ],
+            codes: [
+              ReceivedCode.fromJson({
+                'entryId': 'cached',
+                'code': '123456',
+                'receivedAt': 58000,
+                'expiresAt': 61000,
+              }),
+            ],
+            sources: const [PrivateSource('source', 'sms', 'Cached source')],
+            unassigned: [
+              UnassignedCode.fromJson({
+                'sourceId': 'source',
+                'eventId': 'event',
+                'code': 'ABCDE',
+                'receivedAt': 58000,
+                'expiresAt': 61000,
+              }),
+            ],
           ),
         );
+        c.bind(loaded);
+        await hydrated.future.timeout(const Duration(seconds: 3));
+        expect(loaded.store.entries.single.id, 'cached');
+        expect(loaded.store.visibleCodes(59000).single.value, '123456');
+        expect(loaded.store.visibleUnassigned(59000).single.value, 'ABCDE');
         final scope = c.scope!;
         expect(
           await c.verifyMountedAuthority(scope, permitRetiredUpload: false),
@@ -87,6 +135,34 @@ void main() {
           same(scope),
           reason: 'the native check alone fenced the still-mounted old scope',
         );
+        expect(c.hasLocalView, isFalse);
+        expect(loaded.locallyHydrated, isFalse);
+        expect(loaded.hasLoaded, isFalse);
+        expect(loaded.store.entries, isEmpty);
+        expect(loaded.store.visibleCodes(59000), isEmpty);
+        expect(loaded.store.visibleUnassigned(59000), isEmpty);
+        expect(loaded.store.sources, isEmpty);
+        c.bind(next);
+        await Future<void>.delayed(Duration.zero);
+        expect(next.signedIn, isTrue);
+        expect(next.locallyHydrated, isFalse);
+        expect(next.store.entries, isEmpty);
+        transport.state = 'restored';
+        await next.refresh();
+        expect(next.hasLoaded, isTrue);
+        expect(next.locallyHydrated, isFalse);
+        expect(next.store.ownerId, 'owner');
+        expect(next.store.entries.single.id, 'server');
+        expect(
+          await c.verifyMountedAuthority(scope, permitRetiredUpload: false),
+          isFalse,
+        );
+        expect(
+          next.hasLoaded,
+          isTrue,
+          reason: 'fresh authenticated projection is independent',
+        );
+        expect(next.store.entries.single.id, 'server');
         discovered = true;
         runtime.setEraseCheck('owner', 0);
         expect(
@@ -102,6 +178,8 @@ void main() {
         expect(runtime.canPresentOrEdit, isTrue);
       } finally {
         c.dispose();
+        loaded.dispose();
+        next.dispose();
         runtime.dispose();
         messenger.setMockMethodCallHandler(channel, null);
       }

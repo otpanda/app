@@ -914,7 +914,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           offlineRuntime.canPresentOrEdit &&
           offlineRuntime.snapshot?.ownerId == owner;
       return (
-        current: current,
+        current: stillSameGeneration,
         cached: () => current() ? workspaceSync.savedOrganizationBody() : null,
         observe: (body) {
           if (current() && _onlineOwner == owner) {
@@ -1317,12 +1317,27 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   }
                   return (owner: owner, token: scope!);
                 },
-                cachedOrganizationRead: (owner) {
-                  if (!offlineRuntime.canPresentOrEdit ||
-                      controller.identityEpoch != identityEpoch ||
-                      localLock.lockGeneration != lockGeneration ||
-                      workspace.scope?.owner != owner ||
-                      offlineRuntime.snapshot?.ownerId != owner) {
+                cachedOrganizationAllowed: (owner) =>
+                    workspace.hasLocalView &&
+                    controller.identityEpoch == identityEpoch &&
+                    localLock.lockGeneration == lockGeneration &&
+                    workspace.scope?.owner == owner,
+                cachedOrganizationRead: (owner) async {
+                  final scope = workspace.scope;
+                  bool current() =>
+                      mounted &&
+                      workspace.hasLocalView &&
+                      controller.identityEpoch == identityEpoch &&
+                      localLock.lockGeneration == lockGeneration &&
+                      identical(workspace.scope, scope) &&
+                      scope?.owner == owner;
+                  if (scope == null ||
+                      !current() ||
+                      !await workspace.verifyMountedAuthority(
+                        scope,
+                        permitRetiredUpload: false,
+                      ) ||
+                      !current()) {
                     return null;
                   }
                   return workspaceSync.savedOrganizationBody();

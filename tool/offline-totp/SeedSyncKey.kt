@@ -16,9 +16,8 @@ import java.util.Base64
 //      because a process death in that window (commit failed and delete failed) leaves the durable document saying `active`.
 //   b. purge the owner's seeds (sign-out, owner switch, definitive remote code) or opt the owner out (disable) through NativeSeedCustodyCore. `owed` is cleared only
 //      after the call reports the seeds purged; any failure (custody error, RuntimeException) keeps `owed` durable. Each new erase captures the real native epoch; retries replay that durable capture without advancing again.
-//   c. ALWAYS (try/finally, whatever step b threw) delete the vault alias, then READ BACK (fresh containsAlias) that it is absent. A delete that throws but
-//      leaves the alias absent counts as deleted; deleting an absent alias is not an error. Only then is the deny record cleared. A still-present alias keeps
-//      the deny record; [retryPending] repeats this at app start, foreground and unlock.
+//   c. ALWAYS (try/finally, whatever step b threw) delete the vault alias and wait for the vault's affirmative confirmation. Only then is the
+//      deny record cleared. A still-present or unconfirmed alias keeps the deny record; [retryPending] repeats this at app start, foreground and unlock.
 // A new enrollment always uses a fresh random alias and key id. It never reuses a name. An unresolved deny record of an earlier key does not block it, but an
 // owed purge, an erase intent, or 15 unresolved deny records do (ERASE_INCOMPLETE). Documents hold at most 16 deny records.
 // Corrupt documents: the owner stays unusable, seeds are still purged on erase, nothing is deleted blindly (no owner or alias is grounded), and
@@ -40,6 +39,12 @@ interface SyncKeyVault {
     /** Signs [message] with the alias's key. Throws VaultException (LOCKED, INVALIDATED, UNAVAILABLE). */
     fun sign(alias: String, message: ByteArray): ByteArray
     fun delete(alias: String)
+    /** Return true only with positive evidence that deletion completed. The
+     * default is for vaults whose readback distinguishes absence from error. */
+    fun deleteConfirmed(alias: String): Boolean {
+        try { delete(alias) } catch (_: Exception) {}
+        return !containsAlias(alias)
+    }
 }
 
 /** Durable non-secret enrollment state, one document per owner key. Same contract as [OwnerStateStore] but a SEPARATE store instance (its own directory). */
@@ -786,11 +791,9 @@ class SeedSyncKeyCore(
         return all
     }
 
-    /** Delete, read back FRESH, and only then drop the deny record (persisted). A delete that throws but leaves the alias absent counts as gone; deleting an
-     * absent alias is not an error. A present alias or an unreadable vault keeps the record. */
+    /** A failed or unconfirmed platform operation keeps the durable deny. */
     private fun confirmDeleted(state: SyncState, ref: SyncKeyRef): Boolean {
-        try { vault.delete(ref.alias) } catch (_: Exception) {}
-        val gone = try { !vault.containsAlias(ref.alias) } catch (_: Exception) { false }
+        val gone = try { vault.deleteConfirmed(ref.alias) } catch (_: Exception) { false }
         if (!gone) return false
         state.deny.remove(ref)
         return try { save(state); true } catch (_: SyncKeyFailure) { false } // deny record stays on disk: harmless, retried, alias already absent

@@ -319,6 +319,22 @@ class ReadWorkspaceController extends ChangeNotifier {
     _notify();
   }
 
+  /// Drop only the saved local view. An authenticated refresh may already be
+  /// in flight, or may have replaced it, and must not be cancelled or cleared.
+  void withdrawLocalHydration() {
+    if (_disposed || !locallyHydrated) return;
+    locallyHydrated = false;
+    hasLoaded = false;
+    offlineView = false;
+    contexts = const [];
+    // Keep the existing owner identity, not the local rows. Consumers use it
+    // to distinguish withdrawal from an account change or sign-out.
+    store.clear(keepOwner: true);
+    _cancelSettingsProbe();
+    publishedRevision++;
+    _notify();
+  }
+
   bool get signedIn =>
       !sessionEnded &&
       ['restored', 'session-paused', 'restoring'].contains(bridge.status);
