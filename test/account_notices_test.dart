@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/settings_hub.dart' show settingsPasskeysRoute;
@@ -61,6 +62,15 @@ class StaleBridge extends SecurityBridge {
   }
 }
 
+class _ContinuitySecurityBridge extends SecurityBridge
+    implements SessionContinuityBridge {
+  @override
+  int get accessExpiresAt => 160000;
+
+  @override
+  Future<void> maintain() async {}
+}
+
 void main() {
   testWidgets(
     'first security read failure is a persistent error notice (320px, 2x text)',
@@ -86,7 +96,7 @@ void main() {
   );
 
   testWidgets(
-    'a failed refresh over loaded state is a persistent warning notice (320px, 2x text)',
+    'a failed refresh quietly retains a loaded verification switch (320px, 2x text)',
     (t) async {
       narrow(t);
       final b = SecurityBridge()
@@ -98,15 +108,18 @@ void main() {
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
-      final n = t.widget<OtpNotice>(
-        find.byKey(const Key('security-refresh-failed')),
+      expect(find.byKey(const Key('security-refresh-failed')), findsNothing);
+      expect(
+        find.text('Verification settings could not refresh.'),
+        findsNothing,
       );
-      expect(n.severity, OtpNoticeSeverity.warning);
-      expect(n.dismiss, OtpNoticeDismiss.manual);
-      expect(n.title, 'Verification settings could not refresh.');
-      expect(n.message, 'The last checked state is shown.');
-      expect(n.actionLabel, 'Retry');
-      await checkAlone(t, n);
+      final toggle = t.widget<SwitchListTile>(
+        find.widgetWithText(
+          SwitchListTile,
+          'Extra verification on new devices',
+        ),
+      );
+      expect(toggle.value, isTrue);
       await t.pumpWidget(const SizedBox());
     },
   );
@@ -205,27 +218,39 @@ void main() {
     },
   );
 
-  testWidgets('the refresh-failure Retry starts a new read', (t) async {
-    narrow(t);
-    final b = SecurityBridge()
+  testWidgets('offline retains the last checked switch and disables it', (
+    t,
+  ) async {
+    final b = _ContinuitySecurityBridge()
       ..status = 'restored'
       ..clockNow = 100000;
-    await open(t, b);
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: b,
+          clock: () => 100000,
+          accountOnly: true,
+          navigation: 'settings/account-security',
+          loginEnabled: true,
+          cachedOrganizationRead: (_) async => null,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final row = find.widgetWithText(
+      SwitchListTile,
+      'Extra verification on new devices',
+    );
+    expect(t.widget<SwitchListTile>(row).value, isTrue);
+    expect(t.widget<SwitchListTile>(row).onChanged, isNotNull);
     b.fail = true;
-    b.hint();
+    b.status = 'session-paused';
     await t.pump(const Duration(seconds: 2));
     await t.pumpAndSettle();
-    expect(t.takeException(), isNull);
-    final notice = find.byKey(const Key('security-refresh-failed'));
-    await t.ensureVisible(find.text('Retry'));
-    await t.pumpAndSettle();
-    final before = b.checks;
-    b.fail = false;
-    await t.tap(find.text('Retry'));
-    await t.pumpAndSettle();
-    expect(b.checks, before + 1);
-    expect(notice, findsNothing);
-    expect(t.takeException(), isNull);
+    expect(find.byKey(const Key('settings-offline')), findsOneWidget);
+    expect(t.widget<SwitchListTile>(row).value, isTrue);
+    expect(t.widget<SwitchListTile>(row).onChanged, isNull);
+    expect(find.byKey(const Key('security-refresh-failed')), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
 }

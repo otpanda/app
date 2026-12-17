@@ -222,6 +222,13 @@ void main() {
       ),
     );
     expect(banner.notice, isFalse);
+    // A later valid read does not dismiss an unrelated change error.
+    final reads = b.statusReads;
+    b.hint();
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(b.statusReads, greaterThan(reads));
+    expect(find.textContaining('did not go through'), findsOneWidget);
   });
 
   testWidgets('a failing fresh read is reported, not hidden', (t) async {
@@ -235,7 +242,26 @@ void main() {
     // The change committed but the read-back fails: the page says so (existing
     // run() wording) instead of showing an unverified state as current.
     expect(find.textContaining('could not be confirmed'), findsOneWidget);
+    expect(
+      find.textContaining('Wait for the setting to refresh'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Use Retry'), findsNothing);
     expect(find.textContaining('Try again'), findsNothing);
+    b.failStatus = false;
+    final reads = b.statusReads;
+    b.hint();
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(b.statusReads, greaterThan(reads));
+    expect(
+      b.toggles,
+      1,
+      reason: 'refresh only reads the already accepted change',
+    );
+    expect(_switchOn(t), isTrue);
+    expect(find.textContaining('could not be confirmed'), findsNothing);
+    expect(find.textContaining('Wait for the setting to refresh'), findsNothing);
   });
 
   testWidgets('changes arriving during every read stay bounded (cap 4)', (
@@ -253,11 +279,10 @@ void main() {
     await t.pump(const Duration(seconds: 3));
     b.onStatus = null;
     expect(b.statusReads - before, 4);
-    // The 4th answer is superseded too, so it is never applied as confirmed.
-    expect(
-      find.text('Verification settings could not refresh.'),
-      findsOneWidget,
-    );
+    // The 4th answer is superseded too. Keep the last checked switch without
+    // a refresh warning; user-triggered change failures are covered above.
+    expect(_switchOn(t), isFalse);
+    expect(find.text('Verification settings could not refresh.'), findsNothing);
   });
 
   testWidgets(
