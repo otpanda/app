@@ -1050,8 +1050,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       bridge.realtimeSetForeground(true);
       unawaited(offlineStatus.checkAll());
-      workspace.localLockChanged();
-      unawaited(_admitWorkspace());
+      // The lock widget receives the same lifecycle event. Read its current
+      // foreground/lock state after that observer has had its turn, instead
+      // of mistaking an inactive shade for a new locked workspace.
+      scheduleMicrotask(() {
+        if (!mounted || !_importForeground) return;
+        workspace.localLockChanged();
+        unawaited(_admitWorkspace());
+      });
     } else if (state != AppLifecycleState.inactive) {
       bridge.realtimeSetForeground(false);
       workspace.lock();

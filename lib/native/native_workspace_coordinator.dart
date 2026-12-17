@@ -40,6 +40,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   String? _admittedOwner;
   Future<void> _operations = Future.value();
   ({int generation, Future<void> done})? _discovery;
+  int _discoveryRevision = 0;
   Future<void> _serial(Future<void> Function() action) {
     final next = _operations.catchError((_) {}).then((_) => action());
     _operations = next;
@@ -186,9 +187,19 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   Future<void> discover() {
-    final generation = _generation;
-    final done = _serial(() => _discover(generation));
+    final generation = _generation, revision = ++_discoveryRevision;
+    bool current() => active(generation) && revision == _discoveryRevision;
+    final done = _serial(() => _discover(generation)).whenComplete(() {
+      if (!current()) return;
+      _discovery = null;
+      // Even exact same-scope discovery does not otherwise notify. A warning
+      // hidden while discovery was pending needs a new catalog check now.
+      notifyListeners();
+    });
     _discovery = (generation: generation, done: done);
+    scheduleMicrotask(() {
+      if (current() && _discovery != null) notifyListeners();
+    });
     return done;
   }
 
@@ -312,18 +323,30 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   /// Catalog eligibility for the exact current scope, with uncertainty kept
   /// separate for the Codes banner. Never generates codes.
   Future<bool?> offlineReadiness(String owner) async {
-    final s = scope, generation = _generation;
+    final s = scope;
+    if (s == null || s.owner != owner) return null;
+    final generation = _generation, discoveryRevision = _discoveryRevision;
     final displayGeneration = _localDisplayGeneration;
     bool current() =>
-        s != null &&
-        s.owner == owner &&
         active(generation) &&
         identical(scope, s) &&
+        _discovery == null &&
+        _discoveryRevision == discoveryRevision &&
         _localDisplayGeneration == displayGeneration &&
         hasLocalView;
     if (!current()) return null;
     final ready = await runtime.catalogOfflineReadiness(owner);
-    return current() ? ready : null;
+    if (!current() || ready == null) return null;
+    if (ready) return true;
+    // A complete catalog can be negative for an old warm mount. Require a
+    // fresh, exact native proof before using that result as a warning. This
+    // read only gates the warning; it does not change the workspace authority.
+    try {
+      final admitted = await admission.discover();
+      return current() && admitted != null && s.same(admitted) ? false : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Caller has verified this owner from a fresh authenticated session response.
