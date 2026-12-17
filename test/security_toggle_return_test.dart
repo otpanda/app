@@ -253,11 +253,10 @@ void main() {
     await t.pump(const Duration(seconds: 3));
     b.onStatus = null;
     expect(b.statusReads - before, 4);
-    // The 4th answer is superseded too, so it is never applied as confirmed.
-    expect(
-      find.text('Verification settings could not refresh.'),
-      findsOneWidget,
-    );
+    // The 4th answer is superseded too. Keep the last checked switch without
+    // a refresh warning; user-triggered change failures are covered above.
+    expect(_switchOn(t), isFalse);
+    expect(find.text('Verification settings could not refresh.'), findsNothing);
   });
 
   testWidgets(

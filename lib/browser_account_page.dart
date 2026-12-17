@@ -2683,20 +2683,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               : const SettingsSwitchLoading(),
         )
       else ...[
-        if (securityFailed && !settingsOffline)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OtpNotice(
-              key: const Key('security-refresh-failed'),
-              severity: OtpNoticeSeverity.warning,
-              title: 'Verification settings could not refresh.',
-              message: 'The last checked state is shown.',
-              dismiss: OtpNoticeDismiss.manual,
-              actionLabel: 'Retry',
-              // Null while a read is in flight: Retry shows disabled.
-              onAction: securityLoading ? null : retrySecurity,
-            ),
-          ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Extra verification on new devices'),

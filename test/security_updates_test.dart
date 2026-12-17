@@ -217,7 +217,7 @@ void main() {
       ); // Home only
       expect(
         find.text('Verification settings could not refresh.'),
-        findsOneWidget,
+        findsNothing,
       );
       b.fail = false;
       b.pending = [];
