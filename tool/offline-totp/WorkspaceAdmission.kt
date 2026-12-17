@@ -114,6 +114,7 @@ class WorkspaceAdmissionCore(
     private val localDeviceId: () -> String? = { null },
     /** Read exact authored disposition only after deny-first retirement. */
     private val retiredQueue: (String, String, Long) -> String? = { _, _, _ -> null },
+    private val confirmedSuccessor: (String, String, Long, Long) -> String? = { _, _, _, _ -> null },
 ) {
     private val lock = Any()
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
@@ -254,17 +255,53 @@ class WorkspaceAdmissionCore(
     /** A separate authenticated reopen for delivery/cleanup. Never returned
      * by ordinary discovery, never lets the old epoch generate codes. */
     fun retiredForUpload(owner: String, serverSessionId: String): Pair<WorkspaceScope, String>? = synchronized(lock) {
-        val d = loadDoc() ?: return@synchronized null
-        checkCanary(d, false)
-        val key = workspaceScopeKey(owner, install())
-        val active = d.scopes.firstOrNull { it.key == key && it.ready } ?: return@synchronized null
-        if (d.active != key || !hex64.matches(serverSessionId) ||
-            active.sessionBinding != serverSessionId || sessionBinding(owner) != serverSessionId) fail(AdmissionError.SESSION_MISMATCH)
+        val (_, active) = exactBoundLedger(owner, serverSessionId) ?: return@synchronized null
         val state = custody(owner)
-        if (state.enabled || state.epoch != active.epoch + 1) return@synchronized null
+        if (state.epoch != active.epoch + 1) return@synchronized null
         val mode = retiredQueue(owner, active.install, active.epoch) ?: return@synchronized null
         if (mode !in setOf("keep", "discard")) fail(AdmissionError.CORRUPT)
         scope(active) to mode
+    }
+
+    private fun exactBoundLedger(owner: String, serverSessionId: String): Pair<AdmissionDoc, LedgerScope>? {
+        if (!validCustodyId(owner)) fail(AdmissionError.INVALID_INPUT)
+        val d = loadDoc() ?: return null
+        checkCanary(d, false)
+        val key = workspaceScopeKey(owner, install())
+        val active = d.scopes.firstOrNull { it.key == key && it.ready } ?: return null
+        if (d.active != key || !hex64.matches(serverSessionId) ||
+            active.sessionBinding != serverSessionId || sessionBinding(owner) != serverSessionId) fail(AdmissionError.SESSION_MISMATCH)
+        return d to active
+    }
+
+    /** Read-only predecessor for an authenticated SQLCipher epoch transition.
+     * Even a known owner cannot infer this from an epoch mismatch alone. */
+    fun prepareRollover(owner: String, next: Long, serverSessionId: String): Pair<WorkspaceScope, String>? = synchronized(lock) {
+        checkInput(owner, next)
+        val (_, prior) = exactBoundLedger(owner, serverSessionId) ?: return@synchronized null
+        if (prior.epoch == next) return@synchronized null
+        custodyOk(owner, next)
+        if (prior.epoch + 1 != next) fail(AdmissionError.EPOCH_MISMATCH)
+        val mode = confirmedSuccessor(owner, prior.install, prior.epoch, next) ?: fail(AdmissionError.EPOCH_MISMATCH)
+        if (mode !in setOf("keep", "discard")) fail(AdmissionError.CORRUPT)
+        scope(prior) to mode
+    }
+
+    /** Publishes only after the authenticated caller committed and verified the
+     * exact SQLCipher transition from [previous] to [next]. Rechecks native
+     * proof; no create permission, no changed paths, no retired cache exposed. */
+    fun finishRollover(owner: String, previous: Long, next: Long, serverSessionId: String): WorkspaceScope = synchronized(lock) {
+        checkInput(owner, next)
+        val (doc, prior) = exactBoundLedger(owner, serverSessionId) ?: fail(AdmissionError.NOT_ADMITTED)
+        custodyOk(owner, next)
+        if (prior.epoch == next && previous + 1 == next) return@synchronized scope(prior)
+        if (prior.epoch != previous || previous + 1 != next || confirmedSuccessor(owner, prior.install, previous, next) == null) fail(AdmissionError.EPOCH_MISMATCH)
+        val replacement = LedgerScope(prior.key, owner, prior.install, next, true, true, prior.sessionBinding)
+        doc.scopes[doc.scopes.indexOf(prior)] = replacement
+        saveDoc(doc)
+        val (_, checked) = exactBoundLedger(owner, serverSessionId) ?: fail(AdmissionError.NOT_ADMITTED)
+        if (scope(checked) != scope(replacement)) fail(AdmissionError.UNAVAILABLE)
+        scope(checked)
     }
 
     /** Logout, opt-out or owner switch: durably removes ONLY the cold selection when [owner] is the active one. Never touches the scope, canary, key or database. True when it changed. */

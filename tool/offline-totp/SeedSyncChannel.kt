@@ -86,7 +86,7 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.int(k: String): Int { val v = long(k); if (v < Int.MIN_VALUE || v > Int.MAX_VALUE) throw Bad(); return v.toInt() }
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
-    private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
+    private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
         "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
@@ -117,6 +117,8 @@ class SeedSyncChannelHandler(
             when (method) {
                 "syncEnrollmentJournal" -> { a.exact("owner"); synchronized(lock) {
                     ChannelReply.Ok(core.enrollmentJournal(a.str("owner"))?.let { mapOf("keyId" to it.keyId, "publicKey" to it.publicKey.copyOf(), "installId" to it.installId, "generation" to it.generation, "phase" to it.phase, "actionDigest" to it.actionDigest) }) } }
+                "syncPermitsAutomaticEnrollment" -> { a.exact("owner"); synchronized(lock) {
+                    ChannelReply.Ok(core.permitsAutomaticEnrollment(a.str("owner"))) } }
                 "syncConfirmEnrollment" -> { a.exact("owner", "keyId", "actionDigest"); synchronized(lock) {
                     ChannelReply.Ok(core.confirmEnrollment(a.str("owner"), a.str("keyId"), a.str("actionDigest"))) } }
                 "syncEnroll", "syncPrepareEnrollment" -> { a.exact("owner", "installId", "generation"); val owner = a.str("owner"); val install = a.str("installId")

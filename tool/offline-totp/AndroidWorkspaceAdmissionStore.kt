@@ -22,7 +22,14 @@ class AndroidWorkspaceAdmissionDocs(context: Context, private val dirSync: DirSy
         val atomic = file
         val out = atomic.startWrite()
         try { out.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(out) } catch (e: Exception) { atomic.failWrite(out); throw e }
-        dir.parentFile?.let { dirSync.sync(it) }; dirSync.sync(dir)
+        // AtomicFile can log a sync/rename error without throwing. A
+        // successful adapter write also syncs the actual published file and
+        // checks the exact payload before a caller uses it as admission proof.
+        val target = File(dir, "admission").toPath()
+        java.nio.channels.FileChannel.open(target, java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+        dirSync.sync(dir)
+        dirSync.sync(dir.parentFile ?: throw IOException("admission parent unavailable"))
+        if (read() != text) throw IOException("admission write mismatch")
     }
 }
 

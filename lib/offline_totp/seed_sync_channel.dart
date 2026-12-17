@@ -351,6 +351,14 @@ final class SeedSyncChannel {
     });
   }
 
+  /// The durable preflight for enrollment without a new passkey assertion.
+  Future<bool> permitsAutomaticEnrollment(String owner) async {
+    _owner(owner);
+    final raw = await _call('syncPermitsAutomaticEnrollment', {'owner': owner});
+    if (raw is! bool) _bad();
+    return raw;
+  }
+
   /// Durable read. Null means no enrollment key exists for the owner.
   Future<SeedEnrollmentJournal?> enrollmentJournal(String owner) async {
     _owner(owner);

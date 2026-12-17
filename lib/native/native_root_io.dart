@@ -205,7 +205,30 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   void _offlineEnrollmentChanged() {
-    if (offlineEnrollment.confirmed) unawaited(_pullOfflineCodes());
+    if (offlineEnrollment.confirmed) {
+      if (!offlineEnrollment.busy &&
+          (workspace.uploadOnly || workspace.scope == null)) {
+        unawaited(_admitWorkspace());
+      } else {
+        unawaited(_pullOfflineCodes());
+      }
+    }
+  }
+
+  bool _manualEnableBound(String owner, int nextEpoch) {
+    final scope = workspace.scope;
+    return mounted &&
+        !_signingOut &&
+        workspace.uploadOnly &&
+        scope != null &&
+        scope.owner == owner &&
+        scope.epoch + 1 == nextEpoch &&
+        controller.phase == NativeSessionPhase.signedIn &&
+        _onlineOwner == owner &&
+        localLock.ready &&
+        !localLock.locked &&
+        localLock.foreground &&
+        offlineRuntime.snapshot?.ownerId == owner;
   }
 
   Future<void> _reportOfflineDisabled(String owner) async {
@@ -455,16 +478,25 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 record['sessionId'] is String &&
                 authenticated()) {
               final id = record['sessionId'] as String;
-              if (!offlineEnrollment.enabled) {
-                // This can never run from cold discovery or an owner guess.
-                // A native OFF decision, exact old binding and live server
-                // session are all required for this limited reopen.
-                await workspace.openRetiredForUpload(owner, id, authenticated);
+              if (offlineEnrollment.confirmed &&
+                  await workspace.rolloverAuthenticated(
+                    owner,
+                    id,
+                    authenticated,
+                  )) {
+                final fresh = workspace.scope;
+                if (fresh != null) await _readBoundOfflineAuthority(fresh);
               } else if (scope != null &&
                   scope.owner == owner &&
-                  _offScopeCurrent(scope)) {
+                  _offScopeCurrent(scope) &&
+                  offlineEnrollment.enabled &&
+                  !workspace.uploadOnly) {
                 await workspace.admission.bindSession(scope, id);
                 await _readBoundOfflineAuthority(scope);
+              } else {
+                // Cold reads cannot enter here: native committed OFF, exact
+                // old binding and a live server session are all required.
+                await workspace.openRetiredForUpload(owner, id, authenticated);
               }
             }
           } catch (_) {
@@ -701,7 +733,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       sync: seedNative,
       onRetired: offlineRuntime.retireLocalCodesThrough,
       onEraseCheck: offlineRuntime.setEraseCheck,
-      onLocalDisabled: (owner) => unawaited(_reportOfflineDisabled(owner)),
+      onLocalDisabled: (owner) {
+        unawaited(_reportOfflineDisabled(owner));
+        unawaited(_admitWorkspace());
+      },
+      allowManualEnable: _manualEnableBound,
       isCurrent: _enrollmentCurrent,
       hasLocalAuthority: _hasLocalOfflineAuthority,
 
@@ -1191,7 +1227,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       controller.phase == NativeSessionPhase.signedIn &&
                       _onlineOwner != null &&
                       !workspace.offlineView &&
-                      !workspace.uploadOnly &&
+                      (offlineEnrollment.enabled ||
+                          (workspace.uploadOnly &&
+                              offlineRuntime.snapshot != null)) &&
                       !_signingOut,
                   canDisable: _boundOffScope != null,
                   captureDisable: _captureOfflineDisable,

@@ -6,6 +6,7 @@ import '../local_codes_display.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
+import '../offline_totp/native_workspace_unlock.dart';
 import '../offline_totp/secret_store.dart';
 import '../read_workspace_controller.dart';
 import 'native_workspace_admission.dart';
@@ -285,6 +286,62 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         authenticated: authenticated,
       );
     });
+  }
+
+  Future<bool> rolloverAuthenticated(
+    String owner,
+    String sessionId,
+    bool Function() authenticated,
+  ) async {
+    final generation = _generation;
+    var published = false;
+    await _serial(() async {
+      bool current() => active(generation) && authenticated();
+      if (!current()) return;
+      final state = await custody.readOwnerState(owner);
+      if (!current() || !state.enabled || scope?.epoch == state.epoch) return;
+      final prepared = await admission.prepareRollover(
+        owner,
+        state.epoch,
+        sessionId,
+      );
+      if (!current() || prepared == null) return;
+      final previous = prepared.scope;
+      // Close old database and remove its dispatch authority before changing
+      // its epoch. A response for the retired mount cannot update the new one.
+      scope = null;
+      _localDisplayGeneration++;
+      runtime.lock();
+      await NativeWorkspaceUnlockSession.advanceRetiredEpoch(
+        keys: keys,
+        namespace: previous.namespace,
+        path: previous.path,
+        owner: owner,
+        install: previous.install,
+        previous: previous.epoch,
+        next: state.epoch,
+        discard: prepared.discard,
+        current: current,
+      );
+      if (!current()) return;
+      final next = await admission.finishRollover(
+        previous,
+        state.epoch,
+        sessionId,
+      );
+      if (!current()) return;
+      // Do not stage any previously published Codes view as new data. Wait
+      // for the first genuinely refreshed authenticated result for this scope.
+      final controller = _controller;
+      _savedRevision = controller?.publishedRevision ?? -1;
+      await _open(next, false, generation, authenticated: authenticated);
+      if (!current() || scope?.same(next) != true) return;
+      published = true;
+      if (controller != null && !controller.suspended) {
+        unawaited(controller.refresh());
+      }
+    });
+    return published;
   }
 
   void bind(ReadWorkspaceController controller) {

@@ -337,7 +337,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     try {
       while (true) {
         final session = _session, store = pendingAdds;
-        if (session == null || store == null || _disposed) return confirmed;
+        if (session == null || store == null || snapshot == null || _disposed) {
+          return confirmed;
+        }
         final all = store.list();
         if (all.isEmpty) return confirmed;
         final nonce = all.first.batchNonce;
@@ -449,8 +451,11 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       final catalog = await custody.readCatalog(saved.ownerId);
       final have = {for (final e in catalog.entries) e.entryId};
       final pending = store.list();
+      final uploadOnly = store.database.rolloverUploadOnly();
       for (final p in pending) {
-        if (!have.contains(p.localId)) await _provision(custody, p);
+        if (!have.contains(p.localId) && !uploadOnly.contains(p.localId)) {
+          await _provision(custody, p);
+        }
       }
       // Left over from a crash after the server confirmed a key.
       final keep = {for (final p in pending) p.localId};

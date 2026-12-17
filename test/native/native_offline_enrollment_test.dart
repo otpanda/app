@@ -204,6 +204,42 @@ void main() {
     expect(c.confirmed, isFalse);
   });
 
+  test('a cold sign-in grant cannot finish a canceled manual ON', () async {
+    final custody = FakeSeedCustody();
+    await custody.clearOwner('owner', epoch: 0);
+    await custody.enableOwner('owner', epoch: 1);
+    var queried = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'syncPermitsAutomaticEnrollment');
+          expect(call.arguments, {'owner': 'owner'});
+          queried = true;
+          return false;
+        });
+    final api = FakeApi(), native = FakeNative();
+    final c = NativeOfflineEnrollment(
+      enrollment: SeedEnrollmentCoordinator(
+        native: native,
+        api: api,
+        passkey: FakePasskey(),
+        isCurrent: (_) async => true,
+      ),
+      custody: custody,
+      sync: SeedSyncChannel(channel),
+      isCurrent: (_) async => true,
+      installId: () async => 'I' * 43,
+    )..bindOwner('owner');
+    addTearDown(c.dispose);
+    await c.setUp(grant: const SeedEnrollGrant('grant', 'secret'));
+    expect(queried, isTrue);
+    expect(api.calls, isEmpty);
+    expect(native.calls, isEmpty);
+    expect(c.confirmed, isFalse);
+    await c.setUp();
+    expect(api.calls, contains('stepUpBegin'));
+    expect(c.confirmed, isTrue);
+  });
+
   test('owner change during install lookup cannot launch enrollment', () async {
     final pending = Completer<String>();
     final native = FakeNative(), api = FakeApi();

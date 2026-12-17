@@ -24,6 +24,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     required this.isCurrent,
     required this.installId,
     this.hasLocalAuthority,
+    this.allowManualEnable,
     this.onRetired,
     this.onEraseCheck,
     this.onLocalDisabled,
@@ -34,6 +35,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   final Future<bool> Function(String) isCurrent;
   final Future<String> Function() installId;
   final bool Function(String owner)? hasLocalAuthority;
+  final bool Function(String owner, int epoch)? allowManualEnable;
   Future<bool> _canReadState(String owner) async =>
       hasLocalAuthority?.call(owner) == true || await isCurrent(owner);
   final void Function(String owner, int through)? onRetired;
@@ -73,7 +75,8 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
         return;
       }
       enabled = state.enabled;
-      confirmed = journal?.phase == SeedEnrollmentPhase.confirmed;
+      confirmed =
+          state.enabled && journal?.phase == SeedEnrollmentPhase.confirmed;
       _emit();
     } catch (_) {
       if (!_disposed && generation == _generation) {
@@ -130,19 +133,22 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
         }
         return;
       }
+      // Explicit OFF must survive an interrupted manual ON after custody
+      // was enabled but before the new enrollment was verified. The durable
+      // native preflight also refuses unreadable or unsettled retirement.
+      if (grant != null &&
+          (!state.enabled || !await sync.permitsAutomaticEnrollment(who))) {
+        return;
+      }
       if (!state.enabled) {
-        // A sign-in grant never reverses an opt-out: signing in must not
-        // clear it. Only the explicit setup action re-enables.
-        if (grant != null) {
-          debugPrint(
-            'otpanda: offline auto-enrollment skipped: custody off, opt-out kept',
-          );
-          return;
-        }
         // Reversible ON (#526): the owner opted out (OFF erased this
         // device's keys). Re-enable custody at the current post-erase epoch
         // — it never rewinds — then enroll a fresh key below. An uncertain
         // erase keeps setup blocked above (eraseUnknown), never here.
+        if (allowManualEnable?.call(who, state.epoch) == false) {
+          message = 'Offline setup could not verify this device. Existing data was kept.';
+          return;
+        }
         try {
           await custody.enableOwner(who, epoch: state.epoch);
         } catch (_) {
@@ -301,9 +307,9 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       // local discard was interrupted. Do not clear the guard on a failed drop.
       if (!discardPending) _finishEraseCheck(who);
       if (!sameOwner()) return;
-      if (proof != null) onLocalDisabled?.call(who);
       enabled = false;
       confirmed = false;
+      if (proof != null) onLocalDisabled?.call(who);
       message = discardPending
           ? 'Offline codes are off. Queued changes were not sent.'
           : erased.complete

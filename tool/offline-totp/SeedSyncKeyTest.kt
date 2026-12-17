@@ -1132,6 +1132,18 @@ fun main() {
         check(restarted.acknowledgeDisabled("o", en.keyId, INST, 1))
         check(r.restart().disableNotices("o").isEmpty())
         check(r.c.retiredOfflineQueue("o", INST, 0) == OffQueueChoice.DISCARD)
+        check(!r.restart().permitsAutomaticEnrollment("o"))
+        r.custody.enableOwner("o", 1)
+        val afterCanceled = r.restart()
+        check(!afterCanceled.permitsAutomaticEnrollment("o"))
+        check(afterCanceled.permitsAutomaticEnrollment("other"))
+        check(afterCanceled.confirmedSuccessor("o", INST, 0, 1) == null)
+        val fresh = afterCanceled.prepareEnrollment("o", INST, 1)
+        val freshAction = SeedSyncWire.enrollActionDigest("o", INST, fresh.keyId, fresh.publicKey, 1)
+        afterCanceled.signEnrollment("o", fresh.keyId, freshAction) { byteArrayOf(1) }
+        check(afterCanceled.confirmEnrollment("o", fresh.keyId, freshAction))
+        check(afterCanceled.confirmedSuccessor("o", INST, 0, 1) == OffQueueChoice.DISCARD)
+        check(afterCanceled.confirmedSuccessor("o", "J".repeat(22), 0, 1) == null)
     }
     // A rename may be visible despite a failed confirm. No physical delete
     // before a subsequent checked flush proves that exact notice+deny state.

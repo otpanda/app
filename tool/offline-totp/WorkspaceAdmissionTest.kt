@@ -24,12 +24,13 @@ private class Rig {
     val docs = Docs(); val canary = Canary(); val install = Install()
     var localDevice: String? = null
     var queue: String? = null
+    var successor: String? = null
     val owners = HashMap<String, CustodyOwnerState>(); var ownersDown = false; var prepareDown = false; var prepared = 0; var n = 0
     fun core() = WorkspaceAdmissionCore(docs, canary, install,
         { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) },
         { k -> "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
-        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue })
+        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue }, { _, _, _, _ -> successor })
 }
 private fun err(w: () -> Any?): AdmissionError? = try { w(); null } catch (e: AdmissionFailure) { e.error }
 private fun want(e: AdmissionError, w: () -> Any?) { val got = err(w); chk(got == e, "expected $e got $got") }
@@ -249,6 +250,18 @@ fun main() {
         r.owners[A] = CustodyOwnerState(1, true)
         want(AdmissionError.EPOCH_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
         chk(r.docs.text == bound)
+        unavailable(restarted, AdmissionError.EPOCH_MISMATCH)
+        want(AdmissionError.EPOCH_MISMATCH) { restarted.prepareRollover(A, 1, id) }
+        r.successor = "discard"
+        chk(restarted.prepareRollover(A, 1, id) == (s to "discard"))
+        chk(r.docs.text == bound, "preparation is read only; cannot admit during the SQLite transition")
+        want(AdmissionError.SESSION_MISMATCH) { restarted.finishRollover(A, 0, 1, "d".repeat(64)) }
+        want(AdmissionError.EPOCH_MISMATCH) { restarted.finishRollover(A, 1, 1, id) }
+        val advanced = restarted.finishRollover(A, 0, 1, id)
+        chk(advanced == s.copy(epoch = 1L) && r.core().requireBoundSession(A, s.install, 1) == advanced)
+        chk(r.core().finishRollover(A, 0, 1, id) == advanced, "ambiguous reply can be retried")
+        chk(r.core().prepareRollover(A, 1, id) == null)
+        r.docs.text = bound
         r.owners.clear()
         restarted.invalidate(A); restarted.admit(A, 0); restarted.confirm(A, 0)
         want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }

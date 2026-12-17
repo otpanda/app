@@ -413,8 +413,31 @@ class SeedSyncKeyCore(
     internal fun retiredOfflineQueue(owner: String, install: String, epoch: Long): OffQueueChoice? = synchronized(lock) {
         checkOwner(owner)
         val state = load(owner)
-        if (owner in intents || state.owed != Owed.NONE || state.active != null) return@synchronized null
+        if (owner in intents || state.owed != Owed.NONE) return@synchronized null
         state.retiredOff.singleOrNull { it.install == install && it.epoch == epoch }?.queue
+    }
+
+    /** Explicit OFF remains in force for enrollment authority even when a
+     * manual setup enabled custody and then stopped before passkey verification. */
+    internal fun permitsAutomaticEnrollment(owner: String): Boolean = synchronized(lock) {
+        checkOwner(owner)
+        val st = load(owner)
+        if (owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty()) return@synchronized false
+        val state = custody.readOwnerState(owner)
+        state.enabled && st.retiredOff.isEmpty()
+    }
+
+    /** A manual OFF recorded the predecessor, and a different enrollment is
+     * now confirmed after explicit re-enable at exactly the next epoch. */
+    internal fun confirmedSuccessor(owner: String, install: String, previous: Long, next: Long): OffQueueChoice? = synchronized(lock) {
+        checkOwner(owner)
+        if (next != previous + 1 || owner in intents) return@synchronized null
+        val st = load(owner)
+        if (st.owed != Owed.NONE || st.deny.isNotEmpty() ||
+            st.active == null || st.activeInstall != install || st.enrollmentPhase != "confirmed") return@synchronized null
+        val state = custody.readOwnerState(owner)
+        if (!state.enabled || state.epoch != next) return@synchronized null
+        st.retiredOff.singleOrNull { it.install == install && it.epoch == previous }?.queue
     }
 
     internal fun disableNotices(owner: String): List<SeedDisableNotice> = synchronized(lock) {

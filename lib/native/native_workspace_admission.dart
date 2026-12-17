@@ -141,6 +141,58 @@ class NativeWorkspaceAdmission {
     return (scope: scope, discard: raw['queue'] == 'discard');
   }
 
+  Future<({NativeWorkspaceScope scope, bool discard})?> prepareRollover(
+    String owner,
+    int next,
+    String sessionId,
+  ) async {
+    final raw = await channel.invokeMapMethod<Object?, Object?>(
+      'prepareRollover',
+      {'owner': owner, 'next': next, 'sessionId': sessionId},
+    );
+    if (raw == null) return null;
+    final scope = NativeWorkspaceScope.parse(raw['scope']);
+    if (raw.length != 2 ||
+        scope.owner != owner ||
+        scope.epoch + 1 != next ||
+        !{'keep', 'discard'}.contains(raw['queue'])) {
+      throw StateError('Invalid workspace predecessor');
+    }
+    return (scope: scope, discard: raw['queue'] == 'discard');
+  }
+
+  Future<NativeWorkspaceScope> finishRollover(
+    NativeWorkspaceScope previous,
+    int next,
+    String sessionId,
+  ) async {
+    final raw = await channel.invokeMapMethod<Object?, Object?>(
+      'finishRollover',
+      {
+        'owner': previous.owner,
+        'previous': previous.epoch,
+        'next': next,
+        'sessionId': sessionId,
+      },
+    );
+    if (raw == null || raw.length != 1) {
+      throw StateError('Workspace rollover unavailable');
+    }
+    final scope = NativeWorkspaceScope.parse(raw['scope']);
+    if (!scope.same(
+      NativeWorkspaceScope(
+        previous.owner,
+        previous.install,
+        next,
+        previous.namespace,
+        previous.path,
+      ),
+    )) {
+      throw StateError('Workspace successor mismatch');
+    }
+    return scope;
+  }
+
   Future<void> invalidate(String owner) async {
     final raw = await channel.invokeMapMethod<Object?, Object?>('invalidate', {
       'owner': owner,

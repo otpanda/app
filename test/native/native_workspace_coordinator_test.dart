@@ -16,6 +16,164 @@ import '../offline_totp/fake_seed_custody.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('verified re-ON resumes an interrupted epoch write without reprovisioning the retained queue', () async {
+    const owner = 'owner';
+    final dir = Directory.systemTemp.createTempSync('workspace-rollover-');
+    final keys = FakeSecretStore(), custody = FakeSeedCustody();
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    final install = 'A' * 43, sessionId = 'b' * 64;
+    final scope = {
+      'owner': owner,
+      'install': install,
+      'epoch': 0,
+      'namespace': 'workspace',
+      'path': '${dir.path}/db',
+    };
+    var published = 0, failPublish = true, create = true, current = true;
+    const channel = MethodChannel('test/rollover');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map;
+      final visible = {...scope, 'epoch': published};
+      switch (call.method) {
+        case 'admit':
+          final reply = {'scope': visible, 'createAllowed': create};
+          create = false;
+          return reply;
+        case 'confirm':
+          return {'scope': visible};
+        case 'retiredForUpload':
+          expect(args, {'owner': owner, 'sessionId': sessionId});
+          return {'scope': scope, 'queue': 'keep'};
+        case 'prepareRollover':
+          expect(args, {'owner': owner, 'next': 1, 'sessionId': sessionId});
+          return published == 0 ? {'scope': scope, 'queue': 'keep'} : null;
+        case 'finishRollover':
+          expect(args, {
+            'owner': owner,
+            'previous': 0,
+            'next': 1,
+            'sessionId': sessionId,
+          });
+          if (failPublish) throw PlatformException(code: 'native-ack-lost');
+          published = 1;
+          return {
+            'scope': {...scope, 'epoch': 1},
+          };
+      }
+      throw StateError('Unexpected call');
+    });
+    final c = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(channel: channel),
+      custody: custody,
+      keys: keys,
+      runtime: runtime,
+      locallyUnlocked: () => true,
+    );
+    NativeWorkspaceSnapshot live(int epoch) => NativeWorkspaceSnapshot(
+      ownerId: owner,
+      installId: install,
+      epoch: epoch,
+      savedAtMs: 59000,
+      entries: const [ManagedEntry('server-entry', 'Service', '', true, true)],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+    try {
+      await c.admitAuthenticated(owner);
+      runtime.publishAuthenticated(live(0));
+      expect(
+        await runtime.addKeysOffline([
+          OtpAccount(
+            issuer: 'Synthetic',
+            accountName: 'pending',
+            secret: Uint8List.fromList(List.filled(20, 9)),
+          ),
+        ]),
+        isTrue,
+      );
+      final oldPending = runtime.pendingAddIds.single;
+      await custody.clearOwner(owner, epoch: 0);
+      await c.openRetiredForUpload(owner, sessionId, () => current);
+      expect(c.hasLocalView, isFalse);
+      expect(runtime.pendingAddIds, {oldPending});
+      expect(
+        await runtime.localBatchBody(
+          [oldPending],
+          windowSeconds: 20,
+          fromSeconds: 0,
+        ),
+        isNull,
+      );
+      await custody.enableOwner(owner, epoch: 1);
+      await expectLater(
+        c.rolloverAuthenticated(owner, sessionId, () => current),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(published, 0);
+      expect(c.hasLocalView, isFalse);
+      current = false;
+      expect(
+        await c.rolloverAuthenticated(owner, sessionId, () => current),
+        isFalse,
+      );
+      current = true;
+      failPublish = false;
+      expect(
+        await c.rolloverAuthenticated(owner, sessionId, () => current),
+        isTrue,
+      );
+      expect(c.scope?.epoch, 1);
+      expect(
+        runtime.snapshot,
+        isNull,
+        reason: 'old snapshot must never hydrate the successor',
+      );
+      expect(runtime.pendingAddIds, {oldPending});
+      runtime.publishAuthenticated(live(1));
+      await runtime.restorePendingCustody();
+      expect(
+        (await custody.readCatalog(owner)).entries,
+        isEmpty,
+        reason: 'the old queued key stays upload-only',
+      );
+      expect(
+        await runtime.localBatchBody(
+          [oldPending],
+          windowSeconds: 20,
+          fromSeconds: 0,
+        ),
+        isNull,
+      );
+      await custody.provision(
+        ownerId: owner,
+        entryId: 'server-entry',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: 6,
+        period: 30,
+        seed: Uint8List.fromList(List.filled(20, 8)),
+        epoch: 1,
+      );
+      await runtime.refreshLocalCodes();
+      final batch = await runtime.localBatchBody(
+        ['server-entry', oldPending],
+        windowSeconds: 20,
+        fromSeconds: 0,
+      );
+      expect(batch, isNotNull);
+      expect((await custody.readCatalog(owner)).entries.map((e) => e.entryId), [
+        'server-entry',
+      ]);
+    } finally {
+      c.dispose();
+      runtime.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+      dir.deleteSync(recursive: true);
+    }
+  });
   test('authenticated admission creates once, confirms, cold discovers independently and logout invalidates', () async {
     final dir = Directory.systemTemp.createTempSync('workspace-coordinator-');
     final keys = FakeSecretStore(), custody = FakeSeedCustody();
@@ -94,6 +252,7 @@ void main() {
           value: (entry['codes'] as List).first as String,
         );
       }
+
       runtime.publishAuthenticated(
         NativeWorkspaceSnapshot(
           ownerId: 'owner',
