@@ -28,12 +28,14 @@ private class Rig {
     var localDevice: String? = null
     var queue: String? = null
     var successor: String? = null
+    var autoPrevious: String? = null; var autoNext: String? = null
     val owners = HashMap<String, CustodyOwnerState>(); var ownersDown = false; var prepareDown = false; var prepared = 0; var n = 0
     fun core() = WorkspaceAdmissionCore(docs, canary, install,
         { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) },
         { k -> "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
-        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue }, { _, _, _, _ -> successor })
+        { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue }, { _, _, _, _ -> successor },
+        { _, _, _ -> autoPrevious }, { _, _, _, _ -> autoNext })
 }
 private fun err(w: () -> Any?): AdmissionError? = try { w(); null } catch (e: AdmissionFailure) { e.error }
 private fun want(e: AdmissionError, w: () -> Any?) { val got = err(w); chk(got == e, "expected $e got $got") }
@@ -280,6 +282,34 @@ fun main() {
         r.owners.clear()
         restarted.invalidate(A); restarted.admit(A, 0); restarted.confirm(A, 0)
         want(AdmissionError.SESSION_MISMATCH) { restarted.requireBoundSession(A, s.install, 0) }
+    }
+    // Automatic proof is independent of permission to reopen retained work.
+    run {
+        val r = Rig(); val c = r.core(); r.localDevice = "device-a"
+        c.admit(A, 0); val s = c.confirm(A, 0)
+        val id = java.security.MessageDigest.getInstance("SHA-256").digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray()).joinToString("") { "%02x".format(it) }
+        c.bindSession(A, 0, id)
+        chk(c.automaticRecovery(A, id) == null)
+        r.owners[A] = CustodyOwnerState(1, false)
+        r.autoPrevious = "key_lost"
+        chk(c.automaticRecovery(A, id) == (s to "key_lost"))
+        chk(c.retiredForUpload(A, id) == null, "automatic proof cannot reopen the old queue")
+        want(AdmissionError.DISABLED) { c.prepareAutomaticRecovery(A, 1, id) }
+        r.owners[A] = CustodyOwnerState(1, true)
+        want(AdmissionError.EPOCH_MISMATCH) { c.prepareAutomaticRecovery(A, 1, id) }
+        r.autoNext = "key_lost"
+        want(AdmissionError.EPOCH_MISMATCH) { c.prepareRollover(A, 1, id) }
+        chk(c.prepareAutomaticRecovery(A, 1, id) == (s to "key_lost"))
+        r.localDevice = "device-b"
+        want(AdmissionError.SESSION_MISMATCH) { c.automaticRecovery(A, id) }
+        want(AdmissionError.SESSION_MISMATCH) { c.finishAutomaticRecovery(A, 0, 1, "key_lost", id) }
+        r.localDevice = "device-a"
+        want(AdmissionError.EPOCH_MISMATCH) { c.finishAutomaticRecovery(A, 0, 1, "revoked", id) }
+        want(AdmissionError.CORRUPT) { c.finishAutomaticRecovery(A, 0, 1, "keep", id) }
+        val advanced = c.finishAutomaticRecovery(A, 0, 1, "key_lost", id)
+        chk(advanced == s.copy(epoch = 1L) && c.automaticRecovery(A, id) == null)
+        chk(r.core().finishAutomaticRecovery(A, 0, 1, "key_lost", id) == advanced)
+        chk(!c.admit(A, 1).createAllowed)
     }
     println("PASS workspace admission core and channel tests (JVM fakes; not device file-system evidence)")
 }

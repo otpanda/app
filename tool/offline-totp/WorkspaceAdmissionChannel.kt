@@ -17,7 +17,7 @@ class WorkspaceAdmissionChannelHandler(private val core: WorkspaceAdmissionCore)
     private fun Map<*, *>.long(k: String): Long = when (val v = this[k]) { is Long -> v; is Int -> v.toLong(); else -> throw Bad() }
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
     private fun scopeMap(s: WorkspaceScope) = mapOf("owner" to s.owner, "install" to s.install, "epoch" to s.epoch, "namespace" to s.namespace, "path" to s.path)
-    private val known = setOf("discover", "admit", "confirm", "invalidate", "bindSession", "requireBoundSession", "retiredForUpload", "prepareRollover", "finishRollover")
+    private val known = setOf("discover", "admit", "confirm", "invalidate", "bindSession", "requireBoundSession", "retiredForUpload", "prepareRollover", "finishRollover", "automaticRecovery", "prepareAutomaticRecovery", "finishAutomaticRecovery")
 
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) return ChannelReply.NotImplemented
@@ -46,6 +46,18 @@ class WorkspaceAdmissionChannelHandler(private val core: WorkspaceAdmissionCore)
                 "finishRollover" -> {
                     a.exact("owner", "previous", "next", "sessionId")
                     ChannelReply.Ok(mapOf("scope" to scopeMap(core.finishRollover(a.str("owner"), a.long("previous"), a.long("next"), a.str("sessionId")))))
+                }
+                "automaticRecovery" -> {
+                    a.exact("owner", "sessionId")
+                    ChannelReply.Ok(core.automaticRecovery(a.str("owner"), a.str("sessionId"))?.let { (scope, reason) -> mapOf("scope" to scopeMap(scope), "reason" to reason) })
+                }
+                "prepareAutomaticRecovery" -> {
+                    a.exact("owner", "next", "sessionId")
+                    ChannelReply.Ok(core.prepareAutomaticRecovery(a.str("owner"), a.long("next"), a.str("sessionId"))?.let { (scope, reason) -> mapOf("scope" to scopeMap(scope), "reason" to reason) })
+                }
+                "finishAutomaticRecovery" -> {
+                    a.exact("owner", "previous", "next", "reason", "sessionId")
+                    ChannelReply.Ok(mapOf("scope" to scopeMap(core.finishAutomaticRecovery(a.str("owner"), a.long("previous"), a.long("next"), a.str("reason"), a.str("sessionId")))))
                 }
                 "invalidate" -> { a.exact("owner"); ChannelReply.Ok(mapOf("invalidated" to core.invalidate(a.str("owner")))) }
                 else -> ChannelReply.NotImplemented

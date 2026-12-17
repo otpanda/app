@@ -42,6 +42,8 @@ object SeedCustodyHost {
             localDeviceId = { context.getSharedPreferences("otpanda_native", Context.MODE_PRIVATE).getString("device_id", null) },
             retiredQueue = { owner, install, epoch -> syncCore.retiredOfflineQueue(owner, install, epoch)?.name?.lowercase() },
             confirmedSuccessor = { owner, install, previous, next -> syncCore.confirmedSuccessor(owner, install, previous, next)?.name?.lowercase() },
+            automaticPredecessor = { owner, install, previous -> syncCore.automaticPredecessor(owner, install, previous)?.name?.lowercase() },
+            automaticSuccessor = { owner, install, previous, next -> syncCore.confirmedAutomaticSuccessor(owner, install, previous, next)?.name?.lowercase() },
         )
         val admission = WorkspaceAdmissionChannelHandler(admissionCore)
         val sync = SeedSyncChannelHandler(

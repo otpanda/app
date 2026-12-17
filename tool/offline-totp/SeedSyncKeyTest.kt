@@ -1156,6 +1156,18 @@ fun main() {
         check(c.automaticPredecessor("o", INST, 0) == AutomaticRetirement.KEY_LOST)
         check(c.nativeLossReceipt("o", INST) == SeedSyncKeyCore.NativeLossReceipt(0, true, true))
         check(c.nativeLossReceipt("o", "J".repeat(22)) == null)
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == null)
+        r.custody.enableOwner("o", 1)
+        val successor = c.prepareEnrollment("o", INST, 1)
+        val successorAction = SeedSyncWire.enrollActionDigest("o", INST, successor.keyId, successor.publicKey, 1)
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == null)
+        c.signEnrollment("o", successor.keyId, successorAction) { byteArrayOf(1) }
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == null)
+        check(c.confirmEnrollment("o", successor.keyId, successorAction))
+        check(c.confirmedAutomaticSuccessor("o", INST, 0, 1) == AutomaticRetirement.KEY_LOST)
+        check(c.confirmedAutomaticSuccessor("o", "J".repeat(22), 0, 1) == null)
+        check(c.confirmedSuccessor("o", INST, 0, 1) == null)
+
         check(c.retiredOfflineQueue("o", INST, 0) == null && c.disableNotices("o").isEmpty())
         check(!c.permitsAutomaticEnrollment("o") && r.cv.keys.size == 1)
     }

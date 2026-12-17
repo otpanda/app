@@ -491,6 +491,15 @@ class SeedSyncKeyCore(
         found.reason
     }
 
+    internal fun confirmedAutomaticSuccessor(owner: String, install: String, previous: Long, next: Long): AutomaticRetirement? = synchronized(lock) {
+        if (next != previous + 1 || !custody.readOwnerState(owner).enabled) return@synchronized null
+        val reason = automaticPredecessor(owner, install, previous) ?: return@synchronized null
+        val st = load(owner)
+        val proof = st.retiredAutomatic.singleOrNull { it.install == install && it.epoch == previous && it.reason == reason } ?: return@synchronized null
+        if (st.active == null || st.active?.keyId == proof.keyId || st.activeInstall != install || st.enrollmentPhase != "confirmed") return@synchronized null
+        reason
+    }
+
     /** A manual OFF recorded the predecessor, and a different enrollment is
      * now confirmed after explicit re-enable at exactly the next epoch. */
     internal fun confirmedSuccessor(owner: String, install: String, previous: Long, next: Long): OffQueueChoice? = synchronized(lock) {

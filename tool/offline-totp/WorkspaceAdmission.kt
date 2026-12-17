@@ -117,6 +117,8 @@ class WorkspaceAdmissionCore(
     /** Read exact authored disposition only after deny-first retirement. */
     private val retiredQueue: (String, String, Long) -> String? = { _, _, _ -> null },
     private val confirmedSuccessor: (String, String, Long, Long) -> String? = { _, _, _, _ -> null },
+    private val automaticPredecessor: (String, String, Long) -> String? = { _, _, _ -> null },
+    private val automaticSuccessor: (String, String, Long, Long) -> String? = { _, _, _, _ -> null },
 ) {
     private val lock = Any()
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
@@ -317,12 +319,54 @@ class WorkspaceAdmissionCore(
         custodyOk(owner, next)
         if (prior.epoch == next && previous + 1 == next) return@synchronized scope(prior)
         if (prior.epoch != previous || previous + 1 != next || confirmedSuccessor(owner, prior.install, previous, next) == null) fail(AdmissionError.EPOCH_MISMATCH)
-        val replacement = LedgerScope(prior.key, owner, prior.install, next, true, true, prior.sessionBinding)
+        publishEpoch(doc, prior, next, serverSessionId)
+    }
+
+    private fun publishEpoch(doc: AdmissionDoc, prior: LedgerScope, next: Long, sessionId: String): WorkspaceScope {
+        val replacement = LedgerScope(prior.key, prior.owner, prior.install, next, true, true, prior.sessionBinding)
         doc.scopes[doc.scopes.indexOf(prior)] = replacement
         saveDoc(doc)
-        val (_, checked) = exactBoundLedger(owner, serverSessionId) ?: fail(AdmissionError.NOT_ADMITTED)
+        val (_, checked) = exactBoundLedger(prior.owner, sessionId) ?: fail(AdmissionError.NOT_ADMITTED)
         if (scope(checked) != scope(replacement)) fail(AdmissionError.UNAVAILABLE)
-        scope(checked)
+        return scope(checked)
+    }
+
+    private fun automaticReason(reason: String): String {
+        if (reason !in setOf("revoked", "generation_changed", "key_lost")) fail(AdmissionError.CORRUPT)
+        return reason
+    }
+
+    /** Proof only. An automatic record never grants access to the old cache
+     * or dispatch authority for its encrypted queue. */
+    fun automaticRecovery(owner: String, sessionId: String): Pair<WorkspaceScope, String>? = synchronized(lock) {
+        val (_, old) = exactBoundLedger(owner, sessionId) ?: return@synchronized null
+        if (custody(owner).epoch != old.epoch + 1) return@synchronized null
+        val reason = automaticPredecessor(owner, old.install, old.epoch) ?: return@synchronized null
+        scope(old) to automaticReason(reason)
+    }
+
+    /** Separate post-passkey proof. There is no automatic Keep/Discard. */
+    fun prepareAutomaticRecovery(owner: String, next: Long, sessionId: String): Pair<WorkspaceScope, String>? = synchronized(lock) {
+        checkInput(owner, next)
+        val (_, old) = exactBoundLedger(owner, sessionId) ?: return@synchronized null
+        if (old.epoch == next) return@synchronized null
+        custodyOk(owner, next)
+        if (old.epoch + 1 != next) fail(AdmissionError.EPOCH_MISMATCH)
+        val reason = automaticSuccessor(owner, old.install, old.epoch, next) ?: fail(AdmissionError.EPOCH_MISMATCH)
+        scope(old) to automaticReason(reason)
+    }
+
+    /** Publishes the one exact successor after existing SQLCipher committed
+     * an automatic transition. Neither this nor a restart issues create. */
+    fun finishAutomaticRecovery(owner: String, previous: Long, next: Long, reason: String, sessionId: String): WorkspaceScope = synchronized(lock) {
+        checkInput(owner, next)
+        if (previous !in 0 until CUSTODY_MAX_SAFE_INT || previous + 1 != next) fail(AdmissionError.EPOCH_MISMATCH)
+        val (doc, old) = exactBoundLedger(owner, sessionId) ?: fail(AdmissionError.NOT_ADMITTED)
+        custodyOk(owner, next)
+        if (automaticSuccessor(owner, old.install, previous, next) != automaticReason(reason)) fail(AdmissionError.EPOCH_MISMATCH)
+        if (old.epoch == next) return@synchronized scope(old)
+        if (old.epoch != previous) fail(AdmissionError.EPOCH_MISMATCH)
+        publishEpoch(doc, old, next, sessionId)
     }
 
     /** Logout, opt-out or owner switch: durably removes ONLY the cold selection when [owner] is the active one. Never touches the scope, canary, key or database. True when it changed. */
