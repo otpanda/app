@@ -22,6 +22,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required this.runtime,
     required this.locallyUnlocked,
     this.locallyMayPresent,
+    this.foregroundGeneration,
   }) {
     runtime.addListener(_runtimeProjectionChanged);
   }
@@ -31,6 +32,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   final NativeOfflineWorkspaceRuntime runtime;
   final bool Function() locallyUnlocked;
   final bool Function()? locallyMayPresent;
+  final int Function()? foregroundGeneration;
   NativeWorkspaceScope? scope;
   bool unavailable = false;
   bool _disposed = false, _opening = false;
@@ -75,9 +77,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required bool permitRetiredUpload,
   }) async {
     final generation = _generation;
+    final foreground = foregroundGeneration?.call();
     final retired = uploadOnly;
     bool current() =>
         active(generation) &&
+        foregroundGeneration?.call() == foreground &&
         identical(scope, expected) &&
         uploadOnly == retired;
     if (!current() || (retired && !permitRetiredUpload)) return false;

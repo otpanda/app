@@ -215,6 +215,12 @@ class _ProductShellState extends State<ProductShell>
         // Keep previously checked glyphs, but reject any in-flight generation
         // or clipboard request that spans a loss of focus.
         _localReadGeneration++;
+        // A revoked foreground copy did not disprove the existing code. Its
+        // late answer cannot alter the retained presentation or write a copy.
+        for (final slot in _localPeriods.values) {
+          slot.checkingCopy = false;
+        }
+        if (mounted) setState(() {});
       }
     }
     queueBatchSelection();

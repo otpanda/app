@@ -84,6 +84,8 @@ void main() {
     'frequency-cached',
     'focus-inactive',
     'focus-background',
+    'focus-copy',
+    'focus-local-edit',
     'focus-biometric-grace',
     'disconnect',
     'disconnect-catalog-unavailable',
@@ -164,6 +166,12 @@ void main() {
       final cache = NativeWorkspaceCache(db)..save(snapshot);
       if (cachedOrder) cache.saveCodesFrequency({'ranked': 19});
       if (focus) {
+        db.transaction(
+          () => db.put('syncState', 'bootstrap', {
+            'revision': 1,
+            'incarnations': {entry: 'focus-pinned', second: 'focus-other'},
+          }),
+        );
         DurableOrganizationOutbox(db).refreshBaseline(
           revision: 1,
           document: {
@@ -424,6 +432,7 @@ void main() {
         return {'key': key()};
       });
       var nativeGenerations = 0;
+      Completer<void>? heldGeneration;
       native('seed-custody', (call) async {
         switch (call.method) {
           case 'syncInstallIdGet':
@@ -550,6 +559,11 @@ void main() {
             };
           case 'generate':
             nativeGenerations++;
+            final held = heldGeneration;
+            if (held != null) {
+              heldGeneration = null;
+              await held.future;
+            }
             if (automatic && simulateLoss) {
               cleared = true;
               throw PlatformException(code: 'MISSING_KEY');
@@ -823,13 +837,76 @@ void main() {
         expect(digits, findsOneWidget);
         expect(pinned(), isTrue);
         expect(pinsFirst(), isTrue);
+        final copied = <String>[];
+        Completer<void>? copyGate, editGate;
+        Future<bool>? editOutcome;
+        final bridge =
+            t.widget<BrowserAccountPage>(find.byType(BrowserAccountPage)).bridge
+                as NativeSessionBridge;
+        if (action == 'focus-copy') {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copied.add((call.arguments as Map)['text'] as String);
+            }
+            return null;
+          });
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          final before = nativeGenerations;
+          copyGate = heldGeneration = Completer<void>();
+          t
+              .widget<InkWell>(
+                find.ancestor(of: digits, matching: find.byType(InkWell)).first,
+              )
+              .onTap!();
+          await t.pump();
+          expect(
+            nativeGenerations,
+            before + 1,
+            reason: 'a real fresh post-tap read is held',
+          );
+          expect(
+            digits,
+            findsNothing,
+            reason: 'a pending copy masks the old period while focused',
+          );
+        } else if (action == 'focus-local-edit') {
+          editGate = heldDiscovery = Completer<void>();
+          editOutcome = bridge
+              .renameEntry(entry, 'Do not enqueue')
+              .then((_) => true, onError: (Object _) => false);
+          await t.pump();
+          expect(
+            heldDiscoveries,
+            greaterThan(0),
+            reason: 'old edit is held in fresh native verification',
+          );
+          expect(bridge.unsyncedCount, 0);
+        }
         final generated = nativeGenerations;
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-        if (action != 'focus-inactive') {
+        if (action == 'focus-background' ||
+            lockingFocus ||
+            action == 'focus-local-edit') {
           t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
           t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         }
+        if (copyGate != null) {
+          await t.pump();
+          expect(
+            digits,
+            findsOneWidget,
+            reason: 'blur releases only the pending copy mask',
+          );
+        }
         await settleUi();
+        expect(copied, isEmpty);
         expect(digits, findsOneWidget);
         expect(pinned(), isTrue);
         expect(pinsFirst(), isTrue);
@@ -861,11 +938,44 @@ void main() {
           expect(lock.locked, isTrue);
           expect(lockPlatform.checks, 1);
         }
-        if (action != 'focus-inactive') {
+        if (action == 'focus-background' ||
+            lockingFocus ||
+            action == 'focus-local-edit') {
           t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
           t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         }
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        if (copyGate != null) {
+          await t.pump();
+          expect(
+            digits,
+            findsOneWidget,
+            reason: 'old copy is still held after refocus',
+          );
+          copyGate.complete();
+          await t.pump();
+          expect(
+            copied,
+            isEmpty,
+            reason: 'the crossing copy must never reach clipboard',
+          );
+          expect(digits, findsOneWidget);
+        }
+        if (editGate != null) {
+          await t.pump();
+          heldDiscovery = null;
+          editGate.complete();
+          expect(await editOutcome, isFalse);
+          expect(
+            bridge.unsyncedCount,
+            0,
+            reason: 'the pre-blur edit cannot enqueue after resume',
+          );
+          await settleUi();
+          // A newly started edit still has foreground authority.
+          await bridge.renameEntry(entry, 'Fresh after focus');
+          expect(bridge.unsyncedCount, 1);
+        }
         await settleUi();
         if (lockingFocus) {
           expect(find.text('OTPanda is locked'), findsOneWidget);
@@ -876,7 +986,7 @@ void main() {
         }
         expect(digits, findsOneWidget);
         expect(pinned(), isTrue);
-        expect(pinsFirst(), isTrue);
+        if (editGate == null) expect(pinsFirst(), isTrue);
         await t.pumpWidget(const SizedBox.shrink());
         return;
       }

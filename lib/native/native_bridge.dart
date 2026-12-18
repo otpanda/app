@@ -64,6 +64,11 @@ typedef HeaderRequest = Future<SessionResponse> Function(
 /// difference is where the bearer comes from (NativeSessionController).
 /// Runtime passkey, key and session adapters determine whether a protected
 /// action can run. Planned native features are not build-time opt-ins.
+typedef LocalWorkspaceLease = ({
+  bool Function() current,
+  Future<bool> Function() verify,
+});
+
 class NativeSessionBridge
     implements
         UnsyncedWorkBridge,
@@ -871,9 +876,11 @@ class NativeSessionBridge
   /// Keeps a rename offline when the server cannot be reached. Null in
   /// builds without an offline workspace.
   bool Function(String entryId, String field, String value)? offlineTextEdit;
-  Future<bool> Function()? verifyLocalWorkspace;
-  Future<bool> _canUseLocalWorkspace() async =>
-      await verifyLocalWorkspace?.call() ?? true;
+  LocalWorkspaceLease Function()? captureLocalWorkspace;
+
+  Future<bool> _verifyLocalWorkspace(LocalWorkspaceLease? lease) async =>
+      lease == null ||
+      (lease.current() && await lease.verify() && lease.current());
 
   /// Count of changes still waiting to sync, from the offline queue.
   int Function()? unsyncedWork;
@@ -935,6 +942,7 @@ class NativeSessionBridge
 
   @override
   Future<void> renameEntry(String entryId, String label) async {
+    final local = captureLocalWorkspace?.call();
     final v = label.trim();
     if (!_entryId.hasMatch(entryId) || v.isEmpty || v.length > 120) {
       throw StateError('Entry change required');
@@ -945,7 +953,8 @@ class NativeSessionBridge
         'label': v,
       }, unreachableAsOffline: true);
     } on _EntryEditUnreachable {
-      if (!await _canUseLocalWorkspace() ||
+      if (!await _verifyLocalWorkspace(local) ||
+          local?.current() == false ||
           !(offlineTextEdit?.call(entryId, 'label', v) ?? false)) {
         throw StateError('Not confirmed');
       }
@@ -954,6 +963,7 @@ class NativeSessionBridge
 
   @override
   Future<void> updateAccount(String entryId, String? account) async {
+    final local = captureLocalWorkspace?.call();
     final v = account?.trim();
     if (!_entryId.hasMatch(entryId) ||
         (account != null && (v!.isEmpty || v.length > 120))) {
@@ -966,7 +976,8 @@ class NativeSessionBridge
       }, unreachableAsOffline: true);
     } on _EntryEditUnreachable {
       if (v == null ||
-          !await _canUseLocalWorkspace() ||
+          !await _verifyLocalWorkspace(local) ||
+          local?.current() == false ||
           !(offlineTextEdit?.call(entryId, 'account', v) ?? false)) {
         throw StateError('Not confirmed');
       }
@@ -1340,10 +1351,12 @@ class NativeSessionBridge
     if (utf8.encode(body).length > 131072) {
       return const SessionResponse(413, '{}');
     }
+    final local = captureLocalWorkspace?.call();
     final epoch = controller.identityEpoch;
     bool current() => epoch == controller.identityEpoch;
     Future<SessionResponse> offline() async {
-      if (!await _canUseLocalWorkspace() ||
+      if (!await _verifyLocalWorkspace(local) ||
+          local?.current() == false ||
           !current() ||
           controller.phase == NativeSessionPhase.signedOut ||
           controller.phase == NativeSessionPhase.signInRequired) {
@@ -1381,6 +1394,7 @@ class NativeSessionBridge
         (method == 'GET' && body.isNotEmpty)) {
       throw StateError('Organization request required');
     }
+    final local = captureLocalWorkspace?.call();
     final identity = controller.identityEpoch;
     final readScope = method == 'GET' ? organizationReadScope?.call() : null;
     bool current() =>
@@ -1410,11 +1424,15 @@ class NativeSessionBridge
       // The server cannot be reached: the same screen keeps working from the
       // copy saved on this device, and a pin or tag change waits in the queue.
       if (method == 'GET') {
-        final saved = await _canUseLocalWorkspace() && current()
+        final saved =
+            await _verifyLocalWorkspace(local) &&
+                local?.current() != false &&
+                current()
             ? readScope?.cached()
             : null;
         if (saved != null) return CachedOrganizationResponse(saved);
-      } else if (await _canUseLocalWorkspace() &&
+      } else if (await _verifyLocalWorkspace(local) &&
+          local?.current() != false &&
           current() &&
           (offlineOrganizationSave?.call(body) ?? false)) {
         return const SessionResponse(200, '{"ok":true}');
@@ -1423,7 +1441,8 @@ class NativeSessionBridge
     }
     if (method == 'GET' &&
         r.status == 200 &&
-        await _canUseLocalWorkspace() &&
+        await _verifyLocalWorkspace(local) &&
+        local?.current() != false &&
         current()) {
       readScope?.observe(r.body);
     }
@@ -1707,6 +1726,7 @@ class NativeSessionBridge
         secret.length > 2048) {
       throw StateError('Invalid authenticator details');
     }
+    final local = captureLocalWorkspace?.call();
     SessionResponse done;
     try {
       done = await _call(
@@ -1724,7 +1744,9 @@ class NativeSessionBridge
     } catch (_) {
       done = _paused;
     }
-    if (identical(done, _paused) && await _canUseLocalWorkspace()) {
+    if (identical(done, _paused) &&
+        await _verifyLocalWorkspace(local) &&
+        local?.current() != false) {
       // The server cannot be reached: the key is saved on this device and the
       // server part waits in the queue.
       final id = await offlineAddTotp?.call(label, account, secret, catalogId);

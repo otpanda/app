@@ -375,15 +375,20 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       String path,
       Map<String, dynamic> body,
     )
-    post,
-  ) async {
-    if (_uploading) return 0;
+    post, {
+    bool Function()? isCurrent,
+  }) async {
+    bool permitted() => !_disposed && (isCurrent?.call() ?? true);
+    if (_uploading || !permitted()) return 0;
     _uploading = true;
     var confirmed = 0;
     try {
       while (true) {
         final session = _session, store = pendingAdds;
-        if (session == null || store == null || snapshot == null || _disposed) {
+        if (session == null ||
+            store == null ||
+            snapshot == null ||
+            !permitted()) {
           return confirmed;
         }
         final all = store.list();
@@ -408,7 +413,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         } catch (_) {
           return confirmed; // Outcome unknown: same nonce next time.
         }
-        if (_disposed || _session != session) return confirmed;
+        if (!permitted() || _session != session) return confirmed;
         final ids = reply.body?['entryIds'];
         final saved =
             (reply.status == 200 || reply.status == 201) &&

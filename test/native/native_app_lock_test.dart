@@ -202,9 +202,14 @@ void main() {
       () async {
         final (clock, _, c) = await unlocked();
         c.background();
+        // The OS suspended Dart: change only the independent wall clock,
+        // with no timer pump before the same frame's resume check.
         clock.wall = clock.wall.add(const Duration(minutes: 10));
+        expect(c.locked, isFalse);
+        expect(c.mayPresent, isFalse, reason: 'expired during suspension');
         c.resume();
         expect(c.locked, true);
+        expect(c.mayPresent, isFalse);
       },
     );
 
