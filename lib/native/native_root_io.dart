@@ -128,6 +128,8 @@ Widget buildAndroidNativeRootForTest({
   JsonPost? phonePost,
   RealtimeConnector? phoneConnect,
   RealtimeConnector? realtimeConnector,
+  LocalLockController? localLock,
+  int Function()? workspaceClock,
 }) => _Boot(
   google: AndroidGoogleSource(),
   sessionOverride: session,
@@ -135,6 +137,8 @@ Widget buildAndroidNativeRootForTest({
   phonePostOverride: phonePost,
   phoneConnectOverride: phoneConnect,
   realtimeOverride: realtimeConnector,
+  localLockOverride: localLock,
+  workspaceClock: workspaceClock,
 );
 
 class _Boot extends StatefulWidget {
@@ -145,6 +149,8 @@ class _Boot extends StatefulWidget {
     this.phonePostOverride,
     this.phoneConnectOverride,
     this.realtimeOverride,
+    this.localLockOverride,
+    this.workspaceClock,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
@@ -154,6 +160,8 @@ class _Boot extends StatefulWidget {
 
   /// Test seam for the main realtime socket; production passes null.
   final RealtimeConnector? realtimeOverride;
+  final LocalLockController? localLockOverride;
+  final int Function()? workspaceClock;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -248,8 +256,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   Future<void> _reportOfflineDisabled(String owner) async {
     final identity = controller.identityEpoch, lock = localLock.lockGeneration;
+    final foreground = _foregroundLease();
     bool current() =>
-        mounted &&
+        foreground() &&
         !_signingOut &&
         _onlineOwner == owner &&
         controller.phase == NativeSessionPhase.signedIn &&
@@ -398,11 +407,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         identical(_boundOffScope, scope)) {
       return;
     }
+    final foreground = _foregroundLease();
     final identity = controller.identityEpoch, lock = localLock.lockGeneration;
     _pendingOffScope = scope;
     try {
       await workspace.admission.requireBoundSession(scope);
-      if (!offlineRuntime.canPresentOrEdit ||
+      if (!foreground() ||
+          !offlineRuntime.canPresentOrEdit ||
           !_offScopeCurrent(scope) ||
           controller.identityEpoch != identity ||
           localLock.lockGeneration != lock ||
@@ -424,8 +435,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final scope = _boundOffScope;
     if (scope == null) return null;
     final owner = scope.owner;
+    final foreground = _foregroundLease();
     final identity = controller.identityEpoch, lock = localLock.lockGeneration;
     bool current() =>
+        foreground() &&
         _hasLocalOfflineAuthority(owner) &&
         identical(_boundOffScope, scope) &&
         offlineEnrollment.owner == owner &&
@@ -674,12 +687,24 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final passkeys = AndroidPasskeySource();
   bool ready = false;
   bool _importForeground = true;
+  int _foregroundGeneration = 0;
+
+  bool Function() _foregroundLease() {
+    final generation = _foregroundGeneration;
+    return () =>
+        mounted &&
+        _importForeground &&
+        localLock.foreground &&
+        _foregroundGeneration == generation;
+  }
+
   final _foreground = ForegroundSettle();
   final _importPicker = AndroidImportPicker();
   final _exportSaver = AndroidExportSaver();
   OwnerBoundImportCoordinator? _importCoordinator;
   (int, String)? _importCoordinatorKey;
-  final localLock = LocalLockController(ChannelLocalLock());
+  late final localLock =
+      widget.localLockOverride ?? LocalLockController(ChannelLocalLock());
   late final lockNavigation = LockNavigationObserver(localLock);
   void _lockChanged() {
     navigationHistory.blocked = !localLock.ready || localLock.locked;
@@ -814,7 +839,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       ),
     );
     offlineRuntime = NativeOfflineWorkspaceRuntime(
-      clock: () => DateTime.now().millisecondsSinceEpoch,
+      clock:
+          widget.workspaceClock ?? () => DateTime.now().millisecondsSinceEpoch,
+      foregroundGeneration: () => _foregroundGeneration,
     );
     workspace = NativeWorkspaceCoordinator(
       admission: NativeWorkspaceAdmission(),
@@ -823,6 +850,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       runtime: offlineRuntime,
       locallyUnlocked: () =>
           localLock.ready && !localLock.locked && localLock.foreground,
+      locallyMayPresent: () => localLock.mayPresent,
+      foregroundGeneration: () => _foregroundGeneration,
     );
     const seedChannel = MethodChannel('app.otpanda/seed-custody');
     final seedNative = SeedSyncChannel(seedChannel);
@@ -892,10 +921,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     offlineRuntime.addListener(_workspaceChanged);
     bool Function() queueAuthority() {
       final scope = workspace.scope;
+      final foreground = _foregroundLease();
       final lock = localLock.lockGeneration,
           identity = controller.identityEpoch;
       return () =>
-          mounted &&
+          foreground() &&
           !_signingOut &&
           scope != null &&
           identical(workspace.scope, scope) &&
@@ -924,23 +954,34 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           current();
     }
 
-    bridge.verifyLocalWorkspace = () async {
+    bridge.captureLocalWorkspace = () {
       final scope = workspace.scope;
+      final foreground = _foregroundLease();
       final identity = controller.identityEpoch,
           lock = localLock.lockGeneration;
-      return scope != null &&
-          await workspace.verifyMountedAuthority(
-            scope,
-            permitRetiredUpload: false,
-          ) &&
-          mounted &&
+      bool current() =>
+          foreground() &&
+          !_signingOut &&
+          scope != null &&
           identical(workspace.scope, scope) &&
           offlineRuntime.canPresentOrEdit &&
           controller.identityEpoch == identity &&
           localLock.lockGeneration == lock;
+      return (
+        current: current,
+        verify: () async =>
+            scope != null &&
+            current() &&
+            await workspace.verifyMountedAuthority(
+              scope,
+              permitRetiredUpload: false,
+            ) &&
+            current(),
+      );
     };
     workspaceSync = NativeWorkspaceSyncMount(
       runtime: offlineRuntime,
+      captureForegroundAuthority: _foregroundLease,
       request: (path, body) => bridge.workspaceMetadataPost(
         path,
         body,
@@ -961,6 +1002,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.organizationReadScope = () {
       final identity = controller.identityEpoch;
+      final foreground = _foregroundLease();
       final generation = localLock.lockGeneration;
       final scope = workspace.scope;
       final owner = scope?.owner;
@@ -969,7 +1011,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           owner != null &&
           offlineRuntime.snapshot?.ownerId == owner;
       bool stillSameGeneration() =>
-          mounted &&
+          foreground() &&
           controller.identityEpoch == identity &&
           localLock.lockGeneration == generation &&
           identical(workspace.scope, scope);
@@ -1117,6 +1159,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _importForeground = state == AppLifecycleState.resumed;
+    if (!_importForeground) {
+      _foregroundGeneration++;
+      if (_workspaceInitialized) workspaceSync.foregroundAway();
+    }
     _foreground.update(state);
     if (state == AppLifecycleState.resumed) {
       bridge.realtimeSetForeground(true);
@@ -1124,14 +1170,22 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       // The lock widget receives the same lifecycle event. Read its current
       // foreground/lock state after that observer has had its turn, instead
       // of mistaking an inactive shade for a new locked workspace.
+      final foreground = _foregroundLease();
       scheduleMicrotask(() {
-        if (!mounted || !_importForeground) return;
+        if (!foreground()) return;
         workspace.localLockChanged();
+        workspaceSync.foregroundRestored();
         unawaited(_admitWorkspace());
       });
     } else if (state != AppLifecycleState.inactive) {
       bridge.realtimeSetForeground(false);
-      workspace.lock();
+      // The workspace's read/write lease remains foreground-only. Keep only
+      // its existing presentation authority through the app-lock grace.
+      if (state == AppLifecycleState.detached ||
+          !localLock.mayPresent ||
+          workspace.uploadOnly) {
+        workspace.lock();
+      }
     }
   }
 
@@ -1274,13 +1328,18 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       controller.phase == NativeSessionPhase.offline ||
                       workspace.offlineView,
                   localAdd: (accounts) async {
-                    final ok = await offlineRuntime.addKeysOffline(accounts);
-                    if (ok) workspaceSync.nudge();
+                    final current = _foregroundLease();
+                    final ok = await offlineRuntime.addKeysOffline(
+                      accounts,
+                      isCurrent: current,
+                    );
+                    if (ok && current()) workspaceSync.nudge();
                     return ok;
                   },
                 );
               }
               final page = BrowserAccountPage(
+                clock: widget.workspaceClock,
                 pendingSignIns: session == null
                     ? null
                     : ClientSecondFactorPending(
@@ -1336,13 +1395,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
+                mayRetainLocalDisplay: () =>
+                    mounted &&
+                    !_signingOut &&
+                    localLock.mayPresent &&
+                    controller.identityEpoch == identityEpoch &&
+                    localLock.lockGeneration == lockGeneration &&
+                    workspace.hasPresentationView,
                 localWorkspaceCodes: (owner, {periodStarts}) async {
                   // A cold offline renewal has no in-memory server session.
                   // Only this local-only callback may instead use the
                   // already-discovered, unlocked workspace for this owner.
                   final localScope = session == null ? workspace.scope : null;
                   final localLockGeneration = localLock.lockGeneration;
-                  bool current() {
+                  bool sameSession() {
                     if (!mounted || controller.identityEpoch != identityEpoch) {
                       return false;
                     }
@@ -1353,16 +1419,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     }
                     return controller.phase == NativeSessionPhase.offline &&
                         controller.session == null &&
-                        localLock.ready &&
-                        !localLock.locked &&
-                        localLock.foreground &&
-                        localLock.lockGeneration == localLockGeneration &&
                         localScope != null &&
                         identical(workspace.scope, localScope) &&
-                        localScope.owner == owner &&
-                        offlineRuntime.snapshot?.ownerId == owner;
+                        localScope.owner == owner;
                   }
 
+                  bool sameUnlockedSession() =>
+                      sameSession() &&
+                      !_signingOut &&
+                      localLock.lockGeneration == localLockGeneration &&
+                      localLock.mayPresent;
+                  bool present() =>
+                      sameUnlockedSession() && workspace.hasPresentationView;
+                  bool current() =>
+                      localLock.foreground && sameUnlockedSession();
                   if (!current()) return null;
                   final answer = await workspace.readLocalDisplay(
                     owner,
@@ -1375,6 +1445,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     codes: answer.codes,
                     invalidated: answer.invalidated,
                     current: () => current() && answer.current(),
+                    present: () => present() && answer.present(),
                   );
                 },
                 cachedOrganizationChanges: offlineRuntime,
@@ -1399,10 +1470,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     controller.identityEpoch == identityEpoch &&
                     localLock.lockGeneration == lockGeneration &&
                     workspace.scope?.owner == owner,
+                cachedOrganizationPresentationAllowed: (owner) =>
+                    workspace.hasPresentationView &&
+                    !_signingOut &&
+                    controller.identityEpoch == identityEpoch &&
+                    localLock.lockGeneration == lockGeneration &&
+                    workspace.scope?.owner == owner,
                 cachedOrganizationRead: (owner) async {
                   final scope = workspace.scope;
+                  final foreground = _foregroundLease();
                   bool current() =>
-                      mounted &&
+                      foreground() &&
                       workspace.hasLocalView &&
                       controller.identityEpoch == identityEpoch &&
                       localLock.lockGeneration == lockGeneration &&

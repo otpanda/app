@@ -6,6 +6,7 @@ import '../app_theme.dart';
 
 import 'package:flutter/services.dart';
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -52,6 +53,8 @@ class LocalLockController extends ChangeNotifier {
   /// lock, session change and dispose. Not sliding: set once per leave.
   Duration? _leftAtMono;
   DateTime? _leftAtWall;
+  Timer? _graceTimer;
+  bool get mayPresent => ready && !locked && (!enabled || !_graceExpired());
   final LocalLockPlatform platform;
   NativeLocalLockRecovery? recovery;
   String lockGeneration = base64UrlEncode(
@@ -133,8 +136,7 @@ class LocalLockController extends ChangeNotifier {
 
   void sessionChanged() {
     recovery?.cancel().catchError((_) {});
-    _leftAtMono = null;
-    _leftAtWall = null;
+    _clearGrace();
     _rotate();
     _verifiedAwaitingResume = false;
     if (enabled) {
@@ -200,8 +202,7 @@ class LocalLockController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _leftAtMono = null;
-    _leftAtWall = null;
+    _clearGrace();
     recovery?.cancel().catchError((_) {});
     super.dispose();
   }
@@ -211,8 +212,10 @@ class LocalLockController extends ChangeNotifier {
   }
 
   void resume() {
+    final expired = _graceExpired();
+    _clearGrace();
     foreground = true;
-    if (enabled && !locked && _graceExpired()) {
+    if (enabled && !locked && expired) {
       _lockNow();
       _emit();
       return;
@@ -248,28 +251,47 @@ class LocalLockController extends ChangeNotifier {
   void background() {
     foreground = false;
     _verifiedAwaitingResume = false;
-    if (enabled && !locked && _leftAtMono == null) {
+    if (enabled && !locked && _leftAtWall == null) {
       _leftAtMono = _monotonic();
       _leftAtWall = _wall();
+      _graceTimer = Timer(
+        graceAfterLeaving + const Duration(milliseconds: 1),
+        () {
+          if (!_disposed &&
+              !foreground &&
+              enabled &&
+              !locked &&
+              _graceExpired()) {
+            _lockNow();
+            _emit();
+          }
+        },
+      );
     }
+  }
+
+  void _clearGrace() {
+    _graceTimer?.cancel();
+    _graceTimer = null;
+    _leftAtMono = null;
+    _leftAtWall = null;
   }
 
   bool _graceExpired() {
     final m = _leftAtMono, w = _leftAtWall;
-    _leftAtMono = null;
-    _leftAtWall = null;
-    if (m == null || w == null) return false;
+    if (w == null) return false;
     final mono = _monotonic();
-    final monoAway = mono == null ? graceAfterLeaving : mono - m;
+    final monoAway = mono == null || m == null ? graceAfterLeaving : mono - m;
     final wallAway = _wall().difference(w);
-    // Exactly 60 s is still inside the grace. A clock set back counts as
-    // expired too (negative wall time is not trusted).
+    // Presentation and resume use the same wall/monotonic deadline. The
+    // synchronous check also works when the OS suspends the timer.
     return monoAway > graceAfterLeaving ||
         wallAway > graceAfterLeaving ||
         wallAway.isNegative;
   }
 
   void _lockNow() {
+    _clearGrace();
     locked = true;
     _newLockEntry();
     _rotate();

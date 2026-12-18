@@ -108,8 +108,10 @@ class BrowserAccountPage extends StatefulWidget {
   final Widget? localSecuritySetting, pendingSignIns;
   final Widget? localDeviceUnlockSetting;
   final LocalCodesDisplay? localWorkspaceCodes;
+  final bool Function()? mayRetainLocalDisplay;
   final FutureOr<String?> Function(String owner)? cachedOrganizationRead;
   final bool Function(String owner)? cachedOrganizationAllowed;
+  final bool Function(String owner)? cachedOrganizationPresentationAllowed;
   final Listenable? cachedOrganizationChanges;
 
   /// Total queued pin/tag edits the server proved irreconcilable and that
@@ -169,8 +171,10 @@ class BrowserAccountPage extends StatefulWidget {
     this.localSecuritySetting,
     this.localDeviceUnlockSetting,
     this.localWorkspaceCodes,
+    this.mayRetainLocalDisplay,
     this.cachedOrganizationRead,
     this.cachedOrganizationAllowed,
+    this.cachedOrganizationPresentationAllowed,
     this.cachedOrganizationChanges,
     this.organizationRollbacks,
     this.reconciledOrganization,
@@ -558,6 +562,17 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         : null;
   }
 
+  bool _canPresentCachedOrganization(String owner) =>
+      widget.cachedOrganizationPresentationAllowed?.call(owner) ??
+      _canShowCachedOrganization(owner);
+
+  OrganizationStore? get _displayOfflineOrganization {
+    final owner = workspace.store.ownerId;
+    return owner != null && _canPresentCachedOrganization(owner)
+        ? _offlineOrganization
+        : null;
+  }
+
   void _updateCachedOrganization() {
     final owner = workspace.store.ownerId;
     final source = widget.cachedOrganizationRead;
@@ -568,6 +583,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           version != _cachedOrganizationReadVersion ||
           epoch != organizationEpoch ||
           owner != workspace.store.ownerId) {
+        return;
+      }
+      // A read started before blur can complete after the foreground lease
+      // is gone. Do not apply it or use the interruption to drop shown pins.
+      if (owner != null &&
+          workspace.hasLoaded &&
+          workspace.signedIn &&
+          !_canShowCachedOrganization(owner) &&
+          _canPresentCachedOrganization(owner)) {
+        if (_offlineOrganization != null) setState(() {});
         return;
       }
       final wasVisible = _offlineOrganization != null;
@@ -717,6 +742,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   void _organizationAdmissionChanged() {
+    if (mounted &&
+        status != 'restored' &&
+        widget.cachedOrganizationRead != null) {
+      _updateCachedOrganization();
+      return;
+    }
     if (!mounted ||
         _checkingOrganizationAdmission ||
         organizationBusy ||
@@ -3255,10 +3286,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             : workspace.codesFrequency ?? const <String, double>{},
         organization:
             status != 'restored' && widget.cachedOrganizationRead != null
-            ? _visibleOfflineOrganization
+            ? _displayOfflineOrganization
             : organizationReady
             ? organization
-            : _visibleOfflineOrganization,
+            : _displayOfflineOrganization,
         organizationBusy:
             organizationBusy ||
             tagWriteInFlight ||
@@ -3292,6 +3323,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         controller: workspace,
         batchSlot: batchSlot,
         localWorkspaceCodes: widget.localWorkspaceCodes,
+        mayRetainLocalDisplay: widget.mayRetainLocalDisplay,
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(
             'OTPANDA_BATCH_ENTRY_CAP',

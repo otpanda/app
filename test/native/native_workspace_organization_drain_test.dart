@@ -21,6 +21,7 @@ void main() {
     bool knownBinding = true,
     int? creationIdentity,
     Future<WorkspaceMetadataReply> Function(String)? bootstrap,
+    bool Function() Function()? captureForegroundAuthority,
   }) async {
     final dir = Directory.systemTemp.createTempSync('drain-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -30,6 +31,7 @@ void main() {
       request: request,
       bootstrap: bootstrap,
       organizationRefresh: organizationRefresh,
+      captureForegroundAuthority: captureForegroundAuthority,
       upload: (path, body) async => (status: 200, body: null),
     )..onOrganizationRollback = onRollback;
     addTearDown(mount.dispose);
@@ -210,6 +212,56 @@ void main() {
       },
     );
   }
+
+  test(
+    'a foreground-revoked queue pass cannot acknowledge after refocus',
+    () async {
+      var generation = 0, foreground = true, calls = 0;
+      final firstStarted = Completer<void>(), nextStarted = Completer<void>();
+      final finishFirst = Completer<void>(), finishNext = Completer<void>();
+      final (runtime, mount) = await openMount(
+        captureForegroundAuthority: () {
+          final stamp = generation;
+          return () => foreground && generation == stamp;
+        },
+        request: (_, body) async {
+          calls++;
+          if (calls == 1) {
+            firstStarted.complete();
+            await finishFirst.future;
+          } else {
+            nextStarted.complete();
+            await finishNext.future;
+          }
+          return WorkspaceMetadataReply(
+            200,
+            jsonEncode({'winners': body['edits']}),
+          );
+        },
+        onRollback: (_) => fail('No confirmed rejection'),
+      );
+      final store = runtime.organizationOutbox!.database;
+      expect(mount.queuePinned('own', false), isTrue);
+      await firstStarted.future.timeout(const Duration(seconds: 3));
+      foreground = false;
+      generation++;
+      mount.foregroundAway();
+      foreground = true;
+      mount.foregroundRestored();
+      finishFirst.complete();
+      await nextStarted.future.timeout(const Duration(seconds: 3));
+      expect(runtime.organizationOutbox!.database, same(store));
+      expect(
+        runtime.organizationOutbox!.pending(),
+        hasLength(1),
+        reason: 'the old successful reply did not acknowledge the operation',
+      );
+      finishNext.complete();
+      await settle();
+      expect(calls, 2);
+      expect(runtime.organizationOutbox!.pending(), isEmpty);
+    },
+  );
 
   for (final replyIncarnation in ['inc1', 'replacement']) {
     test('mounted drain checks the winner binding $replyIncarnation', () async {

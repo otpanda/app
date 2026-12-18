@@ -11,5 +11,8 @@ typedef LocalCodesDisplay = Future<LocalDisplayResult?> Function(
 typedef LocalDisplayResult = ({
   List<ReceivedCode> codes,
   Set<String> invalidated,
+  // Current authorizes foreground use only. Presentation may retain a period
+  // already checked, but can never authorize a new read or a clipboard write.
   bool Function() current,
+  bool Function() present,
 });

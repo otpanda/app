@@ -21,6 +21,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required this.keys,
     required this.runtime,
     required this.locallyUnlocked,
+    this.locallyMayPresent,
+    this.foregroundGeneration,
   }) {
     runtime.addListener(_runtimeProjectionChanged);
   }
@@ -29,6 +31,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   final SecretStore keys;
   final NativeOfflineWorkspaceRuntime runtime;
   final bool Function() locallyUnlocked;
+  final bool Function()? locallyMayPresent;
+  final int Function()? foregroundGeneration;
   NativeWorkspaceScope? scope;
   bool unavailable = false;
   bool _disposed = false, _opening = false;
@@ -73,9 +77,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required bool permitRetiredUpload,
   }) async {
     final generation = _generation;
+    final foreground = foregroundGeneration?.call();
     final retired = uploadOnly;
     bool current() =>
         active(generation) &&
+        foregroundGeneration?.call() == foreground &&
         identical(scope, expected) &&
         uploadOnly == retired;
     if (!current() || (retired && !permitRetiredUpload)) return false;
@@ -121,6 +127,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         saved.epoch == s.epoch;
   }
 
+  bool get hasPresentationView {
+    final s = scope;
+    return !_disposed &&
+        (locallyMayPresent ?? locallyUnlocked)() &&
+        s != null &&
+        runtime.holdsPresentationScope(s.owner, s.install, s.epoch);
+  }
+
   void _runtimeProjectionChanged() {
     if (_disposed) return;
     final rankScope = _frequencyScope;
@@ -128,11 +142,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         runtime.isLocalEpochRetired(rankScope.owner, rankScope.epoch)) {
       _setFrequencyScope(null);
     }
-    if (!hasLocalView) {
+    if (hasLocalView) {
+      _hydrate();
+    } else if (!hasPresentationView) {
       _controller?.withdrawLocalHydration();
       _controller?.withdrawCachedCodesFrequency();
-    } else {
-      _hydrate();
     }
   }
 
@@ -178,8 +192,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       return null;
     }
     final store = c.store, displayGeneration = _localDisplayGeneration;
-    bool current() =>
-        active(generation) &&
+    final foreground = foregroundGeneration?.call();
+    bool sameScope() =>
+        generation == _generation &&
+        !_disposed &&
         _localDisplayGeneration == displayGeneration &&
         identical(c.store, store) &&
         identical(scope, s) &&
@@ -187,15 +203,22 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         c.signedIn &&
         !c.suspended &&
         c.store.ownerId == owner;
-    if (!current()) return null;
+    // The read must still be able to prove a recovered admission. The
+    // stricter presentation fence only governs an already returned value.
+    bool current() => active(generation) && sameScope();
+    bool mayPresent() => hasPresentationView && sameScope();
+    bool readCurrent() =>
+        current() && foregroundGeneration?.call() == foreground;
     Future<bool> stillAdmitted() async =>
+        readCurrent() &&
         await verifyMountedAuthority(s, permitRetiredUpload: false) &&
-        current();
+        readCurrent();
 
     if (!await stillAdmitted()) return null;
     final answer = await runtime.readLocalDisplay(
       owner,
       periodStarts: periodStarts,
+      isCurrent: readCurrent,
     );
     if (answer == null || !await stillAdmitted() || !answer.current()) {
       return null;
@@ -204,19 +227,26 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       codes: answer.codes,
       invalidated: answer.invalidated,
       current: () => current() && answer.current(),
+      present: () => mayPresent() && answer.present(),
     );
   }
 
   Future<void> discover() {
     final generation = _generation, revision = ++_discoveryRevision;
-    bool current() => active(generation) && revision == _discoveryRevision;
-    final done = _serial(() => _discover(generation)).whenComplete(() {
-      if (!current()) return;
-      _discovery = null;
-      // Even exact same-scope discovery does not otherwise notify. A warning
-      // hidden while discovery was pending needs a new catalog check now.
-      notifyListeners();
-    });
+    final foreground = foregroundGeneration?.call();
+    bool current() =>
+        active(generation) &&
+        revision == _discoveryRevision &&
+        foregroundGeneration?.call() == foreground;
+    final done = _serial(() => _discover(generation, foreground)).whenComplete(
+      () {
+        if (!current()) return;
+        _discovery = null;
+        // Even exact same-scope discovery does not otherwise notify. A warning
+        // hidden while discovery was pending needs a new catalog check now.
+        notifyListeners();
+      },
+    );
     _discovery = (generation: generation, done: done);
     scheduleMicrotask(() {
       if (current() && _discovery != null) notifyListeners();
@@ -280,8 +310,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         : (scope: rankScope, scores: scores, current: current);
   }
 
-  Future<void> _discover(int generation) async {
-    if (_opening || !active(generation)) return;
+  Future<void> _discover(int generation, int? foreground) async {
+    bool current() =>
+        active(generation) && foregroundGeneration?.call() == foreground;
+    if (_opening || !current()) return;
     _opening = true;
     final expected = scope, check = ++_issuedAuthorityCheck;
     try {
@@ -289,13 +321,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       try {
         found = await admission.discover();
       } catch (_) {
-        _observeLocalDisplayAdmission(expected, null, generation);
+        if (current()) {
+          _observeLocalDisplayAdmission(expected, null, generation);
+        }
         rethrow;
       }
+      if (!current()) return;
       _observeLocalDisplayAdmission(expected, found, generation);
-      if (!active(generation) ||
-          found == null ||
-          check < _settledAuthorityCheck) {
+      if (!current() || found == null || check < _settledAuthorityCheck) {
         return;
       }
       // The root and lock listener can both request discovery on resume.
@@ -306,12 +339,21 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         if (!uploadOnly && identical(expected, scope)) {
           _settledAuthorityCheck = check;
           runtime.suspendNativeAdmission(found.owner, found.epoch, false);
+          // A parked mount did not re-run the open-time custody recovery.
+          // Resume pending work only after exact native scope is proved anew.
+          if (runtime.pendingAddIds.isNotEmpty ||
+              runtime.custodyCleanupPending) {
+            await runtime.restorePendingCustody(
+              isCurrent: () =>
+                  current() && identical(expected, scope) && hasLocalView,
+            );
+          }
         }
         return;
       }
       await _open(found, false, generation);
     } catch (_) {
-      if (active(generation)) {
+      if (current()) {
         unavailable = true;
         notifyListeners();
       }
@@ -328,12 +370,18 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     bool discardRetired = false,
     bool Function()? authenticated,
   }) async {
-    bool current() => active(generation) && (authenticated?.call() ?? true);
+    final foreground = foregroundGeneration?.call();
+    bool current() =>
+        active(generation) &&
+        foregroundGeneration?.call() == foreground &&
+        (authenticated?.call() ?? true);
     if (!current()) return;
     var opening = true;
     bool localLease() =>
         active(generation) &&
-        ((!opening && !uploadOnly) || (authenticated?.call() ?? true));
+        (opening
+            ? current()
+            : (!uploadOnly || (authenticated?.call() ?? true)));
     await runtime.open(
       keys: keys,
       custody: custody,
@@ -674,7 +722,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   void _published() {
     if (!hasLocalView) {
-      _controller?.withdrawLocalHydration();
+      if (!hasPresentationView) _controller?.withdrawLocalHydration();
       if (uploadOnly) return;
     }
     _hydrate();

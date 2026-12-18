@@ -80,6 +80,7 @@ class ProductShell extends StatefulWidget {
   final VoidCallback? onOrganizationMessageDismissed;
   final BatchPolicy? batchPolicy;
   final LocalCodesDisplay? localWorkspaceCodes;
+  final bool Function()? mayRetainLocalDisplay;
 
   /// Holds the batch controller across this view being removed and rebuilt.
   final MainPageBatchSlot? batchSlot;
@@ -146,6 +147,7 @@ class ProductShell extends StatefulWidget {
     this.copyHintStore,
     this.batchPolicy,
     this.localWorkspaceCodes,
+    this.mayRetainLocalDisplay,
     this.batchSlot,
     this.batchClock,
     required this.onCopyAssigned,
@@ -168,15 +170,19 @@ class ProductShell extends StatefulWidget {
 
 enum _Phase { loading, loaded, cleared, failed, rateLimited, signedOut }
 
-typedef _LocalProof = ({ReceivedCode code, bool Function() current});
+typedef _LocalProof = ({
+  ReceivedCode code,
+  bool Function() current,
+  bool Function() present,
+});
 
 class _LocalPeriod {
-  _LocalPeriod(ReceivedCode code, this.current)
+  _LocalPeriod(ReceivedCode code, this.present)
     : period = code.expiresAt - code.receivedAt,
       digits = code.value.length;
   int period, digits;
   int? attempted;
-  bool Function() current;
+  bool Function() present;
   bool checkingCopy = false;
   _LocalProof? active, next;
   int get lead => math.min(localPrecomputeLeadMs, period - 1);
@@ -202,7 +208,20 @@ class _ProductShellState extends State<ProductShell>
       batch?.foreground(true);
     } else {
       batch?.foreground(false);
-      _clearLocalPeriods();
+      _localPeriodTimer?.cancel();
+      if (_localDisplayOwner == null) {
+        _clearLocalPeriods();
+      } else {
+        // Keep previously checked glyphs, but reject any in-flight generation
+        // or clipboard request that spans a loss of focus.
+        _localReadGeneration++;
+        // A revoked foreground copy did not disprove the existing code. Its
+        // late answer cannot alter the retained presentation or write a copy.
+        for (final slot in _localPeriods.values) {
+          slot.checkingCopy = false;
+        }
+        if (mounted) setState(() {});
+      }
     }
     queueBatchSelection();
   }
@@ -219,17 +238,25 @@ class _ProductShellState extends State<ProductShell>
   int get _localTick =>
       widget.batchClock?.call() ?? _localReadClock.elapsedMilliseconds;
   int _localReadGeneration = 0;
-  String? get _localOwner {
+  bool get _foreground =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  String? get _localDisplayOwner {
     final c = widget.controller;
+    final allowed =
+        _foreground ||
+        (WidgetsBinding.instance.lifecycleState != AppLifecycleState.detached &&
+            (widget.mayRetainLocalDisplay?.call() ?? false));
     return widget.localWorkspaceCodes != null &&
-            WidgetsBinding.instance.lifecycleState ==
-                AppLifecycleState.resumed &&
+            allowed &&
             c.signedIn &&
             c.hasLoaded &&
             !c.suspended
         ? c.store.ownerId
         : null;
   }
+
+  String? get _localOwner => _foreground ? _localDisplayOwner : null;
 
   void _clearLocalPeriods() {
     _localPeriodTimer?.cancel();
@@ -250,17 +277,17 @@ class _ProductShellState extends State<ProductShell>
 
   _LocalProof? _localTile(ManagedEntry entry) {
     final slot = _localPeriods[entry.id];
-    if (_localOwner == null ||
-        _localPeriodOwner != _localOwner ||
+    if (_localDisplayOwner == null ||
+        _localPeriodOwner != _localDisplayOwner ||
         widget.clock() < (_lastLocalWall ?? 0) ||
         slot == null ||
         slot.checkingCopy ||
-        !slot.current()) {
+        !slot.present()) {
       return null;
     }
     for (final proof in [slot.next, slot.active]) {
       if (proof != null &&
-          proof.current() &&
+          proof.present() &&
           _eligibleLocalTile(entry, proof.code)) {
         return proof;
       }
@@ -272,7 +299,8 @@ class _ProductShellState extends State<ProductShell>
   // clipboard fallback. An API-only entry keeps the existing server gates.
   bool get _serverOnlyBatchTiles => widget.localWorkspaceCodes != null;
   BatchCode? _batchTile(String id) =>
-      _localPeriodOwner == _localOwner && _localPeriods[id]?.current() == true
+      _localPeriodOwner == _localDisplayOwner &&
+          _localPeriods[id]?.present() == true
       ? null
       : batch?.tileCurrent(id, serverOnly: _serverOnlyBatchTiles);
 
@@ -301,7 +329,7 @@ class _ProductShellState extends State<ProductShell>
     }
 
     for (final slot in _localPeriods.values) {
-      if (!slot.current()) continue;
+      if (!slot.present()) continue;
       for (final proof in [slot.active, slot.next]) {
         if (proof != null) {
           if (proof.code.receivedAt > now) {
@@ -344,7 +372,7 @@ class _ProductShellState extends State<ProductShell>
       final next = slot.next;
       if (next != null && now >= next.code.receivedAt) {
         slot.next = null;
-        if (next.current() && next.code.active(now)) slot.active = next;
+        if (next.present() && next.code.active(now)) slot.active = next;
       }
     }
     _localDisplayChanged();
@@ -379,7 +407,9 @@ class _ProductShellState extends State<ProductShell>
       // Keep the already verified period, but never publish digits for a
       // period whose generation failed or timed out.
     }
-    if (!mounted || generation != _localReadGeneration || _localOwner != owner) {
+    if (!mounted ||
+        generation != _localReadGeneration ||
+        _localOwner != owner) {
       return;
     }
     if (answer != null && answer.current() && widget.clock() >= now) {
@@ -388,7 +418,7 @@ class _ProductShellState extends State<ProductShell>
       }
       for (final code in answer.codes) {
         if (!initial && targets[code.entryId] != code.receivedAt) continue;
-        _acceptLocalCode(code, answer.current);
+        _acceptLocalCode(code, answer.current, answer.present);
       }
     }
     _localDisplayChanged();
@@ -400,7 +430,7 @@ class _ProductShellState extends State<ProductShell>
     final entries = {for (final e in widget.controller.store.entries) e.id: e};
     _localPeriods.removeWhere((id, slot) {
       final e = entries[id];
-      return !slot.current() ||
+      return !slot.present() ||
           e == null ||
           !e.manage ||
           !e.totp ||
@@ -408,7 +438,11 @@ class _ProductShellState extends State<ProductShell>
     });
   }
 
-  void _acceptLocalCode(ReceivedCode code, bool Function() current) {
+  void _acceptLocalCode(
+    ReceivedCode code,
+    bool Function() current,
+    bool Function() present,
+  ) {
     final now = widget.clock();
     final entry = widget.controller.store.entries
         .where((e) => e.id == code.entryId)
@@ -424,11 +458,11 @@ class _ProductShellState extends State<ProductShell>
     }
     final slot = _localPeriods.putIfAbsent(
       code.entryId,
-      () => _LocalPeriod(code, current),
+      () => _LocalPeriod(code, present),
     );
-    final proof = (code: code, current: current);
+    final proof = (code: code, current: current, present: present);
     slot
-      ..current = current
+      ..present = present
       ..period = code.expiresAt - code.receivedAt
       ..digits = code.value.length;
     if (code.active(now)) {
@@ -508,7 +542,7 @@ class _ProductShellState extends State<ProductShell>
           )
           .firstOrNull;
       if (verified == null) return false;
-      _acceptLocalCode(verified, answer.current);
+      _acceptLocalCode(verified, answer.current, answer.present);
       await Clipboard.setData(ClipboardData(text: shown.value));
       return true;
     } catch (_) {
@@ -790,7 +824,7 @@ class _ProductShellState extends State<ProductShell>
     final localIds = {
       if (_localOwner != null && _localOwner == _localPeriodOwner)
         for (final e in _localPeriods.entries)
-          if (e.value.current()) e.key: e.value.digits,
+          if (e.value.present()) e.key: e.value.digits,
     };
     final ids = [
       for (final e in widget.controller.store.entries)
@@ -878,7 +912,8 @@ class _ProductShellState extends State<ProductShell>
   void didUpdateWidget(covariant ProductShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.controller, oldWidget.controller) ||
-        (_localPeriodOwner != null && _localPeriodOwner != _localOwner)) {
+        (_localPeriodOwner != null &&
+            _localPeriodOwner != _localDisplayOwner)) {
       _clearLocalPeriods();
     } else {
       _discardKnownInvalidLocalPeriods();
@@ -902,8 +937,9 @@ class _ProductShellState extends State<ProductShell>
       filters.clear();
       localLastUsed.clear();
     }
-    if (_localOwner == null ||
-        (_localPeriodOwner != null && _localPeriodOwner != _localOwner)) {
+    if (_localDisplayOwner == null ||
+        (_localPeriodOwner != null &&
+            _localPeriodOwner != _localDisplayOwner)) {
       _clearLocalPeriods();
     } else {
       _discardKnownInvalidLocalPeriods();
@@ -1501,7 +1537,10 @@ class _ProductShellState extends State<ProductShell>
         e.service,
         e.account,
         value,
-        local == null && generated != null && !generated.copyable ? null : copy,
+        (local != null && _localOwner == null) ||
+                (local == null && generated != null && !generated.copyable)
+            ? null
+            : copy,
         true,
         arrival,
         null,

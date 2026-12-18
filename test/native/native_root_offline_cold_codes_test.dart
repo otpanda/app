@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/native/native_app_lock.dart';
 import 'package:otpanda_client/native/native_auth.dart';
 import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
@@ -19,6 +20,7 @@ import 'package:otpanda_client/offline_totp/pending_add_store.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/offline_totp/workspace_edit_journal.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/product_shell.dart';
 
 class _Keys implements NativeKeystore {
   @override
@@ -49,6 +51,21 @@ class _Google implements GoogleIdTokenSource {
   Future<String?> idToken({required String nonce}) async => null;
 }
 
+class _FocusLockPlatform implements LocalLockPlatform {
+  int checks = 0;
+  bool hold = false;
+  @override
+  Future<bool> enabled() async => true;
+  @override
+  Future<void> setEnabled(bool value) async =>
+      throw StateError('Unexpected setting write');
+  @override
+  Future<bool> verify() async {
+    checks++;
+    return !hold;
+  }
+}
+
 void main() {
   setUpAll(() async {
     final font = FontLoader('Figtree')
@@ -65,6 +82,12 @@ void main() {
     'warm-readiness-match',
     'warm-readiness-mismatch',
     'frequency-cached',
+    'focus-inactive',
+    'focus-background',
+    'focus-copy',
+    'focus-local-edit',
+    'focus-local-read',
+    'focus-biometric-grace',
     'disconnect',
     'disconnect-catalog-unavailable',
     'disconnect-remount-unavailable',
@@ -91,6 +114,28 @@ void main() {
       const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       const entry = 'synthetic-entry';
       final cachedOrder = action == 'frequency-cached';
+      final focus = action.startsWith('focus-');
+      final lockingFocus = action == 'focus-biometric-grace';
+      final lockPlatform = _FocusLockPlatform();
+      var lockTime = Duration.zero;
+      final lock = lockingFocus
+          ? LocalLockController(
+              lockPlatform,
+              monotonic: () => lockTime,
+              wallClock: () => DateTime.utc(2026, 1, 1).add(lockTime),
+            )
+          : null;
+      const second = 'other-focus-item';
+      final pinnedDocument = <String, Object?>{
+        'revision': 1,
+        'tags': <Object?>[],
+        'entries': [
+          {'entryId': entry, 'pinned': true, 'tagIds': <Object?>[]},
+        ],
+        'ranking': [
+          {'entryId': second, 'score': 50},
+        ],
+      };
       final dir = Directory.systemTemp.createTempSync('otpanda-offline-root-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/workspace.db';
@@ -112,6 +157,8 @@ void main() {
           const ManagedEntry(entry, 'Synthetic service', '', true, true),
           if (cachedOrder)
             const ManagedEntry('ranked', 'Frequent service', '', true, true),
+          if (focus)
+            const ManagedEntry(second, 'Alphabetical other', '', true, true),
         ],
         codes: const [],
         sources: const [],
@@ -119,6 +166,23 @@ void main() {
       );
       final cache = NativeWorkspaceCache(db)..save(snapshot);
       if (cachedOrder) cache.saveCodesFrequency({'ranked': 19});
+      if (focus) {
+        db.transaction(
+          () => db.put('syncState', 'bootstrap', {
+            'revision': 1,
+            'incarnations': {entry: 'focus-pinned', second: 'focus-other'},
+          }),
+        );
+        DurableOrganizationOutbox(db).refreshBaseline(
+          revision: 1,
+          document: {
+            'tags': pinnedDocument['tags'],
+            'entries': pinnedDocument['entries'],
+          },
+          owned: {entry, second},
+          incarnations: {entry: 'focus-pinned', second: 'focus-other'},
+        );
+      }
       final warmReadiness = action.startsWith('warm-readiness-');
       final disconnect = action.startsWith('disconnect');
       final automatic = action.startsWith('auto-');
@@ -239,10 +303,13 @@ void main() {
       final bound =
           action == 'off' ||
           disconnect ||
+          focus ||
           hasPending ||
           action == 'stale' ||
           action == 'report';
-      var online = disconnect, queuedReport = false, liveOrganization = false;
+      var online = disconnect || focus,
+          queuedReport = false,
+          liveOrganization = false;
       final overlapReport = Completer<SessionResponse>();
       final restart = fullQueue || reenabling || automatic;
       final acknowledged = <Object?>[],
@@ -346,8 +413,11 @@ void main() {
               'scope': scope(),
             };
           }(),
-          'admit' when disconnect => {'scope': scope(), 'createAllowed': false},
-          'confirm' when disconnect => {'scope': scope()},
+          'admit' when disconnect || focus => {
+            'scope': scope(),
+            'createAllowed': false,
+          },
+          'confirm' when disconnect || focus => {'scope': scope()},
           'requireBoundSession' when bound && !cleared => {'scope': scope()},
           'requireBoundSession' when action == 'mismatch' => {
             'scope': {...scope(), 'owner': 'different-owner'},
@@ -363,6 +433,8 @@ void main() {
         return {'key': key()};
       });
       var nativeGenerations = 0;
+      Completer<void>? heldGeneration, heldCatalog;
+      var heldCatalogReads = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
           case 'syncInstallIdGet':
@@ -469,6 +541,12 @@ void main() {
               'entries': [],
             };
           case 'readCatalog':
+            final catalogGate = heldCatalog;
+            if (catalogGate != null) {
+              heldCatalog = null;
+              heldCatalogReads++;
+              await catalogGate.future;
+            }
             return {
               'enabled': true,
               'epoch': 0,
@@ -489,6 +567,11 @@ void main() {
             };
           case 'generate':
             nativeGenerations++;
+            final held = heldGeneration;
+            if (held != null) {
+              heldGeneration = null;
+              await held.future;
+            }
             if (automatic && simulateLoss) {
               cleared = true;
               throw PlatformException(code: 'MISSING_KEY');
@@ -532,8 +615,11 @@ void main() {
       addTearDown(session.dispose);
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final steadyClock = DateTime.now().millisecondsSinceEpoch;
       Widget root() => buildAndroidNativeRootForTest(
+        workspaceClock: focus ? () => steadyClock : null,
         session: session,
+        localLock: lock,
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
           if (online && path == '/v1/manage/session') {
@@ -541,10 +627,37 @@ void main() {
               200,
               jsonEncode({
                 'ownerId': owner,
-                if (disconnect)
+                if (disconnect || focus)
                   'expiresAt': DateTime.now().millisecondsSinceEpoch + 3600000,
               }),
             );
+          }
+          if (focus && online) {
+            final body = switch (path) {
+              '/v1/manage/entries' => {
+                'entries': [
+                  {
+                    'entry_id': entry,
+                    'label': 'Synthetic service',
+                    'service_id': 'custom-totp',
+                    'capabilities': {'manage': true},
+                  },
+                  {
+                    'entry_id': second,
+                    'label': 'Alphabetical other',
+                    'service_id': 'custom-totp',
+                    'capabilities': {'manage': true},
+                  },
+                ],
+              },
+              '/v1/manage/active-codes' ||
+              '/v1/manage/unassigned' ||
+              '/v1/manage/unassigned-context' => {'records': []},
+              '/v1/manage/sources' => {'sources': []},
+              '/v1/manage/organization' => pinnedDocument,
+              _ => null,
+            };
+            if (body != null) return SessionResponse(200, jsonEncode(body));
           }
           if (online && path == '/v1/manage/session?view=cache-v1') {
             return SessionResponse(
@@ -702,6 +815,214 @@ void main() {
             reason: 'the cached order applies in the same frame as the cached entries',
           );
         }
+      }
+      if (focus) {
+        final surface = find.byType(ProductShell);
+        ProductShell shell() => t.widget<ProductShell>(surface);
+        final digits = find.text('123 456');
+        final pin = find.text('Synthetic service');
+        final other = find.text('Alphabetical other');
+        bool pinned() =>
+            shell().organization?.preferencesFor(entry).pinned == true;
+        bool pinsFirst() {
+          final a = t.getTopLeft(pin), b = t.getTopLeft(other);
+          return a.dy < b.dy || (a.dy == b.dy && a.dx < b.dx);
+        }
+
+        Future<void> settleUi() async {
+          for (var n = 0; n < 14; n++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        expect(session.phase, NativeSessionPhase.signedIn);
+        expect(shell().controller.locallyHydrated, isFalse);
+        expect(pinned(), isTrue);
+        expect(pinsFirst(), isTrue);
+        online = false;
+        await session.forceRenew();
+        await settleUi();
+        expect(session.phase, NativeSessionPhase.offline);
+        expect(shell().controller.locallyHydrated, isFalse);
+        expect(digits, findsOneWidget);
+        expect(pinned(), isTrue);
+        expect(pinsFirst(), isTrue);
+        final copied = <String>[];
+        Completer<void>? copyGate, editGate, readGate;
+        Future<Object?>? heldRead;
+        Future<bool>? editOutcome;
+        final bridge =
+            t.widget<BrowserAccountPage>(find.byType(BrowserAccountPage)).bridge
+                as NativeSessionBridge;
+        if (action == 'focus-copy') {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copied.add((call.arguments as Map)['text'] as String);
+            }
+            return null;
+          });
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          final before = nativeGenerations;
+          copyGate = heldGeneration = Completer<void>();
+          t
+              .widget<InkWell>(
+                find.ancestor(of: digits, matching: find.byType(InkWell)).first,
+              )
+              .onTap!();
+          await t.pump();
+          expect(
+            nativeGenerations,
+            before + 1,
+            reason: 'a real fresh post-tap read is held',
+          );
+          expect(
+            digits,
+            findsNothing,
+            reason: 'a pending copy masks the old period while focused',
+          );
+        } else if (action == 'focus-local-read') {
+          readGate = heldCatalog = Completer<void>();
+          final page = t.widget<BrowserAccountPage>(
+            find.byType(BrowserAccountPage),
+          );
+          heldRead = page.localWorkspaceCodes!(owner);
+          await t.pump();
+          expect(
+            heldCatalogReads,
+            1,
+            reason: 'old read is held after initial native admission',
+          );
+        } else if (action == 'focus-local-edit') {
+          editGate = heldDiscovery = Completer<void>();
+          editOutcome = bridge
+              .renameEntry(entry, 'Do not enqueue')
+              .then((_) => true, onError: (Object _) => false);
+          await t.pump();
+          expect(
+            heldDiscoveries,
+            greaterThan(0),
+            reason: 'old edit is held in fresh native verification',
+          );
+          expect(bridge.unsyncedCount, 0);
+        }
+        final generated = nativeGenerations;
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        if (action == 'focus-background' ||
+            lockingFocus ||
+            action == 'focus-local-edit') {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        }
+        if (copyGate != null) {
+          await t.pump();
+          expect(
+            digits,
+            findsOneWidget,
+            reason: 'blur releases only the pending copy mask',
+          );
+        }
+        await settleUi();
+        expect(copied, isEmpty);
+        expect(digits, findsOneWidget);
+        expect(pinned(), isTrue);
+        expect(pinsFirst(), isTrue);
+        final page = t.widget<BrowserAccountPage>(
+          find.byType(BrowserAccountPage),
+        );
+        expect(
+          page.cachedOrganizationAllowed!(owner),
+          isFalse,
+          reason: 'presentation grants no fresh read or write authority',
+        );
+        expect(page.cachedOrganizationPresentationAllowed!(owner), isTrue);
+        expect(
+          await page.localWorkspaceCodes!(owner),
+          isNull,
+          reason: 'no local generation or copy while unfocused',
+        );
+        expect(nativeGenerations, generated);
+        if (lockingFocus) {
+          // The same clock the app lock uses controls presentation. A timer
+          // must not start a biometric prompt while the app is backgrounded.
+          expect(lockPlatform.checks, 1);
+          lockTime = const Duration(seconds: 60);
+          expect(lock!.mayPresent, isTrue);
+          lockTime += const Duration(milliseconds: 1);
+          expect(lock.mayPresent, isFalse);
+          lockPlatform.hold = true;
+          await t.pump(const Duration(seconds: 61));
+          expect(lock.locked, isTrue);
+          expect(lockPlatform.checks, 1);
+        }
+        if (action == 'focus-background' ||
+            lockingFocus ||
+            action == 'focus-local-edit') {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        }
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        if (readGate != null) {
+          await t.pump();
+          expect(digits, findsOneWidget);
+          readGate.complete();
+          expect(await heldRead, isNull);
+          expect(
+            nativeGenerations,
+            generated,
+            reason: 'old catalog cannot start generation after refocus',
+          );
+        }
+        if (copyGate != null) {
+          await t.pump();
+          expect(
+            digits,
+            findsOneWidget,
+            reason: 'old copy is still held after refocus',
+          );
+          copyGate.complete();
+          await t.pump();
+          expect(
+            copied,
+            isEmpty,
+            reason: 'the crossing copy must never reach clipboard',
+          );
+          expect(digits, findsOneWidget);
+        }
+        if (editGate != null) {
+          await t.pump();
+          heldDiscovery = null;
+          editGate.complete();
+          expect(await editOutcome, isFalse);
+          expect(
+            bridge.unsyncedCount,
+            0,
+            reason: 'the pre-blur edit cannot enqueue after resume',
+          );
+          await settleUi();
+          // A newly started edit still has foreground authority.
+          await bridge.renameEntry(entry, 'Fresh after focus');
+          expect(bridge.unsyncedCount, 1);
+        }
+        await settleUi();
+        if (lockingFocus) {
+          expect(find.text('OTPanda is locked'), findsOneWidget);
+          expect(digits, findsNothing);
+          expect(lockPlatform.checks, 2);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        expect(digits, findsOneWidget);
+        expect(pinned(), isTrue);
+        if (editGate == null) expect(pinsFirst(), isTrue);
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
       }
       if (disconnect) {
         expect(session.phase, NativeSessionPhase.signedIn);

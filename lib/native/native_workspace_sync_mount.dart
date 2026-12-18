@@ -29,12 +29,24 @@ final class NativeWorkspaceSyncMount {
     this.bootstrap,
     this.organizationRefresh,
     this.upload,
+    this.captureForegroundAuthority,
   }) {
     runtime.addListener(_changed);
     _changed();
   }
   final NativeOfflineWorkspaceRuntime runtime;
   final WorkspaceMetadataRequest request;
+  final bool Function() Function()? captureForegroundAuthority;
+
+  bool Function() _foregroundAuthority() =>
+      captureForegroundAuthority?.call() ?? () => true;
+
+  // Pause the operation pump without touching the mounted presentation.
+  void foregroundAway() => _stop();
+  void foregroundRestored() {
+    _changed();
+    if (_uploadingOrganizationPass && _store != null) _reconnectPending = true;
+  }
 
   /// Fetches the authenticated bootstrap. Null disables the fetch.
   final Future<WorkspaceMetadataReply> Function(String path)? bootstrap;
@@ -349,7 +361,8 @@ final class NativeWorkspaceSyncMount {
   /// Adds keys typed or pasted in the offline view, one otpauth link per line.
   /// Returns null when every key was kept, or a plain-language reason.
   Future<String?> addKeysFromText(String text) async {
-    if (!runtime.canPresentOrEdit) {
+    final current = _foregroundAuthority();
+    if (!current() || !runtime.canPresentOrEdit) {
       return 'This could not be saved on this device. Nothing was added.';
     }
     final lines = [
@@ -368,8 +381,8 @@ final class NativeWorkspaceSyncMount {
             : 'Link ${i + 1} is not a valid authenticator link. Nothing was added.';
       }
     }
-    final ok = await runtime.addKeysOffline(accounts);
-    if (ok) nudge();
+    final ok = await runtime.addKeysOffline(accounts, isCurrent: current);
+    if (ok && current()) nudge();
     return ok
         ? null
         : "This couldn't be saved on this device. Nothing was added.";
@@ -383,12 +396,9 @@ final class NativeWorkspaceSyncMount {
     String secret, [
     String? catalogId,
   ]) async {
-    if (!runtime.canPresentOrEdit) return null;
+    final current = _foregroundAuthority();
+    if (!current() || !runtime.canPresentOrEdit) return null;
     try {
-      final before = {
-        for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[])
-          e.id,
-      };
       final name = account.trim();
       final service = label.trim();
       final a = OtpAccount(
@@ -396,13 +406,16 @@ final class NativeWorkspaceSyncMount {
         accountName: name.isEmpty ? service : name,
         secret: decodeBase32(secret.replaceAll(RegExp(r'\s'), '')),
       );
-      final kept = await runtime.addKeysOffline([a], catalogIds: [catalogId]);
+      String? stagedId;
+      final kept = await runtime.addKeysOffline(
+        [a],
+        catalogIds: [catalogId],
+        isCurrent: current,
+        onStaged: (ids) => stagedId = ids.single,
+      );
       if (!kept) return null;
-      nudge();
-      for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[]) {
-        if (!before.contains(e.id)) return e.id;
-      }
-      return null;
+      if (current()) nudge();
+      return stagedId;
     } catch (_) {
       return null;
     }
@@ -429,7 +442,10 @@ final class NativeWorkspaceSyncMount {
   }
 
   Future<void> _uploadPending() async {
-    if (_uploadingOrganizationPass || runtime.organizationOutbox == null) {
+    final allowed = _foregroundAuthority();
+    if (!allowed() ||
+        _uploadingOrganizationPass ||
+        runtime.organizationOutbox == null) {
       return;
     }
     _uploadingOrganizationPass = true;
@@ -437,11 +453,11 @@ final class NativeWorkspaceSyncMount {
       final post = upload;
       if (post != null && runtime.pendingAdds != null) {
         try {
-          final n = await runtime.uploadPendingAdds(post);
-          if (n > 0) onUploaded?.call();
+          final n = await runtime.uploadPendingAdds(post, isCurrent: allowed);
+          if (allowed() && n > 0) onUploaded?.call();
         } catch (_) {}
       }
-      await _drainOrganization();
+      if (allowed()) await _drainOrganization(allowed);
     } finally {
       _uploadingOrganizationPass = false;
       if (_reconnectPending) {
@@ -455,12 +471,12 @@ final class NativeWorkspaceSyncMount {
   /// already rebound to their server IDs. Deferred edits stay queued; only
   /// server-proven rejections roll back, with a warning through
   /// [onOrganizationRollback].
-  Future<void> _drainOrganization() async {
+  Future<void> _drainOrganization(bool Function() allowed) async {
     try {
       final outbox = runtime.organizationOutbox,
           store = runtime.syncStore,
           snap = runtime.snapshot;
-      if (outbox == null || store == null || snap == null) return;
+      if (!allowed() || outbox == null || store == null || snap == null) return;
       final pending = outbox.pending();
       if (pending.isEmpty) return;
       if (pending.any(
@@ -472,6 +488,7 @@ final class NativeWorkspaceSyncMount {
         if (mountedStore != null) await _bootstrap(mountedStore);
       }
       bool current() =>
+          allowed() &&
           identical(runtime.organizationOutbox?.database, outbox.database);
       if (!current()) return;
       Future<bool> refresh([String? reconciledOperationId]) async {
@@ -487,7 +504,11 @@ final class NativeWorkspaceSyncMount {
 
       final drain = OrganizationDrain(
         outbox: outbox,
-        request: request,
+        request: (path, body) async {
+          if (!current()) return const WorkspaceMetadataReply(409, '{}');
+          final reply = await request(path, body);
+          return current() ? reply : const WorkspaceMetadataReply(409, '{}');
+        },
         scope: () => store.scope,
         owner: () => snap.ownerId,
         owned: _ownedEntryIds,
@@ -497,7 +518,7 @@ final class NativeWorkspaceSyncMount {
         reconcile: refresh,
       );
       final report = await drain.drain();
-      if (report.rejected.isNotEmpty) {
+      if (current() && report.rejected.isNotEmpty) {
         onOrganizationRollback?.call(report.rejected.length);
       }
     } catch (_) {}
@@ -505,7 +526,8 @@ final class NativeWorkspaceSyncMount {
 
   void _changed() {
     final ready = runtime.syncStore;
-    if (ready == null) {
+    final allowed = _foregroundAuthority();
+    if (ready == null || !allowed()) {
       _stop();
       return;
     }
@@ -534,6 +556,7 @@ final class NativeWorkspaceSyncMount {
       store,
       transport,
       admitted: (scope) =>
+          allowed() &&
           runtime.syncStore?.scope == scope &&
           runtime.phase == NativeOfflineWorkspacePhase.ready,
     );
@@ -553,13 +576,15 @@ final class NativeWorkspaceSyncMount {
   }
 
   Future<bool> _bootstrap(DurableWorkspaceSyncStore store) async {
+    final allowed = _foregroundAuthority();
     final fetch = bootstrap;
     final outbox = runtime.organizationOutbox;
-    if (fetch == null || outbox == null) return false;
+    if (!allowed() || fetch == null || outbox == null) return false;
     try {
       final reply = await fetch(WorkspaceBootstrap.path);
       // Drop the answer if the workspace changed or locked meanwhile.
-      if (!identical(_store, store) ||
+      if (!allowed() ||
+          !identical(_store, store) ||
           !identical(runtime.organizationOutbox?.database, outbox.database)) {
         return false;
       }
@@ -568,7 +593,8 @@ final class NativeWorkspaceSyncMount {
       if (owner == null) return false;
       final parsed = WorkspaceBootstrap.parse(reply.body, viewerId: owner);
       store.applyBootstrap(parsed);
-      if (!identical(_store, store) ||
+      if (!allowed() ||
+          !identical(_store, store) ||
           !identical(runtime.organizationOutbox?.database, outbox.database)) {
         return false;
       }
