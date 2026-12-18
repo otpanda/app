@@ -985,6 +985,7 @@ class NativeAuth {
         rethrow;
       }
     }
+
     late final Future<NativeSession?> pending;
     pending = read().whenComplete(() {
       if (identical(_renewing, pending)) _renewing = null;
@@ -993,7 +994,9 @@ class NativeAuth {
   }
 
   @protected
-  Future<NativeSession?> renewRegistration(void Function() requireCurrent) async {
+  Future<NativeSession?> renewRegistration(
+    void Function() requireCurrent,
+  ) async {
     final id = await store.readDeviceId();
     requireCurrent();
     if (id == null) return null;
@@ -1032,7 +1035,6 @@ class NativeAuth {
     }
     if (r.status != 200) throw _fail(r.status, r.body);
     return _session(r.body, id);
-
   }
 
   // ---- Native signup (email code, then a new passkey). Install-bound: the
