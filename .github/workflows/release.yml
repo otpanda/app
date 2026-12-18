@@ -139,14 +139,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-java@v4
+      - id: gradle_cache
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          # Offline Gradle cannot install missing SDK packages itself.
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -169,6 +171,8 @@ jobs:
           RELEASE_KEY_PASSWORD="$ANDROID_KEY_PASSWORD" \
           python3 .github/scripts/android-release-signing.py
       - name: Build, verify signature and name APK
+        env:
+          OTPANDA_GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
         shell: bash
         run: |
           set -euo pipefail
@@ -181,7 +185,7 @@ jobs:
           flavor="${{ matrix.flavor }}"
           # Leave a gap for numbered diagnostics without changing any old APK.
           android_code=$(bash tool/android-release-version-code.sh "$GITHUB_RUN_NUMBER")
-          flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
+          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor "$flavor" --build-name "$version" --build-number "$android_code" --dart-define=APP_VERSION="$version"
           apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
           bash .github/scripts/verify-apk-signature.sh "$apk"
           # Published asset names: the google flavor is the default and carries

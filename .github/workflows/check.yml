@@ -156,7 +156,7 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           changed=$(git diff --name-only "origin/$GITHUB_BASE_REF...HEAD" || echo FORCE)
-          if echo "$changed" | grep -Eq '^(android/|pubspec\.yaml|pubspec\.lock|tool/android|tool/diagnostic-apk/|\.github/workflows/diagnostic-apk-fixture\.yml|tool/bootstrap\.sh|\.github/scripts/|\.github/workflows/check\.yml|FORCE)'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "Skipped: no signing-related files changed."; fi
+          if echo "$changed" | grep -Eq '^(android/|pubspec\.yaml|pubspec\.lock|tool/android|tool/diagnostic-apk/|\.github/workflows/diagnostic-apk-fixture\.yml|tool/bootstrap\.sh|\.github/scripts/|\.github/workflows/(check|release)\.yml|FORCE)'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "Skipped: no signing-related files changed."; fi
       - id: gradle_cache
         uses: actions/setup-java@v4
         if: steps.need.outputs.run == 'true'
@@ -204,8 +204,18 @@ jobs:
           RELEASE_STORE_FILE="$RUNNER_TEMP/throwaway.jks" RELEASE_STORE_PASSWORD=throwaway-pass \
           RELEASE_KEY_ALIAS=throwaway RELEASE_KEY_PASSWORD=throwaway-pass \
             python3 .github/scripts/android-release-signing.py
-          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor fdroid --target-platform android-arm64
-          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor google --target-platform android-arm64
+          # Exercise release identity flags on the existing ARM64 disposable build.
+          # These versions are fixture-only and no APK is uploaded or deployed.
+          version=9.0.0a99.0
+          code=99003
+          for flavor in fdroid google; do
+            bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor "$flavor" \
+              --target-platform android-arm64 --build-name "$version" --build-number "$code" \
+              --dart-define=APP_VERSION="$version"
+            apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/$flavor-badging.txt"
+            grep -F "package: name='app.otpanda' versionCode='$code' versionName='$version' " "$RUNNER_TEMP/$flavor-badging.txt"
+          done
           python3 tool/android-seed-host/check_release.py build/app/outputs/flutter-apk/app-fdroid-release.apk
           python3 tool/android-seed-host/check_release.py build/app/outputs/flutter-apk/app-google-release.apk
           export THROWAWAY_STORE_PASSWORD=throwaway-pass
