@@ -66,6 +66,9 @@ jobs:
       - name: OS-specific desktop tests (Windows and macOS on pull requests)
         if: runner.os != 'Linux' && github.event_name != 'schedule'
         run: flutter test test/native/desktop
+      - name: Offline readiness fixture teardown on Windows
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        run: flutter test test/offline_totp/has_usable_seeds_test.dart
       - name: Real OS key custody qualification (Linux Secret Service)
         if: runner.os == 'Linux'
         shell: bash

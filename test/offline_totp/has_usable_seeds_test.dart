@@ -19,16 +19,27 @@ const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 // #580 readiness: every managed TOTP entry must have a usable on-device seed
 // before Codes is called offline-ready.
 void main() {
+  // The workspace owns a SQLite handle until disposal. Windows refuses to
+  // delete the test directory while that handle is open.
+  (NativeOfflineWorkspaceRuntime, String) fixture(String prefix) {
+    final dir = Directory.systemTemp.createTempSync(prefix);
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
+    addTearDown(() {
+      runtime.dispose();
+      dir.deleteSync(recursive: true);
+    });
+    return (runtime, '${dir.path}/db');
+  }
+
   Future<NativeOfflineWorkspaceRuntime> open({
     List<ManagedEntry> entries = const [ManagedEntry('a', 'S', '', true, true)],
   }) async {
-    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
+    final (runtime, path) = fixture('has-usable-empty-');
     await runtime.open(
       keys: FakeSecretStore(),
       custody: FakeSeedCustody(),
       namespace: 'fixture',
-      path:
-          '${Directory.systemTemp.path}/has-usable-${identityHashCode(entries)}.db',
+      path: path,
       owner: owner,
       install: install,
       epoch: 0,
@@ -52,7 +63,6 @@ void main() {
 
   test('trivially ready when no managed TOTP entries exist', () async {
     final runtime = await open(entries: const []);
-    addTearDown(runtime.dispose);
     expect(await runtime.hasUsableSeeds(owner), true);
   });
 
@@ -60,14 +70,12 @@ void main() {
     'not ready before seeds arrive, ready after, not ready when disabled',
     () async {
       final custody = FakeSeedCustody();
-      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
-      addTearDown(runtime.dispose);
+      final (runtime, path) = fixture('has-usable-two-');
       await runtime.open(
         keys: FakeSecretStore(),
         custody: custody,
         namespace: 'fixture',
-        path:
-            '${Directory.systemTemp.createTempSync('has-usable-two-').path}/db',
+        path: path,
         owner: owner,
         install: install,
         epoch: 0,
@@ -124,15 +132,12 @@ void main() {
     'digit policy and a replacement snapshot fence catalog readiness',
     () async {
       final custody = FakeSeedCustody();
-      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
-      addTearDown(runtime.dispose);
-      final dir = Directory.systemTemp.createTempSync('has-usable-policy-');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      final (runtime, path) = fixture('has-usable-policy-');
       await runtime.open(
         keys: FakeSecretStore(),
         custody: custody,
         namespace: 'fixture',
-        path: '${dir.path}/db',
+        path: path,
         owner: owner,
         install: install,
         epoch: 0,
@@ -195,15 +200,12 @@ void main() {
     'a positively gone wrapping key is reported; transient states are not',
     () async {
       final custody = FakeSeedCustody();
-      final runtime = NativeOfflineWorkspaceRuntime(clock: () => 1797400000000);
-      addTearDown(runtime.dispose);
-      final dir = Directory.systemTemp.createTempSync('key-loss-');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      final (runtime, path) = fixture('key-loss-');
       await runtime.open(
         keys: FakeSecretStore(),
         custody: custody,
         namespace: 'fixture',
-        path: '${dir.path}/db',
+        path: path,
         owner: owner,
         install: install,
         epoch: 0,
