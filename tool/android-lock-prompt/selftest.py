@@ -29,7 +29,7 @@ def scen(s, ready_enabled='true', after_enabled=None, focus=CM, entry='yes', out
         L.append(mk(s, 'TAP_ENTRY'))
         if selected: L.append(pe('provider_selected'))
         L.append(ev('fake_finish', s, ok=finish_ok, challenge_match=finish_ok))
-    if outcome and s in OUT: L.append(ev('outcome', s, value=OUT[s]))
+    if outcome and s in OUT: L.append(ev('outcome', s, value=OUT[s], t=65001 if s == 'unlock_home' else 0))
     if s in ('unlock_home', 'unlock_home_quick'):
         L += [mk(s, 'RETURN_FOCUS', value=CM), mk(s, 'RETURN_OBSERVED')]
     if s == 'unlock_select' and consume: L.append(ev('consume_unlock', s, first=consume[0], second=consume[1]))
@@ -194,6 +194,15 @@ bb = build(); bb.insert(bb.index(mk('unlock_home_quick', 'RETURN_OBSERVED')), mk
 v('quick home evidence must not be affected by simulated back', bb, 1, 'manual Back')
 bb = [mk('unlock_home_quick', 'RETURN_FOCUS', value='com.android.launcher/Launcher') if l == mk('unlock_home_quick', 'RETURN_FOCUS', value=CM) else l for l in build()]
 v('quick home must still show the selector', bb, 1, 'not still focused')
+bb = build(); bb.remove(ev('outcome', 'unlock_home', value='ABORTED', t=65001))
+bb.insert(bb.index(mk('unlock_home', 'RETURN')), ev('outcome', 'unlock_home', value='ABORTED', t=30000))
+v('an early 30s abort cannot pass a later long Home return', bb, 1, 'at or after 60 s')
+bb = build(); i = bb.index(mk('unlock_home', 'RETURN')); bb[i:i] = [ev('onStart', 'unlock_home', t=25000), ev('onStop', 'unlock_home', t=45000)]
+v('two short stops cannot stitch together one long Home', bb, 1, 'interrupted stop')
+bb = build(); bb.insert(bb.index(mk('unlock_home', 'RETURN')), ev('onDestroy', 'unlock_home', t=45000))
+v('destroyed host cannot qualify old recovery after return', bb, 1, 'preserve the original')
+bb = [ev('outcome', 'unlock_home', value='ABORTED', t=65001, pid=2) if l == ev('outcome', 'unlock_home', value='ABORTED', t=65001) else l for l in build()]
+v('abort from a different host cannot qualify return', bb, 1, 'original host at or after')
 v('select without provider_selected fails', build(unlock_select={'selected': False}), 1, 'not selected')
 v('select with bad finish fails', build(unlock_select={'finish_ok': '0'}), 1, 'fake finish')
 v('select without UNLOCK_GRANTED fails', build(unlock_select={'outcome': False}), 1, 'UNLOCK_GRANTED')

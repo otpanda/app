@@ -85,14 +85,18 @@ def analyze(sc, require_no_self_stop=False, modes=('loopback',)):
             focus_sample, observed = mark(e, 'RETURN_FOCUS'), mark(e, 'RETURN_OBSERVED')
             stop = next((i for i in stops if home is not None and i > home), None)
             start = next((i for i, x in enumerate(e) if ret is not None and i > ret and x['ev'] == 'onStart'), None)
+            window = evs[home+1:observed] if home is not None and observed is not None else []
             if home is None: errs.append(f'{name}: no HOME mark')
             if stop is None: errs.append(f'{name}: HOME did not stop the activity')
             if ret is None: errs.append(f'{name}: no RETURN mark')
             if any(x is None for x in (home, stop, ret, start, focus_sample, observed)) or not home < stop < ret < start < focus_sample < observed:
                 errs.append(f'{name}: need same-activity stop/return and an observation after start')
             else:
+                if window.count('onStop') != 1 or window.count('onStart') != 1:
+                    errs.append(f'{name}: interrupted stop before return; expected one stop and one start')
                 stopped, started = e[stop], e[start]
-                if not stopped.get('pid') or stopped.get('pid') != started.get('pid') or 'onCreate' in evs[stop+1:observed]:
+                if (not stopped.get('pid') or stopped.get('pid') != started.get('pid')
+                    or stopped.get('pid') != hr.get('pid') or 'onCreate' in window or 'onDestroy' in window):
                     errs.append(f'{name}: return did not preserve the original fixture host')
                 try: away = int(started['t']) - int(stopped['t'])
                 except (KeyError, ValueError): away = -1
@@ -106,6 +110,12 @@ def analyze(sc, require_no_self_stop=False, modes=('loopback',)):
                 outcome = idx(e, 'outcome')
                 if outs != ['ABORTED'] or stop is None or observed is None or not stop < outcome < observed:
                     errs.append(f'{name}: expected ABORTED once after stop and by the return observation, got {outs}')
+                else:
+                    aborted = e[outcome]
+                    try: abort_at = int(aborted['t']) - int(e[stop]['t'])
+                    except (KeyError, ValueError): abort_at = -1
+                    if aborted.get('pid') != e[stop].get('pid') or abort_at < 60_000:
+                        errs.append(f'{name}: ABORTED must come from the original host at or after 60 s stopped, got {abort_at} ms')
             elif outs:
                 errs.append(f'{name}: attempt must stay pending after a quick return (stop must not cancel it), got {outs}')
         if name in ('unlock_select', 'disable_select'):
