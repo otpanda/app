@@ -79,16 +79,45 @@ def analyze(sc, require_no_self_stop=False, modes=('loopback',)):
         if name == 'unlock_back':
             if mark(e, 'BACK') is None: errs.append(f'{name}: no BACK mark')
             if outs != ['USER_CANCELLED']: errs.append(f'{name}: expected USER_CANCELLED once, got {outs}')
-        if name == 'unlock_home':
-            if mark(e, 'HOME') is None: errs.append(f'{name}: no HOME mark')
-            if outs != ['ABORTED']: errs.append(f'{name}: expected ABORTED once, got {outs}')
-            if not user_stop: errs.append(f'{name}: HOME did not stop the activity')
-        if name == 'unlock_home_quick':
-            # HOME then back within the stop-reset delay: the stop must NOT cancel the pending request (#205).
-            if mark(e, 'HOME') is None: errs.append(f'{name}: no HOME mark')
-            if mark(e, 'RETURN') is None: errs.append(f'{name}: no RETURN mark')
-            if outs: errs.append(f'{name}: attempt must stay pending after a quick return (stop must not cancel it), got {outs}')
-            if not user_stop: errs.append(f'{name}: HOME did not stop the activity')
+        if name in ('unlock_home', 'unlock_home_quick'):
+            long_home = name == 'unlock_home'
+            home, ret = mark(e, 'HOME'), mark(e, 'RETURN')
+            focus_sample, observed = mark(e, 'RETURN_FOCUS'), mark(e, 'RETURN_OBSERVED')
+            stop = next((i for i in stops if home is not None and i > home), None)
+            start = next((i for i, x in enumerate(e) if ret is not None and i > ret and x['ev'] == 'onStart'), None)
+            window = evs[home+1:observed] if home is not None and observed is not None else []
+            if home is None: errs.append(f'{name}: no HOME mark')
+            if stop is None: errs.append(f'{name}: HOME did not stop the activity')
+            if ret is None: errs.append(f'{name}: no RETURN mark')
+            if any(x is None for x in (home, stop, ret, start, focus_sample, observed)) or not home < stop < ret < start < focus_sample < observed:
+                errs.append(f'{name}: need same-activity stop/return and an observation after start')
+            else:
+                if window.count('onStop') != 1 or window.count('onStart') != 1:
+                    errs.append(f'{name}: interrupted stop before return; expected one stop and one start')
+                stopped, started = e[stop], e[start]
+                if (not stopped.get('pid') or stopped.get('pid') != started.get('pid')
+                    or stopped.get('pid') != hr.get('pid') or 'onCreate' in window or 'onDestroy' in window):
+                    errs.append(f'{name}: return did not preserve the original fixture host')
+                try: away = int(started['t']) - int(stopped['t'])
+                except (KeyError, ValueError): away = -1
+                if (long_home and away < 60_000) or (not long_home and not 0 < away < 60_000):
+                    errs.append(f'{name}: actual stopped duration {away} ms did not exercise the expected side of the 60 s boundary')
+                if not long_home and not provider_focus(e[focus_sample].get('value', '')):
+                    errs.append(f'{name}: selector not still focused at the return observation')
+            cleanup = mark(e, 'BACK_AFTER_RETURN', 'BACK')
+            if cleanup is not None: errs.append(f'{name}: manual Back contaminated the Home observation')
+            if long_home:
+                outcome = idx(e, 'outcome')
+                if outs != ['ABORTED'] or stop is None or observed is None or not stop < outcome < observed:
+                    errs.append(f'{name}: expected ABORTED once after stop and by the return observation, got {outs}')
+                else:
+                    aborted = e[outcome]
+                    try: abort_at = int(aborted['t']) - int(e[stop]['t'])
+                    except (KeyError, ValueError): abort_at = -1
+                    if aborted.get('pid') != e[stop].get('pid') or abort_at < 60_000:
+                        errs.append(f'{name}: ABORTED must come from the original host at or after 60 s stopped, got {abort_at} ms')
+            elif outs:
+                errs.append(f'{name}: attempt must stay pending after a quick return (stop must not cancel it), got {outs}')
         if name in ('unlock_select', 'disable_select'):
             if mark(e, 'TAP_ENTRY') is None: errs.append(f'{name}: no TAP_ENTRY mark')
             if 'provider_selected' not in evs: errs.append(f'{name}: the synthetic provider entry was not selected')

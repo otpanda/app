@@ -82,6 +82,16 @@ run(){ # scenario action steps... (env RUN_MODE=loopback|dart, RUN_CANCEL_MS)
       wait*) sleep "${step#wait}";;
       idle) idle "$s";;
       home) mark "$s" HOME ""; "${A[@]}" shell input keyevent KEYCODE_HOME;;
+      return-observe)
+        # Observe a native return before any manual Back or process cleanup.
+        # A cached process can be frozen throughout HOME, so the long case
+        # must also exercise the real Activity's elapsed-time return check.
+        mark "$s" RETURN ""
+        "${A[@]}" shell am start -W -f 0x20000000 -n "$hostact" >> "$OUT/start-$s.txt" 2>&1
+        sleep 3
+        "${A[@]}" shell dumpsys window displays 2>&1 | tr -d '\r' > "$OUT/window-$s-return.txt"
+        rf=$(grep -m1 mCurrentFocus "$OUT/window-$s-return.txt" | sed 's/.*{[^ ]* [^ ]* //; s/}.*//' | tr -c 'A-Za-z0-9._/\n' '_'); mark "$s" RETURN_FOCUS "value=$rf"
+        mark "$s" RETURN_OBSERVED "";;
       return) mark "$s" RETURN ""; "${A[@]}" shell am start -W -f 0x20000000 -n "$hostact" >> "$OUT/start-$s.txt" 2>&1
         sleep 2; "${A[@]}" shell dumpsys window displays 2>&1 | tr -d '\r' > "$OUT/window-$s-return.txt"
         rf=$(grep -m1 mCurrentFocus "$OUT/window-$s-return.txt" | sed 's/.*{[^ ]* [^ ]* //; s/}.*//' | tr -c 'A-Za-z0-9._/\n' '_'); mark "$s" RETURN_FOCUS "value=$rf"
@@ -119,8 +129,8 @@ run(){ # scenario action steps... (env RUN_MODE=loopback|dart, RUN_CANCEL_MS)
 case "$MODES" in *loopback*)
 run unlock_idle unlock wait12 idle wait3
 run unlock_back unlock wait12 idle back wait3
-run unlock_home unlock wait12 idle home wait66
-run unlock_home_quick unlock wait12 idle home wait20 return wait3
+run unlock_home unlock wait12 idle home wait66 return-observe
+run unlock_home_quick unlock wait12 idle home wait20 return-observe
 run unlock_select unlock wait12 idle select wait4
 run disable_select disable wait12 idle select wait4;; esac
 case "$MODES" in *dart*)
