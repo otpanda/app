@@ -599,6 +599,96 @@ void main() {
     expect(calls[0].$2['purpose'], 'renew');
   });
 
+  test(
+    'renewal reply may omit or confirm device id, but may not replace it',
+    () async {
+      final expected = st.id = renew['device_id'] as String;
+      routes['/auth/native/challenge'] = (
+        status: 200,
+        body: {
+          'device_id': expected,
+          'nonce': renew['nonce'],
+          'expires_at': renew['expires_at'],
+        },
+      );
+      final auth = make();
+      for (final extra in <Map<String, Object?>>[
+        {},
+        {'device_id': expected},
+      ]) {
+        routes['/auth/native/renew'] = (
+          status: 200,
+          body: {'access': 'a2', 'access_expires_at': 11, ...extra},
+        );
+        expect((await auth.renew())?.deviceId, expected);
+      }
+      for (final wrong in <Object?>['different-device', null, 7]) {
+        routes['/auth/native/renew'] = (
+          status: 200,
+          body: {'access': 'a2', 'access_expires_at': 11, 'device_id': wrong},
+        );
+        await expectLater(
+          auth.renew(),
+          throwsA(
+            isA<NativeAuthException>().having(
+              (e) => e.kind,
+              'kind',
+              'protocol',
+            ),
+          ),
+        );
+        expect(st.id, expected);
+        expect(ks.deleted, isFalse);
+      }
+    },
+  );
+
+  test('mismatched renewal cannot promote a pending native key', () async {
+    final expected = st.id = renew['device_id'] as String;
+    ks.pendingExists = true;
+    var attempts = 0;
+    final auth = NativeAuth(
+      post: (path, body) async {
+        if (path == '/auth/native/challenge') {
+          return (
+            status: 200,
+            body: {
+              'device_id': expected,
+              'nonce': renew['nonce'],
+              'expires_at': renew['expires_at'],
+            },
+          );
+        }
+        expect(path, '/auth/native/renew');
+        if (++attempts <= 2) return (status: 401, body: null);
+        return (
+          status: 200,
+          body: {
+            'access': 'secure-test-fixture',
+            'access_expires_at': 11,
+            'device_id': 'different-device',
+          },
+        );
+      },
+      keystore: ks,
+      browser: br,
+      google: g,
+      store: st,
+      apiOrigin: api,
+      launchUrl: (_, _) => Uri.parse('https://example.invalid'),
+    );
+    await expectLater(
+      auth.renew(),
+      throwsA(
+        isA<NativeAuthException>().having((e) => e.kind, 'kind', 'protocol'),
+      ),
+    );
+    expect(ks.pendingSigned, isTrue);
+    expect(ks.committed, isFalse);
+    expect(ks.deleted, isFalse);
+    expect(st.id, expected);
+  });
+
   test('renew: signed out is null; 401 retries once and keeps the key; outage keeps it', () async {
     expect(await make().renew(), isNull);
     st.id = renew['device_id'] as String;

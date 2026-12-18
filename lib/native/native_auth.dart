@@ -221,6 +221,13 @@ class NativeAuth {
     String? knownDevice,
     bool allowGrant = false,
   ]) {
+    if (knownDevice != null &&
+        b?.containsKey('device_id') == true &&
+        b?['device_id'] != knownDevice) {
+      // A signed renewal for one registration cannot adopt another. Some
+      // normal renewal replies omit the redundant device id entirely.
+      throw const NativeAuthException('protocol');
+    }
     final d = b?['device_id'] ?? knownDevice,
         a = b?['access'],
         x = b?['access_expires_at'];

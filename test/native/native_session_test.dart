@@ -294,7 +294,6 @@ void main() {
   for (final (label, age, device) in [
     ('expired', 100, null),
     ('negative elapsed age', -1, null),
-    ('other device', 1, 'OTHER'),
   ]) {
     test('renewal drops the seed grant for $label', () async {
       final c = await signInWithBothGrants();
@@ -307,6 +306,23 @@ void main() {
       expect(c.session!.hasFreshSeedGrant, isFalse);
     });
   }
+
+  test(
+    'mismatched native renewal cannot replace the current registration',
+    () async {
+      final c = await signInWithBothGrants();
+      final original = c.session;
+      final epoch = c.identityEpoch;
+      renewed(device: 'OTHER');
+      await c.forceRenew();
+      expect(c.phase, NativeSessionPhase.offline);
+      expect(c.lastError, 'protocol');
+      expect(c.session, same(original));
+      expect(c.identityEpoch, epoch);
+      expect(st.id, 'DEV');
+      expect(ks.deleted, isFalse);
+    },
+  );
 
   test('renewal cannot revive a grant consumed during the request', () async {
     final c = await signInWithBothGrants();
