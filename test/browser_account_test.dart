@@ -1509,8 +1509,10 @@ void main() {
   ) async {
     final b = Bridge()..status = 'session-paused';
     final changes = ValueNotifier<int>(0);
+    final admissions = ValueNotifier<int>(0);
     addTearDown(changes.dispose);
-    var admitted = true;
+    addTearDown(admissions.dispose);
+    var admitted = true, mayPresent = true;
     Completer<String?>? held;
     final body = jsonEncode({
       'revision': 4,
@@ -1527,6 +1529,9 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           cachedOrganizationChanges: changes,
+          organizationAdmissionChanges: admissions,
+          cachedOrganizationPresentationAllowed: (owner) =>
+              mayPresent && owner == 'synthetic',
           cachedOrganizationAllowed: (owner) =>
               admitted && owner == 'synthetic',
           cachedOrganizationRead: (_) => held?.future ?? Future.value(body),
@@ -1554,16 +1559,40 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    final interrupted = held = Completer<String?>();
+    changes.value++;
+    await t.pump();
+    admitted = false;
+    // No cache-data notification arrived; the previously dispatched read
+    // settled after blur. The still-scoped presentation must survive it.
+    interrupted.complete(null);
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(
+      t.widget<ProductShell>(find.byType(ProductShell)).organizationBusy,
+      isTrue,
+      reason: 'presentation cannot authorize an edit',
+    );
+    admitted = true;
     final late = held = Completer<String?>();
     changes.value++;
     await t.pump();
     admitted = false;
+    mayPresent = false;
     changes.value++;
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsNothing);
     late.complete(body);
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsNothing);
+    // A reopened native scope can become current after the runtime cache's
+    // last notification. Admission settling alone must refresh offline pins.
+    held = null;
+    admitted = true;
+    mayPresent = true;
+    admissions.value++;
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('native readiness banner waits for a definitive current result', (

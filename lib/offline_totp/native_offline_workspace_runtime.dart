@@ -128,6 +128,19 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       ? _snapshot
       : null;
 
+  // This exposes no rows and does not authorize a database or custody read.
+  // A native host can use it to retain an already verified display.
+  bool holdsPresentationScope(String owner, String install, int epoch) {
+    final saved = _snapshot;
+    return !_disposed &&
+        !_uploadOnly &&
+        phase == NativeOfflineWorkspacePhase.ready &&
+        saved?.ownerId == owner &&
+        saved?.installId == install &&
+        saved?.epoch == epoch &&
+        !_localDenied(owner, epoch);
+  }
+
   /// The durable queue of offline metadata edits, only while the workspace is
   /// open and the app is unlocked. A new wrapper each call; state lives in the
   /// encrypted database.
@@ -856,13 +869,13 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     final saved = snapshot, custody = _custody, generation = _generation;
     final projectionRevision = _displayProjectionRevision;
     if (saved == null || custody == null || owner != saved.ownerId) return null;
-    bool current() =>
+    bool present() =>
         !_disposed &&
         generation == _generation &&
         _displayProjectionRevision == projectionRevision &&
-        snapshot != null &&
-        identical(_custody, custody) &&
-        !_localDenied(owner, saved.epoch);
+        holdsPresentationScope(owner, saved.installId, saved.epoch) &&
+        identical(_custody, custody);
+    bool current() => present() && snapshot != null;
     if (!current()) return null;
     final reader = NativeWorkspaceCodeReader(
       custody: custody,
@@ -882,6 +895,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         codes: _eligibleLocalCodes(saved, read.codes),
         invalidated: read.invalidated,
         current: current,
+        present: present,
       );
     } on CustodyException catch (e) {
       if (e.error == CustodyError.missingKey && current()) {

@@ -21,6 +21,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     required this.keys,
     required this.runtime,
     required this.locallyUnlocked,
+    this.locallyMayPresent,
   }) {
     runtime.addListener(_runtimeProjectionChanged);
   }
@@ -29,6 +30,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   final SecretStore keys;
   final NativeOfflineWorkspaceRuntime runtime;
   final bool Function() locallyUnlocked;
+  final bool Function()? locallyMayPresent;
   NativeWorkspaceScope? scope;
   bool unavailable = false;
   bool _disposed = false, _opening = false;
@@ -121,6 +123,14 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         saved.epoch == s.epoch;
   }
 
+  bool get hasPresentationView {
+    final s = scope;
+    return !_disposed &&
+        (locallyMayPresent ?? locallyUnlocked)() &&
+        s != null &&
+        runtime.holdsPresentationScope(s.owner, s.install, s.epoch);
+  }
+
   void _runtimeProjectionChanged() {
     if (_disposed) return;
     final rankScope = _frequencyScope;
@@ -128,11 +138,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         runtime.isLocalEpochRetired(rankScope.owner, rankScope.epoch)) {
       _setFrequencyScope(null);
     }
-    if (!hasLocalView) {
+    if (hasLocalView) {
+      _hydrate();
+    } else if (!hasPresentationView) {
       _controller?.withdrawLocalHydration();
       _controller?.withdrawCachedCodesFrequency();
-    } else {
-      _hydrate();
     }
   }
 
@@ -178,8 +188,9 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       return null;
     }
     final store = c.store, displayGeneration = _localDisplayGeneration;
-    bool current() =>
-        active(generation) &&
+    bool sameScope() =>
+        generation == _generation &&
+        !_disposed &&
         _localDisplayGeneration == displayGeneration &&
         identical(c.store, store) &&
         identical(scope, s) &&
@@ -187,6 +198,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         c.signedIn &&
         !c.suspended &&
         c.store.ownerId == owner;
+    // The read must still be able to prove a recovered admission. The
+    // stricter presentation fence only governs an already returned value.
+    bool current() => active(generation) && sameScope();
+    bool mayPresent() => hasPresentationView && sameScope();
     if (!current()) return null;
     Future<bool> stillAdmitted() async =>
         await verifyMountedAuthority(s, permitRetiredUpload: false) &&
@@ -204,6 +219,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       codes: answer.codes,
       invalidated: answer.invalidated,
       current: () => current() && answer.current(),
+      present: () => mayPresent() && answer.present(),
     );
   }
 
@@ -674,7 +690,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   void _published() {
     if (!hasLocalView) {
-      _controller?.withdrawLocalHydration();
+      if (!hasPresentationView) _controller?.withdrawLocalHydration();
       if (uploadOnly) return;
     }
     _hydrate();

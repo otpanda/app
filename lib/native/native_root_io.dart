@@ -128,6 +128,7 @@ Widget buildAndroidNativeRootForTest({
   JsonPost? phonePost,
   RealtimeConnector? phoneConnect,
   RealtimeConnector? realtimeConnector,
+  LocalLockController? localLock,
 }) => _Boot(
   google: AndroidGoogleSource(),
   sessionOverride: session,
@@ -135,6 +136,7 @@ Widget buildAndroidNativeRootForTest({
   phonePostOverride: phonePost,
   phoneConnectOverride: phoneConnect,
   realtimeOverride: realtimeConnector,
+  localLockOverride: localLock,
 );
 
 class _Boot extends StatefulWidget {
@@ -145,6 +147,7 @@ class _Boot extends StatefulWidget {
     this.phonePostOverride,
     this.phoneConnectOverride,
     this.realtimeOverride,
+    this.localLockOverride,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
@@ -154,6 +157,7 @@ class _Boot extends StatefulWidget {
 
   /// Test seam for the main realtime socket; production passes null.
   final RealtimeConnector? realtimeOverride;
+  final LocalLockController? localLockOverride;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -679,7 +683,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final _exportSaver = AndroidExportSaver();
   OwnerBoundImportCoordinator? _importCoordinator;
   (int, String)? _importCoordinatorKey;
-  final localLock = LocalLockController(ChannelLocalLock());
+  late final localLock =
+      widget.localLockOverride ?? LocalLockController(ChannelLocalLock());
   late final lockNavigation = LockNavigationObserver(localLock);
   void _lockChanged() {
     navigationHistory.blocked = !localLock.ready || localLock.locked;
@@ -823,6 +828,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       runtime: offlineRuntime,
       locallyUnlocked: () =>
           localLock.ready && !localLock.locked && localLock.foreground,
+      locallyMayPresent: () => localLock.mayPresent,
     );
     const seedChannel = MethodChannel('app.otpanda/seed-custody');
     final seedNative = SeedSyncChannel(seedChannel);
@@ -1131,7 +1137,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       });
     } else if (state != AppLifecycleState.inactive) {
       bridge.realtimeSetForeground(false);
-      workspace.lock();
+      // The workspace's read/write lease remains foreground-only. Keep only
+      // its existing presentation authority through the app-lock grace.
+      if (state == AppLifecycleState.detached ||
+          !localLock.mayPresent ||
+          workspace.uploadOnly) {
+        workspace.lock();
+      }
     }
   }
 
@@ -1336,13 +1348,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
+                mayRetainLocalDisplay: () =>
+                    mounted &&
+                    !_signingOut &&
+                    localLock.mayPresent &&
+                    controller.identityEpoch == identityEpoch &&
+                    localLock.lockGeneration == lockGeneration &&
+                    workspace.hasPresentationView,
                 localWorkspaceCodes: (owner, {periodStarts}) async {
                   // A cold offline renewal has no in-memory server session.
                   // Only this local-only callback may instead use the
                   // already-discovered, unlocked workspace for this owner.
                   final localScope = session == null ? workspace.scope : null;
                   final localLockGeneration = localLock.lockGeneration;
-                  bool current() {
+                  bool sameSession() {
                     if (!mounted || controller.identityEpoch != identityEpoch) {
                       return false;
                     }
@@ -1353,16 +1372,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     }
                     return controller.phase == NativeSessionPhase.offline &&
                         controller.session == null &&
-                        localLock.ready &&
-                        !localLock.locked &&
-                        localLock.foreground &&
-                        localLock.lockGeneration == localLockGeneration &&
                         localScope != null &&
                         identical(workspace.scope, localScope) &&
-                        localScope.owner == owner &&
-                        offlineRuntime.snapshot?.ownerId == owner;
+                        localScope.owner == owner;
                   }
 
+                  bool sameUnlockedSession() =>
+                      sameSession() &&
+                      !_signingOut &&
+                      localLock.lockGeneration == localLockGeneration &&
+                      localLock.mayPresent;
+                  bool present() =>
+                      sameUnlockedSession() && workspace.hasPresentationView;
+                  bool current() =>
+                      localLock.foreground && sameUnlockedSession();
                   if (!current()) return null;
                   final answer = await workspace.readLocalDisplay(
                     owner,
@@ -1375,6 +1398,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     codes: answer.codes,
                     invalidated: answer.invalidated,
                     current: () => current() && answer.current(),
+                    present: () => present() && answer.present(),
                   );
                 },
                 cachedOrganizationChanges: offlineRuntime,
@@ -1396,6 +1420,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 },
                 cachedOrganizationAllowed: (owner) =>
                     workspace.hasLocalView &&
+                    controller.identityEpoch == identityEpoch &&
+                    localLock.lockGeneration == lockGeneration &&
+                    workspace.scope?.owner == owner,
+                cachedOrganizationPresentationAllowed: (owner) =>
+                    workspace.hasPresentationView &&
+                    !_signingOut &&
                     controller.identityEpoch == identityEpoch &&
                     localLock.lockGeneration == lockGeneration &&
                     workspace.scope?.owner == owner,
