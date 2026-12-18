@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -103,6 +104,7 @@ void main() {
   late Uint8List pub;
   late FakeApi api;
   late DesktopNativeAuth auth;
+  Completer<void>? heldRenewal, enteredRenewal;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('dna');
@@ -115,14 +117,54 @@ void main() {
     pub = await custody.keystore.ensureKey();
     await custody.store.writeDeviceId('desktopDevice01');
     api = FakeApi(pub, 'desktopDevice01');
+    heldRenewal = enteredRenewal = null;
     auth = DesktopNativeAuth(
-      post: api.post,
+      post: (path, body) async {
+        final reply = await api.post(path, body);
+        if (path == '/auth/desktop/renew' && heldRenewal != null) {
+          final held = heldRenewal!;
+          heldRenewal = null;
+          enteredRenewal!.complete();
+          await held.future;
+        }
+        return reply;
+      },
       keystore: custody.keystore,
       store: custody.store,
       apiOrigin: 'https://api.example.test',
     );
   });
   tearDown(() => dir.delete(recursive: true));
+
+  for (final status in [200, 503]) {
+    test(
+      'desktop logout retires old renewal $status without stalling its successor',
+      () async {
+        api.renewStatuses = [status];
+        final entered = enteredRenewal = Completer<void>();
+        final held = heldRenewal = Completer<void>();
+        final old = auth.renew();
+        final rejectsOld = expectKind(old, 'superseded');
+        await entered.future;
+        await auth.logout();
+        expect(await custody.store.readDeviceId(), isNull);
+        expect(await auth.renew(), isNull);
+        // A newly admitted desktop registration can renew before the held reply
+        // arrives. It must not join the old single-flight or adopt its result.
+        final successor = await custody.keystore.ensureKey();
+        await custody.store.writeDeviceId('desktopDevice01');
+        api = FakeApi(successor, 'desktopDevice01');
+        expect(
+          await auth.renew().timeout(const Duration(seconds: 2)),
+          isNotNull,
+        );
+        held.complete();
+        await rejectsOld;
+        expect(await custody.store.readDeviceId(), 'desktopDevice01');
+        expect(api.calls, ['/auth/desktop/challenge', '/auth/desktop/renew']);
+      },
+    );
+  }
 
   test('message is the five desktop lines, not the Android message', () {
     final m = utf8.decode(
