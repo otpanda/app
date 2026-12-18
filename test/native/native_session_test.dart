@@ -347,26 +347,81 @@ void main() {
     expect(c.session!.hasFreshSeedGrant, isFalse);
   });
 
-  test('same device after an identity epoch change does not inherit a seed grant', () async {
-    final c = await signInWithBothGrants();
-    final epoch = c.identityEpoch;
-    final gate = Completer<void>();
-    renewalGate = gate.future;
-    final entered = renewalEntered = Completer<void>();
-    renewed();
-    final pending = c.forceRenew();
-    await entered.future;
-    routes['/auth/native/logout'] = (status: 204, body: null);
-    await c.signOut();
-    expect(c.phase, NativeSessionPhase.signedOut);
-    await c.signInWithGoogle();
-    expect(c.identityEpoch, isNot(epoch));
-    expect(c.session!.deviceId, 'DEV');
-    expect(c.session!.hasFreshSeedGrant, isTrue);
-    gate.complete();
-    await pending;
-    expect(c.session!.seedGrant, isNull);
-  });
+  test(
+    'stale renewal cannot replace a new sign-in to the same device',
+    () async {
+      final c = await signInWithBothGrants();
+      final epoch = c.identityEpoch;
+      final gate = Completer<void>();
+      renewalGate = gate.future;
+      final entered = renewalEntered = Completer<void>();
+      renewed();
+      final pending = c.forceRenew();
+      await entered.future;
+      routes['/auth/native/logout'] = (status: 204, body: null);
+      await c.signOut();
+      expect(c.phase, NativeSessionPhase.signedOut);
+      await c.signInWithGoogle();
+      expect(c.identityEpoch, isNot(epoch));
+      expect(c.session!.deviceId, 'DEV');
+      expect(c.session!.hasFreshSeedGrant, isTrue);
+      final newSession = c.session;
+      gate.complete();
+      await pending;
+      expect(c.session, same(newSession));
+      expect(c.session!.access, 'A1');
+      expect(c.session!.hasFreshSeedGrant, isTrue);
+    },
+  );
+
+  for (final result in [200, 503]) {
+    test(
+      'old renewal result $result cannot revive or pause confirmed sign-out',
+      () async {
+        final c = await signInWithBothGrants();
+        final gate = Completer<void>();
+        renewalGate = gate.future;
+        final entered = renewalEntered = Completer<void>();
+        renewed();
+        if (result != 200) {
+          routes['/auth/native/renew'] = (status: result, body: null);
+        }
+        final pending = c.forceRenew();
+        await entered.future;
+        routes['/auth/native/logout'] = (status: 204, body: null);
+        await c.signOut();
+        gate.complete();
+        await pending;
+        expect(c.phase, NativeSessionPhase.signedOut);
+        expect(c.session, isNull);
+        expect(c.lastError, isNull);
+      },
+    );
+  }
+
+  test(
+    'new registration renewal does not coalesce with the retired request',
+    () async {
+      final c = await signInWithBothGrants();
+      final gate = Completer<void>();
+      renewalGate = gate.future;
+      final entered = renewalEntered = Completer<void>();
+      renewed();
+      final pending = c.forceRenew();
+      await entered.future;
+      routes['/auth/native/logout'] = (status: 204, body: null);
+      await c.signOut();
+      await c.signInWithGoogle();
+      renewalGate = null;
+      renewalEntered = null;
+      await c.forceRenew().timeout(const Duration(seconds: 2));
+      expect(c.session!.access, 'A2');
+      final newSession = c.session;
+      gate.complete();
+      await pending;
+      expect(c.session, same(newSession));
+    },
+  );
 
   test('signOut: failure keeps signedIn state; 204 signs out', () async {
     st.id = 'DEV';

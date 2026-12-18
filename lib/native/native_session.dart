@@ -125,16 +125,18 @@ class NativeSessionController extends ChangeNotifier {
     final epoch = _identityEpoch;
     try {
       var s = await auth.renew();
+      if (epoch != _identityEpoch) return;
       // Read the held grant after the await: enrollment may have consumed it
       // while renewal was in flight. Keep its original age and device scope.
       final held = _session;
-      if (s != null && held != null && _identityEpoch == epoch) {
+      if (s != null && held != null) {
         s = s.keepFreshSeedGrantFrom(held);
       }
       s == null
           ? _set(NativeSessionPhase.signedOut)
           : _set(NativeSessionPhase.signedIn, s);
     } on NativeAuthException catch (e) {
+      if (epoch != _identityEpoch || e.kind == 'superseded') return;
       if (e.kind == 'invalid_grant') {
         _set(NativeSessionPhase.signInRequired, null, e.kind);
       } else {

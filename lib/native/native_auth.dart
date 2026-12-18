@@ -927,8 +927,11 @@ class NativeAuth {
     NativePurpose p,
     String deviceId, {
     bool pending = false,
+    void Function()? requireCurrent,
   }) async {
+    requireCurrent?.call();
     final c = await _challenge(deviceId, p);
+    requireCurrent?.call();
     final der = await keystore.signDer(
       nativeMessage(
         purpose: p,
@@ -938,6 +941,7 @@ class NativeAuth {
       ),
       pending: pending,
     );
+    requireCurrent?.call();
     return {
       'device_id': deviceId,
       'nonce': c.nonce,
@@ -951,42 +955,77 @@ class NativeAuth {
   /// with a fresh challenge and then surfaced as invalid_grant. Local key and
   /// device id are never deleted on an ambiguous failure.
   Future<NativeSession?>? _renewing;
+  int _renewalEpoch = 0;
+  bool _finalizingLogout = false;
 
-  /// Single-flight: parallel callers share one renewal (two parallel renews
-  /// would spend each other's nonce).
+  /// Renewals coalesce within one registration lifetime only. A confirmed
+  /// logout retires the old future before clearing the device registration.
   Future<NativeSession?> renew() {
-    final f = _renewing ??= _renew().whenComplete(() => _renewing = null);
-    return f;
-  }
-
-  Future<NativeSession?> _renew() async {
-    final id = await store.readDeviceId();
-    if (id == null) return null;
-    var r = await _post(
-      '/auth/native/renew',
-      await _signed(NativePurpose.renew, id),
-    );
-    if (r.status == 401) {
-      r = await _post(
-        '/auth/native/renew',
-        await _signed(NativePurpose.renew, id),
-      );
+    if (_finalizingLogout) {
+      return Future.error(const NativeAuthException('superseded'));
     }
-    if (r.status == 401 && await keystore.hasPendingKey()) {
-      // Interrupted sign-in: the server may hold the pending key. Try it once;
-      // on success it becomes the active key. Nothing is deleted on failure.
-      final p = await _post(
-        '/auth/native/renew',
-        await _signed(NativePurpose.renew, id, pending: true),
-      );
-      if (p.status == 200) {
-        final s = _session(p.body, id);
-        await keystore.commitNewKey();
-        return s;
+    final running = _renewing;
+    if (running != null) return running;
+    final epoch = _renewalEpoch;
+    void requireCurrent() {
+      if (_renewalEpoch != epoch || _finalizingLogout) {
+        throw const NativeAuthException('superseded');
       }
     }
-    if (r.status != 200) throw _fail(r.status, r.body);
-    return _session(r.body, id);
+
+    late final Future<NativeSession?> pending;
+    pending = _renew(requireCurrent).whenComplete(() {
+      if (identical(_renewing, pending)) _renewing = null;
+    });
+    return _renewing = pending;
+  }
+
+  Future<NativeSession?> _renew(void Function() requireCurrent) async {
+    try {
+      final id = await store.readDeviceId();
+      requireCurrent();
+      if (id == null) return null;
+      Future<({int status, Map<String, dynamic>? body})> send({
+        bool pending = false,
+      }) async {
+        final proof = await _signed(
+          NativePurpose.renew,
+          id,
+          pending: pending,
+          requireCurrent: requireCurrent,
+        );
+        requireCurrent();
+        final reply = await _post('/auth/native/renew', proof);
+        requireCurrent();
+        return reply;
+      }
+
+      var r = await send();
+      if (r.status == 401) r = await send();
+      if (r.status == 401) {
+        final hasPending = await keystore.hasPendingKey();
+        requireCurrent();
+        if (hasPending) {
+          // A pending key from an interrupted sign-in becomes active only
+          // for a successful renewal that still belongs to this registration.
+          final p = await send(pending: true);
+          if (p.status == 200) {
+            final s = _session(p.body, id);
+            requireCurrent();
+            await keystore.commitNewKey();
+            requireCurrent();
+            return s;
+          }
+        }
+      }
+      if (r.status != 200) throw _fail(r.status, r.body);
+      return _session(r.body, id);
+    } catch (_) {
+      // Even transport or key-store errors from the retired work cannot move
+      // the new session to Offline or Sign in required.
+      requireCurrent();
+      rethrow;
+    }
   }
 
   // ---- Native signup (email code, then a new passkey). Install-bound: the
@@ -1149,8 +1188,15 @@ class NativeAuth {
       await _signed(NativePurpose.logout, id),
     );
     if (r.status != 204) throw _fail(r.status, r.body);
-    await store.clear();
-    await keystore.deleteKey();
+    _renewalEpoch++;
+    _renewing = null;
+    _finalizingLogout = true;
+    try {
+      await store.clear();
+      await keystore.deleteKey();
+    } finally {
+      _finalizingLogout = false;
+    }
   }
 }
 
