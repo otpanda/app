@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show protected;
 
 import 'native_handoff.dart';
 import 'native_passkey.dart';
@@ -927,8 +928,11 @@ class NativeAuth {
     NativePurpose p,
     String deviceId, {
     bool pending = false,
+    void Function()? requireCurrent,
   }) async {
+    requireCurrent?.call();
     final c = await _challenge(deviceId, p);
+    requireCurrent?.call();
     final der = await keystore.signDer(
       nativeMessage(
         purpose: p,
@@ -938,6 +942,7 @@ class NativeAuth {
       ),
       pending: pending,
     );
+    requireCurrent?.call();
     return {
       'device_id': deviceId,
       'nonce': c.nonce,
@@ -951,38 +956,81 @@ class NativeAuth {
   /// with a fresh challenge and then surfaced as invalid_grant. Local key and
   /// device id are never deleted on an ambiguous failure.
   Future<NativeSession?>? _renewing;
+  int _renewalEpoch = 0;
+  bool _finalizingLogout = false;
 
-  /// Single-flight: parallel callers share one renewal (two parallel renews
-  /// would spend each other's nonce).
+  /// Renewals coalesce within one registration lifetime only. A confirmed
+  /// logout retires the old future before clearing the device registration.
   Future<NativeSession?> renew() {
-    final f = _renewing ??= _renew().whenComplete(() => _renewing = null);
-    return f;
+    if (_finalizingLogout) {
+      return Future.error(const NativeAuthException('superseded'));
+    }
+    final running = _renewing;
+    if (running != null) return running;
+    final epoch = _renewalEpoch;
+    void requireCurrent() {
+      if (_renewalEpoch != epoch || _finalizingLogout) {
+        throw const NativeAuthException('superseded');
+      }
+    }
+
+    Future<NativeSession?> read() async {
+      try {
+        final result = await renewRegistration(requireCurrent);
+        requireCurrent();
+        return result;
+      } catch (_) {
+        // A reply or error from an old registration must not affect the new one.
+        requireCurrent();
+        rethrow;
+      }
+    }
+
+    late final Future<NativeSession?> pending;
+    pending = read().whenComplete(() {
+      if (identical(_renewing, pending)) _renewing = null;
+    });
+    return _renewing = pending;
   }
 
-  Future<NativeSession?> _renew() async {
+  @protected
+  Future<NativeSession?> renewRegistration(
+    void Function() requireCurrent,
+  ) async {
     final id = await store.readDeviceId();
+    requireCurrent();
     if (id == null) return null;
-    var r = await _post(
-      '/auth/native/renew',
-      await _signed(NativePurpose.renew, id),
-    );
-    if (r.status == 401) {
-      r = await _post(
-        '/auth/native/renew',
-        await _signed(NativePurpose.renew, id),
+    Future<({int status, Map<String, dynamic>? body})> send({
+      bool pending = false,
+    }) async {
+      final proof = await _signed(
+        NativePurpose.renew,
+        id,
+        pending: pending,
+        requireCurrent: requireCurrent,
       );
+      requireCurrent();
+      final reply = await _post('/auth/native/renew', proof);
+      requireCurrent();
+      return reply;
     }
-    if (r.status == 401 && await keystore.hasPendingKey()) {
-      // Interrupted sign-in: the server may hold the pending key. Try it once;
-      // on success it becomes the active key. Nothing is deleted on failure.
-      final p = await _post(
-        '/auth/native/renew',
-        await _signed(NativePurpose.renew, id, pending: true),
-      );
-      if (p.status == 200) {
-        final s = _session(p.body, id);
-        await keystore.commitNewKey();
-        return s;
+
+    var r = await send();
+    if (r.status == 401) r = await send();
+    if (r.status == 401) {
+      final hasPending = await keystore.hasPendingKey();
+      requireCurrent();
+      if (hasPending) {
+        // A pending key from an interrupted sign-in becomes active only
+        // for a successful renewal that still belongs to this registration.
+        final p = await send(pending: true);
+        if (p.status == 200) {
+          final s = _session(p.body, id);
+          requireCurrent();
+          await keystore.commitNewKey();
+          requireCurrent();
+          return s;
+        }
       }
     }
     if (r.status != 200) throw _fail(r.status, r.body);
@@ -1149,8 +1197,21 @@ class NativeAuth {
       await _signed(NativePurpose.logout, id),
     );
     if (r.status != 204) throw _fail(r.status, r.body);
-    await store.clear();
-    await keystore.deleteKey();
+    await finalizeConfirmedLogout();
+  }
+
+  /// Platform-specific callers must have an actual successful logout reply.
+  @protected
+  Future<void> finalizeConfirmedLogout() async {
+    _renewalEpoch++;
+    _renewing = null;
+    _finalizingLogout = true;
+    try {
+      await store.clear();
+      await keystore.deleteKey();
+    } finally {
+      _finalizingLogout = false;
+    }
   }
 }
 
