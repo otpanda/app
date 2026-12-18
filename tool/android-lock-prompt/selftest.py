@@ -6,7 +6,7 @@ PY = sys.executable
 CM = 'com.android.credentialmanager/com.android.credentialmanager.CredentialSelectorActivity'
 GMS = 'com.google.android.gms/com.google.android.gms.auth.api.credentials.credentialmanager.CredentialActivity'
 SC = ['unlock_idle', 'unlock_back', 'unlock_home', 'unlock_home_quick', 'unlock_select', 'disable_select']
-def ev(e, s, **k): return f'I LOCKFX : ev={e} t=0 scenario={s} pid=1 ' + ' '.join(f'{a}={b}' for a, b in k.items())
+def ev(e, s, **k): return f'I LOCKFX : ev={e} t={k.pop("t", 0)} scenario={s} pid={k.pop("pid", 1)} ' + ' '.join(f'{a}={b}' for a, b in k.items())
 def pe(e, **k): return f'I LOCKFX : ev={e} ' + ' '.join(f'{a}={b}' for a, b in k.items())
 def mk(s, n, **k): return f'I LOCKFX : ev=mark scenario={s} name={n} ' + ' '.join(f'{a}={b}' for a, b in k.items())
 OUT = {'unlock_back': 'USER_CANCELLED', 'unlock_home': 'ABORTED', 'unlock_select': 'UNLOCK_GRANTED', 'disable_select': 'DISABLED'}
@@ -23,12 +23,15 @@ def scen(s, ready_enabled='true', after_enabled=None, focus=CM, entry='yes', out
     if s in ('unlock_home', 'unlock_home_quick'):
         if home_mark: L.append(mk(s, 'HOME'))
         L.append(ev('onStop', s))
-    if s == 'unlock_home_quick': L.append(mk(s, 'RETURN'))
+    if s in ('unlock_home', 'unlock_home_quick'):
+        L += [mk(s, 'RETURN'), ev('onStart', s, t=65000 if s == 'unlock_home' else 20000)]
     if s.endswith('select'):
         L.append(mk(s, 'TAP_ENTRY'))
         if selected: L.append(pe('provider_selected'))
         L.append(ev('fake_finish', s, ok=finish_ok, challenge_match=finish_ok))
     if outcome and s in OUT: L.append(ev('outcome', s, value=OUT[s]))
+    if s in ('unlock_home', 'unlock_home_quick'):
+        L += [mk(s, 'RETURN_FOCUS', value=CM), mk(s, 'RETURN_OBSERVED')]
     if s == 'unlock_select' and consume: L.append(ev('consume_unlock', s, first=consume[0], second=consume[1]))
     if s.endswith('select') and outcome:
         want = 'true' if s == 'unlock_select' else 'false'
@@ -181,6 +184,16 @@ v('unlock_home without HOME mark fails', build(unlock_home={'home_mark': False})
 v('unlock_home_quick without HOME mark fails', build(unlock_home_quick={'home_mark': False}), 1, 'no HOME mark')
 bb = build(); bb.insert(bb.index(mk('unlock_home_quick', 'RETURN')) + 1, ev('outcome', 'unlock_home_quick', value='ABORTED'))
 v('unlock_home_quick cancelled by the stop fails', bb, 1, 'must stay pending after a quick return')
+bb = [ev('onStart', 'unlock_home', t=58000) if l == ev('onStart', 'unlock_home', t=65000) else l for l in build()]
+v('long home must actually stop past grace', bb, 1, 'stopped duration')
+bb = [ev('onStart', 'unlock_home_quick', t=63000) if l == ev('onStart', 'unlock_home_quick', t=20000) else l for l in build()]
+v('quick home must actually return within grace', bb, 1, 'stopped duration')
+bb = [ev('onStart', 'unlock_home', t=65000, pid=2) if l == ev('onStart', 'unlock_home', t=65000) else l for l in build()]
+v('host restart cannot stand in for native long-home outcome', bb, 1, 'preserve the original')
+bb = build(); bb.insert(bb.index(mk('unlock_home_quick', 'RETURN_OBSERVED')), mk('unlock_home_quick', 'BACK_AFTER_RETURN'))
+v('quick home evidence must not be affected by simulated back', bb, 1, 'manual Back')
+bb = [mk('unlock_home_quick', 'RETURN_FOCUS', value='com.android.launcher/Launcher') if l == mk('unlock_home_quick', 'RETURN_FOCUS', value=CM) else l for l in build()]
+v('quick home must still show the selector', bb, 1, 'not still focused')
 v('select without provider_selected fails', build(unlock_select={'selected': False}), 1, 'not selected')
 v('select with bad finish fails', build(unlock_select={'finish_ok': '0'}), 1, 'fake finish')
 v('select without UNLOCK_GRANTED fails', build(unlock_select={'outcome': False}), 1, 'UNLOCK_GRANTED')
