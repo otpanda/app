@@ -129,6 +129,7 @@ Widget buildAndroidNativeRootForTest({
   RealtimeConnector? phoneConnect,
   RealtimeConnector? realtimeConnector,
   LocalLockController? localLock,
+  int Function()? workspaceClock,
 }) => _Boot(
   google: AndroidGoogleSource(),
   sessionOverride: session,
@@ -137,6 +138,7 @@ Widget buildAndroidNativeRootForTest({
   phoneConnectOverride: phoneConnect,
   realtimeOverride: realtimeConnector,
   localLockOverride: localLock,
+  workspaceClock: workspaceClock,
 );
 
 class _Boot extends StatefulWidget {
@@ -148,6 +150,7 @@ class _Boot extends StatefulWidget {
     this.phoneConnectOverride,
     this.realtimeOverride,
     this.localLockOverride,
+    this.workspaceClock,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
@@ -158,6 +161,7 @@ class _Boot extends StatefulWidget {
   /// Test seam for the main realtime socket; production passes null.
   final RealtimeConnector? realtimeOverride;
   final LocalLockController? localLockOverride;
+  final int Function()? workspaceClock;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -835,7 +839,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       ),
     );
     offlineRuntime = NativeOfflineWorkspaceRuntime(
-      clock: () => DateTime.now().millisecondsSinceEpoch,
+      clock:
+          widget.workspaceClock ?? () => DateTime.now().millisecondsSinceEpoch,
+      foregroundGeneration: () => _foregroundGeneration,
     );
     workspace = NativeWorkspaceCoordinator(
       admission: NativeWorkspaceAdmission(),
@@ -1322,13 +1328,18 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       controller.phase == NativeSessionPhase.offline ||
                       workspace.offlineView,
                   localAdd: (accounts) async {
-                    final ok = await offlineRuntime.addKeysOffline(accounts);
-                    if (ok) workspaceSync.nudge();
+                    final current = _foregroundLease();
+                    final ok = await offlineRuntime.addKeysOffline(
+                      accounts,
+                      isCurrent: current,
+                    );
+                    if (ok && current()) workspaceSync.nudge();
                     return ok;
                   },
                 );
               }
               final page = BrowserAccountPage(
+                clock: widget.workspaceClock,
                 pendingSignIns: session == null
                     ? null
                     : ClientSecondFactorPending(

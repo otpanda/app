@@ -86,6 +86,7 @@ void main() {
     'focus-background',
     'focus-copy',
     'focus-local-edit',
+    'focus-local-read',
     'focus-biometric-grace',
     'disconnect',
     'disconnect-catalog-unavailable',
@@ -432,7 +433,8 @@ void main() {
         return {'key': key()};
       });
       var nativeGenerations = 0;
-      Completer<void>? heldGeneration;
+      Completer<void>? heldGeneration, heldCatalog;
+      var heldCatalogReads = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
           case 'syncInstallIdGet':
@@ -539,6 +541,12 @@ void main() {
               'entries': [],
             };
           case 'readCatalog':
+            final catalogGate = heldCatalog;
+            if (catalogGate != null) {
+              heldCatalog = null;
+              heldCatalogReads++;
+              await catalogGate.future;
+            }
             return {
               'enabled': true,
               'epoch': 0,
@@ -607,7 +615,9 @@ void main() {
       addTearDown(session.dispose);
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final steadyClock = DateTime.now().millisecondsSinceEpoch;
       Widget root() => buildAndroidNativeRootForTest(
+        workspaceClock: focus ? () => steadyClock : null,
         session: session,
         localLock: lock,
         request: (method, path, {body, query, required bearer}) async {
@@ -838,7 +848,8 @@ void main() {
         expect(pinned(), isTrue);
         expect(pinsFirst(), isTrue);
         final copied = <String>[];
-        Completer<void>? copyGate, editGate;
+        Completer<void>? copyGate, editGate, readGate;
+        Future<Object?>? heldRead;
         Future<bool>? editOutcome;
         final bridge =
             t.widget<BrowserAccountPage>(find.byType(BrowserAccountPage)).bridge
@@ -875,6 +886,18 @@ void main() {
             digits,
             findsNothing,
             reason: 'a pending copy masks the old period while focused',
+          );
+        } else if (action == 'focus-local-read') {
+          readGate = heldCatalog = Completer<void>();
+          final page = t.widget<BrowserAccountPage>(
+            find.byType(BrowserAccountPage),
+          );
+          heldRead = page.localWorkspaceCodes!(owner);
+          await t.pump();
+          expect(
+            heldCatalogReads,
+            1,
+            reason: 'old read is held after initial native admission',
           );
         } else if (action == 'focus-local-edit') {
           editGate = heldDiscovery = Completer<void>();
@@ -945,6 +968,17 @@ void main() {
           t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         }
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        if (readGate != null) {
+          await t.pump();
+          expect(digits, findsOneWidget);
+          readGate.complete();
+          expect(await heldRead, isNull);
+          expect(
+            nativeGenerations,
+            generated,
+            reason: 'old catalog cannot start generation after refocus',
+          );
+        }
         if (copyGate != null) {
           await t.pump();
           expect(

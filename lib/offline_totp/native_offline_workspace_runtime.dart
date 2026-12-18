@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'dart:math';
@@ -23,7 +24,40 @@ enum NativeOfflineWorkspacePhase { locked, opening, ready, unavailable }
 /// comes from durable native owner/install/epoch state plus local app unlock.
 /// Does not restore a session, enroll, provision, sync or grant management.
 final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
-  NativeOfflineWorkspaceRuntime({required this.clock});
+  NativeOfflineWorkspaceRuntime({
+    required this.clock,
+    this.foregroundGeneration,
+  });
+  final int Function()? foregroundGeneration;
+
+  bool Function() _operationLease(bool Function()? caller) {
+    final focus = foregroundGeneration?.call(), mount = _generation;
+    return () =>
+        !_disposed &&
+        _generation == mount &&
+        foregroundGeneration?.call() == focus &&
+        _unlocked?.call() == true &&
+        (caller?.call() ?? true);
+  }
+
+  // Do not race a fresh restore against a native write already in flight
+  // before focus was lost. Every queued operation checks its own lease again.
+  Future<void>? _custodyWrites;
+  bool _custodyCleanupPending = false;
+  bool get custodyCleanupPending => _custodyCleanupPending;
+  Future<T> _serializeCustody<T>(Future<T> Function() work) async {
+    final prior = _custodyWrites;
+    final done = Completer<void>();
+    _custodyWrites = done.future;
+    try {
+      if (prior != null) await prior;
+      return await work();
+    } finally {
+      if (identical(_custodyWrites, done.future)) _custodyWrites = null;
+      done.complete();
+    }
+  }
+
   final int Function() clock;
   NativeOfflineWorkspacePhase phase = NativeOfflineWorkspacePhase.locked;
   NativeWorkspaceSnapshot? _snapshot;
@@ -281,82 +315,105 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     List<OtpAccount> accounts, {
     Random? random,
     List<String?>? catalogIds,
-  }) async {
+    bool Function()? isCurrent,
+    void Function(List<String>)? onStaged,
+  }) {
+    final lease = _operationLease(isCurrent);
     final session = _session, saved = snapshot, custody = _custody;
     final store = pendingAdds;
-    if (session == null ||
-        saved == null ||
-        custody == null ||
-        store == null ||
-        accounts.isEmpty ||
-        accounts.length > 200) {
-      return false;
-    }
-    final r = random ?? Random.secure();
-    final nonce = 'v2:${_token(r, 32)}', admission = _token(r, 32);
-    final now = clock();
-    final batch = [
-      for (var i = 0; i < accounts.length; i++)
-        PendingAdd.fromAccount(
-          accounts[i],
-          catalogId: catalogIds != null && i < catalogIds.length
-              ? catalogIds[i]
-              : null,
-          localId: 'local-${_token(r, 24)}',
-          batchNonce: nonce,
-          admissionId: admission,
-          createdAtMs: now,
-        ),
-    ];
-    final next = _withEntries(saved, [for (final p in batch) p.toEntry()]);
-    try {
-      store.addBatch(
-        batch,
-        alsoInTransaction: () =>
-            session.database.put('snapshot', 'ui', next.toJson()),
-      );
-    } catch (_) {
-      return false;
-    }
-    final done = <PendingAdd>[];
-    try {
-      for (final p in batch) {
-        await _provision(custody, p);
-        done.add(p);
+    return _serializeCustody(() async {
+      bool current() =>
+          lease() &&
+          identical(_session, session) &&
+          identical(_custody, custody) &&
+          saved != null &&
+          !_localDenied(saved.ownerId, saved.epoch);
+      if (!current() ||
+          session == null ||
+          saved == null ||
+          custody == null ||
+          store == null ||
+          accounts.isEmpty ||
+          accounts.length > 200) {
+        return false;
       }
-    } catch (_) {
-      for (final p in done) {
-        try {
-          await custody.delete(saved.ownerId, p.localId, seedVersion: 1);
-        } catch (_) {}
-      }
+      final r = random ?? Random.secure();
+      final nonce = 'v2:${_token(r, 32)}', admission = _token(r, 32);
+      final now = clock();
+      final batch = [
+        for (var i = 0; i < accounts.length; i++)
+          PendingAdd.fromAccount(
+            accounts[i],
+            catalogId: catalogIds != null && i < catalogIds.length
+                ? catalogIds[i]
+                : null,
+            localId: 'local-${_token(r, 24)}',
+            batchNonce: nonce,
+            admissionId: admission,
+            createdAtMs: now,
+          ),
+      ];
+      final latest = snapshot!;
+      final next = _withEntries(latest, [for (final p in batch) p.toEntry()]);
       try {
-        store.remove(
-          [for (final p in batch) p.localId],
+        store.addBatch(
+          batch,
           alsoInTransaction: () =>
-              session.database.put('snapshot', 'ui', saved.toJson()),
+              session.database.put('snapshot', 'ui', next.toJson()),
         );
-      } catch (_) {}
-      return false;
-    }
-    if (_disposed || _session != session) return true;
-    _adoptProjection(next);
-    await refreshLocalCodes();
-    return true;
+      } catch (_) {
+        return false;
+      }
+      final ids = [for (final p in batch) p.localId];
+      onStaged?.call(List.unmodifiable(ids));
+      final done = <PendingAdd>[];
+      try {
+        for (final p in batch) {
+          if (!current()) return true;
+          await _provision(custody, saved.ownerId, saved.epoch, p);
+          done.add(p);
+        }
+      } catch (_) {
+        for (final p in done) {
+          if (!current()) return true;
+          try {
+            await custody.delete(saved.ownerId, p.localId, seedVersion: 1);
+          } catch (_) {}
+        }
+        if (!current()) return true;
+        try {
+          store.remove(
+            [for (final p in batch) p.localId],
+            alsoInTransaction: () =>
+                session.database.put('snapshot', 'ui', latest.toJson()),
+          );
+        } catch (_) {}
+        return false;
+      }
+      if (!current()) return true;
+      _adoptProjection(_keepPending(snapshot!));
+      await refreshLocalCodes(isCurrent: current);
+      return true;
+    });
   }
 
-  Future<void> _provision(NativeSeedCustody custody, PendingAdd p) async {
+  Future<void> _provision(
+    NativeSeedCustody custody,
+    String owner,
+    int epoch,
+    PendingAdd p,
+  ) async {
     final seed = p.secretBytes();
     try {
       await custody.provision(
-        ownerId: _snapshot!.ownerId,
+        ownerId: owner,
         entryId: p.localId,
         seedVersion: 1,
         algorithm: p.algorithm,
         digits: p.digits,
         period: p.period,
         seed: seed,
-        epoch: _epoch,
+        epoch: epoch,
       );
     } finally {
       seed.fillRange(0, seed.length, 0);
@@ -378,7 +435,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     post, {
     bool Function()? isCurrent,
   }) async {
-    bool permitted() => !_disposed && (isCurrent?.call() ?? true);
+    final permitted = _operationLease(isCurrent);
     if (_uploading || !permitted()) return 0;
     _uploading = true;
     var confirmed = 0;
@@ -428,10 +485,17 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         if (!saved) {
           return confirmed;
         }
-        await _finishUpload(batch, {
-          for (var i = 0; i < batch.length; i++)
-            batch[i].localId: ids[i] as String,
+        final completed = await _serializeCustody(() async {
+          if (!permitted() || _session != session || pendingAdds == null) {
+            return false;
+          }
+          await _finishUpload(batch, {
+            for (var i = 0; i < batch.length; i++)
+              batch[i].localId: ids[i] as String,
+          }, isCurrent: permitted);
+          return true;
         });
+        if (!completed) return confirmed;
         confirmed += batch.length;
       }
     } finally {
@@ -448,8 +512,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// returns the same server IDs, so the mapping is re-derived.
   Future<void> _finishUpload(
     List<PendingAdd> batch,
-    Map<String, String> localToActual,
-  ) async {
+    Map<String, String> localToActual, {
+    required bool Function() isCurrent,
+  }) async {
     final session = _session, store = pendingAdds, saved = _snapshot;
     final custody = _custody;
     if (session == null || store == null || saved == null) return;
@@ -480,43 +545,71 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         );
       },
     );
+    _adoptProjection(next);
     if (custody != null) {
       for (final id in ids) {
+        if (!isCurrent() || _session != session || snapshot == null) {
+          if (_session == session) _custodyCleanupPending = true;
+          return;
+        }
         try {
           await custody.delete(saved.ownerId, id, seedVersion: 1);
-        } catch (_) {}
+        } catch (_) {
+          if (_session == session) _custodyCleanupPending = true;
+        }
       }
     }
-    if (_disposed || _session != session) return;
-    _adoptProjection(next);
-    await refreshLocalCodes();
+    if (!isCurrent() || _session != session || snapshot == null) return;
+    await refreshLocalCodes(isCurrent: isCurrent);
   }
 
   /// After a crash between saving a pending add and putting its key into
   /// custody, the key is provisioned again from the pending record. A key that
   /// is already in custody is left alone.
-  Future<void> restorePendingCustody() async {
-    final custody = _custody, store = pendingAdds, saved = snapshot;
-    if (custody == null || store == null || saved == null) return;
-    try {
-      final catalog = await custody.readCatalog(saved.ownerId);
-      final have = {for (final e in catalog.entries) e.entryId};
-      final pending = store.list();
-      final uploadOnly = store.database.rolloverUploadOnly();
-      for (final p in pending) {
-        if (!have.contains(p.localId) && !uploadOnly.contains(p.localId)) {
-          await _provision(custody, p);
-        }
+  Future<void> restorePendingCustody({bool Function()? isCurrent}) {
+    final lease = _operationLease(isCurrent);
+    final session = _session,
+        custody = _custody,
+        store = pendingAdds,
+        saved = snapshot;
+    return _serializeCustody(() async {
+      bool current() =>
+          lease() &&
+          identical(_session, session) &&
+          identical(_custody, custody) &&
+          saved != null &&
+          !_localDenied(saved.ownerId, saved.epoch);
+      if (custody == null || store == null || saved == null || !current()) {
+        return;
       }
-      // Left over from a crash after the server confirmed a key.
-      final keep = {for (final p in pending) p.localId};
-      for (final id in have) {
-        if (id.startsWith('local-') && !keep.contains(id)) {
-          await custody.delete(saved.ownerId, id, seedVersion: 1);
+      try {
+        final catalog = await custody.readCatalog(saved.ownerId);
+        if (!current()) return;
+        final have = {for (final e in catalog.entries) e.entryId};
+        final pending = store.list();
+        final uploadOnly = store.database.rolloverUploadOnly();
+        for (final p in pending) {
+          if (!current()) return;
+          if (!have.contains(p.localId) && !uploadOnly.contains(p.localId)) {
+            await _provision(custody, saved.ownerId, saved.epoch, p);
+          }
         }
-      }
-      await refreshLocalCodes();
-    } catch (_) {}
+        // Left over from a crash after the server confirmed a key.
+        final keep = {for (final p in pending) p.localId};
+        for (final id in have) {
+          if (!current()) return;
+          if (id.startsWith('local-') && !keep.contains(id)) {
+            await custody.delete(saved.ownerId, id, seedVersion: 1);
+          }
+        }
+        if (!current()) return;
+        _custodyCleanupPending = false;
+        final activeSnapshot = snapshot!;
+        final restored = _keepPending(activeSnapshot);
+        if (!identical(restored, activeSnapshot)) _adoptProjection(restored);
+        await refreshLocalCodes(isCurrent: current);
+      } catch (_) {}
+    });
   }
 
   /// A fresh server snapshot must not drop keys that only exist here yet.
@@ -870,7 +963,9 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   Future<LocalDisplayResult?> readLocalDisplay(
     String owner, {
     Map<String, int>? periodStarts,
+    bool Function()? isCurrent,
   }) async {
+    final lease = _operationLease(isCurrent);
     final saved = snapshot, custody = _custody, generation = _generation;
     final projectionRevision = _displayProjectionRevision;
     if (saved == null || custody == null || owner != saved.ownerId) return null;
@@ -881,12 +976,13 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         holdsPresentationScope(owner, saved.installId, saved.epoch) &&
         identical(_custody, custody);
     bool current() => present() && snapshot != null;
-    if (!current()) return null;
+    bool readCurrent() => current() && lease();
+    if (!readCurrent()) return null;
     final reader = NativeWorkspaceCodeReader(
       custody: custody,
       owner: owner,
       epoch: saved.epoch,
-      stillUnlocked: current,
+      stillUnlocked: readCurrent,
       clock: clock,
     );
     try {
@@ -895,7 +991,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         entries,
         periodStarts: periodStarts,
       );
-      if (!current()) return null;
+      if (!readCurrent()) return null;
       return (
         codes: _eligibleLocalCodes(saved, read.codes),
         invalidated: read.invalidated,
@@ -903,7 +999,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         present: present,
       );
     } on CustodyException catch (e) {
-      if (e.error == CustodyError.missingKey && current()) {
+      if (e.error == CustodyError.missingKey && readCurrent()) {
         _reportKeyLoss(owner);
       }
       return null;
@@ -914,16 +1010,22 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshLocalCodes() async {
+  Future<void> refreshLocalCodes({bool Function()? isCurrent}) async {
+    final lease = _operationLease(isCurrent);
     final reader = _codes, saved = snapshot, generation = _generation;
-    if (reader == null ||
+    if (!lease() ||
+        reader == null ||
         saved == null ||
         _localDenied(saved.ownerId, saved.epoch)) {
       return;
     }
     try {
-      final codes = await reader.read(saved.entries.where((e) => e.manage));
+      final codes = await reader.read(
+        saved.entries.where((e) => e.manage),
+        isCurrent: lease,
+      );
       if (_disposed ||
+          !lease() ||
           generation != _generation ||
           snapshot != saved ||
           _localDenied(saved.ownerId, saved.epoch)) {
@@ -931,11 +1033,11 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       }
       _local = _eligibleLocalCodes(saved, codes);
     } on CustodyException catch (e) {
-      if (_disposed || generation != _generation) return;
+      if (!lease() || _disposed || generation != _generation) return;
       if (e.error == CustodyError.missingKey) _reportKeyLoss(saved.ownerId);
       _local = const [];
     } catch (_) {
-      if (_disposed || generation != _generation) return;
+      if (!lease() || _disposed || generation != _generation) return;
       _local = const [];
     }
     notifyListeners();
@@ -1047,6 +1149,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   void lock() {
     ++_generation;
+    _custodyCleanupPending = false;
     _codes?.close();
     _codes = null;
     _custody = null;

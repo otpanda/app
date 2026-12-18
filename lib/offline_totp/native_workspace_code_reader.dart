@@ -23,17 +23,23 @@ final class NativeWorkspaceCodeReader {
   int? _lastClock;
   int _readGeneration = 0;
 
-  Future<List<ReceivedCode>> read(Iterable<ManagedEntry> visible) async =>
-      (await readWithRouting(visible)).codes;
+  Future<List<ReceivedCode>> read(
+    Iterable<ManagedEntry> visible, {
+    bool Function()? isCurrent,
+  }) async => (await readWithRouting(visible, isCurrent: isCurrent)).codes;
 
   Future<LocalCodeRead> readWithRouting(
     Iterable<ManagedEntry> visible, {
     Map<String, int>? periodStarts,
+    bool Function()? isCurrent,
   }) async {
     const empty = (codes: <ReceivedCode>[], invalidated: <String>{});
     final generation = ++_readGeneration;
     bool alive() =>
-        !_closed && generation == _readGeneration && stillUnlocked();
+        !_closed &&
+        generation == _readGeneration &&
+        stillUnlocked() &&
+        (isCurrent?.call() ?? true);
     if (!alive()) return empty;
     final now = clock();
     if (now < 0 || (_lastClock != null && now < _lastClock!)) return empty;

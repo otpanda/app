@@ -361,7 +361,8 @@ final class NativeWorkspaceSyncMount {
   /// Adds keys typed or pasted in the offline view, one otpauth link per line.
   /// Returns null when every key was kept, or a plain-language reason.
   Future<String?> addKeysFromText(String text) async {
-    if (!runtime.canPresentOrEdit) {
+    final current = _foregroundAuthority();
+    if (!current() || !runtime.canPresentOrEdit) {
       return 'This could not be saved on this device. Nothing was added.';
     }
     final lines = [
@@ -380,8 +381,8 @@ final class NativeWorkspaceSyncMount {
             : 'Link ${i + 1} is not a valid authenticator link. Nothing was added.';
       }
     }
-    final ok = await runtime.addKeysOffline(accounts);
-    if (ok) nudge();
+    final ok = await runtime.addKeysOffline(accounts, isCurrent: current);
+    if (ok && current()) nudge();
     return ok
         ? null
         : "This couldn't be saved on this device. Nothing was added.";
@@ -395,12 +396,9 @@ final class NativeWorkspaceSyncMount {
     String secret, [
     String? catalogId,
   ]) async {
-    if (!runtime.canPresentOrEdit) return null;
+    final current = _foregroundAuthority();
+    if (!current() || !runtime.canPresentOrEdit) return null;
     try {
-      final before = {
-        for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[])
-          e.id,
-      };
       final name = account.trim();
       final service = label.trim();
       final a = OtpAccount(
@@ -408,13 +406,16 @@ final class NativeWorkspaceSyncMount {
         accountName: name.isEmpty ? service : name,
         secret: decodeBase32(secret.replaceAll(RegExp(r'\s'), '')),
       );
-      final kept = await runtime.addKeysOffline([a], catalogIds: [catalogId]);
+      String? stagedId;
+      final kept = await runtime.addKeysOffline(
+        [a],
+        catalogIds: [catalogId],
+        isCurrent: current,
+        onStaged: (ids) => stagedId = ids.single,
+      );
       if (!kept) return null;
-      nudge();
-      for (final e in runtime.snapshot?.entries ?? const <ManagedEntry>[]) {
-        if (!before.contains(e.id)) return e.id;
-      }
-      return null;
+      if (current()) nudge();
+      return stagedId;
     } catch (_) {
       return null;
     }

@@ -24,6 +24,7 @@ final class FakeSeedCustody implements NativeSeedCustody {
   List<int>? _key;
   Future<void> Function()? afterGenerate;
   Future<void> Function()? afterReadCatalog;
+  Future<void> Function()? afterProvision;
   final generatedRequests = <(String, int)>[];
   bool unavailable = false, locked = false;
 
@@ -230,6 +231,8 @@ final class FakeSeedCustody implements NativeSeedCustody {
     );
     _pending.remove(k);
     _floor[k] = seedVersion;
+    final hook = afterProvision;
+    if (hook != null) await hook();
   }
 
   @override
