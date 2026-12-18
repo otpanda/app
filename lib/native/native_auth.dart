@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show protected;
 
 import 'native_handoff.dart';
 import 'native_passkey.dart';
@@ -973,59 +974,65 @@ class NativeAuth {
       }
     }
 
+    Future<NativeSession?> read() async {
+      try {
+        final result = await renewRegistration(requireCurrent);
+        requireCurrent();
+        return result;
+      } catch (_) {
+        // A reply or error from an old registration must not affect the new one.
+        requireCurrent();
+        rethrow;
+      }
+    }
     late final Future<NativeSession?> pending;
-    pending = _renew(requireCurrent).whenComplete(() {
+    pending = read().whenComplete(() {
       if (identical(_renewing, pending)) _renewing = null;
     });
     return _renewing = pending;
   }
 
-  Future<NativeSession?> _renew(void Function() requireCurrent) async {
-    try {
-      final id = await store.readDeviceId();
+  @protected
+  Future<NativeSession?> renewRegistration(void Function() requireCurrent) async {
+    final id = await store.readDeviceId();
+    requireCurrent();
+    if (id == null) return null;
+    Future<({int status, Map<String, dynamic>? body})> send({
+      bool pending = false,
+    }) async {
+      final proof = await _signed(
+        NativePurpose.renew,
+        id,
+        pending: pending,
+        requireCurrent: requireCurrent,
+      );
       requireCurrent();
-      if (id == null) return null;
-      Future<({int status, Map<String, dynamic>? body})> send({
-        bool pending = false,
-      }) async {
-        final proof = await _signed(
-          NativePurpose.renew,
-          id,
-          pending: pending,
-          requireCurrent: requireCurrent,
-        );
-        requireCurrent();
-        final reply = await _post('/auth/native/renew', proof);
-        requireCurrent();
-        return reply;
-      }
+      final reply = await _post('/auth/native/renew', proof);
+      requireCurrent();
+      return reply;
+    }
 
-      var r = await send();
-      if (r.status == 401) r = await send();
-      if (r.status == 401) {
-        final hasPending = await keystore.hasPendingKey();
-        requireCurrent();
-        if (hasPending) {
-          // A pending key from an interrupted sign-in becomes active only
-          // for a successful renewal that still belongs to this registration.
-          final p = await send(pending: true);
-          if (p.status == 200) {
-            final s = _session(p.body, id);
-            requireCurrent();
-            await keystore.commitNewKey();
-            requireCurrent();
-            return s;
-          }
+    var r = await send();
+    if (r.status == 401) r = await send();
+    if (r.status == 401) {
+      final hasPending = await keystore.hasPendingKey();
+      requireCurrent();
+      if (hasPending) {
+        // A pending key from an interrupted sign-in becomes active only
+        // for a successful renewal that still belongs to this registration.
+        final p = await send(pending: true);
+        if (p.status == 200) {
+          final s = _session(p.body, id);
+          requireCurrent();
+          await keystore.commitNewKey();
+          requireCurrent();
+          return s;
         }
       }
-      if (r.status != 200) throw _fail(r.status, r.body);
-      return _session(r.body, id);
-    } catch (_) {
-      // Even transport or key-store errors from the retired work cannot move
-      // the new session to Offline or Sign in required.
-      requireCurrent();
-      rethrow;
     }
+    if (r.status != 200) throw _fail(r.status, r.body);
+    return _session(r.body, id);
+
   }
 
   // ---- Native signup (email code, then a new passkey). Install-bound: the
@@ -1188,6 +1195,12 @@ class NativeAuth {
       await _signed(NativePurpose.logout, id),
     );
     if (r.status != 204) throw _fail(r.status, r.body);
+    await finalizeConfirmedLogout();
+  }
+
+  /// Platform-specific callers must have an actual successful logout reply.
+  @protected
+  Future<void> finalizeConfirmedLogout() async {
     _renewalEpoch++;
     _renewing = null;
     _finalizingLogout = true;

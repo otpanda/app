@@ -99,11 +99,14 @@ class DesktopNativeAuth extends NativeAuth {
     NativePurpose p,
     String deviceId, {
     bool pending = false,
+    void Function()? requireCurrent,
   }) async {
+    requireCurrent?.call();
     final r = await _send('/auth/desktop/challenge', {
       'device_id': deviceId,
       'purpose': p.name,
     });
+    requireCurrent?.call();
     final n = r.body?['nonce'], x = r.body?['expires_at'];
     if (r.status != 200 ||
         r.body?['device_id'] != deviceId ||
@@ -115,6 +118,7 @@ class DesktopNativeAuth extends NativeAuth {
       desktopMessage(purpose: p, deviceId: deviceId, nonce: n, expiresAt: x),
       pending: pending,
     );
+    requireCurrent?.call();
     return {
       'device_id': deviceId,
       'nonce': n,
@@ -131,42 +135,43 @@ class DesktopNativeAuth extends NativeAuth {
     return NativeSession(id, a, x);
   }
 
-  Future<NativeSession?>? _renewingDesktop;
-
-  /// Single-flight, like Android: parallel renewals would spend each other's
-  /// nonce. Null when no device id is stored (signed out).
   @override
-  Future<NativeSession?> renew() {
-    final f = _renewingDesktop ??= _renewDesktop().whenComplete(
-      () => _renewingDesktop = null,
-    );
-    return f;
-  }
-
-  Future<NativeSession?> _renewDesktop() async {
+  Future<NativeSession?> renewRegistration(
+    void Function() requireCurrent,
+  ) async {
     final id = await store.readDeviceId();
+    requireCurrent();
     if (id == null) return null;
-    var r = await _send(
-      '/auth/desktop/renew',
-      await _signedDesktop(NativePurpose.renew, id),
-    );
-    // A 401 may be an expired or replayed nonce, not revocation: retry once
-    // with a fresh challenge. Nothing local is deleted on an ambiguous failure.
-    if (r.status == 401) {
-      r = await _send(
-        '/auth/desktop/renew',
-        await _signedDesktop(NativePurpose.renew, id),
+    Future<({int status, Map<String, dynamic>? body})> send({
+      bool pending = false,
+    }) async {
+      final proof = await _signedDesktop(
+        NativePurpose.renew,
+        id,
+        pending: pending,
+        requireCurrent: requireCurrent,
       );
+      requireCurrent();
+      final reply = await _send('/auth/desktop/renew', proof);
+      requireCurrent();
+      return reply;
     }
-    if (r.status == 401 && await keystore.hasPendingKey()) {
-      final p = await _send(
-        '/auth/desktop/renew',
-        await _signedDesktop(NativePurpose.renew, id, pending: true),
-      );
-      if (p.status == 200) {
-        final s = _sessionFrom(p.body, id);
-        await keystore.commitNewKey();
-        return s;
+
+    var r = await send();
+    // A 401 may be an expired or replayed nonce. Retry once; do not infer erase.
+    if (r.status == 401) r = await send();
+    if (r.status == 401) {
+      final hasPending = await keystore.hasPendingKey();
+      requireCurrent();
+      if (hasPending) {
+        final p = await send(pending: true);
+        if (p.status == 200) {
+          final s = _sessionFrom(p.body, id);
+          requireCurrent();
+          await keystore.commitNewKey();
+          requireCurrent();
+          return s;
+        }
       }
     }
     if (r.status != 200) throw _failure(r.status, r.body);
@@ -184,8 +189,7 @@ class DesktopNativeAuth extends NativeAuth {
       await _signedDesktop(NativePurpose.logout, id),
     );
     if (r.status != 204) throw _failure(r.status, r.body);
-    await store.clear();
-    await keystore.deleteKey();
+    await finalizeConfirmedLogout();
   }
 
   // ---- closed Android entries ---------------------------------------------
