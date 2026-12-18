@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single ordinary Android CI build. Used only by the throwaway signing check in the candidate.
+# Single ordinary Android CI build. Each job opts in with its exact Java cache result.
 set -euo pipefail
 : "${RUNNER_TEMP:?}"
 case "${OTPANDA_GRADLE_CACHE_HIT:-false}" in true|false) ;; *) exit 2;; esac
