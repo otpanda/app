@@ -82,6 +82,18 @@ class AndroidKeystoreAdapter implements NativeKeystore {
           'pending': pending,
         }))!,
       );
+  Future<String> readLogoutCredentialFingerprint(String device) =>
+      _guard(() async {
+        final result = await _c.invokeMethod<String>(
+          'readLogoutCredentialFingerprint',
+          {'device': device},
+        );
+        if (result == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(result)) {
+          throw const NativeAuthException('protocol');
+        }
+        return result;
+      });
+
   @override
   Future<void> deleteKey() => _guard(() => _c.invokeMethod<void>('deleteKey'));
 }
@@ -229,10 +241,12 @@ JsonPost androidJsonPost(
   String apiOrigin, {
   HttpClient? client,
   Duration deadline = const Duration(seconds: 20),
+  bool followRedirects = true,
 }) {
   final http = client ?? HttpClient();
   return (path, body) => () async {
     final req = await http.postUrl(Uri.parse('$apiOrigin$path'));
+    req.followRedirects = followRedirects;
     req.headers.set(HttpHeaders.acceptHeader, 'application/json');
     // /google/begin and /logout require a literally empty body.
     if (body.isNotEmpty) {

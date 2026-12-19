@@ -53,11 +53,20 @@ final class WorkspaceSyncNudger {
     });
   }
 
-  void stop() {
+  void _stopTimers() {
     _running = false;
     _retry?.cancel();
     _retry = null;
     _failures = 0;
+  }
+
+  void stop() {
+    _stopTimers();
     pump.stop();
+  }
+
+  Future<void> stopAndDrain() {
+    _stopTimers();
+    return pump.stopAndDrain();
   }
 }

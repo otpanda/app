@@ -1762,7 +1762,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       message = committed
           ? 'That change went through, but the current setting could not be confirmed. Wait for the setting to refresh before making another change.'
           : 'Your request was accepted, but the current settings could not be confirmed. Wait for the settings to refresh before sending another request.';
-      _securityAwaitingReadback = (epoch: epoch, text: message, token: Object());
+      _securityAwaitingReadback = (
+        epoch: epoch,
+        text: message,
+        token: Object(),
+      );
     }
   }
 
@@ -2402,7 +2406,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   Future<void> signOutBrowser() async {
-    if (!await confirmSignOutWithUnsynced()) return;
+    if (!await confirmSignOutWithUnsynced() || !mounted || busy) return;
+    final scoped = bridge;
+    if (scoped is ScopedNativeSignOutBridge &&
+        (scoped as ScopedNativeSignOutBridge).canUseProtectedSignOut) {
+      await signOutScopedNative(scoped as ScopedNativeSignOutBridge);
+      return;
+    }
     revision++;
     clearOrganization();
     workspace.clear();
@@ -2431,6 +2441,38 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     setState(() {
       status = bridge.status;
       busy = false;
+    });
+  }
+
+  Future<void> signOutScopedNative(ScopedNativeSignOutBridge scoped) async {
+    setState(() {
+      busy = true;
+      message = 'Signing out...';
+    });
+    var outcome = ScopedSignOutResult.unconfirmed;
+    try {
+      outcome = await scoped.signOutWithProtectedReceipt();
+    } catch (_) {
+      // The bridge must return, not throw, after it positively observes 204.
+      // It owns protected journaling and the old credential cleanup fence.
+    }
+    if (!mounted) return;
+    if (outcome != ScopedSignOutResult.unconfirmed) {
+      revision++;
+      clearOrganization();
+      workspace.clear();
+      store.clear();
+    }
+    setState(() {
+      status = bridge.status;
+      busy = false;
+      message = switch (outcome) {
+        ScopedSignOutResult.unconfirmed =>
+          'Could not confirm sign-out. Your offline copy was kept.',
+        ScopedSignOutResult.confirmedCleanupPending =>
+          'Signed out. Local cleanup is still pending.',
+        ScopedSignOutResult.complete => 'Signed out.',
+      };
     });
   }
 

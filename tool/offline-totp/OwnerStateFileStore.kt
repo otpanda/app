@@ -13,13 +13,14 @@ class OwnerStateFileStore(context: Context) : OwnerStateStore {
         require(key.matches(Regex("[0-9a-f]{64}")))
         return AtomicFile(File(dir, "$key.state"))
     }
-    override fun read(key: String): String? = try {
-        file(key).openRead().use { s ->
+    override fun read(key: String): String? {
+        if (!CustodyStateFiles.shouldRead(dir, key)) return null
+        return file(key).openRead().use { s ->
             val bytes = readBounded(s, 1_048_577)
             require(bytes.size <= 1_048_576)
-            bytes.toString(Charsets.UTF_8)
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
         }
-    } catch (_: java.io.FileNotFoundException) { null }
+    }
 
     override fun write(key: String, text: String) {
         check(dir.isDirectory || dir.mkdirs()) { "State directory unavailable" }
@@ -28,9 +29,21 @@ class OwnerStateFileStore(context: Context) : OwnerStateStore {
         try { stream.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) } catch (e: Exception) { atomic.failWrite(stream); throw e }
     }
 
-    override fun keys(): Set<String> {
-        if (!dir.exists()) return emptySet()
-        val files = dir.listFiles() ?: throw java.io.IOException("State directory unreadable")
-        return files.map { it.name }.filter { it.endsWith(".state") }.map { it.removeSuffix(".state") }.filter { it.matches(Regex("[0-9a-f]{64}")) }.toSet()
+    override fun writeLogoutChecked(key: String, text: String) {
+        write(key, text)
+        confirmLogoutChecked(key, text)
     }
+
+    override fun confirmLogoutChecked(key: String, text: String) {
+        require(key.matches(Regex("[0-9a-f]{64}")))
+        val target = File(dir, "$key.state").toPath()
+        if (read(key) != text) throw java.io.IOException("logout custody write mismatch")
+        java.nio.channels.FileChannel.open(target, java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+        val sync = AndroidDirSync()
+        sync.sync(dir)
+        sync.sync(dir.parentFile ?: throw java.io.IOException("logout custody directory unavailable"))
+        if (read(key) != text) throw java.io.IOException("logout custody write mismatch")
+    }
+
+    override fun keys(): Set<String> = CustodyStateFiles.keys(dir)
 }

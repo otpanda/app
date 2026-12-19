@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/native/native_admission_handoff.dart';
 import 'package:otpanda_client/native/native_auth.dart';
 import 'package:otpanda_client/native/native_session.dart';
 
@@ -438,6 +439,140 @@ void main() {
       expect(c.session, same(newSession));
     },
   );
+
+  for (final reply in [false, true]) {
+    for (final nextDevice in <String?>[null, 'DEV', 'NEW']) {
+      test(
+        'delayed native admission reply $reply after retirement to $nextDevice does not continue',
+        () async {
+          final c = await signInWithBothGrants();
+          final fence = NativeAdmissionSessionFence(c);
+          final entered = Completer<void>(), stage = Completer<bool>();
+          var continuations = 0;
+          final pending = runNativeAdmissionHandoff(
+            current: () => fence.current,
+            resume: () {
+              entered.complete();
+              return stage.future;
+            },
+            continueAdmission: (resumed) async {
+              continuations++;
+              c.consumeSeedGrant();
+            },
+          );
+          await entered.future;
+          routes['/auth/native/logout'] = (status: 204, body: null);
+          await c.signOut();
+          expect(c.phase, NativeSessionPhase.signedOut);
+          if (nextDevice != null) {
+            final old = routes['/auth/native/google/complete']!.body!;
+            routes['/auth/native/google/complete'] = (
+              status: 200,
+              body: {...old, 'device_id': nextDevice},
+            );
+            await c.signInWithGoogle();
+            expect(c.session?.deviceId, nextDevice);
+            expect(c.session?.hasFreshSeedGrant, true);
+          }
+          final currentSession = c.session;
+          stage.complete(reply);
+          await pending;
+          expect(continuations, 0);
+          expect(c.session, same(currentSession));
+        },
+      );
+    }
+
+    test(
+      'current admission handles native reply $reply after token renewal',
+      () async {
+        final c = await signInWithBothGrants();
+        final fence = NativeAdmissionSessionFence(c);
+        final stage = Completer<bool>();
+        final outcomes = <bool>[];
+        final pending = runNativeAdmissionHandoff(
+          current: () => fence.current,
+          resume: () => stage.future,
+          continueAdmission: (resumed) async => outcomes.add(resumed),
+        );
+        renewed();
+        await c.forceRenew();
+        expect(c.session?.access, 'A2');
+        stage.complete(reply);
+        await pending;
+        expect(outcomes, [reply]);
+      },
+    );
+  }
+
+  for (final oldReply in [false, true]) {
+    test(
+      'resume during delayed stage ($oldReply) queues one fresh admission for the same login',
+      () async {
+        final c = await signInWithBothGrants();
+        final queue = NativeAdmissionQueue();
+        final entered = Completer<void>(), staleStage = Completer<bool>();
+        final freshEntered = Completer<void>(), freshStage = Completer<bool>();
+        final completed = <int>[];
+        var starts = 0, foregroundEpoch = 0;
+        var foreground = true;
+        Future<void> admit({bool lifecycle = false}) async {
+          if (!foreground || !queue.tryBegin(retryIfBusy: lifecycle)) return;
+          final attempt = ++starts;
+          final epoch = foregroundEpoch;
+          final fence = NativeAdmissionSessionFence(c);
+          bool current() =>
+              foreground && foregroundEpoch == epoch && fence.current;
+          try {
+            await runNativeAdmissionHandoff(
+              current: current,
+              resume: () {
+                if (attempt == 1) {
+                  entered.complete();
+                  return staleStage.future;
+                }
+                if (attempt != 2) fail('unexpected repeat admission');
+                freshEntered.complete();
+                return freshStage.future;
+              },
+              continueAdmission: (_) async => completed.add(attempt),
+            );
+          } finally {
+            if (queue.finish(leaseInvalidated: !current())) await admit();
+          }
+        }
+
+        final original = c.session;
+        final pending = admit();
+        await entered.future;
+        foreground = false;
+        foregroundEpoch++;
+        foreground = true;
+        await admit(lifecycle: true); // resume while the first stage is pending
+        await admit(lifecycle: true); // an unlock during the same busy period
+        expect(starts, 1);
+        staleStage.complete(oldReply);
+        await freshEntered.future;
+        expect(completed, isEmpty);
+        await admit(); // an ordinary notification must not enqueue a third run
+        freshStage.complete(true);
+        await pending;
+        expect(c.session, same(original));
+        expect(starts, 2);
+        expect(completed, [2]);
+        expect(queue.busy, false);
+      },
+    );
+  }
+
+  test('a busy resume notification does not retry an unretired lease', () {
+    final queue = NativeAdmissionQueue();
+    expect(queue.tryBegin(), true);
+    expect(queue.tryBegin(retryIfBusy: true), false);
+    expect(queue.finish(leaseInvalidated: false), false);
+    expect(queue.tryBegin(), true);
+    expect(queue.finish(leaseInvalidated: true), false);
+  });
 
   test('signOut: failure keeps signedIn state; 204 signs out', () async {
     st.id = 'DEV';

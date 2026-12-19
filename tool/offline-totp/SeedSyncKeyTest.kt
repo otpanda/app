@@ -77,15 +77,23 @@ private class CVault : KeyVault {
 }
 private class CStore : OwnerStateStore {
     val docs = HashMap<String, String>(); var down = false
+    var logoutForceDown = false
     override fun read(key: String): String? { if (down) throw java.io.IOException("d"); return docs[key] }
     override fun write(key: String, text: String) { if (down) throw java.io.IOException("d"); docs[key] = text }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("d"); return docs.keys.toSet() }
+    override fun writeLogoutChecked(key: String, text: String) { write(key, text); confirmLogoutChecked(key, text) }
+    override fun confirmLogoutChecked(key: String, text: String) {
+        if (logoutForceDown || read(key) != text) throw java.io.IOException("fixture sync unavailable")
+    }
 }
 
 private class Rig(val sv: SVault = SVault(), val ss: SStore = SStore(), val cv: CVault = CVault(), val cs: CStore = CStore()) {
     var seq = 0
+    var authenticatedLogoutGrant: Pair<String, Long>? = null
+    var logoutGrantRegistration = "a".repeat(64)
     val custody = NativeSeedCustodyCore(cv, cs)
-    fun core(): SeedSyncKeyCore = SeedSyncKeyCore(sv, ss, custody) { (++seq + 1000L * ss.docs.size).toString(16).padStart(32, '0') }
+    fun core(): SeedSyncKeyCore = SeedSyncKeyCore(sv, ss, custody,
+        authorizeLogoutGrant = { owner, epoch -> logoutGrantRegistration.takeIf { authenticatedLogoutGrant == (owner to epoch) } }) { (++seq + 1000L * ss.docs.size).toString(16).padStart(32, '0') }
     // a restart reuses the durable fakes but loses all memory; a different counter avoids alias reuse
     var c = core()
     fun restart(): SeedSyncKeyCore { seq += 500; c = core(); return c }
@@ -1459,6 +1467,140 @@ fun main() {
     }
     wireChecks()
     handleChecks()
+    // Receipt-scoped logout does not route through the owner-wide erase. A
+    // checked write precedes delete, and retry proves exact old aliases only.
+    run {
+        val r = Rig()
+        r.seed(); r.seed(owner = "other")
+        r.c.enroll("o", INST, 1)
+        val scope = LogoutAdmissionBinding("o", INST, 0, "device-old", "q".repeat(43))
+        val captured = r.c.captureLogoutSeedBinding(scope)
+        val signingAlias = r.sv.keys.keys.single()
+        val oldSeed = r.cv.keys.keys.single { it == custodyAlias("o", "e", 1, TotpCalculator.Algorithm.SHA1, 8, 30, 0) }
+        r.cs.logoutForceDown = true
+        check(runCatching { r.c.removeConfirmedLogoutSeeds(captured) }.exceptionOrNull() is CustodyFailure)
+        check(signingAlias in r.sv.keys && oldSeed in r.cv.keys)
+        check(r.restart().erasePending("o"))
+        // Normal cold/foreground maintenance must not treat visible logout
+        // rows as authority to physically remove their reserved aliases.
+        check(!r.c.retryPending().clean)
+        r.c.sweepOrphans()
+        check(r.custody.purgePending().isNotEmpty())
+        r.custody.sweepOrphans()
+        check(signingAlias in r.sv.keys && oldSeed in r.cv.keys)
+
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.enroll("o", INST, 1) }
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.erase("o", 0, EraseTrigger.SIGN_OUT) }
+        check(!r.c.removeConfirmedLogoutSeeds(captured.copy(workspace = scope.copy(incarnation = "r".repeat(43)))))
+        r.cs.logoutForceDown = false
+        r.sv.deleteDown = true
+        check(!r.c.removeConfirmedLogoutSeeds(captured))
+        check(oldSeed !in r.cv.keys && signingAlias in r.sv.keys)
+        r.seed(entry = "fresh", epoch = 1) // simulated later custody; old receipt never touches it
+        val laterSeed = r.cv.keys.keys.single { it == custodyAlias("o", "fresh", 1, TotpCalculator.Algorithm.SHA1, 8, 30, 1) }
+        r.sv.deleteDown = false
+        check(r.restart().removeConfirmedLogoutSeeds(captured))
+        check(signingAlias !in r.sv.keys && laterSeed in r.cv.keys && r.cv.keys.size == 2)
+        check(!r.c.permitsAutomaticEnrollment("o"))
+        r.c.enroll("o", INST, 1)
+        check(r.c.removeConfirmedLogoutSeeds(captured) && r.sv.keys.size == 1 && laterSeed in r.cv.keys)
+    }
+    // A post-logout grant is not a generic opt-in. An exact completed
+    // retirement and a live native host authorization are both required.
+    run {
+        val r = Rig()
+        r.seed(); r.seed(owner = "other")
+        val oldKey = r.c.prepareEnrollment("o", INST, 1, 0).keyId
+        val old = LogoutAdmissionBinding("o", INST, 0, "device-old", "g".repeat(43))
+        val proof = r.c.captureLogoutSeedBinding(old)
+        r.authenticatedLogoutGrant = "o" to 1
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.prepareEnrollment("o", INST, 1, 1) }
+        check(r.c.removeConfirmedLogoutSeeds(proof))
+        check(!r.c.permitsAutomaticEnrollment("o"))
+        check(r.custody.readCatalog("o").entries.isEmpty())
+        check(r.custody.readCatalog("other").entries.size == 1)
+        r.authenticatedLogoutGrant = null
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.prepareEnrollment("o", INST, 1, 1) }
+        r.authenticatedLogoutGrant = "o" to 1
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.prepareEnrollment("o", INST, 1, 0) }
+        val replacement = r.c.prepareEnrollment("o", INST, 1, 1)
+        check(replacement.keyId != oldKey)
+        val digest = SeedSyncWire.enrollActionDigest("o", INST, replacement.keyId, replacement.publicKey, replacement.generation)
+        val action = "A".repeat(43)
+        val args = arrayOf("o", replacement.keyId, digest)
+        val registration = r.logoutGrantRegistration
+        check(r.c.confirmedLogoutGrantSuccessor("o", registration) == null)
+        r.authenticatedLogoutGrant = null
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.signEnrollment(args[0], args[1], args[2], 1) { action.toByteArray() } }
+        r.authenticatedLogoutGrant = "o" to 1
+        r.c.signEnrollment(args[0], args[1], args[2], 1) { action.toByteArray() }
+        check(r.c.confirmedLogoutGrantSuccessor("o", registration) == null)
+        r.logoutGrantRegistration = "b".repeat(64)
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.confirmEnrollment(args[0], args[1], args[2], 1) }
+        r.logoutGrantRegistration = registration
+        r.authenticatedLogoutGrant = "other" to 1
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.confirmEnrollment(args[0], args[1], args[2], 1) }
+        r.authenticatedLogoutGrant = "o" to 1
+        check(r.c.confirmEnrollment(args[0], args[1], args[2], 1))
+        check(r.c.logoutSuccessorSeedProof("o", true)?.oldEpoch == 0L)
+        r.authenticatedLogoutGrant = null
+        check(r.restart().confirmedLogoutGrantSuccessor("o", registration)?.incarnation == old.incarnation)
+        check(r.c.confirmedLogoutGrantSuccessor("o", "b".repeat(64)) == null)
+        check(r.c.confirmedLogoutGrantSuccessor("other", registration) == null)
+        r.ss.confirmDown = true
+        want(SyncKeyError.METADATA_UNAVAILABLE) { r.c.confirmedLogoutGrantSuccessor("o", registration) }
+        r.ss.confirmDown = false
+        check(r.c.removeConfirmedLogoutSeeds(proof) && r.c.enrollmentJournal("o")?.keyId == replacement.keyId)
+        check(r.c.confirmedLogoutGrantSuccessor("o", registration)?.oldEpoch == 0L)
+        r.c.erase("o", 1, EraseTrigger.DISABLE)
+        check(r.restart().confirmedLogoutGrantSuccessor("o", registration) == null)
+    }
+    // An explicitly prepared and confirmed enrollment never becomes an
+    // automatic recovery proof just because another authentication arrives.
+    run {
+        val r = Rig(); r.seed()
+        val old = LogoutAdmissionBinding("o", INST, 0, "device-old", "g".repeat(43))
+        check(r.c.removeConfirmedLogoutSeeds(r.c.captureLogoutSeedBinding(old)))
+        r.custody.enableOwner("o", 1)
+        val candidate = r.c.prepareEnrollment("o", INST, 1)
+        val digest = SeedSyncWire.enrollActionDigest("o", INST, candidate.keyId, candidate.publicKey, candidate.generation)
+        r.c.signEnrollment("o", candidate.keyId, digest) { "fixture".toByteArray() }
+        r.authenticatedLogoutGrant = "o" to 1
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.confirmEnrollment("o", candidate.keyId, digest, 1) }
+        check(r.c.confirmEnrollment("o", candidate.keyId, digest))
+        check(r.restart().confirmedLogoutGrantSuccessor("o", r.logoutGrantRegistration) == null)
+    }
+    run {
+        val r = Rig(); r.seed(); r.seed(entry = "legacy"); r.seed(owner = "other")
+        r.c.enroll("o", INST, 1)
+        val old = LogoutAdmissionBinding("o", INST, 0, "device-old", "f".repeat(43))
+        val exact = r.c.captureLogoutSeedBinding(old)
+        r.cv.deleteDown = true
+        r.custody.delete("o", "legacy", 1)
+        val before = r.cv.keys.keys.toSet()
+        check(!r.c.matchesConfirmedLogoutSeeds(exact)) { "existing custody debt blocks physical storage cleanup" }
+        want(SyncKeyError.ERASE_INCOMPLETE) { r.c.captureLogoutSeedBinding(old) }
+        check(r.cv.keys.keys == before)
+        r.cv.deleteDown = false
+        check(r.custody.purgePending().isEmpty()) { "existing owner worker retries only persisted pending alias" }
+        check(r.cv.keys.size == before.size - 1)
+        check(r.c.matchesConfirmedLogoutSeeds(exact))
+    }
+    run {
+        val r = Rig(); r.seed(); r.seed(owner = "other"); val one = r.c.enroll("o", INST, 1); r.c.enroll("other", INST, 1)
+        val old = LogoutAdmissionBinding("o", INST, 0, "device-old", "f".repeat(43))
+        val exact = r.c.captureLogoutSeedBinding(old)
+        val sync = SeedSyncChannelHandler(r.c, r.custody, { 1L }, allowOwnerMutation = { it != "o" })
+        val reply = sync.handle("syncStatusApply", mapOf("owner" to "o", "keyId" to one.keyId, "state" to "device-revoked"))
+        check(reply is ChannelReply.Ok && reply.value == mapOf("outcome" to "pending"))
+        val attempted = sync.handle("syncErase", mapOf("owner" to "o", "epoch" to 0, "trigger" to "owner_switch"))
+        check(attempted is ChannelReply.Err && attempted.code == "ERASE_INCOMPLETE")
+        val unrelated = sync.handle("syncErase", mapOf("owner" to "other", "epoch" to 0, "trigger" to "owner_switch"))
+        check(unrelated is ChannelReply.Ok)
+        check(r.c.matchesConfirmedLogoutSeeds(exact) && r.cv.keys.size == 1)
+        check(!r.c.retryPending { error("protected owner cannot be read") }.clean)
+        check(r.c.matchesConfirmedLogoutSeeds(exact))
+    }
     println("PASS seed-sync enrollment key, deny-first erase state machine and wire interop vs vector a0ccb879 (JVM fakes, synthetic keys, simulated process death)")
 }
 

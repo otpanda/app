@@ -17,6 +17,8 @@ class FakeKeystore {
     @Volatile var failEnsure: WrappingKeyFailure? = null
     @Volatile var failDelete: WrappingKeyFailure? = null
     @Volatile var failUnwrap: WrappingKeyFailure? = null
+    var holdAlias = false
+
     fun wrapper(ns: String): KeyWrapper = object : KeyWrapper {
         private fun spec() = SecretKeySpec(MessageDigest.getInstance("SHA-256").digest(("test-keystore:$ns").toByteArray()), "AES")
         override fun ensureKey() { failEnsure?.let { throw it }; if (present.add(ns)) { generateCount++; removed.remove(ns) } }
@@ -34,7 +36,8 @@ class FakeKeystore {
                 c.doFinal(wrapped, 12, wrapped.size - 12)
             } catch (_: javax.crypto.AEADBadTagException) { throw WrappingKeyFailure(WrappingKeyFailure.Kind.CORRUPT) }
         }
-        override fun deleteKey() { failDelete?.let { throw it }; present.remove(ns); removed.add(ns) }
+        override fun deleteKey() { failDelete?.let { throw it }; if (!holdAlias) { present.remove(ns); removed.add(ns) } }
+        override fun keyDefinitelyAbsent(): Boolean = ns !in present
     }
 }
 

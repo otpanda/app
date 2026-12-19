@@ -26,13 +26,14 @@ private class Install : InstallIdStore {
 private class Rig {
     val docs = Docs(); val canary = Canary(); val install = Install()
     var localDevice: String? = null
+    var disposableFiles: java.io.File? = null
     var queue: String? = null
     var successor: String? = null
     var autoPrevious: String? = null; var autoNext: String? = null
     val owners = HashMap<String, CustodyOwnerState>(); var ownersDown = false; var prepareDown = false; var prepared = 0; var n = 0
     fun core() = WorkspaceAdmissionCore(docs, canary, install,
         { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) },
-        { k -> "/data/noBackup/otpanda-workspace-v1/$k.db" },
+        { k -> disposableFiles?.resolve("$k.db")?.absolutePath ?: "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
         { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue }, { _, _, _, _ -> successor },
         { _, _, _ -> autoPrevious }, { _, _, _, _ -> autoNext })
@@ -310,6 +311,179 @@ fun main() {
         chk(advanced == s.copy(epoch = 1L) && c.automaticRecovery(A, id) == null)
         chk(r.core().finishAutomaticRecovery(A, 0, 1, "key_lost", id) == advanced)
         chk(!c.admit(A, 1).createAllowed)
+    }
+    // Capture stays stable across reopen but a new incarnation is not the old binding,
+    // even with the same owner/device/epoch and a reused DB namespace.
+    run {
+        val r = Rig(); val c = r.core(); r.localDevice = "device-a"
+        c.admit(A, 0); val scope = c.confirm(A, 0)
+        val id = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        want(AdmissionError.SESSION_MISMATCH) { c.captureLogoutBinding(A, scope.install, 0, "device-a") }
+        c.bindSession(A, 0, id)
+        val captured = c.captureLogoutBinding(A, scope.install, 0, "device-a")
+        chk(r.core().captureLogoutBinding(A, scope.install, 0, "device-a") == captured)
+        chk(r.core().matchesCapturedLogout(captured))
+        r.localDevice = "device-b"
+        chk(!c.matchesCapturedLogout(captured), "must not match when a new registration is current")
+        r.localDevice = "device-a"
+        r.owners[A] = CustodyOwnerState(1, true)
+        chk(!c.matchesCapturedLogout(captured), "a committed custody advance outranks a stale ledger epoch")
+        r.owners[A] = CustodyOwnerState(0, true)
+        c.invalidate(A)
+        chk(!c.matchesCapturedLogout(captured))
+        chk(c.admit(A, 0).scope == scope)
+        c.bindSession(A, 0, id)
+        val successor = r.core().captureLogoutBinding(A, scope.install, 0, "device-a")
+        chk(successor.incarnation != captured.incarnation, "stable path is not a durable incarnation")
+        chk(!c.matchesCapturedLogout(captured) && c.matchesCapturedLogout(successor))
+        chk(!c.denyCapturedLogout(captured), "late confirmation must not deny the successor")
+        chk(c.discover() is DiscoverResult.Ready)
+        r.docs.forceDown = true
+        want(AdmissionError.UNAVAILABLE) { r.core().matchesCapturedLogout(successor) }
+        r.docs.forceDown = false
+        chk(r.core().denyCapturedLogout(successor), "the exact old scope can be durably denied")
+        val restart = r.core()
+        chk(restart.discover() === DiscoverResult.Absent)
+        chk(restart.denyCapturedLogout(successor), "the exact durable denial settles after restart")
+        chk(!restart.denyCapturedLogout(captured), "no other incarnation can claim that denial")
+        want(AdmissionError.NOT_ADMITTED) { restart.admit(A, 0) }
+        chk(restart.admit(B, 0).createAllowed, "only the old storage namespace is blocked")
+    }
+    run {
+        val dir = java.nio.file.Files.createTempDirectory("otpanda-logout-files-test").toFile()
+        try {
+            val r = Rig(); r.disposableFiles = dir; val c = r.core()
+            r.localDevice = "device-a"; c.admit(A, 0); val scope = c.confirm(A, 0)
+            val id = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            c.bindSession(A, 0, id)
+            val captured = c.captureLogoutBinding(A, scope.install, 0, "device-a")
+            val db = java.io.File(scope.path)
+            val members = listOf("", "-journal", "-wal", "-shm").map { java.io.File(scope.path + it) }
+            members.forEach { it.writeText("synthetic old workspace") }
+            var dirSyncs = 0
+            val sync = DirSync { synced -> chk(synced == dir); dirSyncs++ }
+            chk(!c.removeDeniedLogoutDatabase(captured, sync), "no deletion before a durable deny")
+            chk(members.all { it.isFile })
+            c.invalidate(A); c.admit(A, 0); c.bindSession(A, 0, id)
+            val second = c.captureLogoutBinding(A, scope.install, 0, "device-a")
+            chk(!c.denyCapturedLogout(captured))
+            chk(!c.removeDeniedLogoutDatabase(captured, sync), "the same path can now identify a successor")
+            chk(members.all { it.isFile })
+            chk(c.denyCapturedLogout(second))
+            val other = java.io.File(c.admit(B, 0).scope.path).apply { writeText("unrelated workspace") }
+            val odd = members.last()
+            chk(odd.delete() && odd.mkdir())
+            want(AdmissionError.UNAVAILABLE) { r.core().removeDeniedLogoutDatabase(second, sync) }
+            chk(db.isFile && other.isFile, "an ambiguous sidecar prevents any deletion")
+            chk(odd.delete())
+            val durable = r.core()
+            want(AdmissionError.UNAVAILABLE) { durable.removeDeniedLogoutDatabase(second, DirSync { throw java.io.IOException("force failed") }) }
+            chk(members.none { it.exists() }, "interrupted directory confirmation may leave files absent")
+            chk(durable.removeDeniedLogoutDatabase(second, sync), "restart with missing files still confirms directory state")
+            chk(dirSyncs == 1 && other.readText() == "unrelated workspace")
+            val keyCalls = mutableListOf<String>()
+            chk(!durable.removeDeniedLogoutStorage(captured, sync) { keyCalls.add(it) })
+            chk(keyCalls.isEmpty(), "successor namespace must not be passed to key cleanup")
+            want(AdmissionError.UNAVAILABLE) {
+                durable.removeDeniedLogoutStorage(second, sync) { ns ->
+                    keyCalls.add(ns); throw java.io.IOException("alias not yet gone")
+                }
+            }
+            chk(r.core().removeDeniedLogoutStorage(second, sync) { keyCalls.add(it) })
+            chk(keyCalls == listOf(scope.namespace, scope.namespace))
+            var seedCalls = 0
+            chk(!r.core().finishDeniedLogout(second, sync, { keyCalls.add(it) }, { seedCalls++; false }))
+            chk(!r.docs.text!!.contains("logout-complete"))
+            chk(r.core().finishDeniedLogout(second, sync, { keyCalls.add(it) }, { seedCalls++; true }))
+            chk(r.docs.text!!.contains("logout-complete"))
+            chk(r.core().finishDeniedLogout(second, sync, { error("already terminal") }, { error("already terminal") }))
+            chk(seedCalls == 2)
+            want(AdmissionError.OWNER_CONFLICT) { r.core().admit(A, 0) }
+            chk(r.core().invalidate(B))
+            want(AdmissionError.NOT_ADMITTED) { r.core().admit(A, 0) }
+        } finally { dir.deleteRecursively() }
+    }
+    run {
+        val dir = java.nio.file.Files.createTempDirectory("otpanda-logout-successor-test").toFile()
+        try {
+            fun session(device: String) = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("otpanda-session-id-v1\n$A\n$device".toByteArray()).joinToString("") { "%02x".format(it) }
+            val r = Rig(); r.disposableFiles = dir; r.localDevice = "device-a"
+            val c = r.core(); c.admit(A, 0); val old = c.confirm(A, 0); c.bindSession(A, 0, session("device-a"))
+            val exact = c.captureLogoutBinding(A, old.install, 0, "device-a")
+            val sync = DirSync { synced -> chk(synced == dir) }
+            java.io.File(old.path).writeText("old test file")
+            chk(c.denyCapturedLogout(exact))
+            r.owners[A] = CustodyOwnerState(1, true); r.localDevice = "device-b"
+            chk(!c.stageExplicitLogoutSuccessor(exact, 1, session("device-b")) { error("not terminal") })
+            chk(c.finishDeniedLogout(exact, sync, { chk(it == old.namespace) }, { true }))
+            chk(!java.io.File(old.path).exists())
+            want(AdmissionError.NOT_ADMITTED) { r.core().admit(A, 1) }
+            chk(!r.core().stageExplicitLogoutSuccessor(exact, 1, session("device-b")) { false })
+            chk(!r.core().stageExplicitLogoutSuccessor(exact, 1, session("device-c")) { error("wrong registration") })
+            chk(!r.core().stageExplicitLogoutSuccessor(exact.copy(incarnation = "Z".repeat(33)), 1, session("device-b")) { error("wrong incarnation") })
+            chk(r.core().stageExplicitLogoutSuccessor(exact, 1, session("device-b")) { true })
+            chk(r.core().discover() === DiscoverResult.Absent)
+            val wasCanary = r.canary.id; r.canary.id = null
+            want(AdmissionError.AMBIGUOUS) { r.core().admit(A, 1) }
+            r.canary.id = wasCanary
+            r.localDevice = "device-c"
+            want(AdmissionError.SESSION_MISMATCH) { r.core().admit(A, 1) }
+            r.localDevice = "device-b"
+            val fresh = r.core().admit(A, 1)
+            chk(fresh.createAllowed && fresh.scope.path != old.path && fresh.scope.namespace != old.namespace)
+            chk(r.core().admit(A, 1).let { !it.createAllowed && it.scope == fresh.scope })
+            chk(r.core().stageExplicitLogoutSuccessor(exact, 1, session("device-b")) { false }, "settled staging replay changes nothing")
+            chk(r.core().confirm(A, 1) == fresh.scope)
+            r.core().bindSession(A, 1, session("device-b"))
+            val second = r.core().captureLogoutBinding(A, fresh.scope.install, 1, "device-b")
+            val file = java.io.File(fresh.scope.path).apply { writeText("fresh test file") }
+            chk(!r.core().removeDeniedLogoutDatabase(exact, sync) && file.exists())
+            chk(r.core().denyCapturedLogout(second))
+            chk(r.core().finishDeniedLogout(second, sync, { chk(it == fresh.scope.namespace) }, { true }))
+            chk(!file.exists())
+            r.owners[A] = CustodyOwnerState(2, true); r.localDevice = "device-c"
+            chk(r.core().stageExplicitLogoutSuccessor(second, 2, session("device-c")) { true })
+            val third = r.core().admit(A, 2)
+            chk(third.createAllowed && third.scope.namespace !in setOf(old.namespace, fresh.scope.namespace))
+            chk(r.docs.text!!.lines().count { it.startsWith("retired ") } == 2)
+        } finally { dir.deleteRecursively() }
+    }
+    run {
+        val dir = java.nio.file.Files.createTempDirectory("otpanda-logout-descriptor-test").toFile()
+        try {
+            val r = Rig(); r.disposableFiles = dir; r.localDevice = "device-a"
+            val c = r.core(); c.admit(A, 0); val old = c.confirm(A, 0)
+            val binding = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray()).joinToString("") { "%02x".format(it) }
+            c.bindSession(A, 0, binding)
+            val exact = c.captureLogoutBinding(A, old.install, 0, "device-a")
+            chk(c.denyCapturedLogout(exact))
+            val db = java.io.File(old.path).apply { writeText("old database fixture") }
+            val wal = java.io.File(old.path + "-wal").apply { writeText("old WAL fixture") }
+            val other = java.io.File(dir, "other.db").apply { writeText("separate fixture") }
+            val proc = java.io.File("/proc/self/fd")
+            chk(!noOpenWorkspaceDescriptors(db, java.io.File(dir, "invalid-inventory").toPath()))
+            if (proc.isDirectory) {
+                java.io.FileInputStream(other).use { chk(noOpenWorkspaceDescriptors(db)) }
+                java.io.FileInputStream(wal).use {
+                    chk(!noOpenWorkspaceDescriptors(db))
+                    chk(!c.finishDeniedLogout(exact, DirSync {}, { error("wrapping key touched with an open WAL") },
+                        verifyWriterClosed = { f -> noOpenWorkspaceDescriptors(f) }, removeAndVerifySeeds = { error("seeds touched with an open WAL") }))
+                    chk(db.isFile && wal.isFile)
+                }
+                java.io.FileInputStream(wal).use {
+                    chk(wal.delete())
+                    chk(!noOpenWorkspaceDescriptors(db)) // the kernel still reports the deleted open WAL
+                }
+                chk(c.finishDeniedLogout(exact, DirSync {}, {}, verifyWriterClosed = { noOpenWorkspaceDescriptors(it) }) { true })
+                chk(!db.exists() && other.isFile)
+            }
+        } finally { dir.deleteRecursively() }
     }
     println("PASS workspace admission core and channel tests (JVM fakes; not device file-system evidence)")
 }

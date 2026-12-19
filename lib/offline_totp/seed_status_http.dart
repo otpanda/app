@@ -9,13 +9,37 @@ import 'seed_status_coordinator.dart';
 /// closed and returns retry through the coordinator, never a purge.
 /// Unregistered until native channel and lifecycle qualification complete.
 final class SeedStatusHttp implements SeedStatusTransport {
-  SeedStatusHttp({this.timeout = const Duration(seconds: 15)});
+  SeedStatusHttp({this.timeout = const Duration(seconds: 15)})
+    : _origin = _productionOrigin;
+
+  /// Disposable installed fixture only. An invalid origin never falls back to
+  /// the production host, and the credential-free/no-redirect rules still hold.
+  SeedStatusHttp.loopbackFixture(
+    Uri origin, {
+    this.timeout = const Duration(seconds: 15),
+  }) : _origin = _checkedLoopback(origin);
+
   final Duration timeout;
+  final Uri _origin;
+  static Uri _checkedLoopback(Uri origin) {
+    if (origin.scheme != 'http' ||
+        origin.host != '127.0.0.1' ||
+        !origin.hasPort ||
+        origin.port < 1024 ||
+        origin.userInfo.isNotEmpty ||
+        origin.hasQuery ||
+        origin.hasFragment ||
+        (origin.path.isNotEmpty && origin.path != '/')) {
+      throw ArgumentError('A disposable loopback fixture origin is required');
+    }
+    return origin.replace(path: '');
+  }
+
   // Engineering bound: retry at most hourly even if a proxy/server supplies a
   // multi-day delay, so revocation is not postponed for days. A 429 can never
   // cause a fast loop: coordinator takes max(local exponential, this delay).
   static const _maxRetryDelay = Duration(hours: 1);
-  static final _origin = Uri.parse(
+  static final _productionOrigin = Uri.parse(
     'https://otpanda-api.abrahammurciano.workers.dev',
   );
   static const _paths = {
@@ -33,7 +57,7 @@ final class SeedStatusHttp implements SeedStatusTransport {
         final request = await client.postUrl(_origin.replace(path: path));
         request.followRedirects = false;
         request.maxRedirects = 0;
-        request.headers.contentType = ContentType.json;
+        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
         request.headers.set(HttpHeaders.acceptHeader, 'application/json');
         // New client, no credentials/authenticate callback, no cookie store.
         request.write(jsonEncode(body));

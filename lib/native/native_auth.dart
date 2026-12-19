@@ -75,6 +75,20 @@ class NativeAuthException implements Exception {
   String toString() => 'NativeAuthException($kind)';
 }
 
+/// A signed logout was not even dispatched when there was no registration.
+/// Only an actual 204 can return [NativeLogoutOutcome.confirmed] or
+/// [NativeLogoutOutcome.cleanupPending]. Neither
+/// confirms anything about an encrypted offline workspace.
+enum NativeLogoutOutcome { noRegistration, confirmed, cleanupPending }
+
+/// Positive remote acknowledgement with a failed local credential step.
+/// The wrapper retains the original exception shape for legacy callers.
+class _ConfirmedLogoutLocalFailure implements Exception {
+  const _ConfirmedLogoutLocalFailure(this.error, this.stackTrace);
+  final Object error;
+  final StackTrace stackTrace;
+}
+
 class NativeSession {
   const NativeSession(
     this.deviceId,
@@ -105,7 +119,9 @@ class NativeSession {
   final String? seedGrant, seedSecret;
   final bool Function()? _seedGrantIsFresh;
   bool get hasFreshSeedGrant =>
-      seedGrant != null && seedSecret != null && _seedGrantIsFresh?.call() == true;
+      seedGrant != null &&
+      seedSecret != null &&
+      _seedGrantIsFresh?.call() == true;
 
   NativeSession _withSeedGrant(
     String grant,
@@ -125,7 +141,11 @@ class NativeSession {
   /// Copy the existing deadline with the grant; renewal never starts a new one.
   NativeSession keepFreshSeedGrantFrom(NativeSession from) =>
       deviceId == from.deviceId && seedGrant == null && from.hasFreshSeedGrant
-      ? _withSeedGrant(from.seedGrant!, from.seedSecret!, from._seedGrantIsFresh!)
+      ? _withSeedGrant(
+          from.seedGrant!,
+          from.seedSecret!,
+          from._seedGrantIsFresh!,
+        )
       : this;
 }
 
@@ -159,7 +179,11 @@ class NativeAuth {
 
   final int Function() _elapsedMilliseconds;
 
-  NativeSession _captureSeedGrant(NativeSession session, String grant, String secret) {
+  NativeSession _captureSeedGrant(
+    NativeSession session,
+    String grant,
+    String secret,
+  ) {
     final issued = _elapsedMilliseconds();
     return session._withSeedGrant(grant, secret, () {
       final age = _elapsedMilliseconds() - issued;
@@ -1194,17 +1218,130 @@ class NativeAuth {
     return s;
   }
 
-  /// Local material is removed only after the server confirmed with 204.
-  /// Any other answer, including 401, leaves it so logout can be retried.
+  /// Legacy behavior: current callers have not adopted typed outcomes yet.
   Future<void> logout() async {
+    try {
+      await _logoutWithProof();
+    } on _ConfirmedLogoutLocalFailure catch (failure) {
+      Error.throwWithStackTrace(failure.error, failure.stackTrace);
+    }
+  }
+
+  /// A protocol or transport failure remains an exception. Local credential
+  /// failures are classed as pending only from behind the confirmed boundary.
+  /// This capture alone grants no authority to delete an offline workspace.
+  Future<NativeLogoutOutcome> logoutOutcome() async {
+    try {
+      return await _logoutWithProof();
+    } on _ConfirmedLogoutLocalFailure {
+      return NativeLogoutOutcome.cleanupPending;
+    }
+  }
+
+  Future<NativeLogoutOutcome> _logoutWithProof() async {
+    final sentAndConfirmed = await submitSignedLogout();
+    if (!sentAndConfirmed) return NativeLogoutOutcome.noRegistration;
+    try {
+      await finalizeConfirmedLogout();
+    } catch (error, stackTrace) {
+      throw _ConfirmedLogoutLocalFailure(error, stackTrace);
+    }
+    return NativeLogoutOutcome.confirmed;
+  }
+
+  /// Prepare one signed request for the journal, with the device checked on
+  /// both sides of the signing await. Does not submit it or clear anything.
+  Future<String> prepareLogoutReplay(String expectedDevice) async {
+    final epoch = _renewalEpoch;
+    void requireCurrent() {
+      if (_renewalEpoch != epoch || _finalizingLogout || _signingIn) {
+        throw const NativeAuthException('superseded');
+      }
+    }
+
+    requireCurrent();
+    if (await store.readDeviceId() != expectedDevice) {
+      throw const NativeAuthException('superseded');
+    }
+    final signed = await signedLogoutBody(expectedDevice, requireCurrent);
+    if (await store.readDeviceId() != expectedDevice) {
+      throw const NativeAuthException('superseded');
+    }
+    requireCurrent();
+    return jsonEncode(signed);
+  }
+
+  /// Production journal preparation also requires exact proof of the current
+  /// renewal key, not just the displayed device registration. The host reads
+  /// the fingerprint without creating a key or allowing a pending one to win.
+  Future<String> prepareLogoutReplayWithCredential(
+    String device,
+    String fingerprint,
+    Future<String> Function(String device) readFingerprint,
+  ) async {
+    if (await readFingerprint(device) != fingerprint) {
+      throw const NativeAuthException('superseded');
+    }
+    final request = await prepareLogoutReplay(device);
+    if (await readFingerprint(device) != fingerprint) {
+      throw const NativeAuthException('superseded');
+    }
+    return request;
+  }
+
+  /// Settle an already-prepared exact request. It needs neither a new
+  /// challenge nor the current key, and cannot affect the local registration.
+  /// The only caller should hold the corresponding protected journal entry.
+  Future<int> replaySignedLogout(String expectedDevice, String signed) async {
+    final Map<String, Object?> body;
+    try {
+      if (utf8.encode(signed).length > 4096) throw const FormatException();
+      final raw = jsonDecode(signed);
+      if (raw is! Map<String, dynamic> ||
+          raw.length != 4 ||
+          raw['device_id'] != expectedDevice ||
+          raw['nonce'] is! String ||
+          raw['expires_at'] is! int ||
+          raw['signature'] is! String ||
+          jsonEncode(raw) != signed) {
+        throw const FormatException();
+      }
+      body = raw;
+    } catch (_) {
+      throw const NativeAuthException('protocol');
+    }
+    return postSignedLogout(body);
+  }
+
+  @protected
+  Future<Map<String, dynamic>> signedLogoutBody(
+    String device,
+    void Function() requireCurrent,
+  ) => _signed(NativePurpose.logout, device, requireCurrent: requireCurrent);
+
+  @protected
+  Future<int> postSignedLogout(Map<String, dynamic> body) async =>
+      (await _post('/auth/native/logout', body)).status;
+
+  /// The only platform-specific part: true means its signed endpoint returned
+  /// 204. False means no registration was found and nothing was dispatched.
+  @protected
+  Future<bool> submitSignedLogout() async {
     final id = await store.readDeviceId();
-    if (id == null) return;
+    if (id == null) return false;
     final r = await _post(
       '/auth/native/logout',
       await _signed(NativePurpose.logout, id),
     );
     if (r.status != 204) throw _fail(r.status, r.body);
-    await finalizeConfirmedLogout();
+    return true;
+  }
+
+  /// A protected receipt confirmed remote revocation. Fence old in-flight
+  /// renewals without invoking the legacy unscoped credential deletion path.
+  void fenceProtectedLogoutRenewal() {
+    _renewalEpoch++;
+    _renewing = null;
   }
 
   /// Platform-specific callers must have an actual successful logout reply.

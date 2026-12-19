@@ -20,21 +20,13 @@ class SeedSyncStateFileStore(context: Context, private val dirSync: DirSync = An
         require(key.matches(Regex("[0-9a-f]{64}")))
         return AtomicFile(File(dir, "$key.state"))
     }
-    override fun read(key: String): String? = try {
-        file(key).openRead().use { s ->
+    override fun read(key: String): String? {
+        if (!CustodyStateFiles.shouldRead(dir, key)) return null
+        return file(key).openRead().use { s ->
             val bytes = readBounded(s, 65_537)
             require(bytes.size <= 65_536)
-            bytes.toString(Charsets.UTF_8)
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
         }
-    } catch (e: java.io.FileNotFoundException) {
-        // An inaccessible existing record or unresolved AtomicFile sidecar
-        // cannot be used as evidence that this owner lacks enrollment.
-        val base = dir.toPath()
-        if (Files.notExists(base, LinkOption.NOFOLLOW_LINKS) ||
-            (Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS) &&
-                listOf("$key.state", "$key.state.bak", "$key.state.new").all {
-                    Files.notExists(base.resolve(it), LinkOption.NOFOLLOW_LINKS)
-                })) null else throw e
     }
 
     override fun write(key: String, text: String) {
@@ -72,9 +64,5 @@ class SeedSyncStateFileStore(context: Context, private val dirSync: DirSync = An
         if (read(key) != text) throw IOException("Seed-sync state changed")
     }
 
-    override fun keys(): Set<String> {
-        if (!dir.exists()) return emptySet()
-        val files = dir.listFiles() ?: throw java.io.IOException("State directory unreadable")
-        return files.map { it.name }.filter { it.endsWith(".state") }.map { it.removeSuffix(".state") }.filter { it.matches(Regex("[0-9a-f]{64}")) }.toSet()
-    }
+    override fun keys(): Set<String> = CustodyStateFiles.keys(dir)
 }

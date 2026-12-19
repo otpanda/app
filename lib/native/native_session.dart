@@ -43,7 +43,20 @@ class NativeSessionController extends ChangeNotifier {
 
   NativeSessionPhase _phase = NativeSessionPhase.unknown;
   NativeSession? _session;
+  bool _protectedCleanupPending = false;
+  bool _protectedJournalUnreadable = false;
+  bool get protectedLogoutBlocking =>
+      _protectedCleanupPending || _protectedJournalUnreadable;
   String? lastError;
+
+  void reportProtectedJournalUnreadable(bool unavailable) {
+    if (_protectedJournalUnreadable == unavailable) return;
+    _protectedJournalUnreadable = unavailable;
+    if (!_protectedCleanupPending) {
+      lastError = unavailable ? 'logout_journal_unavailable' : null;
+      notifyListeners();
+    }
+  }
 
   /// While a renewal failure leaves the session offline, renewal is retried
   /// on this backoff so pages recover within seconds of the connection
@@ -92,10 +105,11 @@ class NativeSessionController extends ChangeNotifier {
 
   void _scheduleOfflineRetry() {
     _cancelRetry?.call();
-    final delay = offlineRetryDelays[min(
-      _offlineRetryAttempt,
-      offlineRetryDelays.length - 1,
-    )];
+    final delay =
+        offlineRetryDelays[min(
+          _offlineRetryAttempt,
+          offlineRetryDelays.length - 1,
+        )];
     _offlineRetryAttempt++;
     _cancelRetry = _scheduleRetry(delay, () {
       _cancelRetry = null;
@@ -122,6 +136,7 @@ class NativeSessionController extends ChangeNotifier {
   Future<void> forceRenew() => _renew();
 
   Future<void> _renew() async {
+    if (_protectedCleanupPending || _protectedJournalUnreadable) return;
     final epoch = _identityEpoch;
     try {
       var s = await auth.renew();
@@ -202,8 +217,11 @@ class NativeSessionController extends ChangeNotifier {
   void consumeEnrollGrant() {
     final s = _session;
     if (s == null || s.enrollGrant == null) return;
-    _session = NativeSession(s.deviceId, s.access, s.accessExpiresAt)
-        .keepFreshSeedGrantFrom(s);
+    _session = NativeSession(
+      s.deviceId,
+      s.access,
+      s.accessExpiresAt,
+    ).keepFreshSeedGrantFrom(s);
     notifyListeners();
   }
 
@@ -245,6 +263,7 @@ class NativeSessionController extends ChangeNotifier {
   });
 
   Future<void> _signIn(Future<NativeSession> Function() f) async {
+    if (protectedLogoutBlocking) return;
     // A new attempt retires the previous failure before it starts, so an
     // error the user dismissed shows again when this attempt fails the same
     // way. errorVersion, not the brief clear, is what re-shows it: a fast
@@ -261,6 +280,22 @@ class NativeSessionController extends ChangeNotifier {
       errorVersion++;
       notifyListeners();
     }
+  }
+
+  /// A caller observed an exact protected result for this registration. The
+  /// old session is no longer display/renewal authority; no OS key is erased
+  /// here. Never let a late result sign out a different in-memory device.
+  bool acceptProtectedLogout(String device, {required bool cleanupPending}) {
+    if (_identityDevice != null && _identityDevice != device) return false;
+    auth.fenceProtectedLogoutRenewal();
+    _protectedCleanupPending = cleanupPending;
+    _protectedJournalUnreadable = false;
+    _set(
+      NativeSessionPhase.signedOut,
+      null,
+      cleanupPending ? 'logout_cleanup_pending' : null,
+    );
+    return true;
   }
 
   /// Server-confirmed only: local material goes only after logout 204.

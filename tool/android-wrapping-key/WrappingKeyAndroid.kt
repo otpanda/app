@@ -84,6 +84,8 @@ class KeystoreAesGcmWrapper(private val namespace: String) : KeyWrapper {
     } catch (_: Exception) { unavailable() }
 
     override fun deleteKey() { try { store().deleteEntry(alias) } catch (_: Exception) { unavailable() } }
+
+    override fun keyDefinitelyAbsent(): Boolean = try { !store().containsAlias(alias) } catch (_: Exception) { unavailable() }
 }
 
 /** Opens the directory, fsyncs it and closes it with platform calls. Any errno becomes an IOException so the caller fails closed. UNVERIFIED on a device. */

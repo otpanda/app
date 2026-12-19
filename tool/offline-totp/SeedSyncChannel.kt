@@ -69,6 +69,8 @@ class SeedSyncChannelHandler(
     private val installIds: InstallIdStore? = null,
     /** Host checks the exact bound workspace on the same serial worker as custody. */
     private val authorizeDisable: ((String, String, Long) -> Boolean)? = null,
+    /** Independent protected logout reservation. It is not erase authority. */
+    private val allowOwnerMutation: (String) -> Boolean = { true },
 ) {
     companion object { const val MAX_HANDLES = 4; const val HANDLE_TTL_MS = 150_000L }
 
@@ -91,6 +93,8 @@ class SeedSyncChannelHandler(
     }
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
+    private val ownerWork = setOf("syncPrepareEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncSignEnrollProof", "syncSignSnapshotProof",
+        "syncSignRevokeProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled")
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
         "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
@@ -107,7 +111,12 @@ class SeedSyncChannelHandler(
         val it = handles.entries.iterator()
         while (it.hasNext()) { val e = it.next().value; if (e.owner == owner) { e.handle.discard(); it.remove() } }
     }
-    private fun live(a: Map<*, *>): Live = synchronized(lock) { handles[a.str("handleId")] ?: throw WireException("state") }
+    private fun live(a: Map<*, *>): Live = synchronized(lock) {
+        val id = a.str("handleId")
+        val existing = handles[id] ?: throw WireException("state")
+        if (!allowOwnerMutation(existing.owner)) { handles.remove(id); existing.handle.discard(); throw SyncKeyFailure(SyncKeyError.ERASE_INCOMPLETE) }
+        existing
+    }
     private fun pending(l: Live) = ChannelReply.Ok(mapOf("pending" to l.handle.pendingEntries().sorted()))
 
     private fun trigger(name: String) = when (name) {
@@ -118,6 +127,10 @@ class SeedSyncChannelHandler(
         if (method !in known) return ChannelReply.NotImplemented
         return try {
             val a = arguments as? Map<*, *> ?: if (method == "syncRetryPending" || method == "syncDiscoverOwners" || method == "syncInstallIdGet") emptyMap<Any, Any>() else throw Bad()
+            if (method in ownerWork && !allowOwnerMutation(a.str("owner"))) {
+                if (method == "syncStatusApply") return ChannelReply.Ok(mapOf("outcome" to "pending"))
+                return ChannelReply.Err("ERASE_INCOMPLETE")
+            }
             val now = clockMs()
             when (method) {
                 "syncEnrollmentJournal" -> { a.exact("owner"); synchronized(lock) {
@@ -226,7 +239,7 @@ class SeedSyncChannelHandler(
                             if (d.owners.any { it.keyId != null }) return ChannelReply.Err("INSTALL_ID_MISMATCH") }
                         st.createIfAbsent(a.str("installId")).let { ChannelReply.Ok(mapOf("installId" to it.first, "created" to it.second)) }
                     } }
-                "syncRetryPending" -> { a.exact(); core.retryPending().let { ChannelReply.Ok(mapOf("keyDeletesPending" to it.keyDeletesPending.toLong(), "purgesOwed" to it.purgesOwed.toLong(), "unreadableOwners" to it.unreadableOwners.toLong())) } }
+                "syncRetryPending" -> { a.exact(); core.retryPending(allowOwnerMutation).let { ChannelReply.Ok(mapOf("keyDeletesPending" to it.keyDeletesPending.toLong(), "purgesOwed" to it.purgesOwed.toLong(), "unreadableOwners" to it.unreadableOwners.toLong())) } }
                 "syncBatchBegin" -> { a.exact("owner", "deviceId", "generation", "epoch", "entries")
                     val specs = (a["entries"] as? List<*> ?: throw Bad()).map { e ->
                         val m = e as? Map<*, *> ?: throw Bad(); m.exact("entryId", "seedVersion", "algorithm", "digits", "periodSeconds")

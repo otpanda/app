@@ -136,6 +136,96 @@ void main() {
     },
   );
   test(
+    'fresh logout setup gates staging to an explicit confirmed enrollment',
+    () async {
+      final api = FakeApi(), native = FakeNative(), custody = FakeSeedCustody();
+      await custody.clearOwner('owner', epoch: 0);
+      var prepared = 0, staged = 0;
+      final c = NativeOfflineEnrollment(
+        enrollment: SeedEnrollmentCoordinator(
+          native: native,
+          api: api,
+          passkey: FakePasskey(),
+          isCurrent: (_) async => true,
+        ),
+        custody: custody,
+        sync: SeedSyncChannel(channel),
+        isCurrent: (_) async => true,
+        installId: () async => 'I' * 43,
+        allowManualEnable: (_, _) => false,
+        prepareExplicitLogoutSuccessor: (owner, epoch) async {
+          expect((owner, epoch), ('owner', 1));
+          prepared++;
+          return () async {
+            expect(api.calls, contains('stepUpBegin'));
+            expect(native.calls, contains('confirm'));
+            staged++;
+            return true;
+          };
+        },
+      )..bindOwner('owner');
+      addTearDown(c.dispose);
+      await c.setUp(grant: const SeedEnrollGrant('grant', 'secret'));
+      expect((prepared, staged), (0, 0));
+      expect(c.confirmed, isFalse);
+      await c.setUp();
+      expect((prepared, staged), (1, 1));
+      expect(c.confirmed, isTrue);
+    },
+  );
+
+  for (final staged in [false, true]) {
+    test(
+      'fresh sign-in grant reaches only the exact logout successor, staged=$staged',
+      () async {
+        final api = FakeApi(),
+            native = FakeNative(),
+            custody = FakeSeedCustody();
+        var prepare = 0, stage = 0;
+        final passkeys = FakePasskey();
+        await custody.clearOwner('owner', epoch: 0);
+        final c = NativeOfflineEnrollment(
+          enrollment: SeedEnrollmentCoordinator(
+            native: native,
+            api: api,
+            passkey: passkeys,
+            isCurrent: (_) async => true,
+          ),
+          custody: custody,
+          sync: SeedSyncChannel(channel),
+          isCurrent: (_) async => true,
+          installId: () async => 'I' * 43,
+          prepareExplicitLogoutSuccessor: (_, _) async =>
+              fail('no manual path'),
+          prepareGrantedLogoutSuccessor: (owner, epoch) async {
+            expect((owner, epoch), ('owner', 1));
+            expect(api.calls, isEmpty);
+            prepare++;
+            return () async {
+              expect(native.calls, contains('confirm'));
+              stage++;
+              return staged;
+            };
+          },
+        )..bindOwner('owner');
+        addTearDown(c.dispose);
+        await c.setUp(grant: const SeedEnrollGrant('grant', 'secret'));
+        expect((prepare, stage), (1, 1));
+        expect(api.calls, [
+          'context',
+          'context',
+          'enrollBeginWithGrant',
+          'finish',
+        ]);
+        expect(passkeys.count, 0);
+        expect(c.confirmed, staged);
+        final owner = await custody.readOwnerState('owner');
+        expect(owner.epoch, 1);
+      },
+    );
+  }
+
+  test(
     'native positive-loss receipt hides offline copies without re-erasing',
     () async {
       const channel2 = MethodChannel('otpanda.seedSync.keyLossTest');

@@ -78,6 +78,7 @@ class NativeSessionBridge
         ProtectionWatchBridge,
         ProtectionPasskeyCapability,
         ConfirmedLogoutBridge,
+        ScopedNativeSignOutBridge,
         SessionContinuityBridge,
         TotpManagementBridge,
         FutureTotpBatchBridge,
@@ -768,6 +769,24 @@ class NativeSessionBridge
     rules?.clear();
     _resetDescribe();
     onLogout?.call();
+  }
+
+  Future<ScopedSignOutResult> Function()? protectedSignOut;
+
+  @override
+  bool get canUseProtectedSignOut => protectedSignOut != null;
+
+  @override
+  Future<ScopedSignOutResult> signOutWithProtectedReceipt() async {
+    final run = protectedSignOut;
+    if (run == null) return ScopedSignOutResult.unconfirmed;
+    final outcome = await run();
+    if (outcome != ScopedSignOutResult.unconfirmed) {
+      assignment?.clear();
+      rules?.clear();
+      _resetDescribe();
+    }
+    return outcome;
   }
 
   @override

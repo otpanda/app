@@ -103,12 +103,15 @@ private const val SYNC_ALIAS_PREFIX = "otpanda.seedsync.v1."
 private val SYNC_ALIAS = Regex("otpanda\\.seedsync\\.v1\\.[0-9a-f]{32}")
 private val SYNC_KEY_ID = Regex("[0-9a-f]{32}")
 private val SYNC_INSTALL = Regex("[A-Za-z0-9_-]{22,64}")
+private val LOGOUT_GRANT_SESSION = Regex("[0-9a-f]{64}")
 
 
 private const val MAX_DENY = 16
 internal enum class Owed { NONE, PURGE, DISABLE }
 
 internal data class SyncKeyRef(val keyId: String, val alias: String)
+internal data class LogoutSeedBinding(val workspace: LogoutAdmissionBinding, val keyId: String?)
+internal data class LogoutSeedRecord(val install: String, val epoch: Long, val incarnation: String, val ref: SyncKeyRef?, val complete: Boolean)
 internal enum class OffQueueChoice { KEEP, DISCARD }
 internal data class RetiredOffWorkspace(val install: String, val epoch: Long, val queue: OffQueueChoice)
 /** A checked automatic predecessor is evidence of retirement, never a queue choice. */
@@ -129,6 +132,9 @@ internal class SyncState(val owner: String) {
     val disableNotices = ArrayList<SeedDisableNotice>()
     val retiredOff = ArrayList<RetiredOffWorkspace>()
     val retiredAutomatic = ArrayList<RetiredAutomaticWorkspace>()
+    var logoutRetirement: LogoutSeedRecord? = null
+    // A native registration binding, never the grant, secret, alias or HTTP credential.
+    var logoutGrantSession: String? = null
 
     fun encode(): String = buildString {
         append(SYNC_HEADER).append('\n').append("owner ").append(Base64.getUrlEncoder().withoutPadding().encodeToString(owner.toByteArray(Charsets.UTF_8))).append('\n')
@@ -140,6 +146,10 @@ internal class SyncState(val owner: String) {
         for (n in disableNotices.sortedBy { it.install }) append("disable ${n.keyId} ${n.install} ${n.generation} ${n.signature}\n")
         for (r in retiredOff.sortedBy { it.install }) append("offline-off ${r.install} ${r.epoch} ${r.queue.name.lowercase()}\n")
         for (r in retiredAutomatic.sortedBy { it.install }) append("offline-auto ${r.install ?: "none"} ${r.epoch} ${r.keyId ?: "none"} ${r.reason.name.lowercase()}\n")
+        logoutRetirement?.let {
+            append("logout ${it.install} ${it.epoch} ${it.incarnation} ${it.ref?.keyId ?: "none"} ${it.ref?.alias ?: "none"} ${if (it.complete) "complete" else "pending"}\n")
+        }
+        logoutGrantSession?.let { append("logout-grant-session $it\n") }
         append("end\n")
     }
 
@@ -206,6 +216,25 @@ internal class SyncState(val owner: String) {
                         require(epoch in 0 until CUSTODY_MAX_SAFE_INT && s.retiredAutomatic.none { it.install == install })
                         s.retiredAutomatic.add(RetiredAutomaticWorkspace(install, epoch, key, reason))
                     }
+                    "logout" -> {
+                        require(p.size == 7 && s.logoutRetirement == null && p[1].matches(SYNC_INSTALL) && validInstallId(p[3]))
+                        val epoch = p[2].toLong(); require(epoch in 0 until CUSTODY_MAX_SAFE_INT)
+                        val ref = if (p[4] == "none" && p[5] == "none") null else {
+                            require(p[4].matches(SYNC_KEY_ID) && p[5].matches(SYNC_ALIAS))
+                            SyncKeyRef(p[4], p[5])
+                        }
+                        require(p[6] == "complete" || p[6] == "pending")
+                        val complete = p[6] == "complete"
+                        require(complete || (s.active == null && s.owed == Owed.NONE && s.deny.isEmpty()))
+                        s.logoutRetirement = LogoutSeedRecord(p[1], epoch, p[3], ref, complete)
+                    }
+                    "logout-grant-session" -> {
+                        val retired = s.logoutRetirement
+                        require(p.size == 2 && s.logoutGrantSession == null && p[1].matches(LOGOUT_GRANT_SESSION) &&
+                            retired != null && retired.complete && s.active != null && s.activeInstall == retired.install &&
+                            s.publicPoint != null && s.active?.keyId != retired.ref?.keyId && s.owed == Owed.NONE)
+                        s.logoutGrantSession = p[1]
+                    }
                     else -> throw IllegalArgumentException("Unknown sync record")
                 }
             }
@@ -221,6 +250,7 @@ class SeedSyncKeyCore(
     private val vault: SyncKeyVault,
     private val store: SyncStateStore,
     private val custody: NativeSeedCustodyCore,
+    private val authorizeLogoutGrant: (String, Long) -> String? = { _, _ -> null },
     private val randomHex: () -> String = { ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } },
 ) {
     private val lock = Any()
@@ -236,7 +266,7 @@ class SeedSyncKeyCore(
     private fun load(owner: String): SyncState = try {
         store.read(ownerKey(owner))?.let { SyncState.decode(it, owner) } ?: SyncState(owner)
     } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
-    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty() || state.retiredAutomatic.isNotEmpty()) {
+    private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty() || state.retiredAutomatic.isNotEmpty() || state.logoutRetirement != null) {
         try {
             val key = ownerKey(state.owner); val text = state.encode()
             if (checked) {
@@ -260,7 +290,7 @@ class SeedSyncKeyCore(
 
     /** Cold workspace admission fails closed during deny-first erase, even
      * before custody records the advanced epoch. This is a read, not a replay. */
-    fun erasePending(owner: String): Boolean = synchronized(lock) { checkOwner(owner); owner in intents || load(owner).owed != Owed.NONE }
+    fun erasePending(owner: String): Boolean = synchronized(lock) { checkOwner(owner); owner in intents || load(owner).let { it.owed != Owed.NONE || it.logoutRetirement?.complete == false } }
 
     /** True while a seed purge or opt-out is still owed for the owner (durable). */
     fun purgeOwed(owner: String): Boolean = synchronized(lock) { checkOwner(owner); load(owner).owed != Owed.NONE }
@@ -268,12 +298,15 @@ class SeedSyncKeyCore(
     /** Creates a fresh enrollment key. Refused (ERASE_INCOMPLETE) while an erase is unresolved: an owed purge, an uncommitted erase intent, or 15 deny records.
      * An existing enrollment is moved to a deny record in the same write that records the new key, then deleted and confirmed absent. A crash between key
      * creation and the write leaves only an orphan alias for [sweepOrphans]. */
-    fun enroll(owner: String, installId: String, generation: Long): Enrollment = synchronized(lock) {
+    fun enroll(owner: String, installId: String, generation: Long): Enrollment =
+        enrollBound(owner, installId, generation, null)
+
+    private fun enrollBound(owner: String, installId: String, generation: Long, logoutSession: String?): Enrollment = synchronized(lock) {
         noReentry()
         checkOwner(owner)
         if (!SYNC_INSTALL.matches(installId) || generation < 0 || generation > 9_007_199_254_740_991L) fail(SyncKeyError.INVALID_INPUT)
         val state = load(owner)
-        if (owner in intents || state.owed != Owed.NONE || state.deny.size >= MAX_DENY - 1) fail(SyncKeyError.ERASE_INCOMPLETE)
+        if (owner in intents || state.owed != Owed.NONE || state.deny.size >= MAX_DENY - 1 || state.logoutRetirement?.complete == false) fail(SyncKeyError.ERASE_INCOMPLETE)
         val ref = SyncKeyRef(randomHex(), SYNC_ALIAS_PREFIX + randomHex())
         if (!ref.keyId.matches(SYNC_KEY_ID) || !ref.alias.matches(SYNC_ALIAS) || state.deny.any { it.alias == ref.alias } || state.active?.alias == ref.alias) fail(SyncKeyError.INVALID_INPUT)
         val pub = try { vault.generate(ref.alias) } catch (_: Exception) { fail(SyncKeyError.UNAVAILABLE) }
@@ -281,6 +314,7 @@ class SeedSyncKeyCore(
         if (old != null) state.deny.add(old)
         state.active = ref; state.activeGeneration = generation; state.activeInstall = installId
         state.publicPoint = SeedSyncWire.b64(pub); state.enrollmentPhase = "prepared"; state.signedAction = null
+        state.logoutGrantSession = logoutSession
         try { save(state) } catch (e: SyncKeyFailure) { try { vault.delete(ref.alias) } catch (_: Exception) {}; throw e }
         if (old != null) confirmDeleted(state, old)
         Enrollment(ref.keyId, pub, generation, installId)
@@ -288,18 +322,27 @@ class SeedSyncKeyCore(
 
     /** The sign-in grant is bound to the exact custody epoch captured before
      * its ceremony; a completed retirement never converts it into explicit authority. */
-    private fun requireGrantEpoch(owner: String, grantEpoch: Long?) {
-        if (grantEpoch != null && (!permitsAutomaticEnrollment(owner) || custody.readOwnerState(owner).epoch != grantEpoch)) {
-            fail(SyncKeyError.ERASE_INCOMPLETE)
-        }
+    private fun requireGrantEpoch(owner: String, grantEpoch: Long?): String? {
+        if (grantEpoch == null) return null
+        val state = custody.readOwnerState(owner)
+        if (!state.enabled || state.epoch != grantEpoch) fail(SyncKeyError.ERASE_INCOMPLETE)
+        if (permitsAutomaticEnrollment(owner)) return null
+        // The default retirement lane still refuses grants. Only the native
+        // host can authorize this exact terminal logout's next epoch, bound
+        // to a different, freshly authenticated device registration.
+        val retired = logoutSuccessorSeedProof(owner, false)
+        if (retired == null || retired.oldEpoch + 1 != grantEpoch) fail(SyncKeyError.ERASE_INCOMPLETE)
+        return authorizeLogoutGrant(owner, grantEpoch)?.takeIf { it.matches(LOGOUT_GRANT_SESSION) }
+            ?: fail(SyncKeyError.ERASE_INCOMPLETE)
     }
 
     /** Feature enrollment is create-only. Existing/pending keys are never replacement candidates. */
     fun prepareEnrollment(owner: String, installId: String, generation: Long, grantEpoch: Long? = null): Enrollment = synchronized(lock) {
         checkOwner(owner)
-        requireGrantEpoch(owner, grantEpoch)
-        if (load(owner).active != null) fail(SyncKeyError.ERASE_INCOMPLETE)
-        enroll(owner, installId, generation)
+        val logoutSession = requireGrantEpoch(owner, grantEpoch)
+        val state = load(owner)
+        if (state.active != null || (logoutSession != null && state.logoutRetirement?.install != installId)) fail(SyncKeyError.ERASE_INCOMPLETE)
+        enrollBound(owner, installId, generation, logoutSession)
     }
 
     data class EnrollmentJournal(val keyId: String, val publicKey: ByteArray, val installId: String, val generation: Long, val phase: String, val actionDigest: String?)
@@ -316,12 +359,15 @@ class SeedSyncKeyCore(
     /** The signature cannot leave native until its full tuple is durably journaled.
      * The outer lock also fences erase between signature creation and the journal write. */
     internal fun signEnrollment(owner: String, keyId: String, actionDigest: String, grantEpoch: Long? = null, build: (SignContext) -> ByteArray): ByteArray = synchronized(lock) {
-        requireGrantEpoch(owner, grantEpoch)
+        val bound = requireGrantEpoch(owner, grantEpoch)
         val j = enrollmentJournal(owner) ?: fail(SyncKeyError.NOT_ENROLLED)
         if (j.keyId != keyId) throw WireException("key")
         if (j.phase == "confirmed") fail(SyncKeyError.INVALID_INPUT)
-        val signature = signBuilt(owner, build)
         val s = load(owner)
+        if (grantEpoch != null && s.logoutGrantSession != bound) fail(SyncKeyError.ERASE_INCOMPLETE)
+        val signature = signBuilt(owner, build)
+        // An explicit ceremony is not evidence of grant-driven setup.
+        s.logoutGrantSession = bound
         s.enrollmentPhase = "signed"; s.signedAction = actionDigest
         save(s) // on failure no signature returned, pending tuple remains
         signature
@@ -329,10 +375,12 @@ class SeedSyncKeyCore(
 
     /** Called only after exact successful finish or key-signed status active. No KEEP result is authority here. */
     fun confirmEnrollment(owner: String, keyId: String, actionDigest: String, grantEpoch: Long? = null): Boolean = synchronized(lock) {
-        requireGrantEpoch(owner, grantEpoch)
+        val bound = requireGrantEpoch(owner, grantEpoch)
         val j = enrollmentJournal(owner) ?: return false
         if (j.keyId != keyId || j.actionDigest != actionDigest || j.phase !in setOf("signed", "confirmed")) return false
         val s = load(owner)
+        if (grantEpoch != null && s.logoutGrantSession != bound) fail(SyncKeyError.ERASE_INCOMPLETE)
+        if (j.phase == "signed") s.logoutGrantSession = bound
         s.enrollmentPhase = "confirmed"; save(s); true
     }
 
@@ -466,7 +514,103 @@ class SeedSyncKeyCore(
         val st = load(owner)
         if (owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty()) return@synchronized false
         val state = custody.readOwnerState(owner)
-        state.enabled && st.retiredOff.isEmpty() && st.retiredAutomatic.isEmpty()
+        state.enabled && st.retiredOff.isEmpty() && st.retiredAutomatic.isEmpty() && st.logoutRetirement == null
+    }
+
+    /** Native-only readback of checked logout and a later confirmed seed.
+     * Returns the prior protected install/epoch/incarnation, never an alias.
+     * Before explicit setup it may also report old proof with no successor. */
+    internal data class LogoutSuccessorSeedProof(val install: String, val oldEpoch: Long, val incarnation: String)
+    internal fun logoutSuccessorSeedProof(owner: String, requireConfirmedSuccessor: Boolean): LogoutSuccessorSeedProof? = synchronized(lock) {
+        checkOwner(owner)
+        val st = load(owner)
+        val old = st.logoutRetirement ?: return@synchronized null
+        if (!old.complete || owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty()) return@synchronized null
+        val current = custody.readOwnerState(owner)
+        if (current.epoch != old.epoch + 1) return@synchronized null
+        if (requireConfirmedSuccessor) {
+            val active = st.active ?: return@synchronized null
+            if (!current.enabled || st.activeInstall != old.install || st.enrollmentPhase != "confirmed" ||
+                active.keyId == old.ref?.keyId || !vault.containsAlias(active.alias)) return@synchronized null
+        }
+        try { store.confirmChecked(ownerKey(owner), st.encode()) }
+        catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+        LogoutSuccessorSeedProof(old.install, old.epoch, old.incarnation)
+    }
+
+    /** Read-only recovery proof, not a grant. It is never available from an
+     * unconfirmed enrollment, nor from a different or explicitly set-up registration. */
+    internal fun confirmedLogoutGrantSuccessor(owner: String, registration: String): LogoutSuccessorSeedProof? = synchronized(lock) {
+        checkOwner(owner)
+        if (!registration.matches(LOGOUT_GRANT_SESSION) || load(owner).logoutGrantSession != registration) return@synchronized null
+        logoutSuccessorSeedProof(owner, true)
+    }
+
+    /** Capture the exact old enrollment at the same worker as admission.
+     * This is a proof only; it does not deny or remove anything. */
+    internal fun captureLogoutSeedBinding(workspace: LogoutAdmissionBinding): LogoutSeedBinding = synchronized(lock) {
+        noReentry(); checkOwner(workspace.owner)
+        val st = load(workspace.owner)
+        if (workspace.owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty() || st.logoutRetirement?.complete == false ||
+            !custody.canStartLogoutEpoch(workspace.owner, workspace.epoch, workspace.incarnation) ||
+            (st.active != null && st.activeInstall != workspace.install)) fail(SyncKeyError.ERASE_INCOMPLETE)
+        LogoutSeedBinding(workspace, st.active?.keyId)
+    }
+
+    /** Non-mutating preflight on the same native worker that will remove the
+     * three storage layers. A newer enrollment fails before file/key cleanup. */
+    internal fun matchesConfirmedLogoutSeeds(expected: LogoutSeedBinding): Boolean = synchronized(lock) {
+        noReentry()
+        val ws = expected.workspace
+        checkOwner(ws.owner)
+        val st = load(ws.owner)
+        val old = st.logoutRetirement
+        if (old != null && old.install == ws.install && old.epoch == ws.epoch &&
+            old.incarnation == ws.incarnation && old.ref?.keyId == expected.keyId) {
+            try { store.confirmChecked(ownerKey(ws.owner), st.encode()) }
+            catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+            return@synchronized old.complete || custody.canStartLogoutEpoch(ws.owner, ws.epoch, ws.incarnation)
+        }
+        ws.owner !in intents && st.owed == Owed.NONE && st.deny.isEmpty() && old?.complete != false &&
+            custody.canStartLogoutEpoch(ws.owner, ws.epoch, ws.incarnation) && st.active?.keyId == expected.keyId &&
+            (st.active == null || st.activeInstall == ws.install)
+    }
+
+    /** Only for the exact captured workspace after durable positive logout and
+     * native denial. The scoped receipt is a separate journal from manual OFF
+     * and automatic retirement. Ordinary workers never author it. */
+    internal fun removeConfirmedLogoutSeeds(expected: LogoutSeedBinding): Boolean = synchronized(lock) {
+        noReentry()
+        val ws = expected.workspace
+        checkOwner(ws.owner)
+        if (!SYNC_INSTALL.matches(ws.install) || !validInstallId(ws.incarnation) || ws.epoch !in 0 until CUSTODY_MAX_SAFE_INT) fail(SyncKeyError.INVALID_INPUT)
+        val st = load(ws.owner)
+        val old = st.logoutRetirement
+        fun matches(r: LogoutSeedRecord) = r.install == ws.install && r.epoch == ws.epoch &&
+            r.incarnation == ws.incarnation && r.ref?.keyId == expected.keyId
+        val task = if (old != null && matches(old)) {
+            try { store.confirmChecked(ownerKey(ws.owner), st.encode()) }
+            catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
+            if (old.complete) return@synchronized true
+            old
+        } else {
+            if (ws.owner in intents || st.owed != Owed.NONE || st.deny.isNotEmpty() || old?.complete == false ||
+                custody.readOwnerState(ws.owner).epoch != ws.epoch || st.active?.keyId != expected.keyId ||
+                (st.active != null && st.activeInstall != ws.install)) return@synchronized false
+            val pending = LogoutSeedRecord(ws.install, ws.epoch, ws.incarnation, st.active, false)
+            st.active = null
+            st.logoutGrantSession = null
+            st.logoutRetirement = pending
+            save(st, checked = true)
+            pending
+        }
+        // Never select or purge the current epoch on retry. A later visible
+        // workspace's seed aliases are not in this checked old receipt.
+        if (!custody.purgeConfirmedLogoutEpoch(ws.owner, ws.epoch, ws.incarnation)) return@synchronized false
+        if (task.ref != null && !vault.deleteConfirmed(task.ref.alias)) return@synchronized false
+        st.logoutRetirement = task.copy(complete = true)
+        save(st, checked = true)
+        true
     }
 
     /** Host-only entry from a positively identified native vault failure.
@@ -571,6 +715,7 @@ class SeedSyncKeyCore(
         notice: SeedDisableNotice? = null, retired: RetiredOffWorkspace? = null,
         automatic: RetiredAutomaticWorkspace? = null,
     ): EraseOutcome {
+        val priorIntent = intents[owner]
         // The intent comes first and is in memory only: from here no use of this owner's key is possible in this process until the durable commit lands.
         intents[owner] = if (intents[owner] == EraseTrigger.DISABLE) EraseTrigger.DISABLE else trigger
         if (automatic != null) automaticIntents[owner] = automatic
@@ -583,6 +728,11 @@ class SeedSyncKeyCore(
             // Unreadable document: no owner or alias is grounded, so nothing is deleted. Seeds are still purged; the intent stays for retryPending.
             try { if (trigger == EraseTrigger.DISABLE) custody.clearOwner(owner, epoch) else custody.purgeOwner(owner, epoch) } catch (_: Exception) {}
             throw e
+        }
+        if (state.logoutRetirement?.complete == false) {
+            if (priorIntent == null) intents.remove(owner) else intents[owner] = priorIntent
+            if (automatic != null) automaticIntents.remove(owner)
+            fail(SyncKeyError.ERASE_INCOMPLETE)
         }
         // a. deny and owed, one atomic write. Nothing is used from this key afterwards.
         val victim = state.active
@@ -626,6 +776,7 @@ class SeedSyncKeyCore(
         }
         val wantOwed = if (trigger == EraseTrigger.DISABLE || state.owed == Owed.DISABLE) Owed.DISABLE else Owed.PURGE
         if (victim != null) { state.deny.add(victim); state.active = null }
+        state.logoutGrantSession = null
         // This layer erases the whole owner, not an epoch-scoped work ticket.
         // Every new erase captures native state again, including an erase while an older physical delete is still owed.
         val realEpoch = if (notice != null || automatic != null) epoch else try { custody.readOwnerState(owner).epoch } catch (_: Exception) { null }
@@ -681,20 +832,23 @@ class SeedSyncKeyCore(
 
     /** Repeat unresolved work for every owner: uncommitted erase intents, owed seed purges (replaying their durably captured epoch), and key deletions. Call at app
      * start, foreground and unlock. Owners are independent; unreadable documents are counted and left untouched. An unlistable store throws METADATA_UNAVAILABLE. */
-    fun retryPending(): RetryResult = synchronized(lock) {
+    fun retryPending(allowOwnerMutation: (String) -> Boolean = { true }): RetryResult = synchronized(lock) {
         noReentry()
         val keys = try { store.keys() } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
         val owners = LinkedHashSet<String>(intents.keys)
         var unreadable = 0
         for (k in keys) {
             val owner = try {
-                val text = store.read(k) ?: continue
+                val text = store.read(k) ?: throw java.io.IOException("Listed seed-sync record unavailable")
                 Base64.getUrlDecoder().decode(text.split('\n')[1].removePrefix("owner ")).toString(Charsets.UTF_8).also { require(ownerKey(it) == k && validCustodyId(it)) }
             } catch (_: Exception) { unreadable++; continue }
             owners.add(owner)
         }
         var keyLeft = 0; var owedLeft = 0
         for (owner in owners) {
+            val safe = try { allowOwnerMutation(owner) }
+                catch (_: Exception) { unreadable++; continue }
+            if (!safe) { owedLeft++; continue }
             try {
                 val state = load(owner)
                 confirmOffBeforeRetry(state)
@@ -722,7 +876,7 @@ class SeedSyncKeyCore(
                 val st = load(owner)
                 confirmOffBeforeRetry(st)
                 confirmAll(st)
-                keyLeft += st.deny.size; if (st.owed != Owed.NONE || owner in intents) owedLeft++
+                keyLeft += st.deny.size; if (st.owed != Owed.NONE || owner in intents || st.logoutRetirement?.complete == false) owedLeft++
             } catch (_: Exception) { unreadable++ }
         }
         RetryResult(keyLeft, owedLeft, unreadable)
@@ -743,7 +897,7 @@ class SeedSyncKeyCore(
         var unreadable = 0
         for (k in keys) {
             try {
-                val text = store.read(k) ?: continue
+                val text = store.read(k) ?: throw java.io.IOException("Listed seed-sync record unavailable")
                 owners.add(Base64.getUrlDecoder().decode(text.split('\n')[1].removePrefix("owner ")).toString(Charsets.UTF_8).also { require(ownerKey(it) == k && validCustodyId(it)) })
             } catch (_: Exception) { unreadable++ }
         }
@@ -752,7 +906,8 @@ class SeedSyncKeyCore(
             val pendingIntent = o in intents
             val st = try { load(o) } catch (_: SyncKeyFailure) { if (!pendingIntent) unreadable++; null }
             if (st == null) { if (pendingIntent) out.add(OwnerEntry(o, null, true)); continue }
-            out.add(OwnerEntry(o, if (pendingIntent || st.owed != Owed.NONE) null else st.active?.keyId, pendingIntent || st.owed != Owed.NONE || st.deny.isNotEmpty()))
+            val logoutPending = st.logoutRetirement?.complete == false
+            out.add(OwnerEntry(o, if (pendingIntent || st.owed != Owed.NONE || logoutPending) null else st.active?.keyId, pendingIntent || st.owed != Owed.NONE || st.deny.isNotEmpty() || logoutPending))
         }
         OwnerDiscovery(out.sortedBy { it.owner }, unreadable)
     }
@@ -773,11 +928,12 @@ class SeedSyncKeyCore(
         val referenced = HashSet<String>()
         try {
             for (k in store.keys()) {
-                val text = store.read(k) ?: continue
+                val text = store.read(k) ?: throw java.io.IOException("Listed seed-sync record unavailable")
                 val owner = Base64.getUrlDecoder().decode(text.split('\n')[1].removePrefix("owner ")).toString(Charsets.UTF_8)
                 require(ownerKey(owner) == k)
                 val st = SyncState.decode(text, owner)
                 st.active?.let { referenced.add(it.alias) }; st.deny.mapTo(referenced) { it.alias }
+                st.logoutRetirement?.takeUnless { it.complete }?.ref?.let { referenced.add(it.alias) }
             }
         } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
         val orphans = try { vault.aliases().filter { it.startsWith(SYNC_ALIAS_PREFIX) && it !in referenced }.toSet() } catch (_: Exception) { fail(SyncKeyError.UNAVAILABLE) }

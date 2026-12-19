@@ -43,6 +43,11 @@ final class WorkspaceSyncPump {
   int _generation = 0;
   void stop() => _generation++;
 
+  Future<void> stopAndDrain() {
+    stop();
+    return _flight ?? Future.value();
+  }
+
   Future<void> nudge() =>
       _flight ??= _drain().whenComplete(() => _flight = null);
 

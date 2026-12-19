@@ -25,6 +25,7 @@ sealed class ChannelReply {
 class NativeCustodyChannelHandler(
     private val core: NativeSeedCustodyCore,
     private val onPositiveKeyLoss: ((String) -> Unit)? = null,
+    private val allowOwnerMutation: (String) -> Boolean = { true },
     private val allowLocalUse: (String) -> Boolean = { true },
 ) {
     private class Bad : Exception()
@@ -45,6 +46,7 @@ class NativeCustodyChannelHandler(
         return out.toSet()
     }
 
+    private val ownerMutations = setOf("provision", "delete", "clearOwner", "purgeOwner", "enableOwner", "reconcile")
     private val localUse = setOf("provision", "generate", "generateBatch", "readCatalog", "enableOwner", "reconcile")
     private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
     fun handle(method: String, arguments: Any?): ChannelReply {
@@ -67,6 +69,7 @@ class NativeCustodyChannelHandler(
                 "clearOwner", "purgeOwner", "enableOwner" -> a.exact("owner", "epoch")
                 "reconcile" -> { a.exact("owner", "snapshot"); a.map("snapshot").exact("epoch", "revision", "complete", "versions", "tombstones", "preserve") }
             }
+            if (method in ownerMutations && !allowOwnerMutation(a.str("owner"))) throw CustodyFailure(CustodyError.DENIED)
             if (method in localUse) {
                 val owner = a.str("owner")
                 if (!validCustodyId(owner)) throw Bad()

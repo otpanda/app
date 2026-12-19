@@ -178,18 +178,28 @@ class DesktopNativeAuth extends NativeAuth {
     return _sessionFrom(r.body, id);
   }
 
+  @override
+  Future<Map<String, dynamic>> signedLogoutBody(
+    String device,
+    void Function() requireCurrent,
+  ) => _signedDesktop(NativePurpose.logout, device, requireCurrent: requireCurrent);
+
+  @override
+  Future<int> postSignedLogout(Map<String, dynamic> body) async =>
+      (await _send('/auth/desktop/logout', body)).status;
+
   /// Local material is removed only after the server answered 204. Any other
   /// answer, including 401, leaves it so logout can be retried.
   @override
-  Future<void> logout() async {
+  Future<bool> submitSignedLogout() async {
     final id = await store.readDeviceId();
-    if (id == null) return;
+    if (id == null) return false;
     final r = await _send(
       '/auth/desktop/logout',
       await _signedDesktop(NativePurpose.logout, id),
     );
     if (r.status != 204) throw _failure(r.status, r.body);
-    await finalizeConfirmedLogout();
+    return true;
   }
 
   // ---- closed Android entries ---------------------------------------------
