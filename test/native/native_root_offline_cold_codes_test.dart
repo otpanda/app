@@ -84,6 +84,8 @@ void main() {
     'frequency-cached',
     'focus-inactive',
     'focus-background',
+    'focus-phone-locked-offline-rollover',
+    'focus-app-unlock-offline-rollover',
     'focus-copy',
     'focus-local-edit',
     'focus-local-read',
@@ -115,7 +117,13 @@ void main() {
       const entry = 'synthetic-entry';
       final cachedOrder = action == 'frequency-cached';
       final focus = action.startsWith('focus-');
-      final lockingFocus = action == 'focus-biometric-grace';
+      final lockedRollover = action.endsWith('-offline-rollover');
+      final lockingFocus =
+          action == 'focus-biometric-grace' ||
+          action == 'focus-app-unlock-offline-rollover';
+      var steadyClock = DateTime.now().millisecondsSinceEpoch;
+      final generatedSeconds = <int>[];
+      var rolloverFloor = 9007199254740991;
       final lockPlatform = _FocusLockPlatform();
       var lockTime = Duration.zero;
       final lock = lockingFocus
@@ -567,6 +575,11 @@ void main() {
             };
           case 'generate':
             nativeGenerations++;
+            if (lockedRollover) {
+              generatedSeconds.add(
+                (call.arguments as Map)['unixSeconds'] as int,
+              );
+            }
             final held = heldGeneration;
             if (held != null) {
               heldGeneration = null;
@@ -576,7 +589,9 @@ void main() {
               cleared = true;
               throw PlatformException(code: 'MISSING_KEY');
             }
-            return '123456';
+            return lockedRollover && generatedSeconds.last >= rolloverFloor
+                ? '654321'
+                : '123456';
           default:
             throw MissingPluginException(call.method);
         }
@@ -615,7 +630,6 @@ void main() {
       addTearDown(session.dispose);
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      final steadyClock = DateTime.now().millisecondsSinceEpoch;
       Widget root() => buildAndroidNativeRootForTest(
         workspaceClock: focus ? () => steadyClock : null,
         session: session,
@@ -801,7 +815,8 @@ void main() {
           return const SessionResponse(503, '{}');
         },
       );
-      await t.pumpWidget(root());
+      final liveRoot = root();
+      await t.pumpWidget(liveRoot);
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
         if (cachedOrder &&
@@ -847,6 +862,56 @@ void main() {
         expect(digits, findsOneWidget);
         expect(pinned(), isTrue);
         expect(pinsFirst(), isTrue);
+        if (lockedRollover) {
+          final app = t.state(find.byWidget(liveRoot));
+          final before = nativeGenerations;
+          final beforeGateChecks = lockPlatform.checks;
+          final initial = generatedSeconds.last;
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          const lockedFor = Duration(seconds: 95);
+          steadyClock += lockedFor.inMilliseconds;
+          lockTime += lockedFor;
+          rolloverFloor = steadyClock ~/ 30000 * 30;
+          await t.pump(lockedFor);
+          expect(
+            nativeGenerations,
+            before,
+            reason: 'no native reads while the phone is locked',
+          );
+          expect(lockPlatform.checks, beforeGateChecks);
+          if (lockingFocus) expect(lock!.locked, isTrue);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await settleUi();
+          if (lockingFocus) {
+            expect(lockPlatform.checks, beforeGateChecks + 1);
+            expect(
+              lock!.locked,
+              isFalse,
+              reason: 'simulated successful OS app unlock',
+            );
+          }
+          expect(session.phase, NativeSessionPhase.offline);
+          expect(identical(t.state(find.byWidget(liveRoot)), app), isTrue);
+          expect(
+            find.text('654 321'),
+            findsOneWidget,
+            reason: 'fresh local digits without closing and reopening the app',
+          );
+          expect(digits, findsNothing);
+          expect(generatedSeconds.last, greaterThanOrEqualTo(initial + 90));
+          expect(
+            generatedSeconds,
+            contains(rolloverFloor),
+            reason: 'native generation used the currently visible post-unlock period',
+          );
+          expect(pinned(), isTrue);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
         final copied = <String>[];
         Completer<void>? copyGate, editGate, readGate;
         Future<Object?>? heldRead;
