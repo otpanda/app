@@ -3093,14 +3093,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                           ? OfflineGate(offline: offline, child: passkeysPage())
                           : accountSecurityPage(),
                     ),
-                    SettingsCategory.sources: OfflineGate(
+                    SettingsCategory.sources: SourceSettings(
+                      key: ValueKey((sessionOwner, sessionKey)),
+                      controller: workspace,
                       offline: offline,
-                      child: SourceSettings(
-                        key: ValueKey((sessionOwner, sessionKey)),
-                        controller: workspace,
-                        onOpenAccount: () =>
-                            navigated(SettingsCategory.account.route),
-                      ),
+                      onOpenAccount: () =>
+                          navigated(SettingsCategory.account.route),
                     ),
                     SettingsCategory.display: DisplaySettings(
                       preference: tileDisplay,

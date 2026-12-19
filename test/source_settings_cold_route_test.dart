@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/source_settings.dart';
+import 'package:otpanda_client/settings_hub.dart' show RedactedText;
 
 import 'settings_hub_test.dart' show CountingBridge, pump;
 
@@ -42,7 +43,46 @@ class ReloginSources extends CountingBridge {
   }
 }
 
+class PausedSources extends CountingBridge {
+  bool mayReconnect = false;
+
+  @override
+  Future<void> start(String mode) async {
+    if (mayReconnect) status = 'restored';
+  }
+}
+
 void main() {
+  testWidgets('known-offline Sources has only the Settings notice and waits', (
+    t,
+  ) async {
+    final b = PausedSources()
+      ..status = 'session-paused'
+      ..clockNow = 100000
+      ..sources = [
+        {'source_id': 'fictional', 'kind': 'sms', 'label': 'Fictional phone'},
+      ];
+    await pump(t, b);
+    await t.tap(find.byKey(const Key('settings-settings/sources')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('settings-offline')), findsOneWidget);
+    expect(find.text('Source list not yet loaded.'), findsOneWidget);
+    expect(find.textContaining('No sources connected'), findsNothing);
+    expect(find.byType(RedactedText), findsNothing);
+    expect(b.paths.where((p) => p == '/v1/manage/sources'), isEmpty);
+    await t.pump(const Duration(seconds: 30));
+    expect(b.paths.where((p) => p == '/v1/manage/sources'), isEmpty);
+
+    b.mayReconnect = true;
+    await t.tap(find.text('Continue session'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('settings-offline')), findsNothing);
+    expect(find.text('Fictional phone'), findsOneWidget);
+    expect(b.paths.where((p) => p == '/v1/manage/sources'), hasLength(1));
+    expect(b.paths.where((p) => p == '/v1/manage/active-codes'), isEmpty);
+    expect(b.paths.where((p) => p == '/v1/manage/unassigned'), isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('cold sources route reads sources before claiming none', (
     t,
   ) async {
