@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,12 +13,38 @@ void main() {
   tearDown(() => dir.deleteSync(recursive: true));
 
   NativeProfileCache open() => NativeProfileCache(directory: () async => dir);
+  File identityFile() => File('${dir.path}/profile-identity-v1.json');
 
-  test('round-trips email, photo and name through the disk file', () {
+  Future<void> untilDiskState(
+    Future<bool> Function() matches, {
+    required String description,
+  }) async {
+    final time = Stopwatch()..start();
+    while (!await matches()) {
+      if (time.elapsed >= const Duration(seconds: 5)) {
+        fail('Profile cache did not reach $description');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<void> savedEmail(String email) => untilDiskState(() async {
+    try {
+      final text = await identityFile().readAsString();
+      return (jsonDecode(text) as Map)['email'] == email;
+    } on FileSystemException {
+      return false; // Atomic rename has not published a file yet.
+    }
+  }, description: 'the expected persisted email');
+
+  test('round-trips email, photo and name through the disk file', () async {
     final cache = open();
     const pic = 'https://lh3.googleusercontent.com/a/p.jpg';
     cache.profileWrite('o-1', 's-1', 'a@b.com', pic, name: 'A B');
-    final got = parseCachedProfile(cache.profileRead('o-1', 's-1'));
+    await savedEmail('a@b.com');
+    final got = parseCachedProfile(
+      await open().profileReadDeferred('o-1', 's-1'),
+    );
     expect(got!.email, 'a@b.com');
     expect(got.picture, pic);
     expect(got.name, 'A B');
@@ -40,18 +67,20 @@ void main() {
     );
     // The eventual write merges over what was on disk, not over an empty
     // preloaded state.
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    final onDisk = jsonDecode(
-      File('${dir.path}/profile-identity-v1.json').readAsStringSync(),
-    ) as Map<String, dynamic>;
+    await savedEmail('new@b.com');
+    final onDisk =
+        jsonDecode(await identityFile().readAsString()) as Map<String, dynamic>;
     expect(onDisk['email'], 'new@b.com');
     expect(onDisk['ownerId'], 'o-1');
   });
 
   test('fresh store answers a wildcard read; scoped reads miss', () async {
-    final cache = open();
+    final permitDisk = Completer<Directory>();
+    final cache = NativeProfileCache(directory: () => permitDisk.future);
     cache.profileWrite('o-1', 's-1', 'a@b.com', null);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(await identityFile().exists(), false);
+    permitDisk.complete(dir);
+    await savedEmail('a@b.com');
     final afterLoad = open();
     expect(
       parseCachedProfile(await afterLoad.profileReadDeferred('', ''))?.email,
@@ -63,12 +92,13 @@ void main() {
   test('clear removes the identity and the file', () async {
     final cache = open();
     cache.profileWrite('o-1', 's-1', 'a@b.com', null);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(File('${dir.path}/profile-identity-v1.json').existsSync(), isTrue);
+    await savedEmail('a@b.com');
     cache.profileClear();
     expect(cache.profileRead('o-1', 's-1'), '');
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(File('${dir.path}/profile-identity-v1.json').existsSync(), isFalse);
+    await untilDiskState(
+      () async => !await identityFile().exists(),
+      description: 'a deleted file',
+    );
   });
 
   test('a corrupt file reads empty and does not throw', () async {
