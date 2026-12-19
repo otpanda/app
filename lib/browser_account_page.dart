@@ -2954,6 +2954,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         // or a workspace that lost its transport. Every server-dependent
         // section degrades behind the single status card below.
         final offline = paused || workspace.settingsOfflineView;
+        // The browser host can support sharing even when its paused session
+        // cannot supply a live client. Keep capability separate from access.
+        final settingsSharingClient = offline ? null : sharingClient;
+        final host = bridge;
+        final showSharingSettings =
+            settingsSharingClient != null ||
+            (offline &&
+                (widget.sharingClient != null ||
+                    (host is SharingManagementBridge &&
+                        (host as SharingManagementBridge).sharingAvailable)));
         return Scaffold(
           floatingActionButton: passkeysOpen && _canAddPasskey && !offline
               ? FloatingActionButton.extended(
@@ -3104,27 +3114,26 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       preference: tileDisplay,
                     ),
                     SettingsCategory.about: const AboutPage(),
-                    if (sharingClient != null)
-                      SettingsCategory.sharing: OfflineGate(
-                        offline: offline,
-                        child: SharingPage(
-                          key: ValueKey((
-                            sharingIdentity,
-                            _shareSelection?.toList().join(','),
-                          )),
-                          client: sharingClient!,
-                          initialEntryIds: _shareSelection,
-                          contacts:
-                              !kIsWeb &&
-                                  defaultTargetPlatform ==
-                                      TargetPlatform.android
-                              ? ChannelContactEmails()
-                              : const UnavailableContactEmails(),
-                          entries: workspace.store.entries
-                              .where((e) => e.manage)
-                              .toList(),
-                        ),
-                      ),
+                    if (showSharingSettings)
+                      SettingsCategory.sharing: offline
+                          ? const SharingSettingsOffline()
+                          : SharingPage(
+                              key: ValueKey((
+                                sharingIdentity,
+                                _shareSelection?.toList().join(','),
+                              )),
+                              client: settingsSharingClient!,
+                              initialEntryIds: _shareSelection,
+                              contacts:
+                                  !kIsWeb &&
+                                      defaultTargetPlatform ==
+                                          TargetPlatform.android
+                                  ? ChannelContactEmails()
+                                  : const UnavailableContactEmails(),
+                              entries: workspace.store.entries
+                                  .where((e) => e.manage)
+                                  .toList(),
+                            ),
                     SettingsCategory.transfer:
                         widget.transferPageBuilder?.call(
                           workspace.importDuplicateKeys,

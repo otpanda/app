@@ -15,6 +15,40 @@ import 'sensitive_clipboard.dart';
 import 'session_contract.dart';
 import 'native/native_contacts.dart';
 import 'sharing_contract.dart';
+import 'settings_hub.dart' show settingsCard;
+
+/// Static Settings content when the session cannot reach sharing services.
+/// It holds no account data and never mounts the live sharing client.
+class SharingSettingsOffline extends StatelessWidget {
+  const SharingSettingsOffline({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      settingsCard('Share with people', [
+        FilledButton.icon(
+          onPressed: null,
+          icon: const Icon(Icons.link),
+          label: const Text('Invite someone with a link'),
+        ),
+        const SizedBox(height: 8),
+        FilledButton.tonalIcon(
+          onPressed: null,
+          icon: const Icon(Icons.alternate_email),
+          label: const Text('Share with an email address'),
+        ),
+      ]),
+      settingsCard('Machine access', [
+        OutlinedButton.icon(
+          onPressed: null,
+          icon: const Icon(Icons.memory),
+          label: const Text('New machine profile'),
+        ),
+      ]),
+    ],
+  );
+}
 
 /// Sharing and machine-access page, mounted only by an explicit sharing client.
 /// Runtime identity and owner checks protect each action.
@@ -139,6 +173,7 @@ class _SharingPageState extends State<SharingPage> {
     setState(() => machineError = '');
     try {
       final profiles = await widget.client.listProfiles();
+      if (!mounted) return;
       final entries = await widget.client.listMachineEntries();
       if (mounted) {
         setState(() {
@@ -159,6 +194,7 @@ class _SharingPageState extends State<SharingPage> {
     setState(() => loadError = '');
     try {
       final list = await widget.client.listContacts();
+      if (!mounted) return;
       final pending = await widget.client.listInvites();
       if (mounted) {
         setState(() {
