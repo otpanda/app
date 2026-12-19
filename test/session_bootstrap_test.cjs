@@ -862,6 +862,18 @@ test('browser owner management uses bounded host bearer and epoch, never accept 
 test('planned browser sharing is available without an opt-in host flag',async()=>{
  const e=env();assert.equal(e.context.OTPandaSession.sharingAvailable(),true);
 });
+test('browser host reports sharing capability after the session pauses',async()=>{
+ const e=env({sharing:true,hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW})});
+ const host=e.context.OTPandaSession;
+ await host.ready;
+ assert.equal(host.status(),'restored');
+ assert.equal(host.sharingAvailable(),true);
+ e.context.Date={now:()=>NOW+300000};
+ assert.equal(host.access(),undefined);
+ assert.equal(host.status(),'session-paused');
+ assert.equal(host.sharingAvailable(),true);
+ assert.equal(e.calls,1);
+});
 test('actual browser host management calls opt-in identity runtime for lost invite recovery', {skip:!process.env.SHARING_RUNTIME_FIXTURE},async()=>{
  const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');
  const child=spawn('node',[process.env.SHARING_RUNTIME_FIXTURE]),lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();let stderr='';child.stderr.on('data',x=>stderr+=x);
