@@ -88,6 +88,7 @@ void main() {
     'focus-app-unlock-offline-rollover',
     'focus-copy',
     'focus-local-edit',
+    'focus-offline-tags-remount',
     'focus-local-read',
     'focus-biometric-grace',
     'disconnect',
@@ -862,6 +863,115 @@ void main() {
         expect(digits, findsOneWidget);
         expect(pinned(), isTrue);
         expect(pinsFirst(), isTrue);
+        if (action == 'focus-offline-tags-remount') {
+          const original = 'Fictional project';
+          const renamed = 'Fictional project renamed';
+          final requestsAtDisconnect = bearerCalls;
+          Future<void> openTags() async {
+            await t.longPress(find.text('Synthetic service'));
+            await settleUi();
+            await t.tap(find.byTooltip('Tags'));
+            await settleUi();
+            expect(find.byTooltip('Create tag'), findsOneWidget);
+          }
+
+          String tagId(String label) => shell().organization!.tags
+              .singleWhere((tag) => tag.label == label)
+              .id;
+          List<Map<String, Object?>> readQueue() {
+            final reopened = EncryptedWorkspaceDatabase.open(
+              path: path,
+              key: key(),
+              owner: owner,
+              install: install,
+              epoch: 0,
+              allowCreate: false,
+            );
+            try {
+              return DurableOrganizationOutbox(reopened)
+                  .pending()
+                  .map((intent) => intent.toJson())
+                  .toList();
+            } finally {
+              reopened.close();
+            }
+          }
+
+          await openTags();
+          await t.enterText(find.byKey(const ValueKey('new-tag-0')), original);
+          await t.pump();
+          await t.tap(find.byTooltip('Create tag'));
+          await settleUi();
+          expect(
+            find.textContaining('Saved on this device for sync'),
+            findsOneWidget,
+          );
+          expect(find.byKey(const Key('tags-failure')), findsNothing);
+          final id = tagId(original);
+          expect(shell().organization!.preferencesFor(entry).tagIds, {id});
+          await t.tap(find.text('Done'));
+          await settleUi();
+          await t.pumpWidget(const SizedBox.shrink());
+          await settleUi();
+          final before = readQueue();
+          expect(before, hasLength(2));
+          final create = before.singleWhere(
+            (record) => record['action'] == 'createTag',
+          );
+          final membership = before.singleWhere(
+            (record) => record['action'] == 'membership',
+          );
+          expect(create['tag'], id);
+          expect(create['value'], original);
+          expect(membership['entry'], entry);
+          expect(membership['incarnation'], 'focus-pinned');
+          expect(membership['tag'], id);
+          expect(membership['value'], isTrue);
+
+          await t.pumpWidget(root());
+          await settleUi();
+          expect(session.phase, NativeSessionPhase.offline);
+          expect(digits, findsOneWidget);
+          expect(pinned(), isTrue);
+          expect(pinsFirst(), isTrue);
+          expect(tagId(original), id);
+          await openTags();
+          final row = find.ancestor(
+            of: find.text(original),
+            matching: find.byType(CheckboxListTile),
+          );
+          expect(t.widget<CheckboxListTile>(row).value, isTrue);
+          await t.tap(find.byTooltip('Rename $original'));
+          await settleUi();
+          await t.enterText(find.byType(TextFormField), renamed);
+          await t.tap(find.widgetWithText(FilledButton, 'Save'));
+          await settleUi();
+          expect(
+            find.textContaining('Saved on this device for sync'),
+            findsOneWidget,
+          );
+          expect(tagId(renamed), id);
+          expect(shell().organization!.preferencesFor(entry).tagIds, {id});
+          expect(
+            bearerCalls,
+            requestsAtDisconnect,
+            reason: 'no authenticated server request after disconnect',
+          );
+          await t.pumpWidget(const SizedBox.shrink());
+          await settleUi();
+          final after = readQueue();
+          expect(after, hasLength(3));
+          final rename = after.singleWhere(
+            (record) => record['action'] == 'renameTag',
+          );
+          expect(rename['tag'], id);
+          expect(rename['value'], renamed);
+          expect(
+            after.where((record) => record['action'] != 'renameTag'),
+            before,
+          );
+          return;
+        }
         if (lockedRollover) {
           final app = t.state(find.byWidget(liveRoot));
           final before = nativeGenerations;
