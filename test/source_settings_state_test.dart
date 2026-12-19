@@ -1,10 +1,10 @@
-import 'package:otpanda_client/otp_notice.dart';
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/source_settings.dart';
@@ -56,7 +56,11 @@ class SourceGmailBridge extends SourceBridge
   }
 }
 
-Future<void> page(WidgetTester t, ReadWorkspaceController c) async {
+Future<void> page(
+  WidgetTester t,
+  ReadWorkspaceController c, {
+  bool offline = false,
+}) async {
   t.view.physicalSize = const Size(390, 844);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
@@ -69,7 +73,7 @@ Future<void> page(WidgetTester t, ReadWorkspaceController c) async {
           appBar: AppBar(title: const Text('Sources')),
           body: Padding(
             padding: const EdgeInsets.all(16),
-            child: SourceSettings(controller: c),
+            child: SourceSettings(controller: c, offline: offline),
           ),
         ),
       ),
@@ -171,6 +175,80 @@ void main() {
     expect(c.sourcesLoaded, isTrue);
     expect(b.sourceReads, 2);
     expect(b.contentHint, isNull);
+    await t.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
+  testWidgets('offline preserves the snapshot, stops reads and recovers', (
+    t,
+  ) async {
+    final b = SourceGmailBridge()
+      ..sources = [
+        {'source_id': 'gmail', 'kind': 'gmail', 'label': 'Fictional mailbox'},
+      ];
+    b.gmailBridge.ready = true;
+    final c = ReadWorkspaceController(bridge: b)..suspend(preserve: true);
+    await page(t, c);
+    await t.pumpAndSettle();
+    expect(b.sourceReads, 1);
+    expect(b.gmailBridge.checks, 1);
+
+    b.response = 503;
+    await c.refreshSources();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Could not load sources'), findsOneWidget);
+    await page(t, c, offline: true);
+    expect(find.text('Fictional mailbox'), findsOneWidget);
+    expect(find.textContaining('Could not load sources'), findsNothing);
+    expect(find.textContaining('Checking email collection'), findsNothing);
+    expect(
+      t
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Connect Gmail'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      t
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Disconnect Gmail'),
+          )
+          .onPressed,
+      isNull,
+    );
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      t.binding.handleAppLifecycleStateChanged(state);
+    }
+    await t.pump(const Duration(minutes: 5));
+    expect(b.sourceReads, 2);
+    expect(b.gmailBridge.checks, 1);
+
+    b.response = 200;
+    b.gate = Completer<SessionResponse>();
+    final obsolete = b.gate!;
+    await page(t, c);
+    expect(b.sourceReads, 3);
+    await page(t, c, offline: true);
+    obsolete.complete(const SessionResponse(200, '{"sources":[]}'));
+    await t.pumpAndSettle();
+    expect(find.text('Fictional mailbox'), findsOneWidget);
+    expect(b.sourceReads, 3);
+
+    b.gate = null;
+    b.sources = [];
+    await page(t, c);
+    await t.pumpAndSettle();
+    expect(b.sourceReads, 4);
+    expect(find.text('No sources connected.'), findsOneWidget);
+    expect(find.text('Fictional mailbox'), findsNothing);
     await t.pumpWidget(const SizedBox());
     c.dispose();
   });
