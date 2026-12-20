@@ -1388,7 +1388,7 @@ void main() {
             cachedOrganizationChanges: changes,
             cachedOrganizationRead: (owner) =>
                 owner == 'synthetic' && changes.value
-                ? jsonEncode(b.cloud)
+                ? CachedOrganizationView(jsonEncode(b.cloud))
                 : null,
             onWorkspaceReady: (c) {
               Future<void>.microtask(
@@ -1476,8 +1476,9 @@ void main() {
             bridge: b,
             workspaceEnabled: true,
             clock: () => 100000,
-            cachedOrganizationRead: (owner) =>
-                owner == 'synthetic' ? jsonEncode(b.cloud) : null,
+            cachedOrganizationRead: (owner) => owner == 'synthetic'
+                ? CachedOrganizationView(jsonEncode(b.cloud))
+                : null,
             organizationRollbacks: rollbacks,
             onWorkspaceReady: (c) {
               Future<void>.microtask(
@@ -1534,7 +1535,10 @@ void main() {
               mayPresent && owner == 'synthetic',
           cachedOrganizationAllowed: (owner) =>
               admitted && owner == 'synthetic',
-          cachedOrganizationRead: (_) => held?.future ?? Future.value(body),
+          cachedOrganizationRead: (_) async {
+            final resolved = await (held?.future ?? Future.value(body));
+            return resolved == null ? null : CachedOrganizationView(resolved);
+          },
           onWorkspaceReady: (c) {
             Future<void>.microtask(
               () => c.hydrateUnlocked(
@@ -1693,14 +1697,16 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           cachedOrganizationRead: (owner) => owner == 'synthetic'
-              ? jsonEncode({
-                  'revision': 3,
-                  'tags': [],
-                  'ranking': [],
-                  'entries': [
-                    {'entryId': 'z', 'pinned': true, 'tagIds': []},
-                  ],
-                })
+              ? CachedOrganizationView(
+                  jsonEncode({
+                    'revision': 3,
+                    'tags': [],
+                    'ranking': [],
+                    'entries': [
+                      {'entryId': 'z', 'pinned': true, 'tagIds': []},
+                    ],
+                  }),
+                )
               : null,
         ),
       ),
@@ -1926,6 +1932,86 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'a queued native projection leaves live-only preferences intact',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final bridge = Bridge()
+        ..status = 'restored'
+        ..entries = [
+          {
+            'entry_id': 'local',
+            'service_name': 'Local account',
+            'capabilities': {'manage': true},
+          },
+          {
+            'entry_id': 'remote',
+            'service_name': 'Shared account',
+            'capabilities': {'manage': false},
+          },
+        ]
+        ..cloud = {
+          'revision': 4,
+          'tags': [
+            {'id': 't', 'label': 'Original tag'},
+          ],
+          'ranking': [],
+          'entries': [
+            {
+              'entryId': 'remote',
+              'pinned': true,
+              'tagIds': ['t'],
+            },
+          ],
+        };
+      var queueWrites = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: bridge,
+            workspaceEnabled: true,
+            cachedOrganizationRead: (_) => CachedOrganizationView(
+              jsonEncode({
+                'revision': 4,
+                'tags': [
+                  {'id': 't', 'label': 'Queued rename'},
+                ],
+                'ranking': [],
+                'entries': [
+                  {
+                    'entryId': 'local',
+                    'pinned': false,
+                    'tagIds': ['t'],
+                  },
+                ],
+              }),
+              ownedEntryIds: {'local'},
+              enqueue: (_) async {
+                queueWrites++;
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final shell = t.widget<ProductShell>(find.byType(ProductShell));
+      final org = shell.organization!;
+      expect(org.tags.single.label, 'Queued rename');
+      expect(org.preferencesFor('remote').pinned, isTrue);
+      expect(org.preferencesFor('remote').tagIds, {'t'});
+      await t.longPress(find.text('Shared account'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Unpin'));
+      await t.pumpAndSettle();
+      expect(queueWrites, 0);
+      expect(bridge.attemptedOrganizationWrites, 0);
+      final after = t.widget<ProductShell>(find.byType(ProductShell));
+      expect(after.organization!.preferencesFor('remote').pinned, isTrue);
+    },
+  );
+
   testWidgets(
     'cloud organization restores private tags pins and automatic recent ranking without controls',
     (t) async {

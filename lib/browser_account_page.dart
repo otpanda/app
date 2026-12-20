@@ -91,6 +91,21 @@ class _ReadTransport implements SessionTransport {
   Future<void> close() async {}
 }
 
+/// A device-local organization view. When [enqueue] is present, use the
+/// durable projection for display even when the server session is restored.
+/// A draft based on that projection must never be sent as a live replacement.
+final class CachedOrganizationView {
+  const CachedOrganizationView(
+    this.body, {
+    this.ownedEntryIds = const {},
+    this.enqueue,
+  });
+
+  final String body;
+  final Set<String> ownedEntryIds;
+  final Future<bool> Function(String draft)? enqueue;
+}
+
 /// Separate from fictional preview. Read-only data and browser signout only.
 class BrowserAccountPage extends StatefulWidget {
   final BrowserSessionBridge? bridge;
@@ -109,7 +124,8 @@ class BrowserAccountPage extends StatefulWidget {
   final Widget? localDeviceUnlockSetting;
   final LocalCodesDisplay? localWorkspaceCodes;
   final bool Function()? mayRetainLocalDisplay;
-  final FutureOr<String?> Function(String owner)? cachedOrganizationRead;
+  final FutureOr<CachedOrganizationView?> Function(String owner)?
+  cachedOrganizationRead;
   final bool Function(String owner)? cachedOrganizationAllowed;
   final bool Function(String owner)? cachedOrganizationPresentationAllowed;
   final Listenable? cachedOrganizationChanges;
@@ -551,6 +567,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   OrganizationStore? _offlineOrganization;
 
   int _cachedOrganizationReadVersion = 0;
+  Future<bool> Function(String)? _enqueueProjectedOrganization;
 
   bool _canShowCachedOrganization(String owner) =>
       widget.cachedOrganizationAllowed?.call(owner) ?? true;
@@ -578,7 +595,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final source = widget.cachedOrganizationRead;
     final version = ++_cachedOrganizationReadVersion;
     final epoch = organizationEpoch;
-    void show(String? body) {
+    void show(CachedOrganizationView? view) {
       if (!mounted ||
           version != _cachedOrganizationReadVersion ||
           epoch != organizationEpoch ||
@@ -595,18 +612,79 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         if (_offlineOrganization != null) setState(() {});
         return;
       }
-      final wasVisible = _offlineOrganization != null;
-      _offlineOrganization = null;
-      if (owner != null && body != null && _canShowCachedOrganization(owner)) {
+      final prior = _offlineOrganization;
+      final wasProjected = _enqueueProjectedOrganization != null;
+      OrganizationStore? next;
+      Future<bool> Function(String)? enqueue;
+      if (owner != null && view != null && _canShowCachedOrganization(owner)) {
         try {
           final ids = workspace.store.entries.map((entry) => entry.id);
-          _offlineOrganization = OrganizationStore()
-            ..restore(jsonDecode(body) as Map<String, dynamic>, ids);
+          final document = jsonDecode(view.body) as Map<String, dynamic>;
+          final save = view.enqueue;
+          if (save != null) {
+            if (status == 'restored' && organizationReady) {
+              // The device queue is scoped to owned entries. Preserve any
+              // live-only entry preferences separately from that projection.
+              final tags = _organizationTagIds(document);
+              document['entries'] = [
+                ...(document['entries'] as List),
+                for (final row in organization.document()['entries'] as List)
+                  if (!view.ownedEntryIds.contains(row['entryId']))
+                    {
+                      ...row as Map<String, dynamic>,
+                      'tagIds': (row['tagIds'] as List)
+                          .where(tags.contains)
+                          .toList(),
+                    },
+              ];
+            }
+            enqueue = (body) async {
+              final draft = (jsonDecode(body) as Map)['document'] as Map;
+              // Do not claim an edit was saved if the offline writer would
+              // silently omit a change to a live-only entry. Deleting a tag
+              // globally is allowed to remove that tag from those rows too.
+              final remainingTags = _organizationTagIds(draft);
+              Map<String, (bool, String)> liveOnly(Map doc) => {
+                for (final row in doc['entries'] as List)
+                  if (!view.ownedEntryIds.contains(row['entryId']))
+                    row['entryId'] as String: (
+                      row['pinned'] as bool,
+                      jsonEncode(
+                        (row['tagIds'] as List)
+                            .where(remainingTags.contains)
+                            .cast<String>()
+                            .toList()
+                          ..sort(),
+                      ),
+                    ),
+              };
+              final before = liveOnly(document), after = liveOnly(draft);
+              for (final id in {...before.keys, ...after.keys}) {
+                const empty = (false, '[]');
+                if ((before[id] ?? empty) != (after[id] ?? empty)) return false;
+              }
+              return save(body);
+            };
+          }
+          next = OrganizationStore()..restore(document, ids);
+          // A restored session can repeatedly observe the same projection.
+          // Keep dialog identity when its document hasn't actually changed.
+          if (prior != null &&
+              prior.revision == next.revision &&
+              jsonEncode(prior.document()) == jsonEncode(next.document())) {
+            next = prior;
+          }
         } catch (_) {
           // The persisted document is a fallback, not a grant for writes.
+          next = null;
+          enqueue = null;
         }
       }
-      if (wasVisible || _offlineOrganization != null) setState(() {});
+      _offlineOrganization = next;
+      _enqueueProjectedOrganization = enqueue;
+      if (!identical(prior, next) || wasProjected != (enqueue != null)) {
+        setState(() {});
+      }
     }
 
     if (owner == null ||
@@ -619,7 +697,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     try {
       final body = source(owner);
-      if (body is Future<String?>) {
+      if (body is Future<CachedOrganizationView?>) {
         unawaited(body.then(show, onError: (Object _) => show(null)));
       } else {
         show(body);
@@ -629,12 +707,17 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
-  /// The organization store the Codes view shows and edits: the confirmed
-  /// document when the server answered, otherwise the cached projection.
-  /// Pins and tags are never read-only: edits made offline queue and replay
-  /// when connectivity returns.
-  OrganizationStore? get _editingOrganization =>
-      status != 'restored' && widget.cachedOrganizationRead != null
+  Set<String> _organizationTagIds(Map document) => {
+    for (final t in document['tags'] as List) t['id'] as String,
+  };
+
+  bool get _usesDeviceOrganization =>
+      _enqueueProjectedOrganization != null ||
+      (status != 'restored' && widget.cachedOrganizationRead != null);
+
+  /// Use the encrypted queue's projection while edits are pending, even
+  /// after transport returns. Authenticated reads keep their own store.
+  OrganizationStore? get _editingOrganization => _usesDeviceOrganization
       ? _visibleOfflineOrganization
       : organizationReady
       ? organization
@@ -805,6 +888,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     });
     organization.clear();
     _offlineOrganization = null;
+    _enqueueProjectedOrganization = null;
     _requestedOrganizationAdmission = null;
     organizationReady = false;
     organizationBusy = false;
@@ -2039,6 +2123,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     });
     organizationSnapshot++;
     organizationReady = true;
+    if (_enqueueProjectedOrganization != null) _updateCachedOrganization();
   }
 
   Future<void> checkTagChanges() async {
@@ -2075,6 +2160,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     final epoch = organizationEpoch;
     final sentRevision = editing.revision;
+    final enqueue = _enqueueProjectedOrganization;
     // If an earlier save is still unconfirmed, don't silently rebase this
     // new edit if it loses the revision check. Show the refreshed list instead.
     final priorUnconfirmed = tagCheckNeeded;
@@ -2085,13 +2171,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       tagWritesInFlight.add(owner);
     });
     try {
+      final body = jsonEncode({
+        'revision': sentRevision,
+        'document': editing.document(),
+      });
+      if (enqueue != null) {
+        final kept = await enqueue(body);
+        if (current()) _updateCachedOrganization();
+        return kept
+            ? const TagSaveResult(TagSaveState.queued)
+            : const TagSaveResult(
+                TagSaveState.rejected,
+                'This tag edit could not be queued. Check the current tags and try again.',
+              );
+      }
       SessionResponse? response;
       try {
         final b = bridge;
-        final body = jsonEncode({
-          'revision': sentRevision,
-          'document': editing.document(),
-        });
         response = b is SingleDispatchTagBridge
             ? await (b as SingleDispatchTagBridge).writeTagsOnce(body)
             : await b.organize('PUT', body);
@@ -2167,15 +2263,24 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return false;
     }
     final epoch = organizationEpoch;
+    final enqueue = _enqueueProjectedOrganization;
     setState(() => organizationBusy = true);
     try {
-      final response = await bridge.organize(
-        'PUT',
-        jsonEncode({
-          'revision': editing.revision,
-          'document': editing.document(),
-        }),
-      );
+      final body = jsonEncode({
+        'revision': editing.revision,
+        'document': editing.document(),
+      });
+      if (enqueue != null) {
+        final kept = await enqueue(body);
+        if (!mounted || epoch != organizationEpoch) return false;
+        _updateCachedOrganization();
+        if (!kept) {
+          messageIsError = true;
+          message = 'This pin edit could not be queued. Check the current pins and try again.';
+        }
+        return kept;
+      }
+      final response = await bridge.organize('PUT', body);
       if (!mounted || epoch != organizationEpoch) return false;
       if (status != 'restored') {
         // Queued offline: show the projection that now includes this edit.
@@ -3333,8 +3438,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         frequencyScores: widget.initialCodesFrequency == null
             ? null
             : workspace.codesFrequency ?? const <String, double>{},
-        organization:
-            status != 'restored' && widget.cachedOrganizationRead != null
+        organization: _usesDeviceOrganization
             ? _displayOfflineOrganization
             : organizationReady
             ? organization

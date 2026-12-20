@@ -268,19 +268,52 @@ final class NativeWorkspaceSyncMount {
   /// The current pins and tags view as the same document shape the server
   /// sends: confirmed state plus queued offline edits (the optimistic
   /// projection), so the screen shows pending work. Null when unavailable.
-  String? savedOrganizationBody() {
+  String? savedOrganizationBody() => captureOrganizationProjection()?.body;
+
+  /// A projected draft is valid only against the observed local document,
+  /// the same mounted database, and the same entry incarnations.
+  ({String body, Set<String> ownedIds, bool Function(String)? enqueue})?
+  captureOrganizationProjection() {
     if (!runtime.canPresentOrEdit) return null;
     try {
       final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
       if (outbox == null || snap == null) return null;
       final owned = _ownedEntryIds();
       final projection = outbox.projection(owned);
-      return jsonEncode({
-        'revision': outbox.projectionRevision(),
-        'tags': projection['tags'] ?? const <Object?>[],
-        'entries': projection['entries'] ?? const <Object?>[],
-        'ranking': const <Object?>[],
-      });
+      final revision = outbox.projectionRevision();
+      final incarnations = runtime.syncStore?.incarnations();
+      final createdAt = _creationProof(snap);
+      return (
+        body: jsonEncode({
+          'revision': revision,
+          ...projection,
+          'ranking': const <Object?>[],
+        }),
+        ownedIds: Set.unmodifiable(owned),
+        enqueue: !outbox.hasOptimisticProjection || incarnations == null
+            ? null
+            : (body) {
+                final currentOutbox = runtime.organizationOutbox;
+                final currentSnapshot = runtime.snapshot;
+                final currentOwned = _ownedEntryIds();
+                if (currentOutbox == null ||
+                    currentSnapshot == null ||
+                    !identical(currentOutbox.database, outbox.database) ||
+                    currentOwned.length != owned.length ||
+                    !owned.containsAll(currentOwned)) {
+                  return false;
+                }
+                final currentCreatedAt = _creationProof(currentSnapshot);
+                if (owned.any((id) => createdAt[id] != currentCreatedAt[id])) {
+                  return false;
+                }
+                return _saveOrganizationOffline(
+                  body,
+                  observed: projection,
+                  observedIncarnations: incarnations,
+                );
+              },
+      );
     } catch (_) {
       return null;
     }
@@ -290,7 +323,13 @@ final class NativeWorkspaceSyncMount {
   /// the same request the server would get. The whole document is queued as
   /// stamped intents in the outbox, including tags created, renamed or
   /// deleted offline; they replay when connectivity returns. True when kept.
-  bool saveOrganizationOffline(String body) {
+  bool saveOrganizationOffline(String body) => _saveOrganizationOffline(body);
+
+  bool _saveOrganizationOffline(
+    String body, {
+    Map<String, Object?>? observed,
+    Map<String, String>? observedIncarnations,
+  }) {
     if (_logoutSuspended) return false;
     if (!runtime.canPresentOrEdit) return false;
     try {
@@ -303,7 +342,7 @@ final class NativeWorkspaceSyncMount {
       final incs =
           runtime.syncStore?.incarnations() ?? const <String, String>{};
       outbox.applyDraft(
-        expected: outbox.projection(owned),
+        expected: observed ?? outbox.projection(owned),
         draft: {
           'tags': doc['tags'] ?? const <Object?>[],
           // Rows for entries unknown locally are not queued.
@@ -314,7 +353,7 @@ final class NativeWorkspaceSyncMount {
         },
         owned: owned,
         incarnations: incs,
-        draftIncarnations: incs,
+        draftIncarnations: observedIncarnations ?? incs,
         stamp: () => _newStamp(snap),
         createdAt: _creationProof(snap),
       );
@@ -334,7 +373,11 @@ final class NativeWorkspaceSyncMount {
     _observeOrganization(body);
   }
 
-  bool _observeOrganization(String body, {String? reconciledOperationId}) {
+  bool _observeOrganization(
+    String body, {
+    String? reconciledOperationId,
+    bool publishConfirmed = false,
+  }) {
     if (_logoutSuspended) return false;
     try {
       final outbox = runtime.organizationOutbox,
@@ -373,7 +416,9 @@ final class NativeWorkspaceSyncMount {
         reconciledOperationId: reconciledOperationId,
       );
       if (applied) {
-        if (reconciledOperationId != null) onOrganizationReconciled?.call(body);
+        if (reconciledOperationId != null || publishConfirmed) {
+          onOrganizationReconciled?.call(body);
+        }
         // Publish the organization change without feeding the new baseline
         // back into the legacy journal's pin/tag projection.
         runtime.adoptLocalSnapshot(snap);
@@ -550,7 +595,10 @@ final class NativeWorkspaceSyncMount {
           allowed() &&
           identical(runtime.organizationOutbox?.database, outbox.database);
       if (!current()) return;
-      Future<bool> refresh([String? reconciledOperationId]) async {
+      Future<bool> refresh([
+        String? reconciledOperationId,
+        bool publishConfirmed = false,
+      ]) async {
         if (!current()) return false;
         final reply = await organizationRefresh?.call();
         return current() &&
@@ -558,6 +606,7 @@ final class NativeWorkspaceSyncMount {
             _observeOrganization(
               reply!.body,
               reconciledOperationId: reconciledOperationId,
+              publishConfirmed: publishConfirmed,
             );
       }
 
@@ -577,8 +626,14 @@ final class NativeWorkspaceSyncMount {
         reconcile: refresh,
       );
       final report = await drain.drain();
+      // Exact acknowledgements keep the visible after-image until a live GET
+      // can install a confirmed baseline. Do not switch to a stale live store
+      // just because the last intent disappeared from the queue.
       if (current() && report.rejected.isNotEmpty) {
         onOrganizationRollback?.call(report.rejected.length);
+      }
+      if (current() && report.acknowledged > 0 && !report.stopped) {
+        await refresh(null, true);
       }
     } catch (_) {}
   }

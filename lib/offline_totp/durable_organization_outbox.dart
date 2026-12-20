@@ -32,6 +32,11 @@ final class DurableOrganizationOutbox {
         owned: owned,
       );
 
+  /// Remains true after an exact acknowledgement until an authenticated
+  /// refresh replaces the optimistic after-image with its new baseline.
+  bool get hasOptimisticProjection =>
+      database.read('syncState', _optimistic) != null;
+
   List<OfflineOrganizationIntent> pending() {
     final out = <OfflineOrganizationIntent>[];
     String? after;

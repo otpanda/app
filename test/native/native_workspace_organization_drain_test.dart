@@ -153,6 +153,36 @@ void main() {
     },
   );
 
+  test('a projected draft cannot overwrite a newer queued edit', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      onRollback: (_) => fail('No rejection was confirmed'),
+    );
+    String draft(String label, {bool pinned = true}) => jsonEncode({
+      'revision': 1,
+      'document': {
+        'tags': [
+          {'id': 't1', 'label': label},
+        ],
+        'entries': [
+          {'entryId': 'own', 'pinned': pinned, 'tagIds': <String>[]},
+        ],
+      },
+    });
+    expect(mount.saveOrganizationOffline(draft('Queued')), isTrue);
+    final stale = mount.captureOrganizationProjection()!;
+    expect(mount.saveOrganizationOffline(draft('Newer queued')), isTrue);
+    final outbox = runtime.organizationOutbox!;
+    final before = outbox.pending().map((i) => i.toJson()).toList();
+    expect(stale.enqueue!(draft('Queued', pinned: false)), isFalse);
+    expect(outbox.pending().map((i) => i.toJson()), before);
+    expect(mount.savedOrganizationBody(), contains('Newer queued'));
+    final current = mount.captureOrganizationProjection()!;
+    expect(current.enqueue!(draft('Newer queued', pinned: false)), isTrue);
+    expect(outbox.pending().map((i) => i.toJson()), containsAll(before));
+    expect(outbox.pending(), hasLength(3));
+  });
+
   for (final identity in [101, 202, null]) {
     test(
       'existing offline intent needs the same creation identity, current=$identity',
