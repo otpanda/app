@@ -27,6 +27,8 @@ class CustodyFailure(val error: CustodyError) : Exception(error.name)
 enum class Protection { HARDWARE_HMAC, HARDWARE_WRAPPED, OS_ENCRYPTED, UNAVAILABLE }
 data class Capability(val protection: Protection, val reason: String?)
 data class CustodyOwnerState(val epoch: Long, val enabled: Boolean)
+internal data class LogoutAdmissionBinding(val owner: String, val install: String, val epoch: Long, val device: String, val incarnation: String)
+internal fun validLogoutIncarnation(value: String) = Regex("[A-Za-z0-9_-]{22,64}").matches(value)
 
 data class Snapshot(
     val epoch: Long, val revision: Long, val complete: Boolean,
@@ -69,8 +71,59 @@ interface OwnerStateStore {
     fun read(key: String): String?
     /** Atomic replace. A failed write must leave the previous document intact. */
     fun write(key: String, text: String)
+    /** Used only by confirmed logout; ordinary metadata writes are unchanged. */
+    fun writeLogoutChecked(key: String, text: String) { throw java.io.IOException("checked logout unsupported") }
+    fun confirmLogoutChecked(key: String, text: String) { throw java.io.IOException("checked logout unsupported") }
     /** Every stored key. An unlistable store must throw, never return an empty set. */
     fun keys(): Set<String>
+}
+
+/** Shared file presence checks for custodial stores. Only an observed
+ * NoSuchFileException is absence. Directory entries include recoverable
+ * AtomicFile records; an unresolved staging-only file blocks maintenance. */
+internal object CustodyStateFiles {
+    private val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    private val record = Regex("^([0-9a-f]{64})\\.state(?:\\.bak|\\.new)?$")
+    private val staged = Regex("^[0-9a-f]{64}-.*\\.staged$")
+    private fun attributes(path: java.nio.file.Path): java.nio.file.attribute.BasicFileAttributes? = try {
+        java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, noFollow)
+    } catch (_: java.nio.file.NoSuchFileException) { null }
+
+    fun keys(dir: java.io.File): Set<String> {
+        val path = dir.toPath()
+        val attrs = attributes(path) ?: return emptySet()
+        if (!attrs.isDirectory) throw java.io.IOException("State directory unavailable")
+        return java.nio.file.Files.newDirectoryStream(path).use { entries ->
+            val owners = linkedSetOf<String>()
+            for (entry in entries) {
+                val name = entry.fileName.toString()
+                if (staged.matches(name)) throw java.io.IOException("Unsettled custody state")
+                val key = record.matchEntire(name)?.groupValues?.get(1) ?: continue
+                if (attributes(entry)?.isRegularFile != true) throw java.io.IOException("Unreadable custody record")
+                owners.add(key)
+            }
+            owners
+        }
+    }
+
+    /** False only when every canonical candidate is proven absent. A lone
+     * unfinished .new contains no confirmed AtomicFile publication. A .bak
+     * is recoverable by AtomicFile and must be handed to its read method. */
+    fun shouldRead(dir: java.io.File, key: String): Boolean {
+        require(Regex("[0-9a-f]{64}").matches(key))
+        val d = dir.toPath()
+        val attrs = attributes(d) ?: return false
+        if (!attrs.isDirectory) throw java.io.IOException("State directory unavailable")
+        val names = listOf("$key.state", "$key.state.bak", "$key.state.new")
+        val siblings = names.map { attributes(d.resolve(it)) }
+        if (siblings.any { it != null && !it.isRegularFile }) throw java.io.IOException("Unreadable custody record")
+        java.nio.file.Files.newDirectoryStream(d, "$key-*.staged").use {
+            if (it.iterator().hasNext()) throw java.io.IOException("Unsettled custody state")
+        }
+        if (siblings.all { it == null }) return false
+        if (siblings[0] == null && siblings[1] == null) throw java.io.IOException("Unsettled custody state")
+        return true
+    }
 }
 
 private val badId = Regex("[\\u0000-\\u001f\\u007f]")
@@ -114,6 +167,9 @@ internal class OwnerState(val owner: String) {
     val records = LinkedHashMap<String, Rec>()
     val marks = HashMap<String, Marks>()
     val pending = ArrayList<Pend>()
+    var logoutEpoch: Long? = null
+    var logoutToken: String? = null
+    val logoutAliases = sortedSetOf<String>()
 
     fun marksOf(entry: String) = marks.getOrPut(entry) { Marks() }
     fun deny(entry: String, version: Long) {
@@ -138,6 +194,8 @@ internal class OwnerState(val owner: String) {
             append("mark ${enc(e)} ${m.floor} ${m.denyUp} ${m.minAccept}\n")
         for ((e, r) in records.toSortedMap()) append("rec ${enc(e)} ${r.version} ${r.epoch} ${r.algorithm.name} ${r.digits} ${r.period} ${r.level} ${r.alias}\n")
         for (p in pending.sortedWith(compareBy({ it.entry }, { it.alias }))) append("pend ${enc(p.entry)} ${p.alias}\n")
+        logoutToken?.let { append("logout $logoutEpoch $it\n") }
+        for (alias in logoutAliases) append("logout-alias $alias\n")
         append("end\n")
     }
 
@@ -172,6 +230,15 @@ internal class OwnerState(val owner: String) {
                         require(r.digits in 6..10 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
                         require(s.records.put(e, r) == null) }
                     "pend" -> { require(p.size == 3); val e = dec(p[1]); require(validCustodyId(e) && p[2].matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}"))); s.pending.add(Pend(e, p[2])) }
+                    "logout" -> {
+                        require(p.size == 3 && s.logoutToken == null && validLogoutIncarnation(p[2]))
+                        val old = p[1].toLong(); require(old in 0 until s.epoch)
+                        s.logoutEpoch = old; s.logoutToken = p[2]
+                    }
+                    "logout-alias" -> {
+                        require(p.size == 2 && s.logoutToken != null && p[1].matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
+                        require(s.logoutAliases.add(p[1]) && s.records.values.none { it.alias == p[1] })
+                    }
                     else -> throw IllegalArgumentException("line")
                 }
             }
@@ -200,6 +267,9 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
     private fun purge(state: OwnerState): Boolean {
         var changed = false
         for (p in state.pending.toList()) {
+            // Explicit logout may have published a visible but unconfirmed
+            // record. Only its checked, receipt-scoped path may remove these.
+            if (p.alias in state.logoutAliases) continue
             val ok = try { vault.delete(p.alias); true } catch (_: Exception) { false }
             if (ok) { state.pending.remove(p); changed = true }
         }
@@ -320,6 +390,66 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         PurgeOutcome(purged = state.pending.isEmpty() || before == 0, epoch = state.epoch)
     }
 
+    /** Read-only preflight before any database/wrapping erase. It grants no
+     * authority over already owed legacy aliases. Start a new retirement
+     * only when existing maintenance has settled those aliases independently. */
+    internal fun canStartLogoutEpoch(owner: String, expected: Long, incarnation: String): Boolean = synchronized(lock) {
+        checkIds(owner); checkEpoch(expected); checkEpoch(expected + 1)
+        if (!validLogoutIncarnation(incarnation)) fail(CustodyError.INVALID_INPUT)
+        val state = load(owner)
+        if (state.logoutToken == incarnation && state.logoutEpoch == expected) {
+            try { store.confirmLogoutChecked(ownerKey(owner), state.encode()) }
+            catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
+            return@synchronized true
+        }
+        state.epoch == expected && state.pending.isEmpty() && state.logoutAliases.isEmpty() &&
+            state.records.values.none { it.epoch > expected }
+    }
+
+    /** Receipt-scoped seed retirement, native-host only; never reassigns a
+     * new epoch or sweeps a newer alias on a delayed retry. Legacy unidentified
+     * pending removals must settle through their existing owner worker first.
+     * The caller must already hold and verify the exact native admission denial. */
+    internal fun purgeConfirmedLogoutEpoch(owner: String, expected: Long, incarnation: String): Boolean = synchronized(lock) {
+        checkIds(owner); checkEpoch(expected); checkEpoch(expected + 1)
+        if (!validLogoutIncarnation(incarnation)) fail(CustodyError.INVALID_INPUT)
+        val key = ownerKey(owner)
+        val state = load(owner)
+        fun checkedWrite() {
+            try {
+                val text = state.encode()
+                store.writeLogoutChecked(key, text)
+                if (store.read(key) != text) fail(CustodyError.METADATA_UNAVAILABLE)
+            } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
+        }
+        if (state.logoutToken != incarnation || state.logoutEpoch != expected) {
+            if (state.epoch != expected || state.pending.isNotEmpty() || state.logoutAliases.isNotEmpty() ||
+                state.records.values.any { it.epoch > expected }) return@synchronized false
+            state.logoutEpoch = expected
+            state.logoutToken = incarnation
+            state.logoutAliases.addAll(state.records.values.map { it.alias })
+            state.advance(expected + 1)
+            checkedWrite()
+        } else {
+            // A prior atomic write may have become visible before its fsync
+            // was acknowledged. Confirm it before invoking any key deletion.
+            try { store.confirmLogoutChecked(key, state.encode()) }
+            catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
+        }
+        for (alias in state.logoutAliases.toList()) {
+            val gone = try {
+                vault.delete(alias)
+                !vault.containsAlias(alias)
+            } catch (_: Exception) { false }
+            if (gone) {
+                state.logoutAliases.remove(alias)
+                state.pending.removeAll { it.alias == alias }
+            }
+        }
+        checkedWrite()
+        state.logoutAliases.isEmpty()
+    }
+
     /** Durable read-only per-entry metadata and version marks, for restart. Does not touch the vault, create keys, mutate state or authorize sync.
      * Unreadable or non-canonical state fails closed with METADATA_UNAVAILABLE. */
     fun readCatalog(owner: String): CustodyCatalog = synchronized(lock) {
@@ -350,10 +480,12 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
     fun purgePending(): List<String> = synchronized(lock) {
         val keys = try { store.keys() } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
         val left = ArrayList<String>()
-        for (k in keys) {
-            val text = try { store.read(k) } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) } ?: continue
-            val owner = try { ownerOf(text, k) } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
-            val state = load(owner)
+        val states = try { keys.map { k ->
+            val text = store.read(k) ?: throw java.io.IOException("Listed custody record unavailable")
+            OwnerState.decode(text, ownerOf(text, k))
+        } } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
+        for (state in states) {
+            val owner = state.owner
             purge(state)
             state.pending.mapTo(left) { "$owner/${it.entry}" }
         }
@@ -404,9 +536,10 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         val referenced = HashSet<String>()
         try {
             for (k in store.keys()) {
-                val text = store.read(k) ?: continue
+                val text = store.read(k) ?: throw java.io.IOException("Listed custody record unavailable")
                 val st = OwnerState.decode(text, ownerOf(text, k))
                 st.records.values.mapTo(referenced) { it.alias }; st.pending.mapTo(referenced) { it.alias }
+                referenced.addAll(st.logoutAliases)
             }
         } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
         val orphans = try { vault.aliases().filter { it.startsWith(ALIAS_PREFIX) && it !in referenced }.toSet() } catch (_: VaultException) { fail(CustodyError.UNAVAILABLE) }

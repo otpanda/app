@@ -250,11 +250,13 @@ final class SeedEnrollmentCoordinator {
     required this.api,
     required this.passkey,
     required this.isCurrent,
+    this.fixtureDiagnostic,
   });
   final SeedEnrollmentNative native;
   final SeedEnrollmentApi api;
   final SeedPasskeyAsserter passkey;
   final SeedEnrollmentGuard isCurrent;
+  final void Function(String)? fixtureDiagnostic;
   final _running = <String, Future<SeedEnrollResult>>{};
 
   /// One run per owner at a time. A concurrent caller shares the running result.
@@ -451,13 +453,19 @@ final class SeedEnrollmentCoordinator {
     Object? assertion;
     if (grant == null) {
       try {
+        fixtureDiagnostic?.call('starting seed step-up');
         step = await api.stepUpBegin(
           installId: j.installId,
           keyId: j.keyId,
           publicJwk: jwk,
         );
+        fixtureDiagnostic?.call(
+          'seed step-up HTTP response matched expected schema',
+        );
         assertion = await passkey.assertStepUp(step.options);
-      } catch (_) {
+        fixtureDiagnostic?.call('synthetic assertion passed Dart validation');
+      } catch (e) {
+        fixtureDiagnostic?.call('seed step-up halted (${e.runtimeType})');
         return _r(SeedEnrollOutcome.serverUnavailable, j.keyId);
       }
       if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);

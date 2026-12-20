@@ -61,6 +61,13 @@ typedef AutomaticWorkspaceProof = ({
   AutomaticWorkspaceReason reason,
 });
 
+/// Native has an active workspace record whose bootstrap is not confirmed.
+/// Not an absent store, and never an authorization to create or erase one.
+final class NativeWorkspaceBootstrapPending extends StateError {
+  NativeWorkspaceBootstrapPending()
+    : super('Local workspace bootstrap pending');
+}
+
 /// No bearer or account authority is inferred by this adapter. Admit is called
 /// only after an authenticated current-owner read by the native composition.
 class NativeWorkspaceAdmission {
@@ -70,13 +77,22 @@ class NativeWorkspaceAdmission {
   final MethodChannel channel;
   Future<NativeWorkspaceScope?> discover() async {
     final raw = await channel.invokeMapMethod<Object?, Object?>('discover', {});
-    if (raw == null || raw.length != 4 || raw['createAllowed'] != false) {
+    const fields = {'status', 'reason', 'scope', 'createAllowed'};
+    if (raw == null ||
+        raw.length != fields.length ||
+        !fields.every(raw.containsKey) ||
+        raw['createAllowed'] != false) {
       throw const FormatException('Invalid discovery');
     }
     if (raw['status'] == 'absent' &&
         raw['scope'] == null &&
         raw['reason'] == null) {
       return null;
+    }
+    if (raw['status'] == 'unavailable' &&
+        raw['reason'] == 'NOT_ADMITTED' &&
+        raw['scope'] == null) {
+      throw NativeWorkspaceBootstrapPending();
     }
     if (raw['status'] != 'ready' || raw['reason'] != null) {
       throw StateError('Local workspace unavailable');

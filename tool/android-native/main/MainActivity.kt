@@ -23,6 +23,23 @@ open class MainActivity : FlutterActivity() {
     private var pendingPageLink: String? = null
     private val prefs get() = getSharedPreferences("otpanda_native", Context.MODE_PRIVATE)
     private val aliases = arrayOf("otpanda_renewal_a", "otpanda_renewal_b")
+    // The installed qualification lane is debug-only. Production never
+    // registers this draft route, even if an external intent carries extras.
+    private val logoutQualification get() =
+        applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            android.os.Build.HARDWARE in setOf("ranchu", "goldfish")
+    private val logoutRecords by lazy { AndroidProtectedLogoutRecords(this) }
+    private val logoutCredentials by lazy { AndroidDurableLogoutCredentials(this) }
+    private val credentialMutations = setOf("phonePendingWrite", "phonePendingClear", "phoneRequestBegin", "phoneRequestAdopt",
+        "phoneRequestSign", "ensureKey", "beginNewKey", "commitNewKey", "discardNewKey", "sign", "deleteKey", "writeDeviceId", "clearDeviceId")
+
+    private fun readCurrentDeviceForHost(): String? {
+        if (!logoutQualification) return prefs.getString("device_id", null)
+        val device = logoutCredentials.activeDevice()
+        val proof = logoutRecords.confirmed()
+        return device?.takeUnless { it == proof?.workspace?.device }
+    }
+
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         AppLockHost.protect(this)
@@ -51,6 +68,13 @@ open class MainActivity : FlutterActivity() {
         channel = ch
         ch.setMethodCallHandler { call, result ->
             try {
+                if (logoutQualification && call.method in credentialMutations) {
+                    val pending = logoutRecords.confirmed()?.let { !logoutCredentials.terminal(it) } == true
+                    if (pending || logoutCredentials.hasPending()) {
+                        result.error("keystore", "logout cleanup pending", null)
+                        return@setMethodCallHandler
+                    }
+                }
                 when (call.method) {
                     "phonePendingRead" -> result.success(readPhonePending())
                     "phonePendingWrite" -> { writePhonePending(call.argument<String>("value")!!); result.success(null) }
@@ -64,9 +88,23 @@ open class MainActivity : FlutterActivity() {
                     "commitNewKey" -> { commitNew(); result.success(null) }
                     "discardNewKey" -> { discardNew(); result.success(null) }
                     "hasPendingKey" -> result.success(store().containsAlias(pendingAlias()))
+                    "readLogoutCredentialFingerprint" -> result.success(readLogoutCredentialFingerprint(call.argument<String>("device")!!))
                     "sign" -> result.success(sign(call.argument<ByteArray>("message")!!, call.argument<Boolean>("pending") == true))
                     "deleteKey" -> { clearPhonePending(); (aliases + phoneAliases).forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
-                    "readDeviceId" -> result.success(prefs.getString("device_id", null))
+                    "readDeviceId" -> result.success(readCurrentDeviceForHost())
+                    "logoutFinishCredentialAfterStorage" -> {
+                        if (!logoutQualification) { result.notImplemented(); return@setMethodCallHandler }
+                        val token = call.argument<String>("incarnation")
+                        if (token == null) { result.error("keystore", null, null); return@setMethodCallHandler }
+                        SeedCustodyHost.verifiedLogoutTerminal(this, token) { terminal ->
+                            try {
+                                // Re-read the same sealed record after the worker handoff.
+                                val current = logoutRecords.confirmed()
+                                if (terminal == null || current == null || !terminal.sameOperation(current)) result.success("pending")
+                                else result.success(AndroidLogoutCredentialRetirement(logoutCredentials).finish(current).name.lowercase())
+                            } catch (_: Exception) { result.success("pending") }
+                        }
+                    }
                     "writeDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().putString("device_id", call.argument<String>("id")).commit(); result.success(null) }
                     "clearDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().remove("device_id").commit(); result.success(null) }
                     "readRecognition" -> result.success(readRecognition())
@@ -99,6 +137,7 @@ open class MainActivity : FlutterActivity() {
         ImportPickerHost.register(flutterEngine)
         ExportFileHost.register(flutterEngine)
         SeedCustodyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        if (logoutQualification) SeedCustodyHost.registerLogoutDraft(this, flutterEngine.dartExecutor.binaryMessenger)
         WrappingKeyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         captureLink(intent)
     }
@@ -286,6 +325,12 @@ open class MainActivity : FlutterActivity() {
         clearPhonePending()
     }
     private fun pendingAlias(): String = aliases.first { it != activeAlias() }
+
+    /** Read-only exact credential proof for the protected logout journal.
+     * Does not create or adopt a key, and runs on the same method thread as
+     * key commits. Refuse missing/changed state rather than guessing. */
+    private fun readLogoutCredentialFingerprint(device: String): String =
+        AndroidLogoutRenewalIdentity.fingerprint(this, device)
 
     private fun publicPoint(alias: String): ByteArray {
         val pub = store().getCertificate(alias).publicKey as ECPublicKey

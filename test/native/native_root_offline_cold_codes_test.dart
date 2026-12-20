@@ -10,6 +10,8 @@ import 'package:otpanda_client/native/native_app_lock.dart';
 import 'package:otpanda_client/native/native_auth.dart';
 import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
+import 'package:otpanda_client/native/native_offline_enrollment.dart';
+import 'package:otpanda_client/native/native_workspace_coordinator.dart';
 import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/offline_totp/durable_organization_outbox.dart';
 import 'package:otpanda_client/offline_totp/durable_workspace_edits.dart';
@@ -83,6 +85,11 @@ void main() {
     'warm-readiness-mismatch',
     'frequency-cached',
     'focus-inactive',
+    'binding-after-enrollment',
+    'binding-after-enrollment-refused',
+    'binding-after-enrollment-late-catalog',
+    'binding-after-enrollment-scope-retires',
+    'binding-after-enrollment-session-retires',
     'focus-background',
     'focus-phone-locked-offline-rollover',
     'focus-app-unlock-offline-rollover',
@@ -117,7 +124,18 @@ void main() {
       const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       const entry = 'synthetic-entry';
       final cachedOrder = action == 'frequency-cached';
-      final focus = action.startsWith('focus-');
+      final lateBinding = action.startsWith('binding-after-enrollment');
+      final refuseBinding = action.endsWith('-refused');
+      final lateCatalog = action.endsWith('-late-catalog');
+      final dropScope = action.endsWith('-scope-retires');
+      final dropSession = action.endsWith('-session-retires');
+      final holdBinding = dropScope || dropSession;
+      final bindingReply = Completer<void>();
+      var bindingReadsHeld = 0, recoveryCalls = 0;
+      var retiredBindingSession = false;
+      final focus = action.startsWith('focus-') || lateBinding;
+      var bindingCalls = 0;
+      var checkedBinding = false;
       final lockedRollover = action.endsWith('-offline-rollover');
       final lockingFocus =
           action == 'focus-biometric-grace' ||
@@ -166,7 +184,7 @@ void main() {
           const ManagedEntry(entry, 'Synthetic service', '', true, true),
           if (cachedOrder)
             const ManagedEntry('ranked', 'Frequent service', '', true, true),
-          if (focus)
+          if (focus && !lateCatalog)
             const ManagedEntry(second, 'Alphabetical other', '', true, true),
         ],
         codes: const [],
@@ -284,7 +302,7 @@ void main() {
       final stepToken = 'otpda_${'T' * 55}';
       final enrollToken = 'otpda_${'E' * 55}';
       native('passkey', (call) async {
-        if (!reenabling) return false;
+        if (!reenabling && !lateBinding) return false;
         if (call.method == 'available') return true;
         expectSync(call.method, 'get');
         prompted++;
@@ -307,7 +325,7 @@ void main() {
       Completer<void>? heldDiscovery;
       var heldDiscoveries = 0;
       var readNegativeCatalog = 0;
-      var verifiedCatalogMissing = false, unreadableCatalog = false;
+      var verifiedCatalogMissing = lateCatalog, unreadableCatalog = false;
       var unreadableCatalogReads = 0;
       final bound =
           action == 'off' ||
@@ -351,7 +369,10 @@ void main() {
             {'scope': scope(), 'reason': 'key_lost'},
           'automaticRecovery' when wrongRegistration && online && cleared =>
             throw PlatformException(code: 'SESSION_MISMATCH'),
-          'automaticRecovery' => null,
+          'automaticRecovery' => () {
+            recoveryCalls++;
+            return null;
+          }(),
           'prepareAutomaticRecovery'
               when automatic &&
                   successorPhase == 'confirmed' &&
@@ -427,6 +448,21 @@ void main() {
             'createAllowed': false,
           },
           'confirm' when disconnect || focus => {'scope': scope()},
+          'bindSession' when lateBinding => () {
+            bindingCalls++;
+            if (successorPhase != 'confirmed' || refuseBinding) {
+              throw PlatformException(code: 'SESSION_MISMATCH');
+            }
+            expectSync(call.arguments, {
+              'owner': owner,
+              'epoch': 0,
+              'sessionId': 'b' * 64,
+            });
+            checkedBinding = true;
+            return {'scope': scope()};
+          }(),
+          'requireBoundSession' when lateBinding && !checkedBinding =>
+            throw PlatformException(code: 'SESSION_MISMATCH'),
           'requireBoundSession' when bound && !cleared => {'scope': scope()},
           'requireBoundSession' when action == 'mismatch' => {
             'scope': {...scope(), 'owner': 'different-owner'},
@@ -458,7 +494,9 @@ void main() {
             manuallyEnabled = true;
             steps.add('enable');
             return null;
-          case 'syncPrepareEnrollment' when reenabling:
+          case 'syncPermitsAutomaticEnrollment' when lateBinding:
+            return true;
+          case 'syncPrepareEnrollment' when reenabling || lateBinding:
             expectSync(call.arguments, {
               'owner': owner,
               'installId': install,
@@ -471,11 +509,11 @@ void main() {
               'generation': 1,
               'installId': install,
             };
-          case 'syncSignEnrollProof' when reenabling:
+          case 'syncSignEnrollProof' when reenabling || lateBinding:
             expectSync(prompted, 1);
             successorPhase = 'signed';
             return 'A' * 86;
-          case 'syncConfirmEnrollment' when reenabling:
+          case 'syncConfirmEnrollment' when reenabling || lateBinding:
             expectSync(call.arguments, {
               'owner': owner,
               'keyId': nextKey,
@@ -486,7 +524,7 @@ void main() {
             steps.add('confirm');
             return true;
           case 'syncEnrollmentJournal':
-            return cleared
+            return cleared || lateBinding
                 ? (successorPhase == null
                       ? null
                       : {
@@ -590,7 +628,8 @@ void main() {
               cleared = true;
               throw PlatformException(code: 'MISSING_KEY');
             }
-            return lockedRollover && generatedSeconds.last >= rolloverFloor
+            return (lockedRollover && generatedSeconds.last >= rolloverFloor) ||
+                    (lateCatalog && !online)
                 ? '654321'
                 : '123456';
           default:
@@ -607,6 +646,10 @@ void main() {
                 'nonce': 'n',
                 'expires_at': 5,
               },
+            ),
+            '/auth/native/renew' when retiredBindingSession => (
+              status: 401,
+              body: null,
             ),
             '/auth/native/renew' when online => (
               status: 200,
@@ -657,12 +700,13 @@ void main() {
                     'service_id': 'custom-totp',
                     'capabilities': {'manage': true},
                   },
-                  {
-                    'entry_id': second,
-                    'label': 'Alphabetical other',
-                    'service_id': 'custom-totp',
-                    'capabilities': {'manage': true},
-                  },
+                  if (!lateCatalog)
+                    {
+                      'entry_id': second,
+                      'label': 'Alphabetical other',
+                      'service_id': 'custom-totp',
+                      'capabilities': {'manage': true},
+                    },
                 ],
               },
               '/v1/manage/active-codes' ||
@@ -675,6 +719,10 @@ void main() {
             if (body != null) return SessionResponse(200, jsonEncode(body));
           }
           if (online && path == '/v1/manage/session?view=cache-v1') {
+            if (holdBinding && successorPhase == 'confirmed') {
+              bindingReadsHeld++;
+              await bindingReply.future;
+            }
             return SessionResponse(
               200,
               jsonEncode({
@@ -684,7 +732,7 @@ void main() {
             );
           }
           if (online &&
-              reenabling &&
+              (reenabling || lateBinding) &&
               path.startsWith('/v1/manage/seed-sync/')) {
             final op = path.split('/').last;
             final exp = DateTime.now().millisecondsSinceEpoch + 60000;
@@ -831,6 +879,141 @@ void main() {
             reason: 'the cached order applies in the same frame as the cached entries',
           );
         }
+      }
+      if (lateBinding) {
+        t.view.physicalSize = const Size(390, 1240);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        Future<void> settle() async {
+          for (var i = 0; i < 15; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        await settle();
+        expect(session.phase, NativeSessionPhase.signedIn);
+        expect(find.text('Synthetic service'), findsOneWidget);
+        expect(
+          bindingCalls,
+          greaterThan(0),
+          reason: 'the ordinary initial pass tried binding',
+        );
+        expect(
+          checkedBinding,
+          isFalse,
+          reason: 'no native binding before confirmed enrollment',
+        );
+        final beforeEnrollment = bindingCalls;
+        await t.tap(find.byTooltip('Account & security'));
+        await settle();
+        await t.tap(find.text('Account & security'));
+        await settle();
+        final tile = find.byKey(const Key('offline-setting-toggle'));
+        expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+        expect(t.widget<SwitchListTile>(tile).value, isFalse);
+        await t.tap(tile);
+        await settle();
+        expect(successorPhase, 'confirmed');
+        final dynamic boot = t.state(find.byWidget(liveRoot));
+        final enrollment = boot.offlineEnrollment as NativeOfflineEnrollment;
+        final workspace = boot.workspace as NativeWorkspaceCoordinator;
+        final previousRecovery = recoveryCalls;
+        if (holdBinding) {
+          expect(bindingReadsHeld, 1);
+          expect(bindingCalls, beforeEnrollment);
+          if (dropScope) {
+            final identity = session.identityEpoch;
+            expect(workspace.scope?.path, path);
+            workspace.lock();
+            expect(workspace.scope, isNull);
+            otherWorkspace = true;
+            final replacement = EncryptedWorkspaceDatabase.open(
+              path: '$path.other',
+              key: key(),
+              owner: owner,
+              install: install,
+              epoch: 0,
+              allowCreate: true,
+            );
+            NativeWorkspaceCache(replacement).save(snapshot);
+            replacement.close();
+            await workspace.discover();
+            expect(workspace.scope?.path, '$path.other');
+            expect(session.identityEpoch, identity);
+          } else {
+            final identity = session.identityEpoch;
+            retiredBindingSession = true;
+            await session.forceRenew();
+            expect(session.phase, NativeSessionPhase.signInRequired);
+            expect(session.identityEpoch, isNot(identity));
+          }
+          bindingReply.complete();
+          await settle();
+          expect(
+            bindingCalls,
+            beforeEnrollment,
+            reason: 'stale read cannot bind a retired scope or identity',
+          );
+        } else {
+          if (refuseBinding) {
+            for (var i = 0; i < 3; i++) {
+              await enrollment.refresh();
+              await settle();
+            }
+          }
+          expect(checkedBinding, !refuseBinding);
+          expect(
+            bindingCalls,
+            beforeEnrollment + 1,
+            reason: 'stable confirmed notifications do not keep retrying, including after native refusal',
+          );
+        }
+        expect(
+          recoveryCalls,
+          previousRecovery,
+          reason: 'binding recheck does not enter recovery',
+        );
+        if (lateCatalog) {
+          expect(t.widget<SwitchListTile>(tile).value, isFalse);
+          expect(await workspace.offlineReadiness(owner), isFalse);
+          verifiedCatalogMissing = false;
+          await workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(await workspace.offlineReadiness(owner), isTrue);
+          final immediatelyOn = t.widget<SwitchListTile>(tile).value;
+          await t.tap(find.byTooltip('Back to settings'));
+          await settle();
+          await t.tap(find.text('Account & security'));
+          await settle();
+          expect(
+            t.widget<SwitchListTile>(tile).value,
+            isTrue,
+            reason: 'a new Settings read sees the exact native catalog',
+          );
+          await t.tap(find.byTooltip('Back to settings'));
+          await settle();
+          await t.tap(find.byTooltip('Back to codes'));
+          await settle();
+          online = false;
+          steadyClock += 31000;
+          final beforeGeneration = nativeGenerations;
+          await session.forceRenew();
+          await settle();
+          expect(session.phase, NativeSessionPhase.offline);
+          expect(
+            find.text('654 321'),
+            findsOneWidget,
+            reason: 'not the previous value or any served online code',
+          );
+          expect(nativeGenerations, greaterThan(beforeGeneration));
+          expect(
+            immediatelyOn,
+            isTrue,
+            reason: 'the first Settings view must update on the same local readiness proof',
+          );
+        }
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
       }
       if (focus) {
         final surface = find.byType(ProductShell);

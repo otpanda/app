@@ -38,8 +38,53 @@ final class NativeWorkspaceSyncMount {
   final WorkspaceMetadataRequest request;
   final bool Function() Function()? captureForegroundAuthority;
 
-  bool Function() _foregroundAuthority() =>
-      captureForegroundAuthority?.call() ?? () => true;
+  bool _logoutSuspended = false;
+  final _writesInFlight = <Future<void>>{};
+
+  bool Function() _foregroundAuthority() {
+    final captured = captureForegroundAuthority?.call() ?? () => true;
+    return () => !_logoutSuspended && captured();
+  }
+
+  Future<T> _trackWriter<T>(Future<T> operation) {
+    late final Future<void> marker;
+    marker = operation.then<void>((_) {}, onError: (Object _) {}).whenComplete(
+      () {
+        _writesInFlight.remove(marker);
+      },
+    );
+    _writesInFlight.add(marker);
+    return operation;
+  }
+
+  /// Stop new local writers, invalidate existing dispatch leases and await
+  /// their settlements. A timeout means cleanup is still pending; it is
+  /// never permission to close/remove a file a writer could still touch.
+  Future<bool> suspendAndDrainForConfirmedLogout({
+    required Duration timeout,
+  }) async {
+    _logoutSuspended = true;
+    _stop();
+    try {
+      await Future.wait(_writesInFlight.toList()).timeout(timeout);
+      return _writesInFlight.isEmpty;
+    } on TimeoutException {
+      return false;
+    }
+  }
+
+  /// An explicit, natively staged successor may use a new database only.
+  /// Never resume the suspended pump while it still holds the prior store.
+  bool resumeForExplicitLogoutSuccessor() {
+    if (!_logoutSuspended) return true;
+    if (_store != null ||
+        runtime.snapshot != null ||
+        _writesInFlight.isNotEmpty) {
+      return false;
+    }
+    _logoutSuspended = false;
+    return true;
+  }
 
   // Pause the operation pump without touching the mounted presentation.
   void foregroundAway() => _stop();
@@ -82,7 +127,7 @@ final class NativeWorkspaceSyncMount {
   /// bootstrap, which never includes shared entries). Returns false when the
   /// edit cannot be kept offline, so the caller reports the failure as usual.
   bool queueTextEdit(String entryId, String field, String value) {
-    if (!runtime.canPresentOrEdit) return false;
+    if (_logoutSuspended || !runtime.canPresentOrEdit) return false;
     try {
       if (field != 'label' && field != 'account') return false;
       final store = runtime.syncStore, snap = runtime.snapshot;
@@ -144,7 +189,7 @@ final class NativeWorkspaceSyncMount {
       _queueOrganization(entryId, 'tag/$tagId', on);
 
   bool _queueOrganization(String entryId, String field, bool value) {
-    if (!runtime.canPresentOrEdit) return false;
+    if (_logoutSuspended || !runtime.canPresentOrEdit) return false;
     try {
       final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
       if (outbox == null || snap == null) return false;
@@ -246,6 +291,7 @@ final class NativeWorkspaceSyncMount {
   /// stamped intents in the outbox, including tags created, renamed or
   /// deleted offline; they replay when connectivity returns. True when kept.
   bool saveOrganizationOffline(String body) {
+    if (_logoutSuspended) return false;
     if (!runtime.canPresentOrEdit) return false;
     try {
       final outbox = runtime.organizationOutbox, snap = runtime.snapshot;
@@ -289,6 +335,7 @@ final class NativeWorkspaceSyncMount {
   }
 
   bool _observeOrganization(String body, {String? reconciledOperationId}) {
+    if (_logoutSuspended) return false;
     try {
       final outbox = runtime.organizationOutbox,
           store = runtime.syncStore,
@@ -341,6 +388,7 @@ final class NativeWorkspaceSyncMount {
   /// the server (or another device) shows in the labels, pins and tags here.
   /// Writes only when something actually changed. Never throws.
   void reproject() {
+    if (_logoutSuspended) return;
     try {
       final store = runtime.syncStore, snap = runtime.snapshot;
       if (store == null || snap == null) return;
@@ -360,7 +408,10 @@ final class NativeWorkspaceSyncMount {
 
   /// Adds keys typed or pasted in the offline view, one otpauth link per line.
   /// Returns null when every key was kept, or a plain-language reason.
-  Future<String?> addKeysFromText(String text) async {
+  Future<String?> addKeysFromText(String text) =>
+      _trackWriter(_addKeysFromText(text));
+
+  Future<String?> _addKeysFromText(String text) async {
     final current = _foregroundAuthority();
     if (!current() || !runtime.canPresentOrEdit) {
       return 'This could not be saved on this device. Nothing was added.';
@@ -395,7 +446,14 @@ final class NativeWorkspaceSyncMount {
     String account,
     String secret, [
     String? catalogId,
-  ]) async {
+  ]) => _trackWriter(_addOneKeyOffline(label, account, secret, catalogId));
+
+  Future<String?> _addOneKeyOffline(
+    String label,
+    String account,
+    String secret,
+    String? catalogId,
+  ) async {
     final current = _foregroundAuthority();
     if (!current() || !runtime.canPresentOrEdit) return null;
     try {
@@ -426,9 +484,10 @@ final class NativeWorkspaceSyncMount {
 
   /// Call after a local edit is queued, and on reconnect.
   void nudge() {
-    unawaited(_uploadPending());
+    if (_logoutSuspended) return;
+    unawaited(_trackWriter(_uploadPending()));
     final n = _nudger;
-    if (n != null) unawaited(n.nudge());
+    if (n != null) unawaited(_trackWriter(n.nudge()));
   }
 
   /// A verified reconnect deserves a pass even if the last offline attempt
@@ -534,7 +593,7 @@ final class NativeWorkspaceSyncMount {
     if (_nudger != null && _store?.scope == ready.scope) {
       if (!_bootstrapHadSnapshot && runtime.snapshot != null) {
         _bootstrapHadSnapshot = true;
-        unawaited(_bootstrap(_store!));
+        unawaited(_trackWriter(_bootstrap(_store!)));
       }
       return;
     }
@@ -571,7 +630,7 @@ final class NativeWorkspaceSyncMount {
         }
       },
     );
-    unawaited(_bootstrap(store));
+    unawaited(_trackWriter(_bootstrap(store)));
     nudge();
   }
 
@@ -614,7 +673,8 @@ final class NativeWorkspaceSyncMount {
 
   void _stop() {
     _bootstrapHadSnapshot = false;
-    _nudger?.stop();
+    final oldNudger = _nudger;
+    if (oldNudger != null) unawaited(_trackWriter(oldNudger.stopAndDrain()));
     _nudger = null;
     _store = null;
     _reconnectPending = false;

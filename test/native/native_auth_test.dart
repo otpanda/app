@@ -15,6 +15,7 @@ Uint8List hex(String h) => Uint8List.fromList([
 
 class FakeKeystore implements NativeKeystore {
   bool deleted = false;
+  bool deleteFails = false;
   bool pending = false,
       committed = false,
       discarded = false,
@@ -45,7 +46,10 @@ class FakeKeystore implements NativeKeystore {
   }
 
   @override
-  Future<void> deleteKey() async => deleted = true;
+  Future<void> deleteKey() async {
+    if (deleteFails) throw StateError('local key clear failed');
+    deleted = true;
+  }
 }
 
 class FakeStore implements NativeSecureStore {
@@ -745,6 +749,65 @@ void main() {
     expect(st.id, isNull);
     expect(ks.deleted, isTrue);
   });
+  test(
+    'typed logout reports no registration without making a request',
+    () async {
+      expect(await make().logoutOutcome(), NativeLogoutOutcome.noRegistration);
+      expect(calls, isEmpty);
+      expect(ks.deleted, isFalse);
+    },
+  );
+
+  test(
+    'typed logout does not classify refusal or network loss as confirmed',
+    () async {
+      st.id = renew['device_id'] as String;
+      routes['/auth/native/challenge'] = (status: 200, body: renew);
+      routes['/auth/native/logout'] = (status: 401, body: null);
+      final auth = make();
+      await expectLater(
+        auth.logoutOutcome(),
+        throwsA(isA<NativeAuthException>()),
+      );
+      throwPaths.add('/auth/native/logout');
+      await expectLater(
+        auth.logoutOutcome(),
+        throwsA(isA<NativeAuthException>()),
+      );
+      expect(st.id, renew['device_id']);
+      expect(ks.deleted, isFalse);
+    },
+  );
+
+  test(
+    'typed logout distinguishes 204 with failed local key removal',
+    () async {
+      st.id = renew['device_id'] as String;
+      routes['/auth/native/challenge'] = (status: 200, body: renew);
+      routes['/auth/native/logout'] = (status: 204, body: null);
+      ks.deleteFails = true;
+      expect(await make().logoutOutcome(), NativeLogoutOutcome.cleanupPending);
+      expect(st.id, isNull);
+      expect(ks.deleted, isFalse);
+    },
+  );
+
+  test('journal replay uses the same signed request without signing again', () async {
+    st.id = renew['device_id'] as String;
+    final id = st.id!;
+    routes['/auth/native/challenge'] = (status: 200, body: renew);
+    routes['/auth/native/logout'] = (status: 204, body: null);
+    final auth = make();
+    final prepared = await auth.prepareLogoutReplay(id);
+    expect(calls.map((c) => c.$1), ['/auth/native/challenge']);
+    expect(await auth.replaySignedLogout(id, prepared), 204);
+    expect(await auth.replaySignedLogout(id, prepared), 204);
+    expect(calls.map((c) => c.$1), ['/auth/native/challenge', '/auth/native/logout', '/auth/native/logout']);
+    expect(calls[1].$2, calls[2].$2);
+    expect(st.id, id);
+    expect(ks.deleted, isFalse);
+  });
+
   test('parallel renew calls share one challenge and renew', () async {
     st.id = renew['device_id'] as String;
     routes['/auth/native/challenge'] = (

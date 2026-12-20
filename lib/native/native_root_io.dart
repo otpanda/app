@@ -18,10 +18,12 @@ import '../offline_totp/seed_install_id.dart';
 import '../offline_totp/seed_install_id_channel.dart';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 import '../offline_totp/android_wrapping_key_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import 'native_workspace_admission.dart';
+import 'native_admission_handoff.dart';
 import 'native_workspace_coordinator.dart';
 import 'native_workspace_sync_mount.dart';
 import 'native_offline_enrollment.dart';
@@ -45,6 +47,7 @@ import 'native_platform_browser.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../browser_account_page.dart';
+import '../browser_session_contract.dart' show ScopedSignOutResult;
 import '../phone_signin_requester_page.dart';
 import '../phone_signin_instant_scanner.dart';
 import '../client_second_factor_pending.dart';
@@ -52,6 +55,9 @@ import 'native_phone_requester.dart';
 import 'native_phone_approver.dart';
 import 'native_realtime.dart';
 import 'android_adapters.dart';
+import 'android_logout_journal.dart';
+import 'android_logout_fixture_http.dart';
+import 'native_logout_recovery.dart';
 import 'native_assignment.dart';
 import 'native_bridge.dart';
 import 'native_app.dart';
@@ -74,6 +80,13 @@ import 'native_session.dart';
 /// separately gated until its independent qualification is complete.
 // Staging switch until the matching server seed-sync routes are deployed and
 // authenticated enrollment is qualified. Local cold storage has its own host.
+
+typedef _EnrollmentBindingAttempt = ({
+  int identity,
+  String lock,
+  NativeSession session,
+  NativeWorkspaceScope scope,
+});
 
 const String apiOrigin = String.fromEnvironment(
   'OTPANDA_API_ORIGIN',
@@ -102,6 +115,7 @@ Future<String?> guardedImportFile({
 }
 
 Widget buildNativeRoot() {
+  _logoutQualificationEnabled(); // an explicit invalid fixture configuration is an error
   if (!Platform.isAndroid) {
     final os = Platform.isLinux
         ? DesktopOs.linux
@@ -141,6 +155,38 @@ Widget buildAndroidNativeRootForTest({
   workspaceClock: workspaceClock,
 );
 
+/// Installed localhost fixture only. Substitute the disposable passkey
+/// provider; app navigation, auth, admission, Keystore and SQLCipher are real.
+@visibleForTesting
+Widget buildAndroidLogoutQualificationRoot(
+  PasskeyAssertionSource fixturePasskey, {
+  PasskeyAssertionSource? fixtureSignInPasskey,
+  bool holdFixtureWriterClose = false,
+  bool holdFixtureGrantedSuccessorStage = false,
+}) {
+  if (!_logoutQualificationEnabled()) {
+    throw StateError('Local Android qualification only');
+  }
+  return _Boot(
+    google: AndroidGoogleSource(),
+    fixtureSeedPasskey: fixturePasskey,
+    fixtureSignInPasskey: fixtureSignInPasskey,
+    holdFixtureWriterClose: holdFixtureWriterClose,
+    holdFixtureGrantedSuccessorStage: holdFixtureGrantedSuccessorStage,
+  );
+}
+
+bool _logoutQualificationEnabled() {
+  if (!const bool.fromEnvironment('OTPANDA_LOGOUT_QUALIFICATION')) return false;
+  if (!Platform.isAndroid ||
+      !kDebugMode ||
+      !const bool.fromEnvironment('OTPANDA_LOGOUT_NETWORK_ISOLATED')) {
+    throw StateError('Installed logout qualification is not isolated');
+  }
+  AndroidLogoutFixtureHttp.requireLoopback(apiOrigin);
+  return true;
+}
+
 class _Boot extends StatefulWidget {
   const _Boot({
     required this.google,
@@ -151,6 +197,10 @@ class _Boot extends StatefulWidget {
     this.realtimeOverride,
     this.localLockOverride,
     this.workspaceClock,
+    this.fixtureSeedPasskey,
+    this.fixtureSignInPasskey,
+    this.holdFixtureWriterClose = false,
+    this.holdFixtureGrantedSuccessorStage = false,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
@@ -162,6 +212,10 @@ class _Boot extends StatefulWidget {
   final RealtimeConnector? realtimeOverride;
   final LocalLockController? localLockOverride;
   final int Function()? workspaceClock;
+  final PasskeyAssertionSource? fixtureSeedPasskey;
+  final PasskeyAssertionSource? fixtureSignInPasskey;
+  final bool holdFixtureWriterClose;
+  final bool holdFixtureGrantedSuccessorStage;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -192,7 +246,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final ValueNotifier<int> _organizationRollbacks = ValueNotifier(0);
   final _reconciledOrganization =
       ValueNotifier<({String owner, Object scope, String body})?>(null);
-  bool _admitting = false;
+  final _admissionQueue = NativeAdmissionQueue();
   late final NativeOfflineEnrollment offlineEnrollment;
   late final SeedStatusCoordinator offlineStatus;
   late final SeedDisableReporter offlineDisableReporter;
@@ -222,11 +276,119 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
   }
 
+  _EnrollmentBindingAttempt? _enrollmentBindingAttempt;
+  _EnrollmentBindingAttempt? _queuedEnrollmentBinding;
+
+  bool _canRecheckEnrollmentBinding(_EnrollmentBindingAttempt attempt) {
+    final scope = attempt.scope;
+    return mounted &&
+        _onlineOwner == scope.owner &&
+        controller.identityEpoch == attempt.identity &&
+        identical(controller.session, attempt.session) &&
+        controller.phase == NativeSessionPhase.signedIn &&
+        localLock.lockGeneration == attempt.lock &&
+        offlineEnrollment.owner == scope.owner &&
+        offlineEnrollment.confirmed &&
+        offlineEnrollment.enabled &&
+        !offlineEnrollment.busy &&
+        !offlineEnrollment.eraseUnknown &&
+        offlineRuntime.canPresentOrEdit &&
+        !identical(_boundOffScope, scope) &&
+        (!_usesProtectedLogoutFixture ||
+            (_protectedBootSettled && !controller.protectedLogoutBlocking)) &&
+        _offScopeCurrent(scope);
+  }
+
+  Future<String?> _readAuthenticatedWorkspaceSession(
+    String owner,
+    bool Function() current,
+  ) async {
+    if (!current()) return null;
+    final binding = await bridge.read('/v1/manage/session?view=cache-v1');
+    if (binding.status != 200 || !current()) return null;
+    final record = jsonDecode(binding.body);
+    return record is Map &&
+            record['ownerId'] == owner &&
+            record['sessionId'] is String
+        ? record['sessionId'] as String
+        : null;
+  }
+
+  void _finishWorkspaceAdmission({
+    bool retryLogin = false,
+    bool retryInvalidatedLifecycle = false,
+  }) {
+    final retryLifecycle = _admissionQueue.finish(
+      leaseInvalidated: retryInvalidatedLifecycle,
+    );
+    if (!mounted) return;
+    if (retryLogin || retryLifecycle) {
+      // Authenticate from scratch; never reuse the invalidated lease. Give a
+      // fresh admission priority, then drain the exact-scope recheck when it
+      // finishes (or immediately if admission is no longer eligible).
+      unawaited(_admitWorkspace());
+      if (_admissionQueue.busy) return;
+    }
+    final retry = _queuedEnrollmentBinding;
+    _queuedEnrollmentBinding = null;
+    if (retry != null) unawaited(_recheckExactEnrollmentBinding(retry));
+  }
+
+  Future<void> _recheckExactEnrollmentBinding(
+    _EnrollmentBindingAttempt attempt,
+  ) async {
+    bool current() => _canRecheckEnrollmentBinding(attempt);
+    if (!current() || !_admissionQueue.tryBegin()) return;
+    final foreground = _foregroundLease(), lock = localLock.lockGeneration;
+    bool leaseChanged() => !foreground() || localLock.lockGeneration != lock;
+    try {
+      final id = await _readAuthenticatedWorkspaceSession(
+        attempt.scope.owner,
+        current,
+      );
+      if (id == null || !current()) return;
+      await workspace.admission.bindSession(attempt.scope, id);
+      if (current()) {
+        await _readBoundOfflineAuthority(attempt.scope, stillCurrent: current);
+      }
+    } catch (_) {
+      // One best-effort refresh of an exact binding; never fall through to
+      // admit, recover, roll over, or read a different workspace.
+    } finally {
+      _finishWorkspaceAdmission(retryInvalidatedLifecycle: leaseChanged());
+    }
+  }
+
   void _offlineEnrollmentChanged() {
     if (!offlineEnrollment.confirmed ||
         !offlineEnrollment.enabled ||
         offlineEnrollment.eraseUnknown) {
       _clearOfflineSetting();
+      _enrollmentBindingAttempt = _queuedEnrollmentBinding = null;
+    }
+    final scope = workspace.scope, session = controller.session;
+    if (scope != null && session != null) {
+      final attempt = (
+        identity: controller.identityEpoch,
+        lock: localLock.lockGeneration,
+        session: session,
+        scope: scope,
+      );
+      final prior = _enrollmentBindingAttempt;
+      if ((prior == null ||
+              prior.identity != attempt.identity ||
+              !prior.scope.same(scope)) &&
+          _canRecheckEnrollmentBinding(attempt)) {
+        _enrollmentBindingAttempt = attempt;
+        // Enrollment may finish while the original authenticated admission is
+        // still in flight. Re-evaluate through the normal owner/session read,
+        // never by treating enrollment itself as authority to bind.
+        if (_admissionQueue.busy) {
+          _queuedEnrollmentBinding = attempt;
+        } else {
+          unawaited(_recheckExactEnrollmentBinding(attempt));
+        }
+      }
     }
     if (offlineEnrollment.confirmed) {
       if (!offlineEnrollment.busy &&
@@ -252,6 +414,89 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         !localLock.locked &&
         localLock.foreground &&
         offlineRuntime.snapshot?.ownerId == owner;
+  }
+
+  ({String owner, int identity})? _eligibleLogoutSuccessor;
+
+  Future<Future<bool> Function()?> _prepareLogoutSuccessor(
+    String owner,
+    int epoch, {
+    required bool automatic,
+  }) async {
+    final identity = controller.identityEpoch,
+        device = controller.session?.deviceId;
+    Future<bool> current() async =>
+        device != null &&
+        controller.session?.deviceId == device &&
+        controller.identityEpoch == identity &&
+        !_signingOut &&
+        !controller.protectedLogoutBlocking &&
+        await _enrollmentCurrent(owner);
+    Future<String?> verifiedSession() async {
+      if (!await current()) return null;
+      final reply = await bridge.read('/v1/manage/session?view=cache-v1');
+      if (reply.status != 200 || !await current()) return null;
+      final decoded = jsonDecode(reply.body);
+      return decoded is Map &&
+              decoded['ownerId'] == owner &&
+              decoded['sessionId'] is String
+          ? decoded['sessionId'] as String
+          : null;
+    }
+
+    final id = await verifiedSession();
+    if (automatic && controller.session?.hasFreshSeedGrant != true) return null;
+    Future<bool> check(String session, {required bool stage}) => automatic
+        ? _protectedCleanup.grantedSuccessor(
+            owner: owner,
+            serverSession: session,
+            stage: stage,
+          )
+        : _protectedCleanup.explicitSuccessor(
+            owner: owner,
+            serverSession: session,
+            stage: stage,
+          );
+    if (id == null || !await check(id, stage: false) || !await current()) {
+      return null;
+    }
+    return () async {
+      if (automatic && widget.holdFixtureGrantedSuccessorStage) return false;
+      if (id != await verifiedSession() ||
+          (await offlineEnrollment.custody.readOwnerState(owner)).epoch !=
+              epoch ||
+          !await current()) {
+        return false;
+      }
+      if (!await check(id, stage: true) || !await current()) {
+        return false;
+      }
+      return workspaceSync.resumeForExplicitLogoutSuccessor();
+    };
+  }
+
+  // A new process no longer has the sign-in grant. Only native checked
+  // confirmation for this exact current registration can resume admission.
+  Future<bool> _resumeConfirmedGrantLogoutSuccessor(
+    String owner,
+    bool Function() current,
+  ) async {
+    if (!_usesProtectedLogoutFixture ||
+        widget.holdFixtureGrantedSuccessorStage ||
+        workspace.scope != null) {
+      return false;
+    }
+    if (!current()) return false;
+    final id = await _readAuthenticatedWorkspaceSession(owner, current);
+    return id != null &&
+        current() &&
+        await _protectedCleanup.grantedSuccessor(
+          owner: owner,
+          serverSession: id,
+          stage: true,
+        ) &&
+        current() &&
+        workspaceSync.resumeForExplicitLogoutSuccessor();
   }
 
   Future<void> _reportOfflineDisabled(String owner) async {
@@ -345,6 +590,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           );
   }
 
+  // Catalog arrival refreshes the runtime even when the mounted workspace
+  // itself has not changed. Settings must re-read its exact readiness proof.
+  late final Listenable _offlineSettingChanges = Listenable.merge([
+    workspace,
+    offlineRuntime,
+  ]);
   ({_OfflineSettingScope scope, bool ready})? _lastOfflineSetting;
   int _offlineSettingRead = 0;
 
@@ -399,8 +650,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     return s != null && s.owner == owner && _offScopeCurrent(s);
   }
 
-  Future<void> _readBoundOfflineAuthority(NativeWorkspaceScope scope) async {
-    if (_signingOut ||
+  Future<void> _readBoundOfflineAuthority(
+    NativeWorkspaceScope scope, {
+    bool Function()? stillCurrent,
+  }) async {
+    if (stillCurrent?.call() == false ||
+        _signingOut ||
         !offlineRuntime.canPresentOrEdit ||
         !_offScopeCurrent(scope) ||
         identical(_pendingOffScope, scope) ||
@@ -412,7 +667,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _pendingOffScope = scope;
     try {
       await workspace.admission.requireBoundSession(scope);
-      if (!foreground() ||
+      if (stillCurrent?.call() == false ||
+          !foreground() ||
           !offlineRuntime.canPresentOrEdit ||
           !_offScopeCurrent(scope) ||
           controller.identityEpoch != identity ||
@@ -495,22 +751,41 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  Future<void> _admitWorkspace() async {
-    if (_admitting ||
+  int _admissionSessionBoundary = 0;
+
+  Future<void> _admitWorkspace({bool retryIfBusy = false}) async {
+    if (!mounted ||
+        !_importForeground ||
+        _signingOut ||
+        (_usesProtectedLogoutFixture &&
+            (!_protectedBootSettled || controller.protectedLogoutBlocking)) ||
         controller.phase != NativeSessionPhase.signedIn ||
         !localLock.ready ||
-        localLock.locked) {
+        localLock.locked ||
+        !localLock.foreground ||
+        !_admissionQueue.tryBegin(retryIfBusy: retryIfBusy)) {
       return;
     }
-    _admitting = true;
-    final session = controller.session;
+    final fence = NativeAdmissionSessionFence(controller);
+    final identity = controller.identityEpoch,
+        boundary = _admissionSessionBoundary,
+        lock = localLock.lockGeneration;
+    final foreground = _foregroundLease();
+    bool current() =>
+        mounted &&
+        !_signingOut &&
+        !controller.protectedLogoutBlocking &&
+        fence.current &&
+        _admissionSessionBoundary == boundary &&
+        foreground() &&
+        localLock.ready &&
+        !localLock.locked &&
+        localLock.foreground &&
+        localLock.lockGeneration == lock;
     try {
+      if (!current()) return;
       final r = await bridge.read('/v1/manage/session');
-      if (r.status != 200 ||
-          controller.session != session ||
-          controller.phase != NativeSessionPhase.signedIn) {
-        return;
-      }
+      if (r.status != 200 || !current()) return;
       final j = jsonDecode(r.body), owner = j is Map ? j['ownerId'] : null;
       if (owner is String && owner.isNotEmpty) {
         await SeedInstallId(
@@ -518,87 +793,107 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             const MethodChannel('app.otpanda/seed-custody'),
           ),
         ).get();
-        if (controller.session != session ||
-            controller.phase != NativeSessionPhase.signedIn) {
-          return;
-        }
+        if (!current()) return;
         _onlineOwner = owner;
+        bool authenticated() => current() && _onlineOwner == owner;
         unawaited(_reportOfflineDisabled(owner));
         offlineEnrollment.bindOwner(owner);
         await offlineEnrollment.refresh();
-        // A sign-in that left an offline-key grant enrolls this phone now, with no
-        // passkey prompt. The grant is held until enrollment confirms: a bailed
-        // attempt (lock not ready yet, a system sheet still settling) keeps it,
-        // and every later admission retries while it is fresh. Confirmed or
-        // stale, it is dropped; settings still offer setup.
+        if (!authenticated()) return;
+
+        // Spend only the grant for this exact admission attempt. Renewal may
+        // rebox the session but may not substitute a different grant.
         final held = controller.session;
         final seed = held?.seedGrant, secret = held?.seedSecret;
-        if (seed != null && secret != null && held != null) {
-          if (offlineEnrollment.confirmed) {
-            // Already enrolled: the grant links this new session to the
-            // install's active key, so Devices & sessions shows Works offline
-            // now rather than after the next seed sync. A failed link keeps a
-            // fresh grant for the next admission; the pull is the fallback.
-            final linked = await offlineEnrollment.linkSession(
-              grant: SeedEnrollGrant(seed, secret),
-            );
-            if (linked || !held.hasFreshSeedGrant) {
-              controller.consumeSeedGrant();
-            }
-          } else if (!held.hasFreshSeedGrant) {
-            debugPrint(
-              'otpanda: offline sign-in grant went stale unspent; settings setup remains',
-            );
-            controller.consumeSeedGrant();
-          } else {
-            await offlineEnrollment.setUp(grant: SeedEnrollGrant(seed, secret));
-            if (offlineEnrollment.confirmed) {
-              controller.consumeSeedGrant();
-            } else {
-              debugPrint(
-                'otpanda: offline auto-enrollment did not confirm: ${offlineEnrollment.message ?? 'no detail'}',
-              );
-            }
-          }
+        bool sameGrant() =>
+            authenticated() &&
+            seed != null &&
+            secret != null &&
+            controller.session?.seedGrant == seed &&
+            controller.session?.seedSecret == secret;
+        void consumeHeldGrant() {
+          if (sameGrant()) controller.consumeSeedGrant();
         }
-        await workspace.admitAuthenticated(owner);
+
+        await runNativeAdmissionHandoff(
+          current: authenticated,
+          resume: () async =>
+              offlineEnrollment.confirmed &&
+              await _resumeConfirmedGrantLogoutSuccessor(owner, authenticated),
+          continueAdmission: (resumed) async {
+            if (resumed) {
+              consumeHeldGrant();
+            } else if (held != null &&
+                seed != null &&
+                secret != null &&
+                sameGrant()) {
+              if (offlineEnrollment.confirmed) {
+                // Already enrolled: link only this sign-in to the enrolled key.
+                final linked = await offlineEnrollment.linkSession(
+                  grant: SeedEnrollGrant(seed, secret),
+                );
+                if (linked || !held.hasFreshSeedGrant) consumeHeldGrant();
+              } else if (!held.hasFreshSeedGrant) {
+                debugPrint(
+                  'otpanda: offline sign-in grant went stale unspent; settings setup remains',
+                );
+                consumeHeldGrant();
+              } else {
+                await offlineEnrollment.setUp(
+                  grant: SeedEnrollGrant(seed, secret),
+                );
+                if (!authenticated()) return;
+                if (offlineEnrollment.confirmed) {
+                  consumeHeldGrant();
+                } else {
+                  debugPrint(
+                    'otpanda: offline auto-enrollment did not confirm: ${offlineEnrollment.message ?? 'no detail'}',
+                  );
+                }
+              }
+            }
+            if (!authenticated()) return;
+            await workspace.admitAuthenticated(
+              owner,
+              authenticated: authenticated,
+            );
+          },
+        );
+        if (!authenticated()) return;
         final scope = workspace.scope;
-        final identity = controller.identityEpoch,
-            lock = localLock.lockGeneration;
-        bool authenticated() =>
-            mounted &&
-            !_signingOut &&
-            _onlineOwner == owner &&
-            controller.identityEpoch == identity &&
-            controller.phase == NativeSessionPhase.signedIn &&
-            localLock.ready &&
-            !localLock.locked &&
-            localLock.foreground &&
-            localLock.lockGeneration == lock;
         if (authenticated() &&
             (scope == null ||
                 _boundOffScope != scope ||
                 !offlineRuntime.canPresentOrEdit ||
                 !offlineEnrollment.enabled)) {
           try {
-            final binding = await bridge.read(
-              '/v1/manage/session?view=cache-v1',
+            final id = await _readAuthenticatedWorkspaceSession(
+              owner,
+              authenticated,
             );
-            final record = binding.status == 200
-                ? jsonDecode(binding.body)
-                : null;
-            if (record is Map &&
-                record['ownerId'] == owner &&
-                record['sessionId'] is String &&
-                authenticated()) {
-              final id = record['sessionId'] as String;
+            if (id != null && authenticated()) {
+              if (_usesProtectedLogoutFixture && scope == null) {
+                final eligible = await _protectedCleanup
+                    .canStartExplicitSuccessor(owner, id);
+                if (!authenticated()) return;
+                final next = eligible
+                    ? (owner: owner, identity: identity)
+                    : null;
+                if (next != _eligibleLogoutSuccessor) {
+                  setState(() => _eligibleLogoutSuccessor = next);
+                }
+              }
               if (scope != null &&
                   scope.owner == owner &&
                   _offScopeCurrent(scope) &&
                   offlineRuntime.canPresentOrEdit &&
                   offlineEnrollment.enabled) {
                 await workspace.admission.bindSession(scope, id);
-                await _readBoundOfflineAuthority(scope);
+                if (!authenticated()) return;
+                await _readBoundOfflineAuthority(
+                  scope,
+                  stillCurrent: authenticated,
+                );
               } else {
                 // A live exact registration and a cause-specific native
                 // retirement record are required even for upload-only access.
@@ -620,9 +915,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                             id,
                             authenticated,
                           ));
+                if (!authenticated()) return;
                 if (rolled) {
                   final fresh = workspace.scope;
-                  if (fresh != null) await _readBoundOfflineAuthority(fresh);
+                  if (fresh != null) {
+                    await _readBoundOfflineAuthority(
+                      fresh,
+                      stillCurrent: authenticated,
+                    );
+                  }
                 } else if (automatic != null) {
                   // Automatic cleanup never destroys the queue or uses the
                   // old workspace for display or generation. Reconnect drains it.
@@ -650,20 +951,191 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             // Do not infer a new scope or delete an unreadable old queue.
           }
         }
-        if (mounted &&
-            controller.session == session &&
-            controller.phase == NativeSessionPhase.signedIn &&
+        if (authenticated() &&
             workspace.scope?.owner == owner &&
-            offlineRuntime.snapshot?.ownerId == owner &&
-            localLock.ready &&
-            !localLock.locked) {
+            offlineRuntime.snapshot?.ownerId == owner) {
           workspaceSync.connectionRestored();
         }
-        unawaited(_pullOfflineCodes());
+        if (authenticated()) unawaited(_pullOfflineCodes());
       }
     } catch (_) {
     } finally {
-      _admitting = false;
+      _finishWorkspaceAdmission(
+        retryInvalidatedLifecycle:
+            !foreground() || localLock.lockGeneration != lock,
+        // The replacement login's listener could not enter while this stale
+        // admission was busy. Give the new login a fresh attempt.
+        retryLogin:
+            mounted &&
+            controller.phase == NativeSessionPhase.signedIn &&
+            (controller.identityEpoch != identity ||
+                _admissionSessionBoundary != boundary),
+      );
+    }
+  }
+
+  bool get _usesProtectedLogoutFixture => _logoutQualificationEnabled();
+
+  bool _protectedBootSettled = false;
+  bool _protectedLogoutRunning = false;
+  LogoutWorkspace? _lastProtectedConfirmation;
+  ({NativeWorkspaceScope target, int generation})? _protectedLogoutWriter;
+  bool _protectedWriterClosed = false;
+  late final NativeLogoutRecovery _protectedLogout;
+  late final AndroidLogoutRecoveryCleanup _protectedCleanup;
+  static const _logoutCell = AndroidProtectedLogoutJournalCell();
+
+  void _configureProtectedLogout() {
+    _protectedCleanup = AndroidLogoutRecoveryCleanup(
+      closeOldWriter: (old) async {
+        if (old != _lastProtectedConfirmation ||
+            widget.holdFixtureWriterClose) {
+          return false;
+        }
+        if (_protectedWriterClosed) return true;
+        final writer = _protectedLogoutWriter;
+        if (writer == null) {
+          // No Dart mount can start before this cold startup gate settles.
+          if (_protectedBootSettled ||
+              workspace.scope != null ||
+              !await _protectedCleanup.coldWriterAbsent(old)) {
+            return false;
+          }
+          _protectedWriterClosed = true;
+          return true;
+        }
+        final done = await workspace.closeConfirmedLogoutWriter(
+          writer,
+          // The native worker has already read back the durable named deny.
+          verifyProtectedDenial: () async => old == _lastProtectedConfirmation,
+          drainExactWriters: () =>
+              workspaceSync.suspendAndDrainForConfirmedLogout(
+                timeout: const Duration(seconds: 8),
+              ),
+        );
+        if (done) _protectedWriterClosed = true;
+        return done;
+      },
+    );
+    _protectedLogout = NativeLogoutRecovery(
+      journal: const ProtectedNativeLogoutJournal(_logoutCell),
+      cleanup: _protectedCleanup,
+      sendExact: (old, request) =>
+          controller.auth.replaySignedLogout(old.device, request),
+      onConfirmed: (old) {
+        if (controller.session != null &&
+            controller.session?.deviceId != old.device) {
+          return;
+        }
+        _lastProtectedConfirmation = old;
+        _signingOut = true;
+        offlineRuntime.suspendNativeAdmission(old.owner, old.epoch, true);
+        controller.acceptProtectedLogout(old.device, cleanupPending: true);
+      },
+    );
+    bridge.protectedSignOut = _protectedSettingsSignOut;
+  }
+
+  Future<void> _resumeProtectedLogout() async {
+    if (!_usesProtectedLogoutFixture || _protectedLogoutRunning) return;
+    _protectedLogoutRunning = true;
+    try {
+      final result = await _protectedLogout.resume();
+      final prior = _lastProtectedConfirmation;
+      if (result == NativeLogoutRecoveryResult.complete && prior != null) {
+        controller.acceptProtectedLogout(prior.device, cleanupPending: false);
+        _signingOut = false;
+      }
+      controller.reportProtectedJournalUnreadable(
+        result == NativeLogoutRecoveryResult.unavailable && prior == null,
+      );
+      if (!controller.protectedLogoutBlocking && !_protectedBootSettled) {
+        try {
+          if (!await _protectedCleanup.beginWorkspaceAccess()) {
+            controller.reportProtectedJournalUnreadable(true);
+          }
+        } catch (_) {
+          controller.reportProtectedJournalUnreadable(true);
+        }
+      }
+    } finally {
+      _protectedLogoutRunning = false;
+      if (!controller.protectedLogoutBlocking) _protectedBootSettled = true;
+    }
+  }
+
+  Future<ScopedSignOutResult> _protectedSettingsSignOut() async {
+    void marker(String step) {
+      if (widget.fixtureSeedPasskey != null) debugPrint('LOGOUT_FIXTURE $step');
+    }
+
+    marker('Settings sign-out callback entered');
+    if (_protectedLogoutRunning) {
+      marker('Settings sign-out unavailable: another recovery is active');
+      return ScopedSignOutResult.unconfirmed;
+    }
+    final session = controller.session;
+    final scope = workspace.scope;
+    if (session == null || scope == null || scope.owner != _onlineOwner) {
+      marker(
+        'Settings sign-out unavailable: no exact mounted owner and session',
+      );
+      return ScopedSignOutResult.unconfirmed;
+    }
+    _protectedLogoutRunning = true;
+    try {
+      marker('Reading protected sign-out journal');
+      final stored = await const ProtectedNativeLogoutJournal(_logoutCell)
+          .read();
+      if (stored != null &&
+          stored.workspace !=
+              await _logoutCell.capture(scope, session.deviceId)) {
+        return ScopedSignOutResult.unconfirmed;
+      }
+      marker('Capturing the exact signed operation');
+      final prepared =
+          stored ??
+          await prepareAndroidLogoutJournalEntry(
+            auth: controller.auth,
+            cell: _logoutCell,
+            scope: scope,
+            expectedDevice: session.deviceId,
+            currentFingerprint:
+                AndroidKeystoreAdapter().readLogoutCredentialFingerprint,
+          );
+      if (!identical(workspace.scope, scope) ||
+          controller.session?.deviceId != session.deviceId) {
+        return ScopedSignOutResult.unconfirmed;
+      }
+      _protectedLogoutWriter = workspace.captureLogoutWriter(
+        prepared.workspace,
+      );
+      _protectedWriterClosed = false;
+      if (_protectedLogoutWriter == null) {
+        return ScopedSignOutResult.unconfirmed;
+      }
+      marker('Submitting the captured signed operation');
+      final outcome = stored == null
+          ? await _protectedLogout.begin(prepared)
+          : await _protectedLogout.resume();
+      final confirmed = _lastProtectedConfirmation == prepared.workspace;
+      if (!confirmed) return ScopedSignOutResult.unconfirmed;
+      if (outcome == NativeLogoutRecoveryResult.complete) {
+        controller.acceptProtectedLogout(
+          session.deviceId,
+          cleanupPending: false,
+        );
+        _signingOut = false;
+        return ScopedSignOutResult.complete;
+      }
+      return ScopedSignOutResult.confirmedCleanupPending;
+    } catch (e) {
+      marker('Protected Settings sign-out stopped (${e.runtimeType})');
+      return _lastProtectedConfirmation?.device == session.deviceId
+          ? ScopedSignOutResult.confirmedCleanupPending
+          : ScopedSignOutResult.unconfirmed;
+    } finally {
+      _protectedLogoutRunning = false;
     }
   }
 
@@ -706,11 +1178,19 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final localLock =
       widget.localLockOverride ?? LocalLockController(ChannelLocalLock());
   late final lockNavigation = LockNavigationObserver(localLock);
+  bool _admissionWasUnlocked = false;
   void _lockChanged() {
-    navigationHistory.blocked = !localLock.ready || localLock.locked;
-    if (_workspaceInitialized) {
+    final unlocked = localLock.ready && !localLock.locked;
+    final justUnlocked = unlocked && !_admissionWasUnlocked;
+    _admissionWasUnlocked = unlocked;
+    navigationHistory.blocked = !unlocked;
+    if (_workspaceInitialized &&
+        (!_usesProtectedLogoutFixture ||
+            (_protectedBootSettled &&
+                !_signingOut &&
+                !controller.protectedLogoutBlocking))) {
       workspace.localLockChanged();
-      if (localLock.ready && !localLock.locked) unawaited(_admitWorkspace());
+      if (unlocked) unawaited(_admitWorkspace(retryIfBusy: justUnlocked));
     }
     _applyPageRoute();
   }
@@ -747,6 +1227,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeStartupRecovery startup;
   late final NativeDevicesService devices;
   late final BearerRequest _bearer;
+  AndroidLogoutFixtureHttp? _qualificationHttp;
   late final NativePhoneRequester phoneRequester;
   late final NativePhoneApprover phoneApprover;
 
@@ -758,23 +1239,30 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _pageLinks = PageLinkInbox(onRoute: _pageRoute);
     unawaited(_pageLinks.takePending());
     WidgetsBinding.instance.addObserver(this);
+    if (_usesProtectedLogoutFixture) {
+      _qualificationHttp = AndroidLogoutFixtureHttp(apiOrigin);
+    }
+    final authPost = _qualificationHttp?.auth ?? androidJsonPost(apiOrigin);
     controller =
         widget.sessionOverride ??
         NativeSessionController(
           NativeAuth(
-            post: androidJsonPost(apiOrigin),
+            post: authPost,
             keystore: AndroidKeystoreAdapter(),
             browser: CustomTabHandoff(),
             google: widget.google,
             store: _PrefsDeviceStore(),
             apiOrigin: apiOrigin,
             launchUrl: pagesNativeLaunchUrl,
-            passkeys: passkeys,
+            passkeys: widget.fixtureSignInPasskey ?? passkeys,
             recognition: AndroidRecognitionStore(),
             deviceLabel: androidDeviceLabel,
           ),
         );
-    _bearer = widget.requestOverride ?? androidBearerRequest(apiOrigin);
+    _bearer =
+        widget.requestOverride ??
+        _qualificationHttp?.bearer ??
+        androidBearerRequest(apiOrigin);
     const phoneKey = AndroidPhoneRequestKey();
     bool signedOut() =>
         controller.phase == NativeSessionPhase.signedOut ||
@@ -782,10 +1270,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     phoneRequester = NativePhoneRequester(
       post: (path, body) {
         if (!signedOut()) throw const NativeAuthException('already_signed_in');
-        return (widget.phonePostOverride ?? androidJsonPost(apiOrigin))(
-          path,
-          body,
-        );
+        return (widget.phonePostOverride ?? authPost)(path, body);
       },
       key: phoneKey,
       custody: const ChannelPhoneRequestCustody(),
@@ -825,10 +1310,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       controller,
       _bearer,
       onLogout: () => unawaited(_signOut()),
-      passkeys: passkeys,
+      passkeys: widget.fixtureSignInPasskey ?? passkeys,
       googleAvailability: () => widget.google.available,
       creation: passkeys,
-      headerRequest: androidHeaderRequest(apiOrigin),
+      headerRequest:
+          _qualificationHttp?.withHeaders ?? androidHeaderRequest(apiOrigin),
       deviceLabel: androidDeviceLabel,
       settingsEnabled: true,
       realtimeConnector:
@@ -861,7 +1347,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       post: bridge.reportOfflineDisabled,
     );
     final statusNative = SeedStatusChannel(seedChannel);
-    final statusTransport = SeedStatusHttp();
+    final statusTransport = _usesProtectedLogoutFixture
+        ? SeedStatusHttp.loopbackFixture(Uri.parse(apiOrigin))
+        : SeedStatusHttp();
     offlineStatus = SeedStatusCoordinator(
       statusTransport,
       statusNative,
@@ -890,8 +1378,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       enrollment: SeedEnrollmentCoordinator(
         native: SeedEnrollmentNativeAdapter(seedNative),
         api: seedApi,
-        passkey: SeedPasskeyStepUp(passkeys),
+        passkey: SeedPasskeyStepUp(widget.fixtureSeedPasskey ?? passkeys),
         isCurrent: _enrollmentCurrent,
+        fixtureDiagnostic: widget.fixtureSeedPasskey == null
+            ? null
+            : (step) => debugPrint('LOGOUT_FIXTURE $step'),
       ),
       custody: AndroidSeedCustody(),
       sync: seedNative,
@@ -903,6 +1394,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         unawaited(_admitWorkspace());
       },
       allowManualEnable: _manualEnableBound,
+      prepareExplicitLogoutSuccessor: _usesProtectedLogoutFixture
+          ? (owner, epoch) =>
+                _prepareLogoutSuccessor(owner, epoch, automatic: false)
+          : null,
+      prepareGrantedLogoutSuccessor: _usesProtectedLogoutFixture
+          ? (owner, epoch) =>
+                _prepareLogoutSuccessor(owner, epoch, automatic: true)
+          : null,
       runExplicitEnrollment: offlineDisableReporter.duringExplicitEnrollment,
       isCurrent: _enrollmentCurrent,
       hasLocalAuthority: _hasLocalOfflineAuthority,
@@ -1060,7 +1559,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _workspaceInitialized = true;
     // A fresh process may first open offline. This retry is native-only;
     // it does not need an account session or enlarge a recorded erase.
-    unawaited(statusNative.retryPending().catchError((Object _) {}));
+    if (!_usesProtectedLogoutFixture) {
+      unawaited(statusNative.retryPending().catchError((Object _) {}));
+    }
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),
       bearer: controller.accessToken,
@@ -1103,8 +1604,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         post: bridge.deviceKeyPost,
       ),
     );
-    Future.wait([widget.google.probe(), passkeys.probe()]).whenComplete(() {
-      if (mounted) setState(() => ready = true);
+    if (_usesProtectedLogoutFixture) _configureProtectedLogout();
+    Future.wait([
+      widget.google.probe(),
+      passkeys.probe(),
+      if (_usesProtectedLogoutFixture) _resumeProtectedLogout(),
+    ]).whenComplete(() {
+      if (mounted) {
+        if (_usesProtectedLogoutFixture &&
+            !controller.protectedLogoutBlocking) {
+          unawaited(statusNative.retryPending().catchError((Object _) {}));
+          _lockChanged();
+        }
+        setState(() => ready = true);
+      }
     });
   }
 
@@ -1123,6 +1636,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     // Only a real sign-out or sign-in-required clears state and the retry
     // floor. unknown (starting) and offline are transient: nothing changes.
     if (controller.phase != NativeSessionPhase.signedIn) {
+      _admissionSessionBoundary++;
       _onlineOwner = null;
       final scope = workspace.scope;
       if (controller.phase == NativeSessionPhase.offline &&
@@ -1165,17 +1679,29 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
     _foreground.update(state);
     if (state == AppLifecycleState.resumed) {
+      if (_usesProtectedLogoutFixture && _lastProtectedConfirmation != null) {
+        unawaited(_resumeProtectedLogout());
+      }
       bridge.realtimeSetForeground(true);
-      unawaited(offlineStatus.checkAll());
+      if (!_usesProtectedLogoutFixture ||
+          (_protectedBootSettled && !controller.protectedLogoutBlocking)) {
+        unawaited(offlineStatus.checkAll());
+      }
       // The lock widget receives the same lifecycle event. Read its current
       // foreground/lock state after that observer has had its turn, instead
       // of mistaking an inactive shade for a new locked workspace.
       final foreground = _foregroundLease();
       scheduleMicrotask(() {
         if (!foreground()) return;
+        if (_usesProtectedLogoutFixture &&
+            (!_protectedBootSettled ||
+                _signingOut ||
+                controller.protectedLogoutBlocking)) {
+          return;
+        }
         workspace.localLockChanged();
         workspaceSync.foregroundRestored();
-        unawaited(_admitWorkspace());
+        unawaited(_admitWorkspace(retryIfBusy: true));
       });
     } else if (state != AppLifecycleState.inactive) {
       bridge.realtimeSetForeground(false);
@@ -1191,6 +1717,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _qualificationHttp?.close();
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_maybeRecover);
     if (_ownsController) controller.dispose();
@@ -1511,13 +2038,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       _onlineOwner != null &&
                       !workspace.offlineView &&
                       (offlineEnrollment.enabled ||
+                          (_eligibleLogoutSuccessor?.identity ==
+                                  controller.identityEpoch &&
+                              _eligibleLogoutSuccessor?.owner ==
+                                  _onlineOwner) ||
                           (workspace.uploadOnly &&
                               offlineRuntime.snapshot != null)) &&
                       !_signingOut,
                   canDisable: _boundOffScope != null,
                   captureDisable: _captureOfflineDisable,
                   readiness: _readOfflineSetting,
-                  readinessChanges: workspace,
+                  readinessChanges: _offlineSettingChanges,
                   pendingOfflineWork: () => workspaceSync.pendingCount(),
                   pendingOfflineKeys: () =>
                       offlineRuntime.pendingAddIds.isNotEmpty,

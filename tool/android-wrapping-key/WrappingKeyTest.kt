@@ -140,8 +140,32 @@ fun main() {
         chk(s.read(NS) == null, "blob already gone; the orphan alias remains and is reused")
         File(d, "dirblob.key").mkdirs(); chk(fail { s.delete("dirblob") }?.let { it.kind == C && !it.outcomeUnknown } == true && File(d, "dirblob.key").isDirectory)
     }
+    // Verified logout cleanup does not mistake a removed blob for a removed alias.
+    run {
+        val d = fresh(); val ks = FakeKeystore(); val s = core(d, ks)
+        s.createIfAbsent(NS, A); s.createIfAbsent("unrelated", B)
+        ks.holdAlias = true
+        val uncertain = fail { s.deleteAndVerify(NS) }
+        chk(uncertain?.let { it.kind == U && it.outcomeUnknown } == true)
+        chk(s.read(NS) == null && NS in ks.present && "unrelated" in ks.present)
+        ks.holdAlias = false
+        core(d, ks).deleteAndVerify(NS)
+        chk(NS !in ks.present && core(d, ks).read(NS) == null)
+        chk(core(d, ks).read("unrelated")!!.contentEquals(B))
+    }
     // 12. namespaces are independent
     run { val d = fresh(); val ks = FakeKeystore(); val s = core(d, ks); s.createIfAbsent("a", A); s.createIfAbsent("b", B); chk(s.read("a")!!.contentEquals(A) && s.read("b")!!.contentEquals(B)); s.delete("a"); chk(s.read("a") == null && s.read("b")!!.contentEquals(B)) }
+    // A late ordinary channel operation cannot recreate a logout-fenced key.
+    run {
+        val d = fresh(); val ks = FakeKeystore(); val s = core(d, ks)
+        val retired = mutableSetOf<String>()
+        val h = WrappingKeyChannelHandler(s) { it in retired }
+        s.createIfAbsent(NS, A); retired.add(NS); s.deleteAndVerify(NS)
+        val next = key(1)
+        check(h.handle("wrappingKeyCreate", mapOf("namespace" to NS, "key" to next)) == WkReply.Err("unavailable", false))
+        check(next.all { it == 0.toByte() } && s.read(NS) == null)
+        check(h.handle("wrappingKeyCreate", mapOf("namespace" to "new", "key" to key(2))) is WkReply.Ok)
+    }
     // 13. channel handler: exact arguments, wire codes, zeroed candidate
     run {
         val d = fresh(); val ks = FakeKeystore(); val h = WrappingKeyChannelHandler(core(d, ks))

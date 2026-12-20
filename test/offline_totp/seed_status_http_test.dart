@@ -104,6 +104,50 @@ class Override extends HttpOverrides {
 
 void main() {
   test(
+    'explicit fixture status is routed only to loopback and never redirects',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final received = Completer<void>();
+      server.listen((request) async {
+        expect(request.method, 'POST');
+        expect(request.uri.path, '/v1/manage/seed-sync/status-begin');
+        expect(request.headers.value(HttpHeaders.authorizationHeader), isNull);
+        expect(
+          request.headers.value(HttpHeaders.contentTypeHeader),
+          'application/json',
+        );
+        expect(request.cookies, isEmpty);
+        await request.drain<void>();
+        request.response.statusCode = 307;
+        request.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:${server.port}/not-followed',
+        );
+        await request.response.close();
+        received.complete();
+      });
+      final result = await SeedStatusHttp.loopbackFixture(
+        Uri.parse('http://127.0.0.1:${server.port}'),
+      ).post('/v1/manage/seed-sync/status-begin', {'keyId': 'disposable'});
+      await received.future;
+      expect(result.status, 307);
+      for (final bad in [
+        'https://127.0.0.1:8787',
+        'http://example.test:8787',
+        'http://127.0.0.1',
+        'http://127.0.0.1:8787/trailing',
+        'http://127.0.0.1:8787?x=y',
+      ]) {
+        expect(
+          () => SeedStatusHttp.loopbackFixture(Uri.parse(bad)),
+          throwsArgumentError,
+        );
+      }
+    },
+  );
+
+  test(
     'fresh credential-free HTTPS request, no redirect, honors Retry-After',
     () async {
       final reply = Reply([utf8.encode('{"state":"active"}')])

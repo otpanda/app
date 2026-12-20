@@ -141,6 +141,9 @@ class _State extends State<NativeSessionPage> {
     'rate_limited' => 'Too many attempts. Try again in a minute.',
     'unavailable' => 'OTPanda could not be reached. Try again later.',
     'network' => 'No connection. Check your network and try again.',
+    'logout_cleanup_pending' => 'Signed out. Local cleanup is still pending.',
+    'logout_journal_unavailable' =>
+      'Could not check the saved sign-out. Reopen the app to retry.',
     'busy' => null,
     'continue_required' => null,
     'verification_required' => null,
@@ -158,6 +161,14 @@ class _State extends State<NativeSessionPage> {
     listenable: widget.controller,
     builder: (context, _) {
       final c = widget.controller;
+      if (c.protectedLogoutBlocking) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('OTPanda')),
+          body: Center(
+            child: Text(_error(c.lastError) ?? 'Local cleanup is pending.'),
+          ),
+        );
+      }
       if (c.phase == NativeSessionPhase.signedIn &&
           widget.signedInBuilder != null) {
         return widget.signedInBuilder!(context);

@@ -346,6 +346,31 @@ void main() {
     expect(vault.m.keys.where((k) => k.startsWith('key/')), isEmpty);
   });
 
+  test('typed logout recognizes only a desktop signed 204', () async {
+    api.logoutStatus = 401;
+    await expectKind(auth.logoutOutcome(), 'invalid_grant');
+    expect(await custody.store.readDeviceId(), 'desktopDevice01');
+    api.logoutStatus = 204;
+    expect(await auth.logoutOutcome(), NativeLogoutOutcome.confirmed);
+    expect(api.calls.last, '/auth/desktop/logout');
+    expect(api.lastVerified, isTrue);
+    expect(await custody.store.readDeviceId(), isNull);
+    api.calls.clear();
+    expect(await auth.logoutOutcome(), NativeLogoutOutcome.noRegistration);
+    expect(api.calls, isEmpty);
+  });
+
+  test('desktop journal replay preserves the signed desktop request', () async {
+    final prepared = await auth.prepareLogoutReplay('desktopDevice01');
+    expect(api.calls, ['/auth/desktop/challenge']);
+    expect(await auth.replaySignedLogout('desktopDevice01', prepared), 204);
+    expect(await auth.replaySignedLogout('desktopDevice01', prepared), 204);
+    expect(api.calls, ['/auth/desktop/challenge', '/auth/desktop/logout', '/auth/desktop/logout']);
+    expect(api.bodies[1], api.bodies[2]);
+    expect(api.lastVerified, isTrue);
+    expect(await custody.store.readDeviceId(), 'desktopDevice01');
+  });
+
   test('every Android sign-in entry is closed and makes no request', () async {
     api.calls.clear();
     await expectKind(auth.signInWithBrowser(), 'platform_unsupported');

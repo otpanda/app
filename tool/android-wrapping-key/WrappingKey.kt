@@ -29,6 +29,8 @@ interface KeyWrapper {
     fun unwrap(wrapped: ByteArray, aad: ByteArray): ByteArray
     /** Removes the key. Absent is success. Only the explicit purge calls this. */
     fun deleteKey()
+    /** True only when a fresh OS read proves the alias is absent. */
+    fun keyDefinitelyAbsent(): Boolean
 }
 
 /** Forces a directory's entries to stable storage. Must throw on failure. No pure-Java implementation exists, so tests inject a recording fake and say so. */
@@ -201,7 +203,14 @@ class WrappingKeyCore(
     }
 
     /** Explicit purge only. Removes the blob (even a corrupt one), then the Keystore key. Absent is success. Never called by read, create or any recovery path. */
-    fun delete(ns: String): Unit = synchronized(guard) {
+    fun delete(ns: String) = deleteInternal(ns, verify = false)
+
+    /** Intended for the native exact-denial coordinator, never an unscoped
+     * channel. Verify both the durable blob absence and the OS alias absence.
+     * A blob-only read of null cannot prove the alias is gone. */
+    internal fun deleteAndVerify(ns: String) = deleteInternal(ns, verify = true)
+
+    private fun deleteInternal(ns: String, verify: Boolean): Unit = synchronized(guard) {
         try {
             if (!WrappingKeyFormat.validName(ns)) fail(WrappingKeyFailure.Kind.UNAVAILABLE)
             requireUnlocked()
@@ -211,8 +220,13 @@ class WrappingKeyCore(
                 if (attrs != null && !attrs.isRegularFile) fail(WrappingKeyFailure.Kind.CORRUPT) // nothing deleted yet: known not applied
                 // Past this point a failure may follow a partial delete.
                 try {
-                    if (attrs != null) { Files.delete(path); confirmDir() }
-                    wrapperFor(ns).deleteKey()
+                    if (attrs != null) Files.delete(path)
+                    if (attrs != null || verify) confirmDir()
+                    val wrapper = wrapperFor(ns)
+                    wrapper.deleteKey()
+                    if (verify && (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS) || !wrapper.keyDefinitelyAbsent())) {
+                        fail(WrappingKeyFailure.Kind.UNAVAILABLE, true)
+                    }
                 } catch (e: WrappingKeyFailure) { throw WrappingKeyFailure(e.kind, true)
                 } catch (_: IOException) { ioFailure(true) }
             }

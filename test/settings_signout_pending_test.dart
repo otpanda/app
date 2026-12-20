@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -43,6 +44,22 @@ class _PendingBridge extends AccountBridge
   }
 }
 
+class _ScopedPendingBridge extends _PendingBridge
+    implements ScopedNativeSignOutBridge {
+  _ScopedPendingBridge() : super(2);
+  final reply = Completer<ScopedSignOutResult>();
+  var scopedCalls = 0;
+
+  @override
+  bool get canUseProtectedSignOut => true;
+
+  @override
+  Future<ScopedSignOutResult> signOutWithProtectedReceipt() async {
+    scopedCalls++;
+    return reply.future;
+  }
+}
+
 Future<void> _signOut(WidgetTester t) async {
   final button = find.byKey(const Key('browser-sign-out'));
   if (button.hitTestable().evaluate().isEmpty) {
@@ -57,6 +74,45 @@ Future<void> _signOut(WidgetTester t) async {
 }
 
 void main() {
+  for (final outcome in [
+    ScopedSignOutResult.unconfirmed,
+    ScopedSignOutResult.confirmedCleanupPending,
+  ]) {
+    testWidgets(
+      'scoped sign-out keeps the counted warning and displays $outcome honestly',
+      (t) async {
+        final bridge = _ScopedPendingBridge();
+        await pump(t, bridge, navigation: 'settings');
+        await _signOut(t);
+        expect(bridge.scopedCalls, 0);
+        expect(
+          find.textContaining('2 changes made on this device'),
+          findsOneWidget,
+        );
+        await t.tap(find.text('Sign out and lose them'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 300));
+        expect(bridge.scopedCalls, 1);
+        expect(bridge.attempts, 0);
+        bridge.reply.complete(outcome);
+        await t.pumpAndSettle();
+        if (outcome == ScopedSignOutResult.unconfirmed) {
+          expect(
+            find.text(
+              'Could not confirm sign-out. Your offline copy was kept.',
+            ),
+            findsOneWidget,
+          );
+        } else {
+          expect(
+            find.text('Signed out. Local cleanup is still pending.'),
+            findsOneWidget,
+          );
+        }
+      },
+    );
+  }
+
   testWidgets('counts a queued edit and a queued key through the real mount', (
     t,
   ) async {

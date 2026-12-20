@@ -25,6 +25,8 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
     required this.installId,
     this.hasLocalAuthority,
     this.allowManualEnable,
+    this.prepareExplicitLogoutSuccessor,
+    this.prepareGrantedLogoutSuccessor,
     this.runExplicitEnrollment,
     this.onRetired,
     this.onAutomaticRetired,
@@ -38,6 +40,10 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   final Future<String> Function() installId;
   final bool Function(String owner)? hasLocalAuthority;
   final bool Function(String owner, int epoch)? allowManualEnable;
+  final Future<Future<bool> Function()?> Function(String owner, int epoch)?
+  prepareExplicitLogoutSuccessor;
+  final Future<Future<bool> Function()?> Function(String owner, int epoch)?
+  prepareGrantedLogoutSuccessor;
   final Future<SeedEnrollResult> Function(
     String,
     Future<SeedEnrollResult> Function(),
@@ -155,9 +161,18 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (!await isCurrent(who) || _disposed || generation != _generation) {
         return;
       }
+      final stageLogoutSuccessor = grant == null
+          ? await prepareExplicitLogoutSuccessor?.call(who, state.epoch)
+          : explicitRecovery
+          ? await prepareGrantedLogoutSuccessor?.call(who, state.epoch)
+          : null;
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
+        return;
+      }
       if (explicitRecovery) {
-        if (grant != null) return;
-        if (allowManualEnable?.call(who, state.epoch) == false) {
+        if (grant != null && stageLogoutSuccessor == null) return;
+        if (stageLogoutSuccessor == null &&
+            allowManualEnable?.call(who, state.epoch) == false) {
           message = 'Offline setup could not verify this device. Existing data was kept.';
           return;
         }
@@ -202,9 +217,16 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (_disposed || generation != _generation || !await isCurrent(who)) {
         return;
       }
-      confirmed =
+      final seedConfirmed =
           result.outcome == SeedEnrollOutcome.confirmed ||
           result.outcome == SeedEnrollOutcome.alreadyConfirmed;
+      final settled =
+          seedConfirmed &&
+          (stageLogoutSuccessor == null || await stageLogoutSuccessor());
+      if (!await isCurrent(who) || _disposed || generation != _generation) {
+        return;
+      }
+      confirmed = settled;
       // No success prose: the switch itself shows On once codes genuinely
       // work. Only failures get words.
       message = confirmed ? null : 'Offline setup did not finish. Existing data was kept. Try again when connected.';

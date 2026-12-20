@@ -393,6 +393,48 @@ fun main() {
         t.vault.keys[a] = SecretKeySpec(ByteArray(20) { 9 }, "HmacSHA1"); t.prov(); check(t.gen() == "94287082")
     }
     channelTests()
+    // Ordinary directory recovery scenario: an interrupted AtomicFile
+    // publication leaves recoverable metadata, not a reason to sweep its key.
+    run {
+        val root = java.nio.file.Files.createTempDirectory("custody-state-jvm").toFile()
+        try {
+            val committed = Env()
+            committed.prov()
+            val ownerKey = ownerKey("o")
+            val dir = root.resolve("state")
+            check(CustodyStateFiles.keys(dir).isEmpty() && !CustodyStateFiles.shouldRead(dir, ownerKey))
+            check(dir.mkdir())
+            val base = dir.resolve("$ownerKey.state")
+            val bak = dir.resolve("$ownerKey.state.bak").apply { writeText(committed.store.docs.getValue(ownerKey)) }
+            val newer = dir.resolve("$ownerKey.state.new")
+            check(CustodyStateFiles.keys(dir) == setOf(ownerKey) && CustodyStateFiles.shouldRead(dir, ownerKey))
+            val filesystem = object : OwnerStateStore {
+                override fun read(key: String): String? {
+                    if (!CustodyStateFiles.shouldRead(dir, key)) return null
+                    // Pure JVM model of a normal legacy backup recovery.
+                    return if (bak.isFile) bak.readText() else base.readText()
+                }
+                override fun keys() = CustodyStateFiles.keys(dir)
+                override fun write(key: String, text: String) { error("read-only fixture") }
+            }
+            val native = NativeSeedCustodyCore(committed.vault, filesystem)
+            check(native.sweepOrphans().isEmpty() && committed.vault.keys.size == 1)
+            check(bak.delete()); newer.writeText("unfinished")
+            check(CustodyStateFiles.keys(dir) == setOf(ownerKey))
+            want(CustodyError.METADATA_UNAVAILABLE) { native.sweepOrphans() }
+            want(CustodyError.METADATA_UNAVAILABLE) { native.purgePending() }
+            check(committed.vault.keys.size == 1)
+            check(newer.delete()); check(base.mkdir())
+            want(CustodyError.METADATA_UNAVAILABLE) { native.sweepOrphans() }
+            check(committed.vault.keys.size == 1 && base.delete())
+            val stage = dir.resolve("$ownerKey-fixture.staged").apply { writeText("unsettled") }
+            want(CustodyError.METADATA_UNAVAILABLE) { native.sweepOrphans() }
+            check(committed.vault.keys.size == 1 && stage.delete())
+            check(dir.delete()); dir.writeText("not a directory")
+            want(CustodyError.METADATA_UNAVAILABLE) { native.sweepOrphans() }
+            check(committed.vault.keys.size == 1)
+        } finally { root.deleteRecursively() }
+    }
     println("PASS NativeCustodyTest (JVM fakes only)")
 }
 

@@ -11,6 +11,7 @@ import '../offline_totp/native_workspace_unlock.dart';
 import '../offline_totp/secret_store.dart';
 import '../read_workspace_controller.dart';
 import 'native_workspace_admission.dart';
+import 'native_logout_recovery.dart';
 
 /// Binds authenticated snapshots and independent cold local admission. Every
 /// await is fenced by the local-unlock generation; no session is manufactured.
@@ -462,36 +463,48 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   /// Caller has verified this owner from a fresh authenticated session response.
   /// This never enables custody or enrolls a device implicitly.
-  Future<void> admitAuthenticated(String owner) {
+  Future<void> admitAuthenticated(
+    String owner, {
+    bool Function()? authenticated,
+  }) {
     final generation = _generation;
-    return _serial(() => _admitAuthenticated(owner, generation));
+    return _serial(() => _admitAuthenticated(owner, generation, authenticated));
   }
 
-  Future<void> _admitAuthenticated(String owner, int generation) async {
-    if (!active(generation)) return;
+  Future<void> _admitAuthenticated(
+    String owner,
+    int generation,
+    bool Function()? authenticated,
+  ) async {
+    bool current() => active(generation) && (authenticated?.call() ?? true);
+    if (!current()) return;
     try {
       final state = await custody.readOwnerState(owner);
-      if (!active(generation) || !state.enabled) return;
+      if (!current() || !state.enabled) return;
       _admittedOwner = owner;
       final admitted = await admission.admit(owner, state.epoch);
-      if (!active(generation)) return;
+      if (!current()) return;
       if (scope == null ||
           !scope!.same(admitted.scope) ||
           runtime.phase != NativeOfflineWorkspacePhase.ready) {
-        await _open(admitted.scope, admitted.create, generation);
+        await _open(
+          admitted.scope,
+          admitted.create,
+          generation,
+          authenticated: authenticated,
+        );
       }
-      if (!active(generation) ||
-          runtime.phase != NativeOfflineWorkspacePhase.ready) {
+      if (!current() || runtime.phase != NativeOfflineWorkspacePhase.ready) {
         return;
       }
       await admission.confirm(admitted.scope);
-      if (!active(generation)) return;
+      if (!current()) return;
       // The confirmed identifier may be reboxed by native, but the mounted
       // authority is unchanged. Preserve the exact current scope token.
       if (scope?.same(admitted.scope) != true) scope = admitted.scope;
       _published();
     } catch (_) {
-      if (active(generation)) {
+      if (current()) {
         unavailable = true;
         notifyListeners();
       }
@@ -779,6 +792,61 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     } else {
       unawaited(discover());
     }
+  }
+
+  /// Captures only the currently mounted in-memory instance. The native
+  /// journal owns the durable identity, including its incarnation. Capture
+  /// never changes scope, cancels a write or calls native invalidate.
+  ({NativeWorkspaceScope target, int generation})? captureLogoutWriter(
+    LogoutWorkspace expected,
+  ) {
+    final mounted = scope;
+    if (_disposed ||
+        mounted == null ||
+        mounted.owner != expected.owner ||
+        mounted.install != expected.install ||
+        mounted.epoch != expected.epoch) {
+      return null;
+    }
+    return (target: mounted, generation: _generation);
+  }
+
+  /// After protected receipt confirmation and exact native denial, serialize
+  /// behind established discovery/admission operations. Close only the
+  /// captured writer and fence future in-memory completions. Deliberately
+  /// never call invalidate: the old native binding is cleanup evidence.
+  Future<bool> closeConfirmedLogoutWriter(
+    ({NativeWorkspaceScope target, int generation}) writer, {
+    required Future<bool> Function() verifyProtectedDenial,
+    required Future<bool> Function() drainExactWriters,
+    Duration runtimeDrainTimeout = const Duration(seconds: 8),
+  }) async {
+    var closed = false;
+    await _serial(() async {
+      bool sameWriter() =>
+          !_disposed &&
+          writer.generation == _generation &&
+          identical(scope, writer.target);
+      if (!sameWriter() || !await verifyProtectedDenial() || !sameWriter()) {
+        return;
+      }
+      final exactScope = writer.target;
+      final drained = await Future.wait([
+        runtime.drainConfirmedLogoutCustody(
+          owner: exactScope.owner,
+          install: exactScope.install,
+          epoch: exactScope.epoch,
+          timeout: runtimeDrainTimeout,
+        ),
+        drainExactWriters(),
+      ]);
+      if (drained.any((done) => !done) || !sameWriter()) return;
+      lock();
+      _setFrequencyScope(null);
+      _retiredQueueProof = null;
+      closed = true;
+    });
+    return closed;
   }
 
   void lock() {

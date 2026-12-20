@@ -244,6 +244,15 @@ abstract interface class ConfirmedLogoutBridge {
   Future<bool> logoutAndWait();
 }
 
+/// A native receipt separates remote confirmation from local completion.
+/// The old workspace is never presented after a confirmed outcome.
+enum ScopedSignOutResult { unconfirmed, confirmedCleanupPending, complete }
+
+abstract interface class ScopedNativeSignOutBridge {
+  bool get canUseProtectedSignOut;
+  Future<ScopedSignOutResult> signOutWithProtectedReceipt();
+}
+
 /// Optional capability for clients that cannot always perform a passkey
 /// step-up in a pending Google sign-in. The web bridge already supports it.
 abstract interface class ProtectionPasskeyCapability {

@@ -37,12 +37,48 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         _generation == mount &&
         foregroundGeneration?.call() == focus &&
         _unlocked?.call() == true &&
+        !_logoutWriterDenied(_session) &&
         (caller?.call() ?? true);
   }
 
   // Do not race a fresh restore against a native write already in flight
   // before focus was lost. Every queued operation checks its own lease again.
   Future<void>? _custodyWrites;
+  final _logoutWriterDenials = <(String, String, int)>{};
+
+  bool _logoutWriterDenied(NativeWorkspaceUnlockSession? session) {
+    final db = session?.database;
+    return db != null &&
+        _logoutWriterDenials.contains((db.owner, db.install, db.epoch));
+  }
+
+  /// Fence the exact mounted SQLCipher session before draining the separate
+  /// runtime custody chain. File import can write directly through this
+  /// runtime without entering NativeWorkspaceSyncMount's pump. A timeout
+  /// holds the fence and the writer is still considered open.
+  Future<bool> drainConfirmedLogoutCustody({
+    required String owner,
+    required String install,
+    required int epoch,
+    required Duration timeout,
+  }) async {
+    final exact = _session;
+    final db = exact?.database;
+    if (_disposed ||
+        db == null ||
+        (db.owner, db.install, db.epoch) != (owner, install, epoch)) {
+      return false;
+    }
+    _logoutWriterDenials.add((owner, install, epoch));
+    final tail = _custodyWrites;
+    try {
+      await tail?.timeout(timeout);
+    } on TimeoutException {
+      return false;
+    }
+    return !_disposed && identical(exact, _session) && _custodyWrites == null;
+  }
+
   bool _custodyCleanupPending = false;
   bool get custodyCleanupPending => _custodyCleanupPending;
   Future<T> _serializeCustody<T>(Future<T> Function() work) async {
@@ -84,7 +120,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   bool get _queueBlocked {
     final saved = _snapshot;
-    return _settlingRetiredQueue ||
+    return _logoutWriterDenied(_session) ||
+        _settlingRetiredQueue ||
         (saved != null &&
             (_eraseCheckPending(saved.ownerId, saved.epoch) ||
                 (!_uploadOnly && _localDenied(saved.ownerId, saved.epoch))));
@@ -135,6 +172,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   }
 
   bool _localDenied(String owner, int epoch) =>
+      _logoutWriterDenied(_session) ||
       epoch <= (_retiredThrough[owner] ?? -1) ||
       _eraseCheckPending(owner, epoch) ||
       (_admissionSuspended?.owner == owner &&
@@ -199,6 +237,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     final session = _session, saved = snapshot;
     if (_disposed ||
         session == null ||
+        _logoutWriterDenied(session) ||
         saved == null ||
         saved.ownerId != owner ||
         phase != NativeOfflineWorkspacePhase.ready ||
@@ -319,6 +358,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     void Function(List<String>)? onStaged,
   }) {
     final lease = _operationLease(isCurrent);
+    if (!lease()) return Future<bool>.value(false);
     final session = _session, saved = snapshot, custody = _custody;
     final store = pendingAdds;
     return _serializeCustody(() async {
@@ -568,6 +608,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   /// is already in custody is left alone.
   Future<void> restorePendingCustody({bool Function()? isCurrent}) {
     final lease = _operationLease(isCurrent);
+    if (!lease()) return Future<void>.value();
     final session = _session,
         custody = _custody,
         store = pendingAdds,
@@ -676,6 +717,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     bool uploadOnly = false,
     bool discardRetired = false,
   }) async {
+    if (_logoutWriterDenials.contains((owner, install, epoch))) return;
     lock();
     if (_disposed) return;
     final generation = _generation;
@@ -1049,6 +1091,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     final session = _session;
     if (_disposed ||
         session == null ||
+        _logoutWriterDenied(session) ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       throw StateError('Local workspace unavailable');
@@ -1094,6 +1137,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     final database = _session?.database;
     if (_disposed ||
         database == null ||
+        _logoutWriterDenied(_session) ||
         phase != NativeOfflineWorkspacePhase.ready ||
         _unlocked?.call() != true) {
       throw StateError('Local workspace unavailable');

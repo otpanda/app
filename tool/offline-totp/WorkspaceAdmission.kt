@@ -1,6 +1,7 @@
 package org.otpanda.totp
 
 import java.security.MessageDigest
+import java.security.SecureRandom
 
 // Durable, native-owned admission of ONE encrypted offline workspace per install, independent of any server session. Pure JVM logic over three small
 // stores (all injectable): the admission document, a create-only canary, and the existing install id and owner custody state. It never creates, opens or
@@ -43,6 +44,8 @@ sealed class DiscoverResult {
     data class Unavailable(val reason: AdmissionError) : DiscoverResult()
 }
 data class Admitted(val scope: WorkspaceScope, val createAllowed: Boolean)
+private fun newLogoutIncarnation(): String = java.util.Base64.getUrlEncoder().withoutPadding()
+    .encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
 
 private const val DOC_HEADER = "otpanda-workspace-admission-v1"
 private const val MAX_SCOPES = 32
@@ -63,15 +66,28 @@ fun workspaceNamespace(scopeKey: String) = "ws-" + scopeKey.substring(0, 48) // 
 internal class LedgerScope(
     val key: String, val owner: String, val install: String, val epoch: Long,
     var ready: Boolean, var armed: Boolean = ready, var sessionBinding: String? = null,
-)
-internal class AdmissionDoc(val canary: String, val scopes: MutableList<LedgerScope>, var active: String?) {
+    var logoutIncarnation: String? = null, var logoutDenied: Boolean = false, var logoutComplete: Boolean = false,
+    var successorNamespaceToken: String? = null, var successorSession: String? = null,
+) {
+    val physicalKey: String get() = successorNamespaceToken?.let { successorPhysicalKey(key, it) } ?: key
+}
+internal data class ArchivedLogout(val key: String, val epoch: Long, val session: String, val incarnation: String, val physicalKey: String)
+private fun successorPhysicalKey(key: String, fresh: String) = hex(MessageDigest.getInstance("SHA-256")
+    .digest("otpanda.workspace.logout-successor.v1\n$key\n$fresh".toByteArray(Charsets.UTF_8)))
+internal class AdmissionDoc(val canary: String, val scopes: MutableList<LedgerScope>, var active: String?,
+    val archivedLogouts: MutableList<ArchivedLogout> = mutableListOf()) {
     fun encode(): String = buildString {
         append(DOC_HEADER).append('\n').append("canary ").append(canary).append('\n').append("active ").append(active ?: "none").append('\n')
         for (s in scopes) {
             append("scope ").append(s.key).append(' ').append(b64(s.owner)).append(' ').append(s.install).append(' ').append(s.epoch).append(' ').append(if (s.ready) "ready" else if (s.armed) "armed" else "pending")
             s.sessionBinding?.let { append(' ').append(it) }
+            s.logoutIncarnation?.let { append(' ').append(it) }
+            if (s.logoutDenied) append(if (s.logoutComplete) " logout-complete" else " logout-denied")
             append('\n')
+            s.successorNamespaceToken?.let { append("storage ").append(s.key).append(' ').append(it).append(' ').append(s.successorSession).append('\n') }
         }
+        for (r in archivedLogouts) append("retired ").append(r.key).append(' ').append(r.epoch).append(' ')
+            .append(r.session).append(' ').append(r.incarnation).append(' ').append(r.physicalKey).append('\n')
     }
     companion object {
         fun decode(text: String): AdmissionDoc {
@@ -81,22 +97,47 @@ internal class AdmissionDoc(val canary: String, val scopes: MutableList<LedgerSc
             val canary = lines[1].removePrefix("canary "); val activeText = lines[2].removePrefix("active ")
             if (!validInstallId(canary)) throw AdmissionFailure(AdmissionError.CORRUPT)
             val scopes = ArrayList<LedgerScope>()
+            val archived = ArrayList<ArchivedLogout>()
             try {
                 for (l in lines.drop(3)) {
                     val p = l.split(' ')
-                    if (p.size !in 6..7 || p[0] != "scope" || !hex64.matches(p[1]) || !validInstallId(p[3])) throw AdmissionFailure(AdmissionError.CORRUPT)
+                    if (p.firstOrNull() == "storage") {
+                        if (p.size != 4 || !validInstallId(p[2]) || !hex64.matches(p[3])) throw AdmissionFailure(AdmissionError.CORRUPT)
+                        val row = scopes.singleOrNull { it.key == p[1] } ?: throw AdmissionFailure(AdmissionError.CORRUPT)
+                        if (row.successorNamespaceToken != null) throw AdmissionFailure(AdmissionError.CORRUPT)
+                        row.successorNamespaceToken = p[2]; row.successorSession = p[3]
+                        continue
+                    }
+                    if (p.firstOrNull() == "retired") {
+                        if (p.size != 6 || !hex64.matches(p[1]) || !hex64.matches(p[3]) || !validInstallId(p[4]) || !hex64.matches(p[5]))
+                            throw AdmissionFailure(AdmissionError.CORRUPT)
+                        val epoch = p[2].toLong()
+                        if (epoch !in 0 until CUSTODY_MAX_SAFE_INT || archived.any { it.incarnation == p[4] || it.physicalKey == p[5] })
+                            throw AdmissionFailure(AdmissionError.CORRUPT)
+                        archived.add(ArchivedLogout(p[1], epoch, p[3], p[4], p[5]))
+                        continue
+                    }
+                    if (p.size !in 6..9 || p[0] != "scope" || !hex64.matches(p[1]) || !validInstallId(p[3])) throw AdmissionFailure(AdmissionError.CORRUPT)
                     val owner = unb64(p[2]); val epoch = p[4].toLong()
                     if (!validCustodyId(owner) || epoch < 0 || epoch >= CUSTODY_MAX_SAFE_INT || p[5] !in setOf("ready", "armed", "pending")) throw AdmissionFailure(AdmissionError.CORRUPT)
                     if (workspaceScopeKey(owner, p[3]) != p[1] || scopes.any { it.key == p[1] }) throw AdmissionFailure(AdmissionError.CORRUPT)
                     val binding = p.getOrNull(6)
                     if (binding != null && (!hex64.matches(binding) || p[5] != "ready")) throw AdmissionFailure(AdmissionError.CORRUPT)
-                    scopes.add(LedgerScope(p[1], owner, p[3], epoch, p[5] == "ready", p[5] != "pending", binding))
+                    val incarnation = p.getOrNull(7)
+                    if (incarnation != null && (binding == null || !validInstallId(incarnation))) throw AdmissionFailure(AdmissionError.CORRUPT)
+                    val denied = p.size == 9
+                    if (denied && (p[8] !in setOf("logout-denied", "logout-complete") || incarnation == null || activeText == p[1])) throw AdmissionFailure(AdmissionError.CORRUPT)
+                    scopes.add(LedgerScope(p[1], owner, p[3], epoch, p[5] == "ready", p[5] != "pending", binding, incarnation, denied, p.getOrNull(8) == "logout-complete"))
                 }
             } catch (e: AdmissionFailure) { throw e } catch (_: Exception) { throw AdmissionFailure(AdmissionError.CORRUPT) }
             val active = if (activeText == "none") null else activeText
             if (active != null && scopes.none { it.key == active }) throw AdmissionFailure(AdmissionError.CORRUPT)
-            if (scopes.size > MAX_SCOPES) throw AdmissionFailure(AdmissionError.CORRUPT)
-            return AdmissionDoc(canary, scopes, active)
+            if (scopes.size > MAX_SCOPES || archived.size > MAX_SCOPES ||
+                archived.any { r -> scopes.none { it.key == r.key && it.epoch > r.epoch } } ||
+                scopes.any { row -> (row.successorNamespaceToken != null) != archived.any { it.key == row.key } ||
+                    archived.any { it.physicalKey == row.physicalKey } } || scopes.map { it.physicalKey }.distinct().size != scopes.size)
+                throw AdmissionFailure(AdmissionError.CORRUPT)
+            return AdmissionDoc(canary, scopes, active, archived)
         }
     }
 }
@@ -122,7 +163,7 @@ class WorkspaceAdmissionCore(
 ) {
     private val lock = Any()
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
-    private fun scope(s: LedgerScope) = WorkspaceScope(s.owner, s.install, s.epoch, workspaceNamespace(s.key), pathFor(s.key))
+    private fun scope(s: LedgerScope) = WorkspaceScope(s.owner, s.install, s.epoch, workspaceNamespace(s.physicalKey), pathFor(s.physicalKey))
 
     // Memoize only an exact, successfully forced document for this native
     // worker. A restart or a write that threw after rename must force the
@@ -158,7 +199,7 @@ class WorkspaceAdmissionCore(
         val c = readCanary()
         when {
             c == d.canary -> {}
-            c == null && mayComplete && d.scopes.none { it.armed } -> {
+            c == null && mayComplete && d.archivedLogouts.isEmpty() && d.scopes.none { it.armed } -> {
                 val r = try { canary.createIfAbsent(d.canary) } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
                 if (r.first != d.canary) fail(AdmissionError.AMBIGUOUS)
             }
@@ -201,15 +242,18 @@ class WorkspaceAdmissionCore(
             return Admitted(scope(s), true)
         }
         checkCanary(existing, true)
-        val wasUnarmed = existing.scopes.firstOrNull { it.key == key }?.let { !it.armed } ?: false // no reply was ever issued for it: crash between document write and canary
-        if (existing.scopes.any { !it.armed }) { existing.scopes.forEach { it.armed = true }; saveDoc(existing) } // canary verified present with the document id
+        val known = existing.scopes.firstOrNull { it.key == key }
+        if (known?.successorSession != null && !known.ready && sessionBinding(owner) != known.successorSession) fail(AdmissionError.SESSION_MISMATCH)
+        val wasUnarmed = known?.let { !it.armed } ?: false // no reply was ever issued for it: crash between document write and canary
         if (existing.scopes.any { it.install != inst }) fail(AdmissionError.INSTALL_CHANGED)
         val inUse = existing.active?.let { a -> existing.scopes.first { it.key == a } }
         if (inUse != null && inUse.key != key) fail(AdmissionError.OWNER_CONFLICT) // another owner is active; it must be invalidated (logout/opt-out) first
-        val known = existing.scopes.firstOrNull { it.key == key }
         if (known != null) {
+            if (known.logoutDenied) fail(AdmissionError.NOT_ADMITTED)
             if (known.epoch != epoch) fail(AdmissionError.EPOCH_MISMATCH) // an epoch rise needs a policy decision (new scope or purge) that is not invented here
-            if (existing.active != key) { existing.active = key; saveDoc(existing) }
+            if (existing.active != key || !known.armed) {
+                existing.active = key; known.armed = true; saveDoc(existing)
+            }
             prepare()
             return Admitted(scope(known), wasUnarmed) // create permission is issued exactly once per scope (the arming call); an armed pending scope is open-existing-and-confirm only
         }
@@ -230,7 +274,10 @@ class WorkspaceAdmissionCore(
         val key = workspaceScopeKey(owner, install())
         val s = d.scopes.firstOrNull { it.key == key && it.epoch == epoch } ?: fail(AdmissionError.NOT_ADMITTED)
         if (d.active != key) fail(AdmissionError.NOT_ADMITTED)
-        if (!s.ready) { s.ready = true; saveDoc(d) }
+        if (!s.ready) {
+            if (s.successorSession != null && sessionBinding(owner) != s.successorSession) fail(AdmissionError.SESSION_MISMATCH)
+            s.ready = true; saveDoc(d)
+        }
         scope(s)
     }
 
@@ -248,11 +295,12 @@ class WorkspaceAdmissionCore(
     // Same stable session id as the authenticated cache-v1 response. The
     // server supplies the binding online; a local registration supplies the
     // session component. Neither a legacy ledger nor cold discovery can mint it.
-    private fun sessionBinding(owner: String): String {
-        val device = try { localDeviceId() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
-        if (device == null || !validCustodyId(device) || !validCustodyId(owner)) fail(AdmissionError.SESSION_MISMATCH)
+    private fun readDeviceId(): String? = try { localDeviceId() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+    private fun bindingFor(owner: String, device: String): String {
+        if (!validCustodyId(device) || !validCustodyId(owner)) fail(AdmissionError.SESSION_MISMATCH)
         return hex(MessageDigest.getInstance("SHA-256").digest("otpanda-session-id-v1\n$owner\n$device".toByteArray(Charsets.UTF_8)))
     }
+    private fun sessionBinding(owner: String): String = bindingFor(owner, readDeviceId() ?: fail(AdmissionError.SESSION_MISMATCH))
 
     /** Called only after a live cache-v1 response for the exact admitted scope. */
     fun bindSession(owner: String, epoch: Long, serverSessionId: String): WorkspaceScope = synchronized(lock) {
@@ -261,6 +309,7 @@ class WorkspaceAdmissionCore(
         if (!hex64.matches(serverSessionId) || sessionBinding(owner) != serverSessionId) fail(AdmissionError.SESSION_MISMATCH)
         if (active.sessionBinding != serverSessionId) {
             active.sessionBinding = serverSessionId
+            active.logoutIncarnation = null
             saveDoc(d)
         }
         scope(active)
@@ -275,6 +324,177 @@ class WorkspaceAdmissionCore(
         scope(active)
     }
 
+    /** Stages an exact durable identity without deleting or denying anything.
+     * No channel calls this yet. Legacy rows get a token only after native
+     * admission and the current authenticated registration both match. */
+    internal fun captureLogoutBinding(owner: String, install: String, epoch: Long, device: String): LogoutAdmissionBinding = synchronized(lock) {
+        val d = loadDoc() ?: fail(AdmissionError.NOT_ADMITTED)
+        val active = exactActive(d, owner, epoch)
+        if (active.install != install) fail(AdmissionError.INSTALL_CHANGED)
+        if (readDeviceId() != device || active.sessionBinding != bindingFor(owner, device)) fail(AdmissionError.SESSION_MISMATCH)
+        val token = active.logoutIncarnation ?: newLogoutIncarnation().also {
+            active.logoutIncarnation = it
+            saveDoc(d)
+        }
+        LogoutAdmissionBinding(owner, install, epoch, device, token)
+    }
+
+    /** Proof only for qualification. The later native retirement must match
+     * under this lock and commit denial before erasing; callers MUST NOT use
+     * this stand-alone comparison to delete anything. */
+    internal fun matchesCapturedLogout(expected: LogoutAdmissionBinding): Boolean = synchronized(lock) {
+        checkInput(expected.owner, expected.epoch)
+        if (!validInstallId(expected.install) || !validInstallId(expected.incarnation)) fail(AdmissionError.INVALID_INPUT)
+        val d = loadDoc() ?: return@synchronized false
+        checkCanary(d, false)
+        val dev = readDeviceId()
+        if ((dev != null && dev != expected.device) || install() != expected.install) return@synchronized false
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        val active = d.scopes.firstOrNull { it.key == key } ?: return@synchronized false
+        if (custody(expected.owner).epoch != expected.epoch) return@synchronized false
+        d.active == key && active.epoch == expected.epoch && active.ready &&
+            active.sessionBinding == bindingFor(expected.owner, expected.device) && active.logoutIncarnation == expected.incarnation
+    }
+
+    /** Only a durably confirmed receipt can call this operation in the final
+     * host. Not wired to any channel. Matching + deny are one ledger commit
+     * under the same lock as admission. Denial is not evidence of file/key
+     * removal. No admission can reuse this storage while cleanup is pending. */
+    internal fun denyCapturedLogout(expected: LogoutAdmissionBinding): Boolean = synchronized(lock) {
+        checkInput(expected.owner, expected.epoch)
+        if (!validInstallId(expected.install) || !validInstallId(expected.incarnation)) fail(AdmissionError.INVALID_INPUT)
+        val d = loadDoc() ?: return@synchronized false
+        checkCanary(d, false)
+        if (install() != expected.install) return@synchronized false
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        val binding = bindingFor(expected.owner, expected.device)
+        fun denied(doc: AdmissionDoc) = doc.active != key && doc.scopes.any {
+            it.key == key && it.logoutDenied && it.epoch == expected.epoch &&
+                it.sessionBinding == binding && it.logoutIncarnation == expected.incarnation
+        }
+        // A repeated call acknowledges only its own durable denial; it can't
+        // produce a new denial or confer authority over current credentials.
+        if (denied(d)) return@synchronized true
+        if (!matchesCapturedLogout(expected)) return@synchronized false
+        val target = d.scopes.first { it.key == key }
+        target.logoutDenied = true
+        d.active = null
+        saveDoc(d)
+        val persisted = loadDoc() ?: fail(AdmissionError.UNAVAILABLE)
+        if (!denied(persisted)) fail(AdmissionError.UNAVAILABLE)
+        true
+    }
+
+    /** Native-only readback of the exact protected denial. The namespace is
+     * returned only to composed workers, never taken from Flutter. */
+    internal fun deniedLogoutNamespace(expected: LogoutAdmissionBinding): String? = synchronized(lock) {
+        checkInput(expected.owner, expected.epoch)
+        if (!validInstallId(expected.install) || !validInstallId(expected.incarnation)) fail(AdmissionError.INVALID_INPUT)
+        val doc = loadDoc() ?: return@synchronized null
+        checkCanary(doc, false)
+        if (install() != expected.install) return@synchronized null
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        val binding = bindingFor(expected.owner, expected.device)
+        val row = doc.scopes.singleOrNull {
+            it.key == key && it.logoutDenied && it.epoch == expected.epoch &&
+                it.sessionBinding == binding && it.logoutIncarnation == expected.incarnation
+        } ?: return@synchronized null
+        if (doc.active == key) return@synchronized null
+        workspaceNamespace(row.physicalKey)
+    }
+
+    internal fun logoutTerminal(expected: LogoutAdmissionBinding): Boolean = synchronized(lock) {
+        if (deniedLogoutNamespace(expected) == null) return@synchronized false
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        loadDoc()?.scopes?.singleOrNull { it.key == key }?.logoutComplete == true
+    }
+
+    /** Remove only the database files for the exact already-denied scope.
+     * Caller must have permanently retired and closed the old SQLCipher
+     * handle and stopped its writers. No path is accepted from the caller.
+     * This deliberately does not clear the denial or delete credentials.
+     * Not exposed on a channel until those remaining invariants are wired. */
+    internal fun removeDeniedLogoutDatabase(expected: LogoutAdmissionBinding, syncDirectory: DirSync,
+        verifyWriterClosed: ((java.io.File) -> Boolean)? = null): Boolean = synchronized(lock) {
+        checkInput(expected.owner, expected.epoch)
+        if (!validInstallId(expected.install) || !validInstallId(expected.incarnation)) fail(AdmissionError.INVALID_INPUT)
+        val doc = loadDoc() ?: return@synchronized false
+        checkCanary(doc, false)
+        if (install() != expected.install) return@synchronized false
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        val binding = bindingFor(expected.owner, expected.device)
+        val row = doc.scopes.singleOrNull {
+            it.key == key && it.logoutDenied && it.epoch == expected.epoch &&
+                it.sessionBinding == binding && it.logoutIncarnation == expected.incarnation
+        } ?: return@synchronized false
+        if (doc.active == key) return@synchronized false
+        val physical = row.physicalKey
+        val exactFile = java.io.File(pathFor(physical))
+        try {
+            if (verifyWriterClosed != null && !verifyWriterClosed(exactFile)) return@synchronized false
+            removeScopedDatabaseFiles(exactFile, physical, syncDirectory)
+        }
+        catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+        true
+    }
+
+    /** Database and wrapping-key steps under the same native admission lock.
+     * The key namespace is derived from the matched denial, never passed in
+     * by Dart. Do not release the denial here: seed cleanup and a terminal
+     * record still have to settle. */
+    internal fun removeDeniedLogoutStorage(expected: LogoutAdmissionBinding, syncDirectory: DirSync,
+        removeAndVerifyWrappingKey: (String) -> Unit): Boolean =
+        removeDeniedLogoutStorage(expected, syncDirectory, removeAndVerifyWrappingKey, null)
+
+    private fun removeDeniedLogoutStorage(
+        expected: LogoutAdmissionBinding,
+        syncDirectory: DirSync,
+        removeAndVerifyWrappingKey: (String) -> Unit,
+        verifyWriterClosed: ((java.io.File) -> Boolean)?,
+    ): Boolean = synchronized(lock) {
+        val namespace = deniedLogoutNamespace(expected) ?: return@synchronized false
+        if (!removeDeniedLogoutDatabase(expected, syncDirectory, verifyWriterClosed)) return@synchronized false
+        try { removeAndVerifyWrappingKey(namespace) }
+        catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+        true
+    }
+
+    /** Native completion, not an invitation to re-enroll. All three scoped
+     * removal + readback steps must succeed while the denial is held. The
+     * terminal ledger stays denied even after app restart and sign-in until
+     * a separately authorized fresh offline setup establishes a new scope. */
+    internal fun finishDeniedLogout(expected: LogoutAdmissionBinding, syncDirectory: DirSync,
+        removeAndVerifyWrappingKey: (String) -> Unit, removeAndVerifySeeds: () -> Boolean): Boolean =
+        finishDeniedLogout(expected, syncDirectory, removeAndVerifyWrappingKey, null, removeAndVerifySeeds)
+
+    internal fun finishDeniedLogout(
+        expected: LogoutAdmissionBinding,
+        syncDirectory: DirSync,
+        removeAndVerifyWrappingKey: (String) -> Unit,
+        verifyWriterClosed: ((java.io.File) -> Boolean)?,
+        removeAndVerifySeeds: () -> Boolean,
+    ): Boolean = synchronized(lock) {
+        checkInput(expected.owner, expected.epoch)
+        if (!validInstallId(expected.install) || !validInstallId(expected.incarnation)) fail(AdmissionError.INVALID_INPUT)
+        val d = loadDoc() ?: return@synchronized false
+        checkCanary(d, false)
+        if (install() != expected.install) return@synchronized false
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        val binding = bindingFor(expected.owner, expected.device)
+        fun exact(doc: AdmissionDoc) = doc.scopes.firstOrNull {
+            it.key == key && doc.active != key && it.logoutDenied && it.epoch == expected.epoch &&
+                it.sessionBinding == binding && it.logoutIncarnation == expected.incarnation
+        }
+        val target = exact(d) ?: return@synchronized false
+        if (target.logoutComplete) return@synchronized true
+        if (!removeDeniedLogoutStorage(expected, syncDirectory, removeAndVerifyWrappingKey, verifyWriterClosed)) return@synchronized false
+        if (!removeAndVerifySeeds()) return@synchronized false
+        target.logoutComplete = true
+        saveDoc(d)
+        if (loadDoc()?.let(::exact)?.logoutComplete != true) fail(AdmissionError.UNAVAILABLE)
+        true
+    }
+
     /** A separate authenticated reopen for delivery/cleanup. Never returned
      * by ordinary discovery, never lets the old epoch generate codes. */
     fun retiredForUpload(owner: String, serverSessionId: String): Pair<WorkspaceScope, String>? = synchronized(lock) {
@@ -284,6 +504,54 @@ class WorkspaceAdmissionCore(
         val mode = retiredQueue(owner, active.install, active.epoch) ?: return@synchronized null
         if (mode !in setOf("keep", "discard")) fail(AdmissionError.CORRUPT)
         scope(active) to mode
+    }
+
+    internal fun canExplicitlyStartLogoutSuccessor(old: LogoutAdmissionBinding, nextEpoch: Long, nextServerSession: String): Boolean = synchronized(lock) {
+        checkInput(old.owner, nextEpoch)
+        if (old.epoch + 1 != nextEpoch || !hex64.matches(nextServerSession)) return@synchronized false
+        val newDevice = readDeviceId() ?: return@synchronized false
+        if (newDevice == old.device || bindingFor(old.owner, newDevice) != nextServerSession) return@synchronized false
+        val doc = loadDoc() ?: return@synchronized false
+        doc.active == null && doc.archivedLogouts.size < MAX_SCOPES && custody(old.owner).epoch == nextEpoch && logoutTerminal(old)
+    }
+
+    /** Unregistered native transition. The host must independently check the
+     * exact protected old credential terminal, cleared original operation and
+     * newly confirmed explicit enrollment before supplying this proof. There
+     * is no path, wrapping namespace, or create permission in the proof. */
+    internal fun stageExplicitLogoutSuccessor(old: LogoutAdmissionBinding, nextEpoch: Long, nextServerSession: String,
+        verifyExplicitEnrollment: () -> Boolean): Boolean = synchronized(lock) {
+        checkInput(old.owner, nextEpoch)
+        if (!validInstallId(old.install) || !validInstallId(old.incarnation) || old.epoch + 1 != nextEpoch ||
+            !hex64.matches(nextServerSession)) return@synchronized false
+        val newDevice = readDeviceId() ?: return@synchronized false
+        if (newDevice == old.device || bindingFor(old.owner, newDevice) != nextServerSession) return@synchronized false
+        if (install() != old.install) return@synchronized false
+        val doc = loadDoc() ?: return@synchronized false
+        checkCanary(doc, false)
+        val key = workspaceScopeKey(old.owner, old.install)
+        if (doc.active != null && doc.active != key) return@synchronized false
+        val prior = doc.scopes.singleOrNull { it.key == key } ?: return@synchronized false
+        val oldSession = bindingFor(old.owner, old.device)
+        val archived = doc.archivedLogouts.singleOrNull { it.key == key && it.epoch == old.epoch &&
+            it.session == oldSession && it.incarnation == old.incarnation }
+        if (archived != null) return@synchronized prior.epoch == nextEpoch && prior.successorSession == nextServerSession
+        if (doc.active != null || doc.archivedLogouts.size >= MAX_SCOPES || !prior.logoutComplete || !prior.logoutDenied ||
+            prior.epoch != old.epoch || prior.sessionBinding != oldSession || prior.logoutIncarnation != old.incarnation) return@synchronized false
+        custodyOk(old.owner, nextEpoch)
+        if (!verifyExplicitEnrollment()) return@synchronized false
+        val fresh = newLogoutIncarnation()
+        val replacement = LedgerScope(key, old.owner, old.install, nextEpoch, false,
+            successorNamespaceToken = fresh, successorSession = nextServerSession)
+        if (replacement.physicalKey == prior.physicalKey || doc.scopes.any { it.physicalKey == replacement.physicalKey } ||
+            doc.archivedLogouts.any { it.physicalKey == replacement.physicalKey }) fail(AdmissionError.UNAVAILABLE)
+        doc.archivedLogouts.add(ArchivedLogout(key, old.epoch, oldSession, old.incarnation, prior.physicalKey))
+        doc.scopes[doc.scopes.indexOf(prior)] = replacement
+        saveDoc(doc)
+        val checked = loadDoc() ?: fail(AdmissionError.UNAVAILABLE)
+        if (checked.active != null || checked.scopes.singleOrNull { it.key == key }?.physicalKey != replacement.physicalKey ||
+            checked.archivedLogouts.lastOrNull()?.incarnation != old.incarnation) fail(AdmissionError.UNAVAILABLE)
+        true
     }
 
     private fun exactBoundLedger(owner: String, serverSessionId: String): Pair<AdmissionDoc, LedgerScope>? {
@@ -323,7 +591,8 @@ class WorkspaceAdmissionCore(
     }
 
     private fun publishEpoch(doc: AdmissionDoc, prior: LedgerScope, next: Long, sessionId: String): WorkspaceScope {
-        val replacement = LedgerScope(prior.key, prior.owner, prior.install, next, true, true, prior.sessionBinding)
+        val replacement = LedgerScope(prior.key, prior.owner, prior.install, next, true, true, prior.sessionBinding,
+            successorNamespaceToken = prior.successorNamespaceToken, successorSession = prior.successorSession)
         doc.scopes[doc.scopes.indexOf(prior)] = replacement
         saveDoc(doc)
         val (_, checked) = exactBoundLedger(prior.owner, sessionId) ?: fail(AdmissionError.NOT_ADMITTED)
@@ -377,6 +646,7 @@ class WorkspaceAdmissionCore(
         if (a.owner != owner) return false
         d.active = null
         a.sessionBinding = null
+        a.logoutIncarnation = null
         saveDoc(d)
         true
     }
@@ -397,4 +667,52 @@ fun admissionDocPresence(dir: java.io.File, name: String = "admission"): DocPres
         if (others.all { java.nio.file.Files.notExists(it, *nf) }) return DocPresence.ABSENT
         return if (java.nio.file.Files.isRegularFile(base, *nf) || others.drop(1).any { java.nio.file.Files.exists(it, *nf) }) DocPresence.PRESENT else DocPresence.UNKNOWN
     } catch (_: Exception) { return DocPresence.UNKNOWN }
+}
+
+/** Independent same-process check after both trusted writer drains. No
+ * open is permitted after the durable denial and writer fence. Checks only
+ * the exact OS-owned workspace paths, including still-open removed files.
+ * It does not attest files open in another process or lock new opens itself. */
+internal fun noOpenWorkspaceDescriptors(database: java.io.File,
+    descriptors: java.nio.file.Path = java.io.File("/proc/self/fd").toPath()): Boolean {
+    return try {
+        if (!database.isAbsolute) return false
+        val dir = database.parentFile?.canonicalFile ?: return false
+        val names = setOf(database.name, "${database.name}-wal", "${database.name}-shm", "${database.name}-journal")
+        repeat(2) {
+            java.nio.file.Files.newDirectoryStream(descriptors).use { listing ->
+                for (fd in listing) {
+                    val link = try { java.nio.file.Files.readSymbolicLink(fd).toString() }
+                        catch (_: java.nio.file.NoSuchFileException) { continue } // this descriptor closed after enumeration
+                    val target = java.io.File(link.removeSuffix(" (deleted)"))
+                    if (target.isAbsolute && target.name in names && target.parentFile?.canonicalFile == dir) return false
+                }
+            }
+        }
+        true
+    } catch (_: Exception) { false }
+}
+
+/** Caller holds native admission serialization and verified durable denial.
+ * All recognized sidecars are checked before any removal. Ambiguity throws;
+ * no recursive deletion, symlink following, or neighbouring namespace I/O. */
+private fun removeScopedDatabaseFiles(database: java.io.File, key: String, syncDirectory: DirSync) {
+    val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    require(database.isAbsolute && database.name == "$key.db")
+    val dir = database.parentFile ?: throw java.io.IOException("workspace directory unavailable")
+    val parent = dir.toPath()
+    if (!java.nio.file.Files.isDirectory(parent, noFollow)) throw java.io.IOException("workspace directory unavailable")
+    val paths = listOf("", "-journal", "-wal", "-shm").map { parent.resolve(database.name + it) }
+    fun existsRegular(path: java.nio.file.Path): Boolean {
+        val attrs = try {
+            java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, noFollow)
+        } catch (_: java.nio.file.NoSuchFileException) { return false }
+        if (!attrs.isRegularFile) throw java.io.IOException("workspace file ambiguous")
+        return true
+    }
+    val present = paths.filter(::existsRegular)
+    present.forEach { path -> if (existsRegular(path)) java.nio.file.Files.delete(path) }
+    // Confirm directory persistence even on retry after an interrupted delete.
+    syncDirectory.sync(dir)
+    if (paths.any { !java.nio.file.Files.notExists(it, noFollow) }) throw java.io.IOException("workspace removal not verified")
 }

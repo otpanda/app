@@ -926,6 +926,239 @@ void main() {
           .setMockMethodCallHandler(channel, null);
     },
   );
+  test('native admission stops after a delayed reply when authentication retires without coordinator invalidation', () async {
+    final reply = Completer<Object?>(), entered = Completer<void>();
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    const channel = MethodChannel('test/admission-auth-flight');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method != 'admit') throw StateError('unexpected');
+      entered.complete();
+      return reply.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final c = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(channel: channel),
+      custody: FakeSeedCustody(),
+      keys: FakeSecretStore(),
+      runtime: runtime,
+      locallyUnlocked: () => true,
+    );
+    addTearDown(() {
+      c.dispose();
+      runtime.dispose();
+    });
+    var authenticated = true;
+    final pending = c.admitAuthenticated(
+      'owner',
+      authenticated: () => authenticated,
+    );
+    await entered.future;
+    authenticated = false;
+    reply.complete({
+      'scope': {
+        'owner': 'owner',
+        'install': 'A' * 43,
+        'epoch': 0,
+        'namespace': 'workspace',
+        'path': '/never-open',
+      },
+      'createAllowed': true,
+    });
+    await pending;
+    expect(calls, ['admit']);
+    expect(c.hasLocalView, false);
+    expect(runtime.snapshot, isNull);
+  });
+  test('confirmed logout closes only the captured SQLCipher mount without invalidating native proof', () async {
+    final dir = Directory.systemTemp.createTempSync('logout-close-fixture-');
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    const channel = MethodChannel('test/logout-close-fixture');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final install = 'A' * 43;
+    final native = {
+      'owner': 'owner',
+      'install': install,
+      'epoch': 0,
+      'namespace': 'workspace',
+      'path': '${dir.path}/db',
+    };
+    var creates = 0, invalidates = 0;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'admit' => {'scope': native, 'createAllowed': ++creates == 1},
+        'confirm' => {'scope': native},
+        'discover' => {
+          'status': 'ready',
+          'scope': native,
+          'reason': null,
+          'createAllowed': false,
+        },
+        'invalidate' => {'invalidated': ++invalidates > 0},
+        _ => throw StateError('unexpected method'),
+      },
+    );
+    final c = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(channel: channel),
+      custody: FakeSeedCustody(),
+      keys: FakeSecretStore(),
+      runtime: runtime,
+      locallyUnlocked: () => true,
+    );
+    final expected = (
+      owner: 'owner',
+      install: install,
+      device: 'device',
+      epoch: 0,
+      incarnation: 'old-fixture',
+      renewalFingerprint: 'a' * 64,
+      seedKeyId: null as String?,
+    );
+    try {
+      await c.admitAuthenticated('owner');
+      final old = c.captureLogoutWriter(expected)!;
+      expect(
+        await c.closeConfirmedLogoutWriter(
+          old,
+          verifyProtectedDenial: () async => false,
+          drainExactWriters: () async => true,
+        ),
+        isFalse,
+      );
+      expect(runtime.phase, NativeOfflineWorkspacePhase.ready);
+      c.lock();
+      await c.discover();
+      expect(
+        await c.closeConfirmedLogoutWriter(
+          old,
+          verifyProtectedDenial: () async => true,
+          drainExactWriters: () async => true,
+        ),
+        isFalse,
+      );
+      expect(runtime.phase, NativeOfflineWorkspacePhase.ready);
+      final current = c.captureLogoutWriter(expected)!;
+      expect(
+        await c.closeConfirmedLogoutWriter(
+          current,
+          verifyProtectedDenial: () async => true,
+          drainExactWriters: () async => false,
+        ),
+        isFalse,
+      );
+      expect(runtime.phase, NativeOfflineWorkspacePhase.ready);
+      expect(
+        await c.closeConfirmedLogoutWriter(
+          current,
+          verifyProtectedDenial: () async => true,
+          drainExactWriters: () async => true,
+        ),
+        isTrue,
+      );
+      expect(runtime.phase, NativeOfflineWorkspacePhase.locked);
+      expect(runtime.syncStore, isNull);
+      expect(invalidates, 0, reason: 'preserve native ownership evidence');
+    } finally {
+      c.dispose();
+      runtime.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('logout waits for an import provision outside the sync mount', () async {
+    final dir = Directory.systemTemp.createTempSync('logout-held-import-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
+    addTearDown(runtime.dispose);
+    const channel = MethodChannel('test/logout-held-import');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final install = 'A' * 43;
+    final native = {
+      'owner': 'owner',
+      'install': install,
+      'epoch': 0,
+      'namespace': 'workspace',
+      'path': '${dir.path}/db',
+    };
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'admit' => {'scope': native, 'createAllowed': true},
+        'confirm' => {'scope': native},
+        _ => throw StateError('Unexpected method'),
+      },
+    );
+    final custody = FakeSeedCustody();
+    final c = NativeWorkspaceCoordinator(
+      admission: NativeWorkspaceAdmission(channel: channel),
+      custody: custody,
+      keys: FakeSecretStore(),
+      runtime: runtime,
+      locallyUnlocked: () => true,
+    );
+    addTearDown(c.dispose);
+    final entered = Completer<void>(), release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    custody.afterProvision = () async {
+      entered.complete();
+      await release.future;
+    };
+    await c.admitAuthenticated('owner');
+    runtime.publishAuthenticated(
+      NativeWorkspaceSnapshot(
+        ownerId: 'owner',
+        installId: install,
+        epoch: 0,
+        savedAtMs: 59000,
+        entries: const [],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      ),
+    );
+    final account = OtpAccount(
+      issuer: 'Synthetic',
+      accountName: 'test',
+      secret: Uint8List.fromList(List.filled(20, 9)),
+    );
+    final inFlight = runtime.addKeysOffline([account]);
+    await entered.future;
+    final expected = (
+      owner: 'owner',
+      install: install,
+      device: 'device',
+      epoch: 0,
+      incarnation: 'old-fixture',
+      renewalFingerprint: 'a' * 64,
+      seedKeyId: null as String?,
+    );
+    final writer = c.captureLogoutWriter(expected)!;
+    Future<bool> close(Duration timeout) => c.closeConfirmedLogoutWriter(
+      writer,
+      verifyProtectedDenial: () async => true,
+      drainExactWriters: () async => true,
+      runtimeDrainTimeout: timeout,
+    );
+    expect(await close(const Duration(milliseconds: 15)), isFalse);
+    expect(File('${dir.path}/db').existsSync(), isTrue);
+    expect(runtime.phase, NativeOfflineWorkspacePhase.ready);
+    expect(await runtime.addKeysOffline([account]), isFalse);
+    release.complete();
+    await inFlight;
+    expect(await close(const Duration(seconds: 2)), isTrue);
+    expect(runtime.phase, NativeOfflineWorkspacePhase.locked);
+  });
+
   test(
     'discovery rejects forged create authority and malformed scope',
     () async {

@@ -13,7 +13,11 @@ sealed class WkReply {
     object NotImplemented : WkReply()
 }
 
-class WrappingKeyChannelHandler(private val core: WrappingKeyCore) {
+class WrappingKeyChannelHandler(
+    private val core: WrappingKeyCore,
+    /** Native worker only, after a protected logout denial. */
+    private val logoutFenced: (String) -> Boolean = { false },
+) {
     private val known = setOf("wrappingKeyRead", "wrappingKeyCreate", "wrappingKeyDelete")
     private fun bad() = WkReply.Err("unavailable", false)
 
@@ -23,6 +27,7 @@ class WrappingKeyChannelHandler(private val core: WrappingKeyCore) {
         try {
             if (method !in known) return WkReply.NotImplemented
             val ns = a?.get("namespace") as? String ?: return bad()
+            if (logoutFenced(ns)) return bad()
             return when (method) {
                 "wrappingKeyRead" -> {
                     if (a.keys != setOf("namespace")) return bad()
