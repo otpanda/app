@@ -62,10 +62,11 @@ class ProductShell extends StatefulWidget {
   final ReadWorkspaceController controller;
   final OrganizationStore? organization;
   final VoidCallback? onOrganizationChanged;
-  final Future<bool> Function()? saveOrganization;
+  final Future<bool> Function(OrganizationStore source)? saveOrganization;
 
   /// Saves one complete Tags dialog draft and classifies its outcome.
-  final Future<TagSaveResult> Function()? saveOrganizationQuietly;
+  final Future<TagSaveResult> Function(OrganizationStore source)?
+  saveOrganizationQuietly;
   final bool showTileTags;
   final bool organizationBusy;
   final ValueListenable<int>? tagDialogEpoch;
@@ -1774,7 +1775,7 @@ class _ProductShellState extends State<ProductShell>
         final undo = org.rollbackIfUnchanged(saved);
         TagSaveResult result;
         try {
-          result = await save();
+          result = await save(org);
         } catch (_) {
           result = const TagSaveResult(
             TagSaveState.unconfirmed,
@@ -2350,6 +2351,7 @@ class _ProductShellState extends State<ProductShell>
       try {
         ids = org?.preferencesFor(e.id).tagIds ?? {};
       } catch (_) {}
+      final save = widget.saveOrganization;
       return AccountDetailsPage(
         key: ValueKey('details/$owner/${e.id}'),
         entry: e,
@@ -2361,7 +2363,7 @@ class _ProductShellState extends State<ProductShell>
         editTags: org == null || widget.organizationBusy
             ? null
             : (draft) => editAccountTags({e.id}, staged: draft),
-        onOrganizationSaved: widget.saveOrganization,
+        onOrganizationSaved: save == null || org == null ? null : () => save(org),
         onClose: closeDetails,
         tags: [
           for (final t in org?.tags ?? <PersonalTag>[])
@@ -2675,7 +2677,7 @@ class _ProductShellState extends State<ProductShell>
       final owner = widget.controller.store.ownerId;
       final undo = store.rollbackIfUnchanged(before);
       unawaited(() async {
-        final saved = await save().catchError((Object _) => false);
+        final saved = await save(store).catchError((Object _) => false);
         if (!saved &&
             mounted &&
             widget.controller.store.ownerId == owner &&

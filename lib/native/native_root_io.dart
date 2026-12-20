@@ -2029,6 +2029,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   return CachedOrganizationView(
                     view.body,
                     ownedEntryIds: view.ownedIds,
+                    preferWhenRestored: view.optimistic,
                     enqueue: enqueue == null
                         ? null
                         : (draft) async =>

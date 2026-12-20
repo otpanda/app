@@ -479,6 +479,68 @@ void main() {
     },
   );
 
+  test(
+    'an edit queued during an active pass drains without reconnect',
+    () async {
+      final first = Completer<WorkspaceMetadataReply>();
+      final requests = <Map<String, Object?>>[];
+      final (runtime, mount) = await openMount(
+        request: (_, body) async {
+          requests.add(body);
+          if (requests.length == 1) return first.future;
+          return WorkspaceMetadataReply(
+            200,
+            jsonEncode({
+              'tagWinners': [
+                for (final tag in body['tagEdits'] as List)
+                  {...tag as Map, 'deleted': false},
+              ],
+            }),
+          );
+        },
+        onRollback: (_) => fail('No rejection was confirmed'),
+      );
+      expect(mount.queuePinned('own', false), isTrue);
+      await settle();
+      expect(requests, hasLength(1));
+      final projection = mount.captureOrganizationProjection()!;
+      expect(
+        projection.enqueue!(
+          jsonEncode({
+            'revision': 1,
+            'document': {
+              'tags': [
+                {'id': 't1', 'label': 'Renamed during replay'},
+              ],
+              'entries': [],
+            },
+          }),
+        ),
+        isTrue,
+      );
+      await settle();
+      expect(
+        requests,
+        hasLength(1),
+        reason: 'never overlap organization passes',
+      );
+      expect(runtime.organizationOutbox!.pending(), hasLength(2));
+      first.complete(
+        WorkspaceMetadataReply(
+          200,
+          jsonEncode({'winners': requests.first['edits']}),
+        ),
+      );
+      await settle();
+      expect(requests, hasLength(2));
+      expect(
+        (requests.last['tagEdits'] as List).single['value'],
+        'Renamed during replay',
+      );
+      expect(runtime.organizationOutbox!.pending(), isEmpty);
+    },
+  );
+
   test('a typed permanent rejection rolls back with a warning', () async {
     var rollbacks = 0;
     final (runtime, mount) = await openMount(

@@ -90,7 +90,9 @@ final class NativeWorkspaceSyncMount {
   void foregroundAway() => _stop();
   void foregroundRestored() {
     _changed();
-    if (_uploadingOrganizationPass && _store != null) _reconnectPending = true;
+    if (_uploadingOrganizationPass && _store != null) {
+      _organizationPassRequested = true;
+    }
   }
 
   /// Fetches the authenticated bootstrap. Null disables the fetch.
@@ -119,7 +121,7 @@ final class NativeWorkspaceSyncMount {
   WorkspaceSyncNudger? _nudger;
   DurableWorkspaceSyncStore? _store;
   bool _uploadingOrganizationPass = false;
-  bool _reconnectPending = false;
+  bool _organizationPassRequested = false;
   bool _bootstrapHadSnapshot = false;
 
   /// Queues a rename or account change made while the server is unreachable.
@@ -236,7 +238,7 @@ final class NativeWorkspaceSyncMount {
         createdAt: _creationProof(snap),
       );
       if (intents.isEmpty) return true;
-      nudge();
+      _nudgeOrganization();
       return true;
     } catch (_) {
       return false;
@@ -272,7 +274,12 @@ final class NativeWorkspaceSyncMount {
 
   /// A projected draft is valid only against the observed local document,
   /// the same mounted database, and the same entry incarnations.
-  ({String body, Set<String> ownedIds, bool Function(String)? enqueue})?
+  ({
+    String body,
+    Set<String> ownedIds,
+    bool optimistic,
+    bool Function(String)? enqueue,
+  })?
   captureOrganizationProjection() {
     if (!runtime.canPresentOrEdit) return null;
     try {
@@ -290,7 +297,8 @@ final class NativeWorkspaceSyncMount {
           'ranking': const <Object?>[],
         }),
         ownedIds: Set.unmodifiable(owned),
-        enqueue: !outbox.hasOptimisticProjection || incarnations == null
+        optimistic: outbox.hasOptimisticProjection,
+        enqueue: incarnations == null
             ? null
             : (body) {
                 final currentOutbox = runtime.organizationOutbox;
@@ -341,7 +349,7 @@ final class NativeWorkspaceSyncMount {
       final owned = _ownedEntryIds();
       final incs =
           runtime.syncStore?.incarnations() ?? const <String, String>{};
-      outbox.applyDraft(
+      final queued = outbox.applyDraft(
         expected: observed ?? outbox.projection(owned),
         draft: {
           'tags': doc['tags'] ?? const <Object?>[],
@@ -357,7 +365,7 @@ final class NativeWorkspaceSyncMount {
         stamp: () => _newStamp(snap),
         createdAt: _creationProof(snap),
       );
-      nudge();
+      if (queued.isNotEmpty) _nudgeOrganization();
       return true;
     } catch (_) {
       return false;
@@ -535,11 +543,18 @@ final class NativeWorkspaceSyncMount {
     if (n != null) unawaited(_trackWriter(n.nudge()));
   }
 
+  void _nudgeOrganization() {
+    // The active pass can already have captured the old intent list.
+    // Coalesce one follow-up, even if the connection never drops again.
+    if (_uploadingOrganizationPass) _organizationPassRequested = true;
+    nudge();
+  }
+
   /// A verified reconnect deserves a pass even if the last offline attempt
   /// is still returning. Coalesce reconnects during that attempt into one.
   void connectionRestored() {
     if (_uploadingOrganizationPass) {
-      _reconnectPending = true;
+      _organizationPassRequested = true;
     } else {
       nudge();
     }
@@ -564,8 +579,8 @@ final class NativeWorkspaceSyncMount {
       if (allowed()) await _drainOrganization(allowed);
     } finally {
       _uploadingOrganizationPass = false;
-      if (_reconnectPending) {
-        _reconnectPending = false;
+      if (_organizationPassRequested) {
+        _organizationPassRequested = false;
         if (_store != null) nudge();
       }
     }
@@ -732,7 +747,7 @@ final class NativeWorkspaceSyncMount {
     if (oldNudger != null) unawaited(_trackWriter(oldNudger.stopAndDrain()));
     _nudger = null;
     _store = null;
-    _reconnectPending = false;
+    _organizationPassRequested = false;
   }
 
   @visibleForTesting

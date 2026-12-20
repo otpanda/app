@@ -91,18 +91,20 @@ class _ReadTransport implements SessionTransport {
   Future<void> close() async {}
 }
 
-/// A device-local organization view. When [enqueue] is present, use the
-/// durable projection for display even when the server session is restored.
-/// A draft based on that projection must never be sent as a live replacement.
+/// An admitted device-local view, never an authenticated server document.
+/// [preferWhenRestored] keeps pending work visible when transport returns.
+/// [enqueue] is the only allowed save route for a draft from this view.
 final class CachedOrganizationView {
   const CachedOrganizationView(
     this.body, {
     this.ownedEntryIds = const {},
+    this.preferWhenRestored = false,
     this.enqueue,
   });
 
   final String body;
   final Set<String> ownedEntryIds;
+  final bool preferWhenRestored;
   final Future<bool> Function(String draft)? enqueue;
 }
 
@@ -562,12 +564,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   int? overviewPreparedRevision;
   String? settingChange;
   bool securityOpen = false;
-  final organization = OrganizationStore();
+  var organization = OrganizationStore();
   bool organizationReady = false, organizationBusy = false;
   OrganizationStore? _offlineOrganization;
 
   int _cachedOrganizationReadVersion = 0;
-  Future<bool> Function(String)? _enqueueProjectedOrganization;
+  Future<bool> Function(String)? _enqueueCachedOrganization;
+  bool _preferCachedOrganization = false;
 
   bool _canShowCachedOrganization(String owner) =>
       widget.cachedOrganizationAllowed?.call(owner) ?? true;
@@ -613,7 +616,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         return;
       }
       final prior = _offlineOrganization;
-      final wasProjected = _enqueueProjectedOrganization != null;
+      final wasPreferred = _preferCachedOrganization;
       OrganizationStore? next;
       Future<bool> Function(String)? enqueue;
       if (owner != null && view != null && _canShowCachedOrganization(owner)) {
@@ -681,8 +684,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }
       }
       _offlineOrganization = next;
-      _enqueueProjectedOrganization = enqueue;
-      if (!identical(prior, next) || wasProjected != (enqueue != null)) {
+      _enqueueCachedOrganization = enqueue;
+      _preferCachedOrganization =
+          next != null && view?.preferWhenRestored == true;
+      if (!identical(prior, next) ||
+          wasPreferred != _preferCachedOrganization) {
         setState(() {});
       }
     }
@@ -712,7 +718,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   };
 
   bool get _usesDeviceOrganization =>
-      _enqueueProjectedOrganization != null ||
+      _preferCachedOrganization ||
       (status != 'restored' && widget.cachedOrganizationRead != null);
 
   /// Use the encrypted queue's projection while edits are pending, even
@@ -887,8 +893,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     });
     organization.clear();
+    organization = OrganizationStore();
     _offlineOrganization = null;
-    _enqueueProjectedOrganization = null;
+    _enqueueCachedOrganization = null;
+    _preferCachedOrganization = false;
     _requestedOrganizationAdmission = null;
     organizationReady = false;
     organizationBusy = false;
@@ -2123,7 +2131,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     });
     organizationSnapshot++;
     organizationReady = true;
-    if (_enqueueProjectedOrganization != null) _updateCachedOrganization();
+    if (_preferCachedOrganization) _updateCachedOrganization();
   }
 
   Future<void> checkTagChanges() async {
@@ -2146,11 +2154,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
-  Future<TagSaveResult> saveOrganizationQuietly() async {
+  Future<TagSaveResult> saveOrganizationQuietly(
+    OrganizationStore editing,
+  ) async {
     final owner = tagOwner;
-    final editing = _editingOrganization;
     if (owner == null ||
-        editing == null ||
+        !identical(editing, _editingOrganization) ||
         organizationBusy ||
         tagWriteInFlight) {
       return const TagSaveResult(
@@ -2160,7 +2169,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     final epoch = organizationEpoch;
     final sentRevision = editing.revision;
-    final enqueue = _enqueueProjectedOrganization;
+    final authenticatedDraft = identical(editing, organization);
+    final enqueue = _enqueueCachedOrganization;
     // If an earlier save is still unconfirmed, don't silently rebase this
     // new edit if it loses the revision check. Show the refreshed list instead.
     final priorUnconfirmed = tagCheckNeeded;
@@ -2175,8 +2185,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         'revision': sentRevision,
         'document': editing.document(),
       });
-      if (enqueue != null) {
-        final kept = await enqueue(body);
+      if (!authenticatedDraft) {
+        final kept = await enqueue?.call(body) ?? false;
         if (current()) _updateCachedOrganization();
         return kept
             ? const TagSaveResult(TagSaveState.queued)
@@ -2257,21 +2267,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
-  Future<bool> saveOrganization() async {
-    final editing = _editingOrganization;
-    if (editing == null || organizationBusy || tagWriteInFlight) {
+  Future<bool> saveOrganization(OrganizationStore editing) async {
+    if (!identical(editing, _editingOrganization) ||
+        organizationBusy ||
+        tagWriteInFlight) {
       return false;
     }
     final epoch = organizationEpoch;
-    final enqueue = _enqueueProjectedOrganization;
+    final authenticatedDraft = identical(editing, organization);
+    final enqueue = _enqueueCachedOrganization;
     setState(() => organizationBusy = true);
     try {
       final body = jsonEncode({
         'revision': editing.revision,
         'document': editing.document(),
       });
-      if (enqueue != null) {
-        final kept = await enqueue(body);
+      if (!authenticatedDraft) {
+        final kept = await enqueue?.call(body) ?? false;
         if (!mounted || epoch != organizationEpoch) return false;
         _updateCachedOrganization();
         if (!kept) {
@@ -3458,9 +3470,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         organizationMessage: message,
         organizationMessageIsError: messageIsError,
         onOrganizationMessageDismissed: () => setState(() => message = ''),
-        onOrganizationChanged: () {
-          unawaited(saveOrganization().catchError((Object _) => false));
-        },
         saveOrganization: saveOrganization,
         saveOrganizationQuietly: saveOrganizationQuietly,
         showTileTags: tileDisplay.showTags,
