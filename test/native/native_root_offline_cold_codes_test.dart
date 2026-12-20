@@ -96,6 +96,8 @@ void main() {
     'focus-copy',
     'focus-local-edit',
     'focus-offline-tags-remount',
+    'focus-offline-tags-reconnect',
+    'focus-offline-tags-reconnect-lost-reply',
     'focus-local-read',
     'focus-biometric-grace',
     'disconnect',
@@ -134,6 +136,8 @@ void main() {
       var bindingReadsHeld = 0, recoveryCalls = 0;
       var retiredBindingSession = false;
       final focus = action.startsWith('focus-') || lateBinding;
+      final reconnectTags = action.startsWith('focus-offline-tags-reconnect');
+      final loseTagReply = action.endsWith('-lost-reply');
       var bindingCalls = 0;
       var checkedBinding = false;
       final lockedRollover = action.endsWith('-offline-rollover');
@@ -343,6 +347,11 @@ void main() {
           sent = <Object?>[],
           uploaded = <Object?>[];
       final deliveredMetadata = <String>{};
+      final deliveredTagEdits = <Map<String, Object?>>[];
+      String? remoteTagId, remoteTagLabel;
+      var remoteMembership = false, remotePinned = true, holdTagReplay = false;
+      var organizationPuts = 0;
+      Map<String, Object?>? lostCreate;
       final notice = {
         'keyId': 'a' * 32,
         'installId': install,
@@ -690,6 +699,68 @@ void main() {
               }),
             );
           }
+          if (online &&
+              reconnectTags &&
+              method == 'PUT' &&
+              path == '/v1/manage/organization') {
+            organizationPuts++;
+            return const SessionResponse(409, '{}');
+          }
+          if (online &&
+              reconnectTags &&
+              path == '/v1/manage/workspace/metadata' &&
+              method == 'POST') {
+            final json = jsonDecode(body!) as Map;
+            final isDefinition = json.containsKey('tagEdits');
+            final key = isDefinition ? 'tagEdits' : 'edits';
+            final edit = Map<String, Object?>.from(
+              (json[key] as List).single as Map,
+            );
+            if (holdTagReplay) return const SessionResponse(503, '{}');
+            deliveredTagEdits.add(edit);
+            if (isDefinition) {
+              if (edit['action'] == 'createTag') {
+                if (lostCreate != null) {
+                  expectSync(edit, lostCreate);
+                } else {
+                  remoteTagId = edit['tag'] as String;
+                  remoteTagLabel = edit['value'] as String;
+                  if (loseTagReply) {
+                    lostCreate = edit;
+                    holdTagReplay = true;
+                    return const SessionResponse(503, '{}');
+                  }
+                }
+              } else if (edit['action'] == 'renameTag' &&
+                  edit['tag'] == remoteTagId) {
+                remoteTagLabel = edit['value'] as String;
+              } else {
+                return const SessionResponse(422, '{"error":"tag_missing"}');
+              }
+              return SessionResponse(
+                200,
+                jsonEncode({
+                  'tagWinners': [
+                    {...edit, 'deleted': false},
+                  ],
+                }),
+              );
+            }
+            if (edit['field'] == 'pinned') {
+              remotePinned = edit['value'] as bool;
+            } else if (remoteTagId != null &&
+                edit['field'] == 'tag/$remoteTagId') {
+              remoteMembership = edit['value'] as bool;
+            } else {
+              return const SessionResponse(422, '{"error":"tag_missing"}');
+            }
+            return SessionResponse(
+              200,
+              jsonEncode({
+                'winners': [edit],
+              }),
+            );
+          }
           if (focus && online) {
             final body = switch (path) {
               '/v1/manage/entries' => {
@@ -713,7 +784,41 @@ void main() {
               '/v1/manage/unassigned' ||
               '/v1/manage/unassigned-context' => {'records': []},
               '/v1/manage/sources' => {'sources': []},
-              '/v1/manage/organization' => pinnedDocument,
+              '/v1/manage/organization' =>
+                remoteTagId == null
+                    ? pinnedDocument
+                    : {
+                        ...pinnedDocument,
+                        'revision': 1 + deliveredTagEdits.length,
+                        'tags': [
+                          {'id': remoteTagId, 'label': remoteTagLabel},
+                        ],
+                        'entries': [
+                          {
+                            'entryId': entry,
+                            'pinned': remotePinned,
+                            'tagIds': [if (remoteMembership) remoteTagId],
+                          },
+                        ],
+                      },
+              '/v1/manage/workspace/bootstrap' when reconnectTags => {
+                'revision': 'synthetic-organization-bootstrap',
+                'complete': true,
+                'entries': [
+                  {
+                    'entry': entry,
+                    'role': 'owner',
+                    'incarnation': 'focus-pinned',
+                    'winners': [],
+                  },
+                  {
+                    'entry': second,
+                    'role': 'owner',
+                    'incarnation': 'focus-other',
+                    'winners': [],
+                  },
+                ],
+              },
               _ => null,
             };
             if (body != null) return SessionResponse(200, jsonEncode(body));
@@ -1046,13 +1151,16 @@ void main() {
         expect(digits, findsOneWidget);
         expect(pinned(), isTrue);
         expect(pinsFirst(), isTrue);
-        if (action == 'focus-offline-tags-remount') {
+        if (action == 'focus-offline-tags-remount' || reconnectTags) {
           const original = 'Fictional project';
           const renamed = 'Fictional project renamed';
+          const editedOnReconnect = 'Fictional project revised on reconnect';
           final requestsAtDisconnect = bearerCalls;
           Future<void> openTags() async {
-            await t.longPress(find.text('Synthetic service'));
-            await settleUi();
+            if (find.byTooltip('Tags').evaluate().isEmpty) {
+              await t.longPress(find.text('Synthetic service'));
+              await settleUi();
+            }
             await t.tap(find.byTooltip('Tags'));
             await settleUi();
             expect(find.byTooltip('Create tag'), findsOneWidget);
@@ -1153,6 +1261,149 @@ void main() {
             after.where((record) => record['action'] != 'renameTag'),
             before,
           );
+          if (!reconnectTags) return;
+
+          await t.pumpWidget(root());
+          await settleUi();
+          expect(session.phase, NativeSessionPhase.offline);
+          expect(tagId(renamed), id);
+          expect(deliveredTagEdits, isEmpty);
+          online = true;
+          await session.forceRenew();
+          var stillExpected = after;
+          if (loseTagReply) {
+            await settleUi();
+            expect(deliveredTagEdits, hasLength(1));
+            expect(readQueue(), after, reason: 'a lost reply confirms nothing');
+            expect(remoteTagLabel, original);
+            expect(remoteMembership, isFalse);
+            expect(
+              tagId(renamed),
+              id,
+              reason: 'the queued rename stays visible',
+            );
+            expect(session.phase, NativeSessionPhase.signedIn);
+            expect(find.byKey(const Key('tags-failure')), findsNothing);
+            // Even though the session restored, drafts from this view have
+            // not been confirmed by the server and must stay in the queue.
+            await openTags();
+            expect(
+              t
+                  .widget<IconButton>(
+                    find.byWidgetPredicate(
+                      (w) => w is IconButton && w.tooltip == 'Rename $renamed',
+                    ),
+                  )
+                  .onPressed,
+              isNotNull,
+            );
+            await t.tap(find.byTooltip('Rename $renamed'));
+            await settleUi();
+            await t.enterText(find.byType(TextFormField), editedOnReconnect);
+            await t.tap(find.widgetWithText(FilledButton, 'Save'));
+            await settleUi();
+            expect(
+              find.textContaining('Saved on this device for sync'),
+              findsOneWidget,
+            );
+            expect(tagId(editedOnReconnect), id);
+            await t.tap(find.text('Done'));
+            await settleUi();
+            if (find.byTooltip('Unpin').evaluate().isEmpty) {
+              await t.longPress(find.text('Synthetic service'));
+              await settleUi();
+            }
+            await t.tap(find.byTooltip('Unpin'));
+            await settleUi();
+            expect(pinned(), isFalse);
+            stillExpected = readQueue();
+            expect(stillExpected, hasLength(5));
+            expect(stillExpected, containsAll(after));
+            expect(
+              stillExpected.singleWhere(
+                (edit) =>
+                    edit['action'] == 'renameTag' &&
+                    edit['value'] == editedOnReconnect,
+              )['tag'],
+              id,
+            );
+            expect(
+              stillExpected.singleWhere(
+                (edit) => edit['action'] == 'pin',
+              )['value'],
+              isFalse,
+            );
+            expect(organizationPuts, 0);
+            online = false;
+            await session.forceRenew();
+            await settleUi();
+            holdTagReplay = false;
+            online = true;
+            await session.forceRenew();
+          }
+          final deliveryCount = loseTagReply ? 6 : 3;
+          for (var i = 0; i < 4; i++) {
+            await settleUi();
+            if (deliveredTagEdits.length == deliveryCount &&
+                readQueue().isEmpty) {
+              break;
+            }
+          }
+          expect(session.phase, NativeSessionPhase.signedIn);
+          expect(deliveredTagEdits, hasLength(deliveryCount));
+          expect(deliveredTagEdits.first['action'], 'createTag');
+          if (loseTagReply) {
+            expect(deliveredTagEdits[1], deliveredTagEdits.first);
+          }
+          final acknowledged = deliveredTagEdits.skip(loseTagReply ? 1 : 0);
+          for (final operation in stillExpected) {
+            final edit = acknowledged.singleWhere(
+              (sent) => sent['operation'] == operation['operation'],
+            );
+            expect(edit['owner'], owner);
+            expect(edit['device'], operation['device']);
+            expect(edit['editedAt'], operation['editedAt']);
+            expect(edit['value'], operation['value']);
+            if (operation['action'] == 'membership') {
+              expect(edit['entry'], entry);
+              expect(edit['incarnation'], 'focus-pinned');
+              expect(edit['field'], 'tag/$id');
+            } else if (operation['action'] == 'pin') {
+              expect(edit['entry'], entry);
+              expect(edit['incarnation'], 'focus-pinned');
+              expect(edit['field'], 'pinned');
+            } else {
+              expect(edit['tag'], id);
+              expect(edit['action'], operation['action']);
+            }
+          }
+          expect(remoteTagId, id);
+          final finalLabel = loseTagReply ? editedOnReconnect : renamed;
+          expect(remoteTagLabel, finalLabel);
+          expect(remotePinned, !loseTagReply);
+          expect(organizationPuts, 0);
+          expect(remoteMembership, isTrue);
+          expect(readQueue(), isEmpty);
+          await session.forceRenew();
+          await settleUi();
+          expect(
+            deliveredTagEdits,
+            hasLength(deliveryCount),
+            reason: 'confirmed edits do not replay',
+          );
+          expect(shell().organization!.preferencesFor(entry).tagIds, {id});
+          expect(digits, findsOneWidget);
+          expect(pinned(), !loseTagReply);
+          expect(pinsFirst(), !loseTagReply);
+          await openTags();
+          final savedTag = find.ancestor(
+            of: find.text(finalLabel),
+            matching: find.byType(CheckboxListTile),
+          );
+          expect(t.widget<CheckboxListTile>(savedTag).value, isTrue);
+          expect(find.byKey(const Key('tags-failure')), findsNothing);
+          await t.pumpWidget(const SizedBox.shrink());
+          await settleUi();
           return;
         }
         if (lockedRollover) {

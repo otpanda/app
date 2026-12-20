@@ -2008,6 +2008,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   final foreground = _foregroundLease();
                   bool current() =>
                       foreground() &&
+                      !_signingOut &&
                       workspace.hasLocalView &&
                       controller.identityEpoch == identityEpoch &&
                       localLock.lockGeneration == lockGeneration &&
@@ -2022,7 +2023,24 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                       !current()) {
                     return null;
                   }
-                  return workspaceSync.savedOrganizationBody();
+                  final view = workspaceSync.captureOrganizationProjection();
+                  if (view == null) return null;
+                  final enqueue = view.enqueue;
+                  return CachedOrganizationView(
+                    view.body,
+                    ownedEntryIds: view.ownedIds,
+                    preferWhenRestored: view.optimistic,
+                    enqueue: enqueue == null
+                        ? null
+                        : (draft) async =>
+                              current() &&
+                              await workspace.verifyMountedAuthority(
+                                scope,
+                                permitRetiredUpload: false,
+                              ) &&
+                              current() &&
+                              enqueue(draft),
+                  );
                 },
                 initialCodesFrequency: workspace.initialCodesFrequency,
                 onWorkspaceReady: workspace.bind,

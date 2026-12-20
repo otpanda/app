@@ -11,6 +11,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_connect.dart';
@@ -157,10 +158,17 @@ class Bridge
 class _OrganizationContinuityFixture extends Bridge
     implements SessionContinuityBridge {
   Completer<SessionResponse>? firstOrganization;
+  bool allOrganizationReadsUnavailable = false;
   VoidCallback? onOrganizationGet;
   @override
   Future<SessionResponse> organize(String method, String body) {
-    if (method == 'GET') onOrganizationGet?.call();
+    if (method == 'GET') {
+      onOrganizationGet?.call();
+      if (allOrganizationReadsUnavailable) {
+        organizationReads++;
+        return Future.value(const SessionResponse(503, '{}'));
+      }
+    }
     if (method == 'GET' &&
         organizationReads == 0 &&
         firstOrganization != null) {
@@ -698,6 +706,110 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'Details rejects a staged cache draft after identical live content arrives',
+    (t) async {
+      final admissionChange = ValueNotifier<bool>(false);
+      addTearDown(admissionChange.dispose);
+      final token = Object();
+      final b = _OrganizationContinuityFixture()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..firstOrganization = (Completer<SessionResponse>()
+          ..complete(const SessionResponse(503, '{}')))
+        ..entries = [
+          {
+            'entry_id': 'a',
+            'service_name': 'Account',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..cloud = {
+          'revision': 5,
+          'tags': [
+            {'id': 'work', 'label': 'Work'},
+          ],
+          'entries': [
+            {
+              'entryId': 'a',
+              'pinned': false,
+              'tagIds': ['work'],
+            },
+          ],
+          'ranking': [],
+        };
+      var queued = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            accountOnly: true,
+            workspaceEnabled: true,
+            entryEditEnabled: true,
+            clock: () => 100000,
+            navigation: 'accounts/YQ',
+            organizationAdmissionChanges: admissionChange,
+            organizationAdmission: () => admissionChange.value
+                ? (owner: 'synthetic', token: token)
+                : null,
+            cachedOrganizationRead: (_) => CachedOrganizationView(
+              jsonEncode({...b.cloud, 'revision': 4}),
+              ownedEntryIds: {'a'},
+              enqueue: (_) async {
+                queued++;
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final details = find.byType(AccountDetailsPage);
+      final device = t.widget<AccountDetailsPage>(details).organization!;
+      expect(device.revision, 4);
+      await t.tap(find.byKey(const Key('entry-edit')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Remove Work'));
+      await t.pumpAndSettle();
+      expect(b.attemptedOrganizationWrites, 0);
+      admissionChange.value = true;
+      await t.pumpAndSettle();
+      final live = t.widget<AccountDetailsPage>(details).organization!;
+      expect(live, isNot(same(device)));
+      expect(live.revision, 5);
+      expect(live.document(), device.document());
+      await t.tap(find.byKey(const Key('entry-save')));
+      await t.pumpAndSettle();
+      expect(
+        b.attemptedOrganizationWrites,
+        0,
+        reason: 'never promote a staged device draft',
+      );
+      expect(queued, 0, reason: 'the retired draft must be reopened');
+      expect(live.preferencesFor('a').tagIds, {'work'});
+      expect(device.preferencesFor('a').tagIds, {'work'});
+      expect(
+        find.textContaining('The tags view was refreshed.'),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const Key('entry-cancel')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('entry-edit')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Remove Work'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('entry-save')));
+      await t.pumpAndSettle();
+      expect(
+        b.attemptedOrganizationWrites,
+        1,
+        reason: 'the fresh live draft may save',
+      );
+      expect(b.organizationWrites, 1);
+      expect((b.cloud['entries'] as List).single['tagIds'], isEmpty);
+      expect(queued, 0);
+    },
+  );
   testWidgets(
     'Details reports unconfirmed tags when a successful PUT cannot reload',
     (t) async {
@@ -1371,6 +1483,7 @@ void main() {
       );
       // The cached copy follows the bridge document: a queued save updates
       // it the way the outbox projection would.
+      var queueWrites = 0;
       b.cloud = {
         'revision': 4,
         'tags': [],
@@ -1388,7 +1501,20 @@ void main() {
             cachedOrganizationChanges: changes,
             cachedOrganizationRead: (owner) =>
                 owner == 'synthetic' && changes.value
-                ? jsonEncode(b.cloud)
+                ? CachedOrganizationView(
+                    jsonEncode(b.cloud),
+                    ownedEntryIds: {'a', 'z'},
+                    enqueue: (body) async {
+                      queueWrites++;
+                      b.cloud = {
+                        ...(jsonDecode(body)['document']
+                            as Map<String, dynamic>),
+                        'revision': 4,
+                        'ranking': [],
+                      };
+                      return true;
+                    },
+                  )
                 : null,
             onWorkspaceReady: (c) {
               Future<void>.microtask(
@@ -1422,7 +1548,8 @@ void main() {
       // An offline unpin saves through the queue and the view follows.
       action('Unpin').onPressed!();
       await t.pumpAndSettle();
-      expect(b.organizationWrites, 1);
+      expect(queueWrites, 1);
+      expect(b.attemptedOrganizationWrites, 0);
       final queuedRows = (b.cloud['entries'] as List).whereType<Map>();
       expect(
         queuedRows.every((e) => e['entryId'] != 'z' || e['pinned'] == false),
@@ -1476,8 +1603,9 @@ void main() {
             bridge: b,
             workspaceEnabled: true,
             clock: () => 100000,
-            cachedOrganizationRead: (owner) =>
-                owner == 'synthetic' ? jsonEncode(b.cloud) : null,
+            cachedOrganizationRead: (owner) => owner == 'synthetic'
+                ? CachedOrganizationView(jsonEncode(b.cloud))
+                : null,
             organizationRollbacks: rollbacks,
             onWorkspaceReady: (c) {
               Future<void>.microtask(
@@ -1534,7 +1662,10 @@ void main() {
               mayPresent && owner == 'synthetic',
           cachedOrganizationAllowed: (owner) =>
               admitted && owner == 'synthetic',
-          cachedOrganizationRead: (_) => held?.future ?? Future.value(body),
+          cachedOrganizationRead: (_) async {
+            final resolved = await (held?.future ?? Future.value(body));
+            return resolved == null ? null : CachedOrganizationView(resolved);
+          },
           onWorkspaceReady: (c) {
             Future<void>.microtask(
               () => c.hydrateUnlocked(
@@ -1595,6 +1726,130 @@ void main() {
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
+  for (final canEnqueue in [false, true]) {
+    testWidgets(
+      'renewed bearer cannot send a delayed cached draft: queue=$canEnqueue',
+      (t) async {
+        final b = _OrganizationContinuityFixture()
+          ..status = 'session-paused'
+          ..allOrganizationReadsUnavailable = true;
+        final changes = ValueNotifier<int>(0);
+        addTearDown(changes.dispose);
+        Completer<CachedOrganizationView?>? held;
+        int cachedReads = 0;
+        final queued = <Map<String, dynamic>>[];
+        final view = CachedOrganizationView(
+          jsonEncode({
+            'revision': 4,
+            'tags': [
+              {'id': 't', 'label': 'Device tag'},
+            ],
+            'ranking': [],
+            'entries': [
+              {
+                'entryId': 'z',
+                'pinned': true,
+                'tagIds': ['t'],
+              },
+            ],
+          }),
+          ownedEntryIds: {'z'},
+          enqueue: canEnqueue
+              ? (draft) async {
+                  queued.add(jsonDecode(draft) as Map<String, dynamic>);
+                  return true;
+                }
+              : null,
+        );
+        await t.pumpWidget(
+          MaterialApp(
+            home: BrowserAccountPage(
+              bridge: b,
+              workspaceEnabled: true,
+              clock: () => 100000,
+              cachedOrganizationChanges: changes,
+              cachedOrganizationRead: (_) {
+                cachedReads++;
+                return held?.future ?? Future.value(view);
+              },
+              onWorkspaceReady: (controller) {
+                Future<void>.microtask(
+                  () => controller.hydrateUnlocked(
+                    NativeWorkspaceSnapshot(
+                      ownerId: 'synthetic',
+                      installId: 'install',
+                      epoch: 2,
+                      savedAtMs: 100000,
+                      entries: const [ManagedEntry('z', 'Zulu', 'one', true)],
+                      codes: const [],
+                      sources: const [],
+                      unassigned: const [],
+                    ),
+                    owner: 'synthetic',
+                    install: 'install',
+                    epoch: 2,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.byIcon(Icons.push_pin), findsOneWidget);
+        expect(b.organizationReads, 0);
+        final before = cachedReads;
+        final delayedRead = Completer<CachedOrganizationView?>();
+        held = delayedRead;
+        changes.value++;
+        await t.pump();
+        b.status = 'restored';
+        await t.pump(const Duration(seconds: 1));
+        await t.pumpAndSettle();
+        expect(cachedReads, greaterThan(before));
+        expect(delayedRead.isCompleted, isFalse);
+        expect(
+          b.organizationReads,
+          greaterThan(0),
+          reason: 'renewed session tried live GET',
+        );
+        expect(b.allOrganizationReadsUnavailable, isTrue);
+        await t.longPress(find.text('Zulu'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('Unpin'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('Tags'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('Rename Device tag'));
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextFormField), 'Still device only');
+        await t.tap(find.widgetWithText(FilledButton, 'Save'));
+        await t.pumpAndSettle();
+        expect(delayedRead.isCompleted, isFalse);
+        expect(
+          b.attemptedOrganizationWrites,
+          0,
+          reason: 'neither draft may reach live PUT',
+        );
+        expect(queued, hasLength(canEnqueue ? 2 : 0));
+        if (canEnqueue) {
+          expect(queued.first['document']['entries'].single['pinned'], isFalse);
+          expect(
+            queued.last['document']['tags'].single['label'],
+            'Still device only',
+          );
+          expect(
+            find.textContaining('Saved on this device for sync'),
+            findsOneWidget,
+          );
+        } else {
+          expect(find.byKey(const Key('tags-failure')), findsOneWidget);
+        }
+        delayedRead.complete(view);
+        await t.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
   testWidgets('native readiness banner waits for a definitive current result', (
     t,
   ) async {
@@ -1693,14 +1948,16 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           cachedOrganizationRead: (owner) => owner == 'synthetic'
-              ? jsonEncode({
-                  'revision': 3,
-                  'tags': [],
-                  'ranking': [],
-                  'entries': [
-                    {'entryId': 'z', 'pinned': true, 'tagIds': []},
-                  ],
-                })
+              ? CachedOrganizationView(
+                  jsonEncode({
+                    'revision': 3,
+                    'tags': [],
+                    'ranking': [],
+                    'entries': [
+                      {'entryId': 'z', 'pinned': true, 'tagIds': []},
+                    ],
+                  }),
+                )
               : null,
         ),
       ),
@@ -1926,6 +2183,87 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'a queued native projection leaves live-only preferences intact',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final bridge = Bridge()
+        ..status = 'restored'
+        ..entries = [
+          {
+            'entry_id': 'local',
+            'service_name': 'Local account',
+            'capabilities': {'manage': true},
+          },
+          {
+            'entry_id': 'remote',
+            'service_name': 'Shared account',
+            'capabilities': {'manage': false},
+          },
+        ]
+        ..cloud = {
+          'revision': 4,
+          'tags': [
+            {'id': 't', 'label': 'Original tag'},
+          ],
+          'ranking': [],
+          'entries': [
+            {
+              'entryId': 'remote',
+              'pinned': true,
+              'tagIds': ['t'],
+            },
+          ],
+        };
+      var queueWrites = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: bridge,
+            workspaceEnabled: true,
+            cachedOrganizationRead: (_) => CachedOrganizationView(
+              jsonEncode({
+                'revision': 4,
+                'tags': [
+                  {'id': 't', 'label': 'Queued rename'},
+                ],
+                'ranking': [],
+                'entries': [
+                  {
+                    'entryId': 'local',
+                    'pinned': false,
+                    'tagIds': ['t'],
+                  },
+                ],
+              }),
+              ownedEntryIds: {'local'},
+              preferWhenRestored: true,
+              enqueue: (_) async {
+                queueWrites++;
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final shell = t.widget<ProductShell>(find.byType(ProductShell));
+      final org = shell.organization!;
+      expect(org.tags.single.label, 'Queued rename');
+      expect(org.preferencesFor('remote').pinned, isTrue);
+      expect(org.preferencesFor('remote').tagIds, {'t'});
+      await t.longPress(find.text('Shared account'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Unpin'));
+      await t.pumpAndSettle();
+      expect(queueWrites, 0);
+      expect(bridge.attemptedOrganizationWrites, 0);
+      final after = t.widget<ProductShell>(find.byType(ProductShell));
+      expect(after.organization!.preferencesFor('remote').pinned, isTrue);
+    },
+  );
+
   testWidgets(
     'cloud organization restores private tags pins and automatic recent ranking without controls',
     (t) async {

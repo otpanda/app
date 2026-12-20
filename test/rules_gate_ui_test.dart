@@ -69,7 +69,7 @@ Future<void> details(
         isCurrent: () => true,
         onClose: () {},
         onConfirmed: ({service, account}) {},
-        onOrganizationSaved: () async => true,
+        onOrganizationSaved: (_) async => true,
         editTags: (draft) async {},
       ),
     ),
