@@ -2351,7 +2351,6 @@ class _ProductShellState extends State<ProductShell>
       try {
         ids = org?.preferencesFor(e.id).tagIds ?? {};
       } catch (_) {}
-      final save = widget.saveOrganization;
       return AccountDetailsPage(
         key: ValueKey('details/$owner/${e.id}'),
         entry: e,
@@ -2363,7 +2362,7 @@ class _ProductShellState extends State<ProductShell>
         editTags: org == null || widget.organizationBusy
             ? null
             : (draft) => editAccountTags({e.id}, staged: draft),
-        onOrganizationSaved: save == null || org == null ? null : () => save(org),
+        onOrganizationSaved: widget.saveOrganization,
         onClose: closeDetails,
         tags: [
           for (final t in org?.tags ?? <PersonalTag>[])

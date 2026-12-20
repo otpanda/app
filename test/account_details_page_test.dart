@@ -66,7 +66,7 @@ void main() {
             isCurrent: () => true,
             onClose: () {},
             onConfirmed: ({service, account}) => confirmed = service,
-            onOrganizationSaved: () async => true,
+            onOrganizationSaved: (_) async => true,
             editTags: (draft) async {
               draft.createTag('new', 'New');
               draft.setTags('a', ['new']);
@@ -116,7 +116,7 @@ void main() {
             organization: org,
             isCurrent: () => true,
             onClose: () {},
-            onOrganizationSaved: () async {
+            onOrganizationSaved: (_) async {
               saves++;
               return true;
             },
@@ -151,6 +151,53 @@ void main() {
       expect(saves, 1);
     },
   );
+  testWidgets('Details does not save tags after its source changes during a title save', (t) async {
+    final initial = OrganizationStore()..reconcileEntries(['a']);
+    final replacement = OrganizationStore()..restore({
+      'revision': 7,
+      ...initial.document(),
+      'ranking': [],
+    }, ['a']);
+    final shown = ValueNotifier(initial);
+    addTearDown(shown.dispose);
+    final bridge = SlowEdit();
+    var saves = 0;
+    String? confirmed;
+    await t.pumpWidget(MaterialApp(home: ValueListenableBuilder<OrganizationStore>(
+      valueListenable: shown,
+      builder: (context, source, _) => AccountDetailsPage(
+        entry: const ManagedEntry('a', 'Old', 'login', true),
+        bridge: bridge,
+        organization: source,
+        isCurrent: () => true,
+        onClose: () => fail('A replaced draft must stay open'),
+        onConfirmed: ({service, account}) => confirmed = service,
+        onOrganizationSaved: (_) async { saves++; return true; },
+        editTags: (draft) async {
+          draft.createTag('local', 'Local draft');
+          draft.setTags('a', ['local']);
+        },
+      ),
+    )));
+    await t.tap(find.byKey(const Key('entry-edit')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('entry-name')), 'Confirmed');
+    await t.tap(find.byKey(const Key('entry-tags')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('entry-save')));
+    await t.pump();
+    expect(bridge.calls2, ['rename']);
+    expect(initial.document(), replacement.document());
+    shown.value = replacement;
+    await t.pump();
+    bridge.gate.complete();
+    await t.pumpAndSettle();
+    expect(confirmed, 'Confirmed');
+    expect(saves, 0);
+    expect(initial.tags, isEmpty);
+    expect(replacement.tags, isEmpty);
+    expect(find.textContaining('Title saved. The tags view was refreshed.'), findsOneWidget);
+  });
   for (final reload in [false, true]) {
     for (final throws in [false, true]) {
       testWidgets('Details reports rollback outcome reload=$reload throws=$throws', (
@@ -166,7 +213,7 @@ void main() {
               organization: org,
               isCurrent: () => true,
               onClose: () {},
-              onOrganizationSaved: () => save.future,
+              onOrganizationSaved: (_) => save.future,
               editTags: (draft) async {
                 draft.createTag('new', 'New');
                 draft.setTags('a', ['new']);

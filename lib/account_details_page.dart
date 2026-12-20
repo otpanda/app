@@ -21,7 +21,7 @@ class AccountDetailsPage extends StatefulWidget {
   final ManagedEntry entry;
   final OrganizationStore? organization;
   final Future<void> Function(OrganizationStore)? editTags;
-  final Future<bool> Function()? onOrganizationSaved;
+  final Future<bool> Function(OrganizationStore source)? onOrganizationSaved;
 
   /// Called as soon as the server confirms the new label or account name, so
   /// the list can show it without waiting for a reload. Not called when the
@@ -51,18 +51,19 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
   bool busy = false, changed = false, uncertain = false, editing = false;
   String error = '';
   OrganizationStore? draft;
+  OrganizationStore? openingOrganizationSource;
   Map<String, dynamic>? openingOrganization;
   void beginEdit() {
-    final org = widget.organization;
-    if (org != null) {
-      openingOrganization = org.document();
+    final org = openingOrganizationSource = widget.organization;
+    final document = openingOrganization = org?.document();
+    draft = null;
+    if (org != null && document != null) {
       draft = OrganizationStore()
-        ..restore(
-          {'revision': org.revision, ...org.document(), 'ranking': <Object>[]},
-          (org.document()['entries'] as List).map(
-            (e) => e['entryId'] as String,
-          ),
-        );
+        ..restore({
+          'revision': org.revision,
+          ...document,
+          'ranking': <Object>[],
+        }, (document['entries'] as List).map((e) => e['entryId'] as String));
     }
     setState(() => editing = true);
   }
@@ -124,13 +125,23 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
       error = '';
     });
     final confirmed = <String>[];
+    final source = openingOrganizationSource;
+    final before = openingOrganization;
+    // An identical document from a different store is not the same editing
+    // source. A staged device draft must never become an authenticated save.
     bool conflict() =>
         organizationDirty &&
-        jsonEncode(widget.organization!.document()) !=
-            jsonEncode(openingOrganization);
+        (source == null ||
+            !identical(source, widget.organization) ||
+            jsonEncode(source.document()) != jsonEncode(before));
     void tagConflict() {
-      error =
-          '${confirmed.isEmpty ? '' : '${confirmed.join(' and ')} saved. '}Tags changed elsewhere. Cancel and reopen Edit to retry tags.';
+      final prior = confirmed.isEmpty
+          ? ''
+          : '${confirmed.join(' and ')} saved. ';
+      final what = identical(source, widget.organization)
+          ? 'Tags changed elsewhere.'
+          : 'The tags view was refreshed.';
+      error = '$prior$what Cancel and reopen Edit to retry tags.';
     }
 
     try {
@@ -156,16 +167,14 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
         widget.onConfirmed?.call(account: acc);
       }
       if (organizationDirty && widget.isCurrent()) {
-        if (!widget.organization!.applyDraft(
-          openingOrganization!,
-          draft!.document(),
-        )) {
+        if (source == null ||
+            before == null ||
+            conflict() ||
+            !source.applyDraft(before, draft!.document())) {
           tagConflict();
           return;
         }
-        final undoTags = widget.organization!.rollbackIfUnchanged(
-          openingOrganization!,
-        );
+        final undoTags = source.rollbackIfUnchanged(before);
         void tagSaveFailed() {
           final undone = undoTags();
           final prior = confirmed.isEmpty
@@ -177,9 +186,10 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           error =
               '${prior}Could not confirm tags. $local Cancel and reopen Edit to check your tags.';
         }
+
         bool saved;
         try {
-          saved = await widget.onOrganizationSaved?.call() ?? false;
+          saved = await widget.onOrganizationSaved?.call(source) ?? false;
         } catch (_) {
           if (!widget.isCurrent()) return;
           uncertain = true;
@@ -242,6 +252,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
       account.text = widget.entry.account;
       editing = false;
       draft = null;
+      openingOrganizationSource = null;
       openingOrganization = null;
     });
   }

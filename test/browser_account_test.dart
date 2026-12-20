@@ -11,6 +11,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_connect.dart';
@@ -705,6 +706,110 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'Details rejects a staged cache draft after identical live content arrives',
+    (t) async {
+      final admissionChange = ValueNotifier<bool>(false);
+      addTearDown(admissionChange.dispose);
+      final token = Object();
+      final b = _OrganizationContinuityFixture()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..firstOrganization = (Completer<SessionResponse>()
+          ..complete(const SessionResponse(503, '{}')))
+        ..entries = [
+          {
+            'entry_id': 'a',
+            'service_name': 'Account',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..cloud = {
+          'revision': 5,
+          'tags': [
+            {'id': 'work', 'label': 'Work'},
+          ],
+          'entries': [
+            {
+              'entryId': 'a',
+              'pinned': false,
+              'tagIds': ['work'],
+            },
+          ],
+          'ranking': [],
+        };
+      var queued = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            accountOnly: true,
+            workspaceEnabled: true,
+            entryEditEnabled: true,
+            clock: () => 100000,
+            navigation: 'accounts/YQ',
+            organizationAdmissionChanges: admissionChange,
+            organizationAdmission: () => admissionChange.value
+                ? (owner: 'synthetic', token: token)
+                : null,
+            cachedOrganizationRead: (_) => CachedOrganizationView(
+              jsonEncode({...b.cloud, 'revision': 4}),
+              ownedEntryIds: {'a'},
+              enqueue: (_) async {
+                queued++;
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final details = find.byType(AccountDetailsPage);
+      final device = t.widget<AccountDetailsPage>(details).organization!;
+      expect(device.revision, 4);
+      await t.tap(find.byKey(const Key('entry-edit')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Remove Work'));
+      await t.pumpAndSettle();
+      expect(b.attemptedOrganizationWrites, 0);
+      admissionChange.value = true;
+      await t.pumpAndSettle();
+      final live = t.widget<AccountDetailsPage>(details).organization!;
+      expect(live, isNot(same(device)));
+      expect(live.revision, 5);
+      expect(live.document(), device.document());
+      await t.tap(find.byKey(const Key('entry-save')));
+      await t.pumpAndSettle();
+      expect(
+        b.attemptedOrganizationWrites,
+        0,
+        reason: 'never promote a staged device draft',
+      );
+      expect(queued, 0, reason: 'the retired draft must be reopened');
+      expect(live.preferencesFor('a').tagIds, {'work'});
+      expect(device.preferencesFor('a').tagIds, {'work'});
+      expect(
+        find.textContaining('The tags view was refreshed.'),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const Key('entry-cancel')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('entry-edit')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Remove Work'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('entry-save')));
+      await t.pumpAndSettle();
+      expect(
+        b.attemptedOrganizationWrites,
+        1,
+        reason: 'the fresh live draft may save',
+      );
+      expect(b.organizationWrites, 1);
+      expect((b.cloud['entries'] as List).single['tagIds'], isEmpty);
+      expect(queued, 0);
+    },
+  );
   testWidgets(
     'Details reports unconfirmed tags when a successful PUT cannot reload',
     (t) async {
