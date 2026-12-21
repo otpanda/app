@@ -149,6 +149,22 @@ void main() {
         // Readable golden rasterization is Linux-specific; functional state
         // assertions above run unchanged on every supported desktop platform.
         if (Platform.isLinux) {
+          // Image.memory decodes on a real async task. Wait for the branded
+          // frame without advancing the fake clock for either button spinner.
+          final logo = find.byWidgetPredicate(
+            (widget) => widget is Image && widget.semanticLabel == 'OTPanda',
+          );
+          final provider = t.widget<Image>(logo).image;
+          await t.runAsync(() async {
+            Object? decodeError;
+            await precacheImage(
+              provider,
+              t.element(logo),
+              onError: (error, _) => decodeError = error,
+            );
+            expect(decodeError, isNull, reason: 'the OTPanda logo must decode');
+          });
+          await t.pump();
           await expectLater(
             find.byType(MaterialApp),
             matchesGoldenFile('goldens/auth_pending_$mode.png'),
