@@ -1,4 +1,5 @@
 import 'otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -75,23 +76,68 @@ class _DisplaySettingsState extends State<DisplaySettings> {
           builder: (context, _) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SegmentedButton<ThemeChoice>(
-                key: const Key('theme-choice'),
-                showSelectedIcon: false,
-                segments: [
-                  for (final c in ThemeChoice.values)
-                    ButtonSegment(
-                      value: c,
-                      label: Text(c.label),
-                      icon: Icon(switch (c) {
-                        ThemeChoice.system => Icons.brightness_auto_outlined,
-                        ThemeChoice.light => Icons.light_mode_outlined,
-                        ThemeChoice.dark => Icons.dark_mode_outlined,
-                      }),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final style = SegmentedButtonTheme.of(context).style;
+                  final labelStyle =
+                      style?.textStyle?.resolve({}) ??
+                      Theme.of(context).textTheme.labelLarge;
+                  final iconSize = style?.iconSize?.resolve({}) ?? 18.0;
+                  final label = TextPainter(
+                    textDirection: Directionality.of(context),
+                    textScaler: MediaQuery.textScalerOf(context),
+                  );
+                  var longest = 0.0;
+                  for (final choice in ThemeChoice.values) {
+                    label.text = TextSpan(
+                      text: choice.label,
+                      style: labelStyle,
+                    );
+                    label.layout();
+                    if (label.width > longest) longest = label.width;
+                  }
+                  label.dispose();
+                  // Horizontal segments are equal width. Reserve the icon,
+                  // an 8px gap and up to 28px of horizontal button padding.
+                  final widthPerOption = longest.ceil() + iconSize + 8 + 28;
+                  final fitsInRow =
+                      constraints.maxWidth >=
+                      widthPerOption * ThemeChoice.values.length;
+                  return SizedBox(
+                    width: fitsInRow ? null : double.infinity,
+                    child: SegmentedButton<ThemeChoice>(
+                      key: const Key('theme-choice'),
+                      direction: fitsInRow ? Axis.horizontal : Axis.vertical,
+                      style: fitsInRow
+                          ? null
+                          : const ButtonStyle(
+                              shape: WidgetStatePropertyAll(
+                                RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.all(
+                                    Radius.circular(18),
+                                  ),
+                                ),
+                              ),
+                            ),
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final c in ThemeChoice.values)
+                          ButtonSegment(
+                            value: c,
+                            label: Text(c.label),
+                            icon: Icon(switch (c) {
+                              ThemeChoice.system =>
+                                Icons.brightness_auto_outlined,
+                              ThemeChoice.light => Icons.light_mode_outlined,
+                              ThemeChoice.dark => Icons.dark_mode_outlined,
+                            }),
+                          ),
+                      ],
+                      selected: {theme.choice},
+                      onSelectionChanged: (s) => changeTheme(s.first),
                     ),
-                ],
-                selected: {theme.choice},
-                onSelectionChanged: (s) => changeTheme(s.first),
+                  );
+                },
               ),
               const SizedBox(height: 8),
               Text(

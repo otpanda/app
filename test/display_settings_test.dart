@@ -1,6 +1,10 @@
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/display_settings.dart';
+import 'package:otpanda_client/theme_choice.dart';
+import 'package:otpanda_client/theme_controller.dart';
 import 'package:otpanda_client/tile_display_preference.dart';
 
 class Store implements TileDisplayStore {
@@ -14,7 +18,97 @@ class Store implements TileDisplayStore {
   }
 }
 
+class _ThemeStore implements ThemeStore {
+  ThemeChoice saved = ThemeChoice.system;
+  @override
+  Future<ThemeChoice> read() async => saved;
+  @override
+  Future<void> write(ThemeChoice choice) async => saved = choice;
+}
+
 void main() {
+  testWidgets('Theme options stay whole at 320px and 200% text', (t) async {
+    t.view.physicalSize = const Size(320, 820);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final store = _ThemeStore();
+    final theme = ThemeController(store);
+    addTearDown(theme.dispose);
+    Widget screen(double scale) => MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: ListView(
+          children: [
+            DisplaySettings(
+              preference: TileDisplayPreference(Store()),
+              theme: theme,
+            ),
+          ],
+        ),
+      ),
+    );
+    final choice = find.byKey(const Key('theme-choice'));
+    await t.pumpWidget(screen(2));
+    await t.pumpAndSettle();
+    for (final option in ThemeChoice.values) {
+      final label = find.descendant(
+        of: choice,
+        matching: find.text(option.label),
+      );
+      final paragraph = t.renderObject<RenderParagraph>(label);
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: option.label.length),
+      );
+      expect(
+        boxes,
+        hasLength(1),
+        reason: '${option.label} must be one whole word',
+      );
+      // Glyph boxes can differ slightly from the paragraph's fractional width.
+      expect(boxes.single.right, lessThanOrEqualTo(paragraph.size.width + 1));
+      final tapTarget = t.getRect(label);
+      final group = t.getRect(choice);
+      expect(group.contains(tapTarget.center), isTrue);
+    }
+    expect(
+      t.widget<SegmentedButton<ThemeChoice>>(choice).direction,
+      Axis.vertical,
+    );
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pumpAndSettle();
+    expect(store.saved, ThemeChoice.light);
+    for (final option in [
+      ThemeChoice.dark,
+      ThemeChoice.light,
+      ThemeChoice.system,
+      ThemeChoice.dark,
+    ]) {
+      await t.tap(find.text(option.label));
+      await t.pumpAndSettle();
+      expect(theme.choice, option);
+      expect(store.saved, option);
+      expect(t.widget<SegmentedButton<ThemeChoice>>(choice).selected, {option});
+    }
+    expect(t.takeException(), isNull);
+    t.view.physicalSize = const Size(520, 820);
+    await t.pumpWidget(screen(1));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<SegmentedButton<ThemeChoice>>(choice).direction,
+      Axis.horizontal,
+    );
+    expect(t.widget<SegmentedButton<ThemeChoice>>(choice).selected, {
+      ThemeChoice.dark,
+    });
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('off by default, persists only after success', (t) async {
     final store = Store();
     final p = TileDisplayPreference(store);
