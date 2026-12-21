@@ -97,6 +97,7 @@ void main() {
     'focus-local-edit',
     'focus-offline-tags-remount',
     'focus-offline-tags-reconnect',
+    'focus-reconnect-codes-warm',
     'focus-offline-tags-reconnect-lost-reply',
     'focus-local-read',
     'focus-biometric-grace',
@@ -137,6 +138,9 @@ void main() {
       var retiredBindingSession = false;
       final focus = action.startsWith('focus-') || lateBinding;
       final reconnectTags = action.startsWith('focus-offline-tags-reconnect');
+      final reconnectCodes = action == 'focus-reconnect-codes-warm';
+      Completer<void>? reconnectRenewal, reconnectSessionCheck;
+      var reconnectRenewals = 0, reconnectSessionChecks = 0;
       final loseTagReply = action.endsWith('-lost-reply');
       var bindingCalls = 0;
       var checkedBinding = false;
@@ -145,6 +149,7 @@ void main() {
           action == 'focus-biometric-grace' ||
           action == 'focus-app-unlock-offline-rollover';
       var steadyClock = DateTime.now().millisecondsSinceEpoch;
+      if (reconnectCodes) steadyClock = steadyClock ~/ 30000 * 30000 + 5000;
       final generatedSeconds = <int>[];
       var rolloverFloor = 9007199254740991;
       final lockPlatform = _FocusLockPlatform();
@@ -660,14 +665,20 @@ void main() {
               status: 401,
               body: null,
             ),
-            '/auth/native/renew' when online => (
-              status: 200,
-              body: {
-                'access': 'synthetic-bearer',
-                'access_expires_at':
-                    DateTime.now().millisecondsSinceEpoch + 3600000,
-              },
-            ),
+            '/auth/native/renew' when online => await () async {
+              if (reconnectRenewal case final gate?) {
+                reconnectRenewals++;
+                await gate.future;
+              }
+              return (
+                status: 200,
+                body: <String, dynamic>{
+                  'access': 'synthetic-bearer',
+                  'access_expires_at':
+                      DateTime.now().millisecondsSinceEpoch + 3600000,
+                },
+              );
+            }(),
             '/auth/native/renew' => (status: 503, body: null),
             _ => throw StateError('Unexpected auth network path $path'),
           },
@@ -690,6 +701,10 @@ void main() {
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
           if (online && path == '/v1/manage/session') {
+            if (reconnectSessionCheck case final gate?) {
+              reconnectSessionChecks++;
+              await gate.future;
+            }
             return SessionResponse(
               200,
               jsonEncode({
@@ -1117,6 +1132,89 @@ void main() {
             reason: 'the first Settings view must update on the same local readiness proof',
           );
         }
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
+      }
+      if (reconnectCodes) {
+        final digits = find.text('123 456');
+        expect(session.phase, NativeSessionPhase.signedIn);
+        online = false;
+        await session.forceRenew();
+        for (var i = 0; i < 12; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(session.phase, NativeSessionPhase.offline);
+        expect(session.session, isNotNull);
+        expect(digits, findsOneWidget);
+        final missingFrames = <String>[];
+        Future<void> checkFrames(String stage, int count) async {
+          for (var n = 0; n < count; n++) {
+            await t.pump(const Duration(milliseconds: 100));
+            if (digits.evaluate().isEmpty) missingFrames.add('$stage:$n');
+          }
+        }
+
+        online = true;
+        final renewGate = reconnectRenewal = Completer<void>();
+        final sessionGate = reconnectSessionCheck = Completer<void>();
+        final renewing = session.forceRenew();
+        await checkFrames('renewal pending', 6);
+        expect(reconnectRenewals, greaterThan(0));
+        reconnectRenewal = null;
+        renewGate.complete();
+        await renewing;
+        expect(session.phase, NativeSessionPhase.signedIn);
+        steadyClock += 16000;
+        final shell = t.widget<ProductShell>(find.byType(ProductShell));
+        final priorRevision = shell.controller.publishedRevision;
+        final refresh = shell.controller.refresh();
+        await checkFrames('session read pending', 8);
+        expect(reconnectSessionChecks, greaterThan(0));
+        reconnectSessionCheck = null;
+        sessionGate.complete();
+        await checkFrames('snapshot refresh', 70);
+        await refresh;
+        expect(shell.controller.publishedRevision, greaterThan(priorRevision));
+        expect(missingFrames, isEmpty, reason: 'available code must not flash');
+        expect(digits, findsOneWidget);
+
+        // A retained display does not bypass the separate copy-time read.
+        final copies = <String>[];
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            copies.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        final beforeCopy = nativeGenerations;
+        await t.tap(digits);
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(copies, ['123456']);
+        expect(nativeGenerations, greaterThan(beforeCopy));
+
+        // An unavailable next period cannot keep the old digits on screen.
+        final generationGate = heldGeneration = Completer<void>();
+        steadyClock = (steadyClock ~/ 30000 + 1) * 30000;
+        await t.pump(const Duration(seconds: 1));
+        expect(digits, findsNothing, reason: 'the old code has expired');
+        generationGate.complete();
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(digits, findsOneWidget, reason: 'the next period was generated');
+
+        retiredBindingSession = true;
+        await session.forceRenew();
+        await t.pump();
+        expect(session.phase, NativeSessionPhase.signInRequired);
+        expect(digits, findsNothing, reason: 'confirmed revocation clears');
         await t.pumpWidget(const SizedBox.shrink());
         return;
       }
