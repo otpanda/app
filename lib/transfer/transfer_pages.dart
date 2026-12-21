@@ -57,8 +57,8 @@ class TransferCodesPage extends StatelessWidget {
       _card(context, 'Import codes', [
         Text(
           'Scan a setup or Google Authenticator export QR code'
-          '${onImportFile == null ? '' : ', or open a file'}. '
-          'Review accounts before saving.',
+          '${onImportFile == null ? '' : ', or import a file'}. '
+          'Review before saving.',
         ),
         const SizedBox(height: 12),
         // One row at every phone width: the buttons shrink their text before
@@ -106,7 +106,10 @@ class TransferCodesPage extends StatelessWidget {
         const SizedBox(height: 12),
         _card(context, 'Export codes', [
           const Text(
-            'Show your accounts as Google Authenticator export QR codes, or save a file. This needs a fresh passkey confirmation. Anyone who sees these codes or the file can generate your sign-in codes, so only open them in private.',
+            'Export as Google Authenticator QR codes or a file. '
+            'Confirm with a passkey each time. '
+            'Anyone with the export can generate your sign-in codes. '
+            'Keep it private.',
           ),
           const SizedBox(height: 12),
           Align(
