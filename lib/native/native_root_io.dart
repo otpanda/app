@@ -1876,6 +1876,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               }
               final page = BrowserAccountPage(
                 clock: widget.workspaceClock,
+                // Android retries automatically; its bridge has no manual restore.
+                showManualSettingsRestore: !Platform.isAndroid,
                 pendingSignIns: session == null
                     ? null
                     : ClientSecondFactorPending(
