@@ -66,6 +66,12 @@ class RecoveryPanel extends StatefulWidget {
   /// until the flag lifts, so nothing spins or errors just from being
   /// offline. The host dims and blocks the section on top of this.
   final bool offline;
+
+  /// The same scoped local negative that drives the Codes readiness notice.
+  /// Only suppresses the current row's badge; unknown and remote rows still
+  /// show the server-reported setup, and local readiness cannot add a badge.
+  final bool currentDeviceOfflineNotReady;
+
   const RecoveryPanel({
     super.key,
     required this.bridge,
@@ -82,6 +88,7 @@ class RecoveryPanel extends StatefulWidget {
     this.onStatus,
     this.refreshListenable,
     this.offline = false,
+    this.currentDeviceOfflineNotReady = false,
   });
   bool get _all => sections.length == RecoverySection.values.length;
 
@@ -458,7 +465,8 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
           title: Row(
             children: [
               Flexible(child: Text(d.title)),
-              if (d.worksOffline) ...[
+              if (d.worksOffline &&
+                  !(d.current && widget.currentDeviceOfflineNotReady)) ...[
                 const SizedBox(width: 8),
                 const _OfflineTag(),
               ],

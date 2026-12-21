@@ -787,6 +787,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool _offlineReadyBusy = false;
   bool _offlineReadinessForeground = true;
 
+  bool get _offlineCodesDefinitelyNotReady =>
+      widget.offlineReadiness != null &&
+      _offlineReadyOwner == workspace.store.ownerId &&
+      _offlineReady == false;
+
   void _offlineReadinessChanged() {
     if (!mounted) return;
     _offlineReadyEpoch++;
@@ -3069,6 +3074,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               RecoverySection.devices,
             },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
+            currentDeviceOfflineNotReady:
+                sessionOwner != null &&
+                sessionOwner == _offlineReadyOwner &&
+                _offlineCodesDefinitelyNotReady,
             // Returning to this page shows the last known state, disabled,
             // while the live read runs, never a spinner in place of a switch.
             cachedStatus:
@@ -3438,10 +3447,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             : widget.pendingSignIns,
         // One clear readiness card instead of unexplained dashes when this
         // device cannot generate codes offline; Codes keep working online.
-        statusCard:
-            widget.offlineReadiness != null &&
-                _offlineReadyOwner == workspace.store.ownerId &&
-                _offlineReady == false
+        statusCard: _offlineCodesDefinitelyNotReady
             ? const Padding(
                 padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: OtpNotice(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -197,6 +198,128 @@ void main() {
       }
     });
   }
+
+  testWidgets('only definitive local unreadiness hides this device badge', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 1500);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final bridge = _Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    bridge.rec.state = RecoveryStatus(
+      escapeEnabled: false,
+      blockedByGoogleProtection: false,
+      delayDays: 7,
+      passkeys: [],
+      sessions: const [
+        RecoverySession(
+          'here',
+          'android',
+          1700000000000,
+          null,
+          true,
+          worksOffline: true,
+          name: 'Current phone',
+        ),
+        RecoverySession(
+          'there',
+          'android',
+          1700000100000,
+          null,
+          false,
+          worksOffline: true,
+          name: 'Other phone',
+        ),
+      ],
+      request: null,
+    );
+    final changes = ValueNotifier<int>(0);
+    addTearDown(changes.dispose);
+    bool? readiness;
+    Completer<bool?>? held;
+    var reads = 0;
+    Future<bool?> read(String owner) {
+      expect(owner, 'synthetic');
+      reads++;
+      return held?.future ?? Future.value(readiness);
+    }
+
+    Widget screen(String route) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildOtpandaTheme(Brightness.light),
+      home: RepaintBoundary(
+        key: const Key('shot'),
+        child: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          accountOnly: true,
+          loginEnabled: true,
+          clock: () => 100000,
+          navigation: route,
+          cachedOrganizationChanges: changes,
+          offlineReadiness: read,
+        ),
+      ),
+    );
+    Finder badge(String name) => find.descendant(
+      of: find.ancestor(of: find.text(name), matching: find.byType(ListTile)),
+      matching: find.text('Works offline'),
+    );
+    final here = badge('Current phone');
+    final there = badge('Other phone');
+    await t.pumpWidget(screen('codes'));
+    await t.pumpAndSettle();
+    expect(reads, greaterThan(0));
+    expect(find.byKey(const Key('offline-not-ready')), findsNothing);
+    await t.pumpWidget(screen('settings/account-security'));
+    await t.pumpAndSettle();
+    expect(
+      here,
+      findsOneWidget,
+      reason: 'unknown leaves the server badge alone',
+    );
+    expect(there, findsOneWidget);
+    readiness = false;
+    changes.value++;
+    await t.pumpAndSettle();
+    expect(
+      here,
+      findsNothing,
+      reason: 'current capability is definitively absent',
+    );
+    expect(there, findsOneWidget);
+    expect(find.byTooltip('Sign out this device'), findsOneWidget);
+    await t.pumpWidget(screen('codes'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('offline-not-ready')), findsOneWidget);
+    await t.pumpWidget(screen('settings/account-security'));
+    await t.pumpAndSettle();
+    expect(here, findsNothing);
+    expect(there, findsOneWidget);
+    final staleRead = held = Completer<bool?>();
+    changes.value++;
+    await t.pump();
+    expect(
+      here,
+      findsOneWidget,
+      reason: 'a read in flight is not a new negative',
+    );
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    readiness = true;
+    held = null;
+    staleRead.complete(false);
+    await t.pumpAndSettle();
+    expect(
+      here,
+      findsOneWidget,
+      reason: 'a pre-focus negative cannot hide the current badge',
+    );
+    expect(there, findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'many devices scroll and a failed recovery read preserves the phone entry and account controls',
