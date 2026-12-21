@@ -86,6 +86,8 @@ void main() {
     'frequency-cached',
     'focus-inactive',
     'binding-after-enrollment',
+    'binding-after-enrollment-stale-local-proof',
+    'binding-after-enrollment-stale-local-proof-denied',
     'binding-after-enrollment-refused',
     'binding-after-enrollment-late-catalog',
     'binding-after-enrollment-scope-retires',
@@ -128,6 +130,10 @@ void main() {
       const entry = 'synthetic-entry';
       final cachedOrder = action == 'frequency-cached';
       final lateBinding = action.startsWith('binding-after-enrollment');
+      final staleLocalProof = action.contains('-stale-local-proof');
+      final postBindDenied = action.endsWith('-local-proof-denied');
+      final staleOffBinding = Completer<void>();
+      var staleOffBindingReads = 0;
       final refuseBinding = action.endsWith('-refused');
       final lateCatalog = action.endsWith('-late-catalog');
       final dropScope = action.endsWith('-scope-retires');
@@ -197,7 +203,7 @@ void main() {
           const ManagedEntry(entry, 'Synthetic service', '', true, true),
           if (cachedOrder)
             const ManagedEntry('ranked', 'Frequent service', '', true, true),
-          if (focus && !lateCatalog)
+          if (focus && !lateCatalog && !staleLocalProof)
             const ManagedEntry(second, 'Alphabetical other', '', true, true),
         ],
         codes: const [],
@@ -479,6 +485,15 @@ void main() {
             checkedBinding = true;
             return {'scope': scope()};
           }(),
+          'requireBoundSession' when staleLocalProof && !checkedBinding =>
+            await () async {
+              staleOffBindingReads++;
+              await staleOffBinding.future;
+              // This check observed the old journal before binding finished.
+              throw PlatformException(code: 'SESSION_MISMATCH');
+            }(),
+          'requireBoundSession' when postBindDenied && checkedBinding =>
+            throw PlatformException(code: 'SESSION_MISMATCH'),
           'requireBoundSession' when lateBinding && !checkedBinding =>
             throw PlatformException(code: 'SESSION_MISMATCH'),
           'requireBoundSession' when bound && !cleared => {'scope': scope()},
@@ -780,6 +795,17 @@ void main() {
               }),
             );
           }
+          if (staleLocalProof && online && path == '/v1/manage/recovery/status') {
+            return SessionResponse(200, jsonEncode({
+              'emailEscape': {'enabled': false, 'delayDays': 7},
+              'passkeys': [],
+              'sessions': [
+                {'id': 'synthetic-device', 'clientKind': 'android',
+                  'createdAt': 1700000000000, 'current': true,
+                  'worksOffline': successorPhase == 'confirmed', 'name': 'Synthetic Pixel'},
+              ],
+            }));
+          }
           if (focus && online) {
             final body = switch (path) {
               '/v1/manage/entries' => {
@@ -790,7 +816,7 @@ void main() {
                     'service_id': 'custom-totp',
                     'capabilities': {'manage': true},
                   },
-                  if (!lateCatalog)
+                  if (!lateCatalog && !staleLocalProof)
                     {
                       'entry_id': second,
                       'label': 'Alphabetical other',
@@ -1097,6 +1123,25 @@ void main() {
           previousRecovery,
           reason: 'binding recheck does not enter recovery',
         );
+        if (staleLocalProof) {
+          expect(staleOffBindingReads, 1);
+          expect(checkedBinding, isTrue);
+          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(find.text('Works offline'), findsOneWidget);
+          expect(
+            t.widget<SwitchListTile>(tile).onChanged,
+            postBindDenied ? isNull : isNotNull,
+            reason: 'only a fresh native positive can make the switch usable',
+          );
+          staleOffBinding.complete();
+          await settle();
+          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(
+            t.widget<SwitchListTile>(tile).onChanged,
+            postBindDenied ? isNull : isNotNull,
+            reason: 'the stale reply must not change the fresh binding result',
+          );
+        }
         if (lateCatalog) {
           expect(t.widget<SwitchListTile>(tile).value, isFalse);
           expect(await workspace.offlineReadiness(owner), isFalse);
