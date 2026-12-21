@@ -139,11 +139,6 @@ class _DisplaySettingsState extends State<DisplaySettings> {
                   );
                 },
               ),
-              const SizedBox(height: 8),
-              Text(
-                'System matches the device theme.',
-                style: TextStyle(color: context.pal.muted),
-              ),
               if (themeError != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8, bottom: 8),
@@ -162,9 +157,6 @@ class _DisplaySettingsState extends State<DisplaySettings> {
           key: const Key('show-tile-tags'),
           contentPadding: EdgeInsets.zero,
           title: const Text('Show tags on account tiles'),
-          subtitle: const Text(
-            'Untagged tiles show "Add tags" on this device.',
-          ),
           value: widget.preference.showTags,
           onChanged: loading || saving ? null : change,
         ),

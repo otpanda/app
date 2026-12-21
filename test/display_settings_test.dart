@@ -121,11 +121,12 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('System matches the device theme.'), findsOneWidget);
+    expect(find.text('System matches the device theme.'), findsNothing);
     expect(
       find.text('Untagged tiles show "Add tags" on this device.'),
-      findsOneWidget,
+      findsNothing,
     );
+    expect(find.text('Show tags on account tiles'), findsOneWidget);
     expect(
       t.widget<SwitchListTile>(find.byKey(const Key('show-tile-tags'))).value,
       false,
