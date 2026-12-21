@@ -635,6 +635,14 @@ void main() {
         await t.pumpAndSettle();
         expect(find.textContaining('Could not confirm tags.'), findsWidgets);
         expect(find.textContaining('Tags were not saved.'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('entry-error')),
+            matching: find.byTooltip('Dismiss'),
+          ),
+          findsNothing,
+          reason: 'do not hide the reason Save is blocked',
+        );
         expect(b.attemptedOrganizationWrites, 1);
         expect(
           t.widget<FilledButton>(find.byKey(const Key('entry-save'))).onPressed,
@@ -647,6 +655,8 @@ void main() {
     testWidgets(
       'real Details bottom Save awaits cloud organization persistence failure=$fails',
       (t) async {
+        await t.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => t.binding.setSurfaceSize(null));
         final b = Bridge()
           ..status = 'restored'
           ..clockNow = 100000
@@ -698,6 +708,27 @@ void main() {
             findsOneWidget,
           );
           expect(b.organizationWrites, 0);
+          expect((b.cloud['entries'] as List).single['tagIds'], ['work']);
+          final error = find.byKey(const Key('entry-error'));
+          final dismiss = find.descendant(
+            of: error,
+            matching: find.byTooltip('Dismiss'),
+          );
+          expect(dismiss, findsOneWidget);
+          await t.ensureVisible(dismiss);
+          await t.tap(dismiss);
+          await t.pumpAndSettle();
+          expect(error, findsNothing);
+          expect(b.attemptedOrganizationWrites, 1);
+          expect((b.cloud['entries'] as List).single['tagIds'], ['work']);
+          await t.tap(find.byKey(const Key('entry-save')));
+          await t.pumpAndSettle();
+          expect(
+            dismiss,
+            findsOneWidget,
+            reason: 'the next failure must reappear',
+          );
+          expect(b.attemptedOrganizationWrites, 2);
           expect((b.cloud['entries'] as List).single['tagIds'], ['work']);
         } else {
           expect(b.organizationWrites, 1);

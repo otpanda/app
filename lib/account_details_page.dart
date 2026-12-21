@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
+import 'otp_notice.dart';
 
 import 'browser_session_contract.dart';
 import 'session_contract.dart';
@@ -524,10 +525,15 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                     if (error.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Text(
-                          error,
+                        child: OtpNotice(
                           key: const Key('entry-error'),
-                          style: TextStyle(color: context.pal.danger),
+                          message: error,
+                          // Keep the explanation visible while this editor
+                          // refuses to save an unconfirmed change again.
+                          dismiss: uncertain
+                              ? OtpNoticeDismiss.persistent
+                              : OtpNoticeDismiss.manual,
+                          onDismiss: () => setState(() => error = ''),
                         ),
                       ),
                     if (editing && widget.bridge is EntryDeleteBridge)
