@@ -15,6 +15,7 @@ import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_connect.dart';
+import 'package:otpanda_client/google_link.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/product_shell.dart';
@@ -276,6 +277,58 @@ class OwnerHostBridge extends Bridge implements SharingManagementBridge {
     Map<String, Object?> b,
     int epoch,
   ) => transport.request(p, 'POST', b);
+}
+
+/// Returns the real online Pin receipt, then fails only the readback.
+class PinReadbackBridge extends Bridge {
+  PinReadbackBridge(this.readback, {this.hasReceipt = true});
+  final String readback;
+  final bool hasReceipt;
+  var readbackAttempts = 0;
+  final pendingReadback = Completer<SessionResponse>();
+
+  @override
+  Future<SessionResponse> organize(String method, String body) async {
+    if (method == 'GET' && organizationWrites != 0) {
+      readbackAttempts++;
+      if (readback == 'wait') return pendingReadback.future;
+      if (readback == 'throw') throw StateError('readback transport failed');
+      return SessionResponse(readback == 'denied' ? 401 : 503, '{}');
+    }
+    final response = await super.organize(method, body);
+    if (method != 'PUT' || response.status != 200) return response;
+    return SessionResponse(
+      200,
+      jsonEncode({'ok': true, if (hasReceipt) 'revision': cloud['revision']}),
+    );
+  }
+}
+
+class _PinReadbackWithGoogleNotice extends PinReadbackBridge
+    implements GoogleConnectBridge {
+  _PinReadbackWithGoogleNotice() : super('unavailable');
+
+  @override
+  bool get googleConnectAvailable => true;
+
+  @override
+  Future<String> connectGoogle() async => 'already_linked';
+
+  @override
+  String takeGoogleLinkResult() => 'connected';
+
+  @override
+  Future<SessionResponse> read(String path) {
+    if (path == '/v1/manage/account') {
+      return Future.value(
+        const SessionResponse(
+          200,
+          '{"email":"person@example.com","passkeys":1,"google":true,"recoveryDevices":0}',
+        ),
+      );
+    }
+    return super.read(path);
+  }
 }
 
 /// Simulates outcomes at the request boundary, not at the dialog callback.
@@ -2896,6 +2949,123 @@ void main() {
     expect(find.byTooltip('Unpin'), findsOneWidget);
     expect(newer, findsOneWidget);
   });
+
+  for (final (readback, hasReceipt) in [
+    ('unavailable', true),
+    ('throw', true),
+    ('denied', true),
+    ('wait', true),
+    ('prior-info', true),
+    ('matching-retry', true),
+    ('unavailable', false),
+  ]) {
+    testWidgets('Pin readback notice: $readback, server receipt=$hasReceipt', (
+      t,
+    ) async {
+      await t.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final rollbacks = ValueNotifier<int>(0);
+      addTearDown(rollbacks.dispose);
+      final b =
+          (readback == 'prior-info'
+                ? _PinReadbackWithGoogleNotice()
+                : PinReadbackBridge(readback, hasReceipt: hasReceipt))
+            ..status = 'restored'
+            ..clockNow = 100000
+            ..entries = [
+              {
+                'entry_id': 'a',
+                'service_name': 'Example',
+                'capabilities': {'manage': true},
+              },
+            ]
+            ..cloud = {
+              'revision': 2,
+              'tags': [],
+              'entries': [
+                {'entryId': 'a', 'pinned': false, 'tagIds': []},
+              ],
+              'ranking': [],
+            };
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            clock: () => 100000,
+            accountOnly: true,
+            workspaceEnabled: true,
+            loginEnabled: true,
+            organizationRollbacks: rollbacks,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final existingInfo = find.text('Google connected.');
+      if (readback == 'prior-info') {
+        expect(existingInfo, findsOneWidget);
+      }
+      await t.longPress(find.text('Example'));
+      await t.pumpAndSettle();
+      if (readback == 'matching-retry') {
+        b.conflict = true;
+        await t.tap(find.byTooltip('Pin'));
+        await t.pumpAndSettle();
+        expect(
+          find.textContaining("Couldn't save your pins and tags."),
+          findsOneWidget,
+        );
+        b.conflict = false;
+      }
+      await t.tap(find.byTooltip('Pin'));
+      if (readback == 'wait') {
+        await t.pump();
+        expect(b.readbackAttempts, 1);
+        rollbacks.value++;
+        await t.pump();
+        b.pendingReadback.complete(const SessionResponse(503, '{}'));
+      }
+      await t.pumpAndSettle();
+      final expectedAttempts = readback == 'matching-retry' ? 2 : 1;
+      expect(b.attemptedOrganizationWrites, expectedAttempts);
+      expect(b.organizationWrites, 1);
+      expect(b.readbackAttempts, greaterThan(0));
+      final notice = find.text(
+        "Couldn't confirm your pin change. Refresh to see what's pinned.",
+      );
+      if (readback == 'denied') {
+        expect(find.text('Example'), findsNothing);
+        expect(notice, findsNothing);
+      } else if (readback == 'wait') {
+        expect(
+          find.textContaining('Some pin and tag changes made offline'),
+          findsOneWidget,
+        );
+        expect(notice, findsNothing);
+      } else if (readback == 'prior-info') {
+        expect(existingInfo, findsOneWidget);
+        expect(notice, findsNothing);
+      } else if (!hasReceipt) {
+        expect(notice, findsNothing);
+      } else {
+        expect(
+          notice,
+          findsOneWidget,
+          reason: 'accepted write and failed read are different outcomes',
+        );
+        expect(
+          find.textContaining("Couldn't reach the server to save your pins"),
+          findsNothing,
+        );
+        final card = find.byKey(const Key('organization-message'));
+        await t.tap(
+          find.descendant(of: card, matching: find.byTooltip('Dismiss')),
+        );
+        await t.pumpAndSettle();
+        expect(notice, findsNothing);
+        expect(b.attemptedOrganizationWrites, expectedAttempts);
+      }
+    });
+  }
 
   testWidgets(
     'a refused tag delete shows the failure in the dialog, not the page',

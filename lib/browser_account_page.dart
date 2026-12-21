@@ -534,10 +534,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   bool busy = true;
   String status = 'loading', _message = '';
+  int _messageRevision = 0;
   ({PinSaveIntent intent, int epoch, Object instance})? _pinFailure;
   String get message => _message;
   set message(String value) {
     _message = value;
+    _messageRevision++;
     // A replacement or dismissal retires the notice even if its text matches.
     _pinFailure = null;
   }
@@ -2297,7 +2299,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     const pinConnectionFailure =
         "Couldn't reach the server to save your pins and tags. Your last saved choices are shown. Try again.";
     final epoch = organizationEpoch;
+    final owner = tagOwner;
+    final scope = widget.sharingIdentity;
+    final messageRevision = _messageRevision;
+    final submittedRevision = editing.revision;
     final earlierFailure = _pinFailure;
+    var acceptedPin = false;
     final retriesEarlierFailure =
         pinIntent != null &&
         earlierFailure != null &&
@@ -2310,6 +2317,41 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       message = text;
       if (pinIntent != null) {
         _pinFailure = (intent: pinIntent, epoch: epoch, instance: Object());
+      }
+    }
+
+    // The write receipt confirms a revision, not the pin projection: the
+    // server can retain newer field values when it commits the document.
+    bool acceptedPinReceipt(SessionResponse response) {
+      if (pinIntent == null ||
+          response.status != 200 ||
+          response is CachedOrganizationResponse ||
+          response is QueuedTagWriteResponse) {
+        return false;
+      }
+      try {
+        final receipt = jsonDecode(response.body);
+        return receipt is Map<String, dynamic> &&
+            receipt.length == 2 &&
+            receipt['ok'] == true &&
+            receipt['revision'] is int &&
+            receipt['revision'] == submittedRevision + 1;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    void reportMissingReadback() {
+      if (mounted &&
+          epoch == organizationEpoch &&
+          owner == tagOwner &&
+          scope == widget.sharingIdentity &&
+          status == 'restored' &&
+          bridge.status == 'restored' &&
+          _messageRevision == messageRevision &&
+          (message.isEmpty || retriesEarlierFailure)) {
+        messageIsError = true;
+        message = "Couldn't confirm your pin change. Refresh to see what's pinned.";
       }
     }
 
@@ -2330,7 +2372,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     setState(() => organizationBusy = true);
     try {
       final body = jsonEncode({
-        'revision': editing.revision,
+        'revision': submittedRevision,
         'document': editing.document(),
       });
       if (!authenticatedDraft) {
@@ -2348,12 +2390,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         return finish(response.status == 200);
       }
       if (response.status != 200) reportFailure(pinSaveFailure);
-      await loadOrganization();
+      acceptedPin = acceptedPinReceipt(response);
+      final refreshed = await loadOrganization();
+      if (!refreshed && acceptedPin) reportMissingReadback();
       return finish(response.status == 200 && organizationReady);
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
-      reportFailure(pinConnectionFailure);
+      if (acceptedPin) {
+        reportMissingReadback();
+      } else {
+        reportFailure(pinConnectionFailure);
+      }
       rethrow;
     } finally {
       if (mounted && epoch == organizationEpoch) {
