@@ -149,7 +149,11 @@ void main() {
           action == 'focus-biometric-grace' ||
           action == 'focus-app-unlock-offline-rollover';
       var steadyClock = DateTime.now().millisecondsSinceEpoch;
-      if (reconnectCodes) steadyClock = steadyClock ~/ 30000 * 30000 + 5000;
+      if (reconnectCodes || lateCatalog) {
+        // Start outside the precompute window. The late-catalog case expects
+        // its first new period to be generated offline, not precomputed online.
+        steadyClock = steadyClock ~/ 30000 * 30000 + 5000;
+      }
       final generatedSeconds = <int>[];
       var rolloverFloor = 9007199254740991;
       final lockPlatform = _FocusLockPlatform();
