@@ -24,10 +24,7 @@ void main() {
       find.textContaining('Google Authenticator QR codes or a file.'),
       findsOneWidget,
     );
-    expect(
-      find.textContaining('Confirm with a passkey each time.'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Confirm with a passkey each time.'), findsNothing);
     expect(
       find.textContaining(
         'Anyone with the export can generate your sign-in codes.',

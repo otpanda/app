@@ -107,7 +107,6 @@ class TransferCodesPage extends StatelessWidget {
         _card(context, 'Export codes', [
           const Text(
             'Export as Google Authenticator QR codes or a file. '
-            'Confirm with a passkey each time. '
             'Anyone with the export can generate your sign-in codes. '
             'Keep it private.',
           ),
