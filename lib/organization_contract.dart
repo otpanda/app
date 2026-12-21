@@ -9,6 +9,10 @@ enum OrganizationOrder { original, copyFrequency }
 
 enum TagMatch { any, all }
 
+/// The concrete selection and direction of one Pin toolbar action. This is
+/// local feedback metadata, never part of the saved organization document.
+typedef PinSaveIntent = ({Set<String> entryIds, bool pinned});
+
 enum TagSaveState { saved, queued, rejected, refreshedConflict, unconfirmed }
 
 final class TagSaveResult {

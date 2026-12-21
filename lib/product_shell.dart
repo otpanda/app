@@ -63,6 +63,8 @@ class ProductShell extends StatefulWidget {
   final OrganizationStore? organization;
   final VoidCallback? onOrganizationChanged;
   final Future<bool> Function(OrganizationStore source)? saveOrganization;
+  final Future<bool> Function(OrganizationStore source, PinSaveIntent intent)?
+  savePinOrganization;
 
   /// Saves one complete Tags dialog draft and classifies its outcome.
   final Future<TagSaveResult> Function(OrganizationStore source)?
@@ -134,6 +136,7 @@ class ProductShell extends StatefulWidget {
     this.frequencyScores,
     this.onOrganizationChanged,
     this.saveOrganization,
+    this.savePinOrganization,
     this.saveOrganizationQuietly,
     this.showTileTags = false,
     this.organizationBusy = false,
@@ -2664,19 +2667,26 @@ class _ProductShellState extends State<ProductShell>
       final store = org;
       if (store == null) return;
       final before = store.document();
-      for (final id in selectedAccounts.where(known)) {
-        store.setPinned(id, !allPinned);
+      final intent = (
+        entryIds: Set<String>.unmodifiable(selectedAccounts.where(known)),
+        pinned: !allPinned,
+      );
+      for (final id in intent.entryIds) {
+        store.setPinned(id, intent.pinned);
       }
       setState(() {});
       final save = widget.saveOrganization;
-      if (save == null) {
+      final savePin = widget.savePinOrganization;
+      if (save == null && savePin == null) {
         widget.onOrganizationChanged?.call();
         return;
       }
       final owner = widget.controller.store.ownerId;
       final undo = store.rollbackIfUnchanged(before);
       unawaited(() async {
-        final saved = await save(store).catchError((Object _) => false);
+        final saved =
+            await (savePin == null ? save!(store) : savePin(store, intent))
+                .catchError((Object _) => false);
         if (!saved &&
             mounted &&
             widget.controller.store.ownerId == owner &&
