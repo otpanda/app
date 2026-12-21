@@ -100,7 +100,7 @@ void main() {
         );
         expect(file.right, lessThan(qr.left));
         expect(find.text('Scan QR code'), findsOneWidget);
-        expect(find.textContaining('or open a file'), findsOneWidget);
+        expect(find.textContaining('or import a file'), findsOneWidget);
         expect(find.textContaining('No password-protected files.'), findsOneWidget);
         expect(
           tester.renderObject<RenderParagraph>(find.text('Scan QR code'))
