@@ -114,6 +114,9 @@ class BrowserAccountPage extends StatefulWidget {
   final BrowserSessionBridge? bridge;
   final bool loginEnabled;
 
+  /// Whether paused Settings can offer a manual session restore.
+  final bool showManualSettingsRestore;
+
   /// Separately expose sign-out for an already authenticated native host.
   /// Does not enable browser-only sign-in or account settings actions.
   final bool? signOutEnabled;
@@ -180,6 +183,7 @@ class BrowserAccountPage extends StatefulWidget {
     super.key,
     this.bridge,
     this.loginEnabled = false,
+    this.showManualSettingsRestore = true,
     this.signOutEnabled,
     this.assignmentEnabled = false,
     this.entryEditEnabled = false,
@@ -3209,6 +3213,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         // or a workspace that lost its transport. Every server-dependent
         // section degrades behind the single status card below.
         final offline = paused || workspace.settingsOfflineView;
+        final canContinueSession = paused && widget.showManualSettingsRestore;
         // The browser host can support sharing even when its paused session
         // cannot supply a live client. Keep capability separate from access.
         final settingsSharingClient = offline ? null : sharingClient;
@@ -3279,8 +3284,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     severity: OtpNoticeSeverity.info,
                     message: "You're offline.",
                     dismiss: OtpNoticeDismiss.persistent,
-                    actionLabel: paused ? 'Continue session' : null,
-                    onAction: paused
+                    actionLabel: canContinueSession
+                        ? 'Continue session'
+                        : null,
+                    onAction: canContinueSession
                         ? () => run(() => bridge.start('restore'))
                         : null,
                   ),
