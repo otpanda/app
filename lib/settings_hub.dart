@@ -50,7 +50,7 @@ enum SettingsCategory {
   display(
     'settings/display',
     'Display',
-    'Account tiles on this device',
+    'Theme and account tiles',
     Icons.view_compact_outlined,
   ),
   sharing(

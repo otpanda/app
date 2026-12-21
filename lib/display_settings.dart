@@ -117,7 +117,7 @@ class _DisplaySettingsState extends State<DisplaySettings> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Show tags on account tiles'),
           subtitle: const Text(
-            'When on, untagged accounts show Add tags on this device.',
+            'Untagged tiles show "Add tags" on this device.',
           ),
           value: widget.preference.showTags,
           onChanged: loading || saving ? null : change,
