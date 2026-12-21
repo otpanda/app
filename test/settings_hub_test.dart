@@ -144,7 +144,7 @@ void main() {
     await t.pumpAndSettle();
     for (final (category, description) in [
       (SettingsCategory.sources, 'Inboxes and phones for codes'),
-      (SettingsCategory.display, 'Account tiles on this device'),
+      (SettingsCategory.display, 'Theme and account tiles'),
       (SettingsCategory.transfer, 'Authenticator import and export'),
     ]) {
       final tile = find.byKey(Key('settings-${category.route}'));

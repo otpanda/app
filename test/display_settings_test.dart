@@ -29,7 +29,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('System matches the device theme.'), findsOneWidget);
     expect(
-      find.text('When on, untagged accounts show Add tags on this device.'),
+      find.text('Untagged tiles show "Add tags" on this device.'),
       findsOneWidget,
     );
     expect(
