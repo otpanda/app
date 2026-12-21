@@ -91,25 +91,37 @@ Future<void> _fonts() async {
       .load();
 }
 
-Widget _app(Brightness b, String route, {bool entry = true, _Bridge? bridge}) =>
-    MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: buildOtpandaTheme(b),
-      home: RepaintBoundary(
-        key: const Key('shot'),
-        child: BrowserAccountPage(
-          bridge: (bridge ?? _Bridge())
-            ..status = 'restored'
-            ..clockNow = 100000,
-          accountOnly: true,
-          loginEnabled: true,
-          clock: () => 100000,
-          navigation: route,
-          localDeviceUnlockSetting: LocalLockSetting(controller: lock),
-          phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
+Widget _app(
+  Brightness b,
+  String route, {
+  bool entry = true,
+  _Bridge? bridge,
+  double? textScale,
+}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
+  theme: buildOtpandaTheme(b),
+  builder: textScale == null
+      ? null
+      : (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
         ),
-      ),
-    );
+  home: RepaintBoundary(
+    key: const Key('shot'),
+    child: BrowserAccountPage(
+      bridge: (bridge ?? _Bridge())
+        ..status = 'restored'
+        ..clockNow = 100000,
+      accountOnly: true,
+      loginEnabled: true,
+      clock: () => 100000,
+      navigation: route,
+      localDeviceUnlockSetting: LocalLockSetting(controller: lock),
+      phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
+    ),
+  ),
+);
 
 void main() {
   setUpAll(() async {
@@ -320,6 +332,91 @@ void main() {
     expect(there, findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  for (final (width, scale) in [(390.0, 1.0), (320.0, 2.0)]) {
+    testWidgets(
+      'offline device names and tags stay readable at $width/$scale',
+      (t) async {
+        t.view.physicalSize = Size(width, 1450);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        final b = _Bridge();
+        b.rec.state = const RecoveryStatus(
+          escapeEnabled: false,
+          blockedByGoogleProtection: false,
+          delayDays: 7,
+          passkeys: [],
+          sessions: [
+            RecoverySession(
+              'this',
+              'android',
+              1700000000000,
+              null,
+              true,
+              worksOffline: true,
+              name: 'Pixel 8a',
+            ),
+            RecoverySession(
+              'other',
+              'android',
+              1700000100000,
+              null,
+              false,
+              worksOffline: true,
+              name: 'Samsung tablet',
+            ),
+          ],
+          request: null,
+        );
+        await t.pumpWidget(
+          _app(
+            Brightness.light,
+            'settings/account-security',
+            bridge: b,
+            textScale: scale,
+          ),
+        );
+        await t.pumpAndSettle();
+        final other = find.text('Samsung tablet');
+        final signOut = find.byTooltip('Sign out this device');
+        await t.ensureVisible(signOut);
+        await t.pumpAndSettle();
+        final tile = find.ancestor(of: other, matching: find.byType(ListTile));
+        final badge = find.descendant(
+          of: tile,
+          matching: find.text('Works offline'),
+        );
+        final name = t.renderObject<RenderParagraph>(other);
+        expect(
+          name.getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 7),
+          ),
+          hasLength(1),
+          reason: 'the word Samsung must not split to make room for the badge',
+        );
+        expect(t.getRect(tile).contains(t.getCenter(badge)), isTrue);
+        if (scale == 2) {
+          expect(t.getTopLeft(badge).dy, greaterThan(t.getTopLeft(other).dy));
+        } else {
+          final here = find.text('Pixel 8a');
+          final currentTile = find.ancestor(
+            of: here,
+            matching: find.byType(ListTile),
+          );
+          final currentBadge = find.descendant(
+            of: currentTile,
+            matching: find.text('Works offline'),
+          );
+          expect(
+            (t.getCenter(currentBadge).dy - t.getCenter(here).dy).abs(),
+            lessThan(4),
+          );
+        }
+        expect(signOut.hitTestable(), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'many devices scroll and a failed recovery read preserves the phone entry and account controls',

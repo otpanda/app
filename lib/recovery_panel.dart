@@ -462,14 +462,15 @@ class _RecoveryPanelState extends State<RecoveryPanel> {
                 ? Icons.phone_android
                 : Icons.language,
           ),
-          title: Row(
+          title: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Flexible(child: Text(d.title)),
+              Text(d.title),
               if (d.worksOffline &&
-                  !(d.current && widget.currentDeviceOfflineNotReady)) ...[
-                const SizedBox(width: 8),
+                  !(d.current && widget.currentDeviceOfflineNotReady))
                 const _OfflineTag(),
-              ],
             ],
           ),
           subtitle: Text(
@@ -736,12 +737,14 @@ class _OfflineTag extends StatelessWidget {
               color: scheme.onSurfaceVariant,
             ),
             const SizedBox(width: 4),
-            Text(
-              'Works offline',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurfaceVariant,
+            Flexible(
+              child: Text(
+                'Works offline',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],
