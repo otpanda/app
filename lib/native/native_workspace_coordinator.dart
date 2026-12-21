@@ -192,13 +192,12 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         saved.epoch != s.epoch) {
       return null;
     }
-    final store = c.store, displayGeneration = _localDisplayGeneration;
+    final storeAtRead = c.store, displayGeneration = _localDisplayGeneration;
     final foreground = foregroundGeneration?.call();
     bool sameScope() =>
         generation == _generation &&
         !_disposed &&
         _localDisplayGeneration == displayGeneration &&
-        identical(c.store, store) &&
         identical(scope, s) &&
         identical(_controller, c) &&
         c.signedIn &&
@@ -208,8 +207,13 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     // stricter presentation fence only governs an already returned value.
     bool current() => active(generation) && sameScope();
     bool mayPresent() => hasPresentationView && sameScope();
+    // Keep the store fence on an in-flight read. An equivalent authenticated
+    // snapshot may replace the store object without removing the authority
+    // or entry eligibility of an already verified displayed period.
     bool readCurrent() =>
-        current() && foregroundGeneration?.call() == foreground;
+        current() &&
+        identical(c.store, storeAtRead) &&
+        foregroundGeneration?.call() == foreground;
     Future<bool> stillAdmitted() async =>
         readCurrent() &&
         await verifyMountedAuthority(s, permitRetiredUpload: false) &&
