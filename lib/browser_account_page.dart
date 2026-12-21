@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart'
         Listenable,
         ValueNotifier,
         kIsWeb,
+        setEquals,
         defaultTargetPlatform,
         TargetPlatform;
 
@@ -532,7 +533,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   bool busy = true;
-  String status = 'loading', message = '';
+  String status = 'loading', _message = '';
+  ({PinSaveIntent intent, int epoch, Object instance})? _pinFailure;
+  String get message => _message;
+  set message(String value) {
+    _message = value;
+    // A replacement or dismissal retires the notice even if its text matches.
+    _pinFailure = null;
+  }
+
   bool messageIsError = true;
   int revision = 0;
   int? accountExpiresAt;
@@ -2267,13 +2276,50 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
   }
 
-  Future<bool> saveOrganization(OrganizationStore editing) async {
+  Future<bool> saveOrganization(
+    OrganizationStore editing, {
+    PinSaveIntent? pinIntent,
+  }) async {
     if (!identical(editing, _editingOrganization) ||
         organizationBusy ||
         tagWriteInFlight) {
       return false;
     }
+    const pinQueueFailure =
+        'This pin edit could not be queued. Check the current pins and try again.';
+    const pinSaveFailure =
+        "Couldn't save your pins and tags. Your last saved choices are shown.";
+    const pinConnectionFailure =
+        "Couldn't reach the server to save your pins and tags. Your last saved choices are shown. Try again.";
     final epoch = organizationEpoch;
+    final earlierFailure = _pinFailure;
+    final retriesEarlierFailure =
+        pinIntent != null &&
+        earlierFailure != null &&
+        earlierFailure.epoch == epoch &&
+        earlierFailure.intent.pinned == pinIntent.pinned &&
+        setEquals(earlierFailure.intent.entryIds, pinIntent.entryIds);
+
+    void reportFailure(String text) {
+      messageIsError = true;
+      message = text;
+      if (pinIntent != null) {
+        _pinFailure = (intent: pinIntent, epoch: epoch, instance: Object());
+      }
+    }
+
+    bool finish(bool saved) {
+      if (saved &&
+          retriesEarlierFailure &&
+          mounted &&
+          epoch == organizationEpoch &&
+          messageIsError &&
+          identical(_pinFailure?.instance, earlierFailure.instance)) {
+        message = '';
+      }
+      return saved;
+    }
+
     final authenticatedDraft = identical(editing, organization);
     final enqueue = _enqueueCachedOrganization;
     setState(() => organizationBusy = true);
@@ -2286,30 +2332,23 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         final kept = await enqueue?.call(body) ?? false;
         if (!mounted || epoch != organizationEpoch) return false;
         _updateCachedOrganization();
-        if (!kept) {
-          messageIsError = true;
-          message = 'This pin edit could not be queued. Check the current pins and try again.';
-        }
-        return kept;
+        if (!kept) reportFailure(pinQueueFailure);
+        return finish(kept);
       }
       final response = await bridge.organize('PUT', body);
       if (!mounted || epoch != organizationEpoch) return false;
       if (status != 'restored') {
         // Queued offline: show the projection that now includes this edit.
         if (response.status == 200) _updateCachedOrganization();
-        return response.status == 200;
+        return finish(response.status == 200);
       }
-      if (response.status != 200) {
-        messageIsError = true;
-        message = "Couldn't save your pins and tags. Your last saved choices are shown.";
-      }
+      if (response.status != 200) reportFailure(pinSaveFailure);
       await loadOrganization();
-      return response.status == 200 && organizationReady;
+      return finish(response.status == 200 && organizationReady);
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return false;
       organizationReady = false;
-      messageIsError = true;
-      message = "Couldn't reach the server to save your pins and tags. Your last saved choices are shown. Try again.";
+      reportFailure(pinConnectionFailure);
       rethrow;
     } finally {
       if (mounted && epoch == organizationEpoch) {
@@ -3471,6 +3510,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         organizationMessageIsError: messageIsError,
         onOrganizationMessageDismissed: () => setState(() => message = ''),
         saveOrganization: saveOrganization,
+        savePinOrganization: (editing, intent) =>
+            saveOrganization(editing, pinIntent: intent),
         saveOrganizationQuietly: saveOrganizationQuietly,
         showTileTags: tileDisplay.showTags,
         profileEmail: overview?['email'] as String? ?? cachedProfile?.email,

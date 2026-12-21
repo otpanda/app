@@ -2662,17 +2662,191 @@ void main() {
       );
     },
   );
-  testWidgets('the save-failed banner has an X that clears it', (t) async {
+  testWidgets(
+    'a fresh pin failure is dismissible and a successful retry clears it',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final b = Bridge()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..conflict = true
+        ..entries = [
+          {
+            'entry_id': 'e',
+            'service_name': 'Example',
+            'capabilities': {'manage': true},
+          },
+        ]
+        ..cloud = {
+          'revision': 2,
+          'tags': [],
+          'entries': [
+            {'entryId': 'e', 'pinned': false, 'tagIds': []},
+          ],
+          'ranking': [],
+        };
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            clock: () => 100000,
+            accountOnly: true,
+            workspaceEnabled: true,
+            loginEnabled: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Example'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Pin'));
+      await t.pumpAndSettle();
+      final notice = find.byKey(const Key('organization-message'));
+      expect(notice, findsOneWidget);
+      expect(find.byTooltip('Pin'), findsOneWidget);
+
+      b.conflict = false;
+      await t.tap(find.byTooltip('Pin'));
+      await t.pumpAndSettle();
+      expect(b.organizationWrites, 1);
+      expect((b.cloud['entries'] as List).single['pinned'], isTrue);
+      expect(find.byTooltip('Unpin'), findsOneWidget);
+      expect(
+        notice,
+        findsNothing,
+        reason: 'the successful retry saved the pin',
+      );
+
+      b.conflict = true;
+      await t.tap(find.byTooltip('Unpin'));
+      await t.pumpAndSettle();
+      expect(b.organizationWrites, 1);
+      expect(find.byTooltip('Unpin'), findsOneWidget);
+      expect(notice, findsOneWidget, reason: 'a new failure shows again');
+      await t.tap(
+        find.descendant(of: notice, matching: find.byTooltip('Dismiss')),
+      );
+      await t.pumpAndSettle();
+      expect(notice, findsNothing);
+    },
+  );
+  for (final unrelatedSave in ['different pin target', 'Details tags']) {
+    testWidgets(
+      'only the matching Pin retry clears its failure: $unrelatedSave',
+      (t) async {
+        await t.binding.setSurfaceSize(const Size(800, 1600));
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        final b = Bridge()
+          ..status = 'restored'
+          ..clockNow = 100000
+          ..conflict = true
+          ..entries = [
+            {
+              'entry_id': 'a',
+              'service_name': 'First account',
+              'capabilities': {'manage': true},
+            },
+            {
+              'entry_id': 'b',
+              'service_name': 'Second account',
+              'capabilities': {'manage': true},
+            },
+          ]
+          ..cloud = {
+            'revision': 2,
+            'tags': [
+              {'id': 'work', 'label': 'Work'},
+            ],
+            'entries': [
+              {
+                'entryId': 'a',
+                'pinned': false,
+                'tagIds': ['work'],
+              },
+              {'entryId': 'b', 'pinned': false, 'tagIds': []},
+            ],
+            'ranking': [],
+          };
+        await t.pumpWidget(
+          MaterialApp(
+            home: BrowserAccountPage(
+              bridge: b,
+              clock: () => 100000,
+              accountOnly: true,
+              workspaceEnabled: true,
+              loginEnabled: true,
+              entryEditEnabled: true,
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        Future<void> select(String label) async {
+          final clear = find.byTooltip('Clear selection');
+          if (clear.evaluate().isNotEmpty) {
+            await t.tap(clear);
+            await t.pumpAndSettle();
+          }
+          await t.longPress(find.text(label));
+          await t.pumpAndSettle();
+        }
+
+        final notice = find.byKey(const Key('organization-message'));
+        await select('First account');
+        await t.tap(find.byTooltip('Pin'));
+        await t.pumpAndSettle();
+        expect(notice, findsOneWidget);
+        b.conflict = false;
+        if (unrelatedSave == 'different pin target') {
+          await select('Second account');
+          await t.tap(find.byTooltip('Pin'));
+          await t.pumpAndSettle();
+          expect(find.byTooltip('Unpin'), findsOneWidget);
+        } else {
+          await t.tap(find.byTooltip('Details'));
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const Key('entry-edit')));
+          await t.pumpAndSettle();
+          await t.tap(find.byTooltip('Remove Work'));
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const Key('entry-save')));
+          await t.pumpAndSettle();
+          final back = find.byTooltip('Back to codes');
+          if (back.evaluate().isNotEmpty) {
+            await t.tap(back);
+            await t.pumpAndSettle();
+          }
+        }
+        expect(b.organizationWrites, 1);
+        expect(
+          notice,
+          findsOneWidget,
+          reason: 'an unrelated success cannot clear the pin failure',
+        );
+        await select('First account');
+        await t.tap(find.byTooltip('Pin'));
+        await t.pumpAndSettle();
+        expect(b.organizationWrites, 2);
+        expect(notice, findsNothing, reason: 'the matching retry succeeded');
+      },
+    );
+  }
+
+  testWidgets('a newer organization notice survives a matching Pin retry', (
+    t,
+  ) async {
     await t.binding.setSurfaceSize(const Size(800, 1600));
     addTearDown(() => t.binding.setSurfaceSize(null));
-    final b = Bridge()
+    final rollbacks = ValueNotifier<int>(0);
+    addTearDown(rollbacks.dispose);
+    final b = TagDialogBridge('ordinary')
       ..status = 'restored'
       ..clockNow = 100000
       ..conflict = true
       ..entries = [
         {
-          'entry_id': 'e',
-          'service_name': 'Example',
+          'entry_id': 'a',
+          'service_name': 'First account',
           'capabilities': {'manage': true},
         },
       ]
@@ -2680,7 +2854,7 @@ void main() {
         'revision': 2,
         'tags': [],
         'entries': [
-          {'entryId': 'e', 'pinned': false, 'tagIds': []},
+          {'entryId': 'a', 'pinned': false, 'tagIds': []},
         ],
         'ranking': [],
       };
@@ -2692,24 +2866,37 @@ void main() {
           accountOnly: true,
           workspaceEnabled: true,
           loginEnabled: true,
+          organizationRollbacks: rollbacks,
         ),
       ),
     );
     await t.pumpAndSettle();
-    await t.longPress(find.text('Example'));
+    await t.longPress(find.text('First account'));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Pin'));
     await t.pumpAndSettle();
-    expect(find.byKey(const Key('organization-message')), findsOneWidget);
-    await t.tap(
-      find.descendant(
-        of: find.byKey(const Key('organization-message')),
-        matching: find.byTooltip('Dismiss'),
-      ),
+    expect(
+      find.textContaining("Couldn't save your pins and tags."),
+      findsOneWidget,
     );
+
+    b.conflict = false;
+    final pending = b.holdWrite = Completer<void>();
+    await t.tap(find.byTooltip('Pin'));
+    await t.pump();
+    expect(b.organizationWrites, 1);
+    rollbacks.value++;
+    await t.pump();
+    final newer = find.textContaining(
+      'Some pin and tag changes made offline could not be kept',
+    );
+    expect(newer, findsOneWidget);
+    pending.complete();
     await t.pumpAndSettle();
-    expect(find.byKey(const Key('organization-message')), findsNothing);
+    expect(find.byTooltip('Unpin'), findsOneWidget);
+    expect(newer, findsOneWidget);
   });
+
   testWidgets(
     'a refused tag delete shows the failure in the dialog, not the page',
     (t) async {
