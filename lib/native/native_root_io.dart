@@ -349,7 +349,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       if (id == null || !current()) return;
       await workspace.admission.bindSession(attempt.scope, id);
       if (current()) {
-        await _readBoundOfflineAuthority(attempt.scope, stillCurrent: current);
+        await _readBoundOfflineAuthority(
+          attempt.scope,
+          stillCurrent: current,
+          afterBinding: true,
+        );
       }
     } catch (_) {
       // One best-effort refresh of an exact binding; never fall through to
@@ -551,9 +555,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     if (bound != null && bound.owner == owner && bound.epoch <= through) {
       _boundOffScope = null;
     }
-    final pending = _pendingOffScope;
+    final pending = _pendingOffCheck?.scope;
     if (pending != null && pending.owner == owner && pending.epoch <= through) {
-      _pendingOffScope = null;
+      _pendingOffCheck = null;
     }
     offlineRuntime.retireLocalCodesThrough(owner, through);
     unawaited(_admitWorkspace());
@@ -625,7 +629,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   NativeWorkspaceScope? _boundOffScope;
-  NativeWorkspaceScope? _pendingOffScope;
+  ({NativeWorkspaceScope scope, Object ticket})? _pendingOffCheck;
   bool _signingOut = false;
 
   bool _offScopeCurrent(NativeWorkspaceScope s) {
@@ -653,18 +657,22 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   Future<void> _readBoundOfflineAuthority(
     NativeWorkspaceScope scope, {
     bool Function()? stillCurrent,
+    bool afterBinding = false,
   }) async {
     if (stillCurrent?.call() == false ||
         _signingOut ||
         !offlineRuntime.canPresentOrEdit ||
         !_offScopeCurrent(scope) ||
-        identical(_pendingOffScope, scope) ||
+        (!afterBinding && identical(_pendingOffCheck?.scope, scope)) ||
         identical(_boundOffScope, scope)) {
       return;
     }
     final foreground = _foregroundLease();
     final identity = controller.identityEpoch, lock = localLock.lockGeneration;
-    _pendingOffScope = scope;
+    // A completed exact bind may overtake a check made against the old
+    // unbound journal. Check native authority again, and ignore the old reply.
+    final ticket = Object();
+    _pendingOffCheck = (scope: scope, ticket: ticket);
     try {
       await workspace.admission.requireBoundSession(scope);
       if (stillCurrent?.call() == false ||
@@ -673,7 +681,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           !_offScopeCurrent(scope) ||
           controller.identityEpoch != identity ||
           localLock.lockGeneration != lock ||
-          !identical(_pendingOffScope, scope)) {
+          !identical(_pendingOffCheck?.ticket, ticket)) {
         return;
       }
       _boundOffScope = scope;
@@ -683,7 +691,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     } catch (_) {
       // Legacy, corrupt, inaccessible or mismatched binding is display-only.
     } finally {
-      if (identical(_pendingOffScope, scope)) _pendingOffScope = null;
+      if (identical(_pendingOffCheck?.ticket, ticket)) _pendingOffCheck = null;
     }
   }
 
@@ -893,6 +901,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 await _readBoundOfflineAuthority(
                   scope,
                   stillCurrent: authenticated,
+                  afterBinding: true,
                 );
               } else {
                 // A live exact registration and a cause-specific native
@@ -1143,7 +1152,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     if (_signingOut) return;
     _signingOut = true;
     _boundOffScope = null;
-    _pendingOffScope = null;
+    _pendingOffCheck = null;
     try {
       _onlineOwner = null;
       offlineEnrollment.bindOwner(null);
@@ -1648,7 +1657,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         unawaited(_readBoundOfflineAuthority(scope));
       } else {
         _boundOffScope = null;
-        _pendingOffScope = null;
+        _pendingOffCheck = null;
         offlineEnrollment.bindOwner(null);
       }
     }
