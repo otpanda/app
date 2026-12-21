@@ -2996,16 +2996,14 @@ class _ProductShellState extends State<ProductShell>
         ),
         child: list,
       );
-      // One readiness card above the codes list, matching the single status
-      // card pattern in Settings; null when ready or not applicable.
-      final content = widget.statusCard == null
-          ? listContent
-          : Column(
-              children: [
-                widget.statusCard!,
-                Expanded(child: listContent),
-              ],
-            );
+      // Keep the scrollable mounted while a readiness check adds or removes
+      // the warning. Only the space above the list should change.
+      final content = Column(
+        children: [
+          widget.statusCard ?? const SizedBox.shrink(),
+          Expanded(child: listContent),
+        ],
+      );
       final accountButton = IconButton(
         tooltip: 'Account & security',
         onPressed: widget.onOpenAccount,

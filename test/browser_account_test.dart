@@ -1934,6 +1934,72 @@ void main() {
     );
   }
 
+  testWidgets('offline readiness checks retain the Codes scroll position', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final bridge = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        for (var i = 0; i < 36; i++)
+          {
+            'entry_id': 'fixture-$i',
+            'service_name': 'Synthetic service $i',
+            'capabilities': {'manage': true},
+          },
+      ];
+    final changes = ValueNotifier(0);
+    addTearDown(changes.dispose);
+    Completer<bool?>? pending;
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          cachedOrganizationChanges: changes,
+          offlineReadiness: (_) => pending?.future ?? Future.value(false),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final banner = find.byKey(const Key('offline-not-ready'));
+    expect(banner, findsOneWidget);
+    final list = find.descendant(
+      of: find.byType(ProductShell),
+      matching: find.byType(ListView),
+    );
+    ScrollPosition position() => t.widget<ListView>(list).controller!.position;
+    position().jumpTo(500);
+    await t.pumpAndSettle();
+    final existing = position();
+    expect(existing.pixels, 500);
+    final entryReads = bridge.readPaths
+        .where((p) => p == '/v1/manage/entries')
+        .length;
+    final changesSeen = <double>[];
+    for (var i = 0; i < 3; i++) {
+      final gate = pending = Completer<bool?>();
+      changes.value++;
+      await t.pump();
+      expect(banner, findsNothing, reason: 'uncertainty hides just the warning');
+      changesSeen.add(position().pixels);
+      pending = null;
+      gate.complete(false);
+      await t.pumpAndSettle();
+      expect(banner, findsOneWidget);
+      changesSeen.add(position().pixels);
+    }
+    expect(changesSeen, List.filled(6, 500), reason: 'the list must not jump');
+    expect(position(), same(existing));
+    expect(
+      bridge.readPaths.where((p) => p == '/v1/manage/entries').length,
+      entryReads,
+    );
+  });
+
   testWidgets('native readiness banner waits for a definitive current result', (
     t,
   ) async {
