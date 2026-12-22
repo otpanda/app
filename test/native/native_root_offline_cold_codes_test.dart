@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -77,6 +80,20 @@ void main() {
             .then(ByteData.sublistView),
       );
     await font.load();
+    if (Platform.environment['OTPANDA_RECONNECT_SCREENSHOT'] != null) {
+      final sdkRoot = Platform.environment['FLUTTER_ROOT'];
+      final fonts = {
+        'CodeMono': 'assets/fonts/CodeMono-Regular.ttf',
+        if (sdkRoot != null)
+          'MaterialIcons':
+              '$sdkRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+      };
+      for (final font in fonts.entries) {
+        final loader = FontLoader(font.key)
+          ..addFont(File(font.value).readAsBytes().then(ByteData.sublistView));
+        await loader.load();
+      }
+    }
   });
 
   for (final action in [
@@ -100,6 +117,17 @@ void main() {
     'focus-offline-tags-remount',
     'focus-offline-tags-reconnect',
     'focus-reconnect-codes-warm',
+    'reconnect-codes-cold',
+    'reconnect-codes-cold-auto',
+    'reconnect-codes-cold-auto-eager',
+    'reconnect-codes-cold-auto-fresh',
+    'reconnect-codes-cold-auto-mismatch',
+    'reconnect-codes-cold-auto-staged-key-loss',
+    'reconnect-codes-cold-auto-unsettled-storage',
+    'reconnect-codes-cold-auto-late-staged-key-loss',
+    'reconnect-codes-cold-auto-timeout',
+    'reconnect-codes-cold-auto-lost-focus',
+    'reconnect-codes-cold-auto-retired-during-preparation',
     'focus-offline-tags-reconnect-lost-reply',
     'focus-local-read',
     'focus-biometric-grace',
@@ -154,7 +182,33 @@ void main() {
       var retiredBindingSession = false;
       final focus = action.startsWith('focus-') || lateBinding;
       final reconnectTags = action.startsWith('focus-offline-tags-reconnect');
-      final reconnectCodes = action == 'focus-reconnect-codes-warm';
+      final reconnectCodes = action.contains('reconnect-codes');
+      final autoReconnect = action.contains('-cold-auto');
+      final eagerOwner = action.endsWith('-eager');
+      final freshCold = action.endsWith('-auto-fresh');
+      final coldMismatch = action.endsWith('-auto-mismatch');
+      final coldTimeout = action.endsWith('-auto-timeout');
+      final coldLostFocus = action.endsWith('-auto-lost-focus');
+      final coldRetired = action.endsWith('-auto-retired-during-preparation');
+      final unsettledStorage = action.endsWith('-unsettled-storage');
+      final stagedKeyLoss = action.endsWith('-staged-key-loss');
+      final lateStagedKeyLoss = action.endsWith('-late-staged-key-loss');
+      final stagedGenerationGate = lateStagedKeyLoss ? Completer<void>() : null;
+      final refusedCold =
+          coldMismatch ||
+          coldTimeout ||
+          coldLostFocus ||
+          coldRetired ||
+          stagedKeyLoss ||
+          unsettledStorage;
+      final coldBindingGate = coldTimeout || coldLostFocus || coldRetired
+          ? Completer<void>()
+          : null;
+      var coldBindingReads = 0;
+      var stagedGenerations = 0,
+          stagedLossReceiptReads = 0,
+          stagedCatalogReads = 0;
+      final networkFixture = focus || reconnectCodes;
       Completer<void>? reconnectRenewal, reconnectSessionCheck;
       var reconnectRenewals = 0, reconnectSessionChecks = 0;
       final loseTagReply = action.endsWith('-lost-reply');
@@ -389,7 +443,7 @@ void main() {
           action == 'off' ||
           disconnect ||
           onlineOff ||
-          focus ||
+          networkFixture ||
           hasPending ||
           action == 'stale' ||
           action == 'report';
@@ -519,11 +573,13 @@ void main() {
               'scope': scope(),
             };
           }(),
-          'admit' when disconnect || onlineOff || focus => {
+          'admit' when disconnect || onlineOff || networkFixture => {
             'scope': scope(),
             'createAllowed': false,
           },
-          'confirm' when disconnect || onlineOff || focus => {'scope': scope()},
+          'confirm' when disconnect || onlineOff || networkFixture => {
+            'scope': scope(),
+          },
           'bindSession' when lateBinding => () {
             bindingCalls++;
             if (successorPhase != 'confirmed' || refuseBinding) {
@@ -548,6 +604,24 @@ void main() {
             throw PlatformException(code: 'SESSION_MISMATCH'),
           'requireBoundSession' when lateBinding && !checkedBinding =>
             throw PlatformException(code: 'SESSION_MISMATCH'),
+          'requireRenewalBinding'
+              when reconnectCodes && !focus && bound && !cleared =>
+            await () async {
+              expectSync(call.arguments, {
+                'owner': owner,
+                'install': install,
+                'epoch': 0,
+                'device': 'DEV',
+              });
+              coldBindingReads++;
+              if (coldBindingReads == 1 && coldBindingGate != null) {
+                await coldBindingGate.future;
+              }
+              if (coldMismatch && coldBindingReads == 2) {
+                throw PlatformException(code: 'SESSION_MISMATCH');
+              }
+              return {'scope': scope()};
+            }(),
           'requireBoundSession' when bound && !cleared => {'scope': scope()},
           'requireBoundSession' when action == 'mismatch' => {
             'scope': {...scope(), 'owner': 'different-owner'},
@@ -630,6 +704,9 @@ void main() {
                     'phase': 'confirmed',
                     'actionDigest': 'b' * 64,
                   };
+          case 'syncNativeLossReceipt' when stagedKeyLoss:
+            stagedLossReceiptReads++;
+            return null;
           case 'syncNativeLossReceipt' when automatic && cleared:
             return {'through': 0, 'denied': true, 'complete': true};
           case 'syncDisableNotices':
@@ -692,8 +769,23 @@ void main() {
               'pendingPurge': [],
               'entries': [],
             };
+          case 'readColdRenewalCatalog' when reconnectCodes && !focus:
           case 'readCatalog':
-            final catalogGate = heldCatalog;
+            final scoped = call.method == 'readColdRenewalCatalog';
+            if (scoped) {
+              stagedCatalogReads++;
+              expectSync(call.arguments, {
+                'owner': owner,
+                'install': install,
+                'epoch': 0,
+                'namespace': scope()['namespace'],
+                'device': 'DEV',
+              });
+              if (unsettledStorage) {
+                throw PlatformException(code: 'METADATA_UNAVAILABLE');
+              }
+            }
+            final catalogGate = scoped ? null : heldCatalog;
             if (catalogGate != null) {
               heldCatalog = null;
               heldCatalogReads++;
@@ -717,6 +809,24 @@ void main() {
                 },
               ],
             };
+          case 'generateColdRenewalDisplay' when reconnectCodes && !focus:
+            nativeGenerations++;
+            stagedGenerations++;
+            final args = call.arguments as Map;
+            expectSync(args, {
+              'owner': owner,
+              'install': install,
+              'epoch': 0,
+              'namespace': scope()['namespace'],
+              'device': 'DEV',
+              'entry': entry,
+              'seedVersion': 1,
+              'unixSeconds': args['unixSeconds'],
+            });
+            expectSync(args['unixSeconds'] is int, true);
+            if (stagedGenerationGate != null) await stagedGenerationGate.future;
+            if (stagedKeyLoss) throw PlatformException(code: 'MISSING_KEY');
+            return freshCold || coldMismatch ? '654321' : '123456';
           case 'generate':
             nativeGenerations++;
             if (lockedRollover) {
@@ -734,7 +844,8 @@ void main() {
               throw PlatformException(code: 'MISSING_KEY');
             }
             return (lockedRollover && generatedSeconds.last >= rolloverFloor) ||
-                    (lateCatalog && !online)
+                    (lateCatalog && !online) ||
+                    (freshCold && coldBindingReads >= 2)
                 ? '654321'
                 : '123456';
           default:
@@ -786,7 +897,7 @@ void main() {
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       Widget root() => buildAndroidNativeRootForTest(
-        workspaceClock: focus || reenableReadyCatalog
+        workspaceClock: networkFixture || reenableReadyCatalog
             ? () => steadyClock
             : null,
         session: session,
@@ -811,7 +922,10 @@ void main() {
               200,
               jsonEncode({
                 'ownerId': owner,
-                if (disconnect || onlineOff || focus || reenableReadyCatalog)
+                if (disconnect ||
+                    onlineOff ||
+                    networkFixture ||
+                    reenableReadyCatalog)
                   'expiresAt': DateTime.now().millisecondsSinceEpoch + 3600000,
               }),
             );
@@ -902,7 +1016,7 @@ void main() {
               }),
             );
           }
-          if (online && (focus || reenableReadyCatalog)) {
+          if (online && (networkFixture || reenableReadyCatalog)) {
             if (reenableReadyCatalog &&
                 published &&
                 path == '/v1/manage/entries') {
@@ -918,7 +1032,10 @@ void main() {
                     'service_id': 'custom-totp',
                     'capabilities': {'manage': true},
                   },
-                  if (!lateCatalog && !staleLocalProof && !reenableReadyCatalog)
+                  if (focus &&
+                      !lateCatalog &&
+                      !staleLocalProof &&
+                      !reenableReadyCatalog)
                     {
                       'entry_id': second,
                       'label': 'Alphabetical other',
@@ -1292,44 +1409,209 @@ void main() {
       }
       if (reconnectCodes) {
         final digits = find.text('123 456');
-        expect(session.phase, NativeSessionPhase.signedIn);
-        online = false;
-        await session.forceRenew();
-        for (var i = 0; i < 12; i++) {
-          await t.pump(const Duration(milliseconds: 100));
+        final freshDigits = find.text('654 321');
+        if (focus) {
+          expect(session.phase, NativeSessionPhase.signedIn);
+          online = false;
+          await session.forceRenew();
+          for (var i = 0; i < 12; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
         }
         expect(session.phase, NativeSessionPhase.offline);
-        expect(session.session, isNotNull);
+        expect(session.session != null, focus);
         expect(digits, findsOneWidget);
         final missingFrames = <String>[];
+        final events = <String>[];
+        String? previous;
         Future<void> checkFrames(String stage, int count) async {
           for (var n = 0; n < count; n++) {
             await t.pump(const Duration(milliseconds: 100));
-            if (digits.evaluate().isEmpty) missingFrames.add('$stage:$n');
+            final newRegistration =
+                freshCold && session.phase == NativeSessionPhase.signedIn;
+            final visible = (newRegistration ? freshDigits : digits)
+                .evaluate()
+                .isNotEmpty;
+            if (newRegistration) {
+              expect(
+                digits,
+                findsNothing,
+                reason: 'the old local proof cannot cross the handoff',
+              );
+            }
+            final shells = find.byType(ProductShell).evaluate();
+            final sh = shells.isEmpty
+                ? null
+                : shells.single.widget as ProductShell;
+            final state =
+                'visible=$visible ui=${sh != null} revision=${sh?.controller.publishedRevision} usable=${sh?.controller.store.ownerId == owner} generations=$nativeGenerations checks=$reconnectSessionChecks';
+            if (state != previous) events.add('$stage:$n $state');
+            previous = state;
+            if (!visible) missingFrames.add('$stage:$n');
           }
         }
 
         online = true;
         final renewGate = reconnectRenewal = Completer<void>();
-        final sessionGate = reconnectSessionCheck = Completer<void>();
+        final sessionGate = Completer<void>();
+        if (!eagerOwner) reconnectSessionCheck = sessionGate;
         final renewing = session.forceRenew();
         await checkFrames('renewal pending', 6);
         expect(reconnectRenewals, greaterThan(0));
         reconnectRenewal = null;
         renewGate.complete();
-        await renewing;
-        expect(session.phase, NativeSessionPhase.signedIn);
-        steadyClock += 16000;
+        if (coldBindingGate != null || stagedGenerationGate != null) {
+          await t.pump();
+          expect(coldBindingReads, 1);
+          expect(stagedGenerations, lateStagedKeyLoss ? 1 : 0);
+          expect(session.phase, NativeSessionPhase.offline);
+          expect(digits, findsOneWidget);
+          final alsoRenewing = session.forceRenew();
+          if (coldLostFocus) {
+            t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            coldBindingGate!.complete();
+          } else if (coldRetired) {
+            expect(
+              session.acceptProtectedLogout('DEV', cleanupPending: false),
+              isTrue,
+            );
+            coldBindingGate!.complete();
+          } else {
+            await t.pump(const Duration(milliseconds: 401));
+          }
+          await renewing;
+          await alsoRenewing;
+          expect(
+            reconnectRenewals,
+            1,
+            reason: 'concurrent demand shares the cold handoff',
+          );
+        } else {
+          await renewing;
+        }
+        expect(
+          session.phase,
+          coldRetired
+              ? NativeSessionPhase.signedOut
+              : NativeSessionPhase.signedIn,
+        );
+        if (refusedCold) {
+          await t.pump();
+          expect(digits, findsNothing, reason: 'old proof retired at renewal');
+          expect(
+            freshDigits,
+            findsNothing,
+            reason: 'unverified stage does not cross renewal',
+          );
+          if (coldTimeout) coldBindingGate!.complete();
+          if (lateStagedKeyLoss) stagedGenerationGate!.complete();
+          await t.pump();
+          expect(stagedGenerations, stagedKeyLoss || coldMismatch ? 1 : 0);
+          if (unsettledStorage) expect(stagedCatalogReads, 1);
+          expect(
+            stagedLossReceiptReads,
+            0,
+            reason: 'a speculative loss cannot request Dart retirement',
+          );
+          if (stagedKeyLoss) {
+            final current = t.widget<BrowserAccountPage>(
+              find.byType(BrowserAccountPage),
+            );
+            expect(current.localWorkspaceCodes, isNotNull);
+            expect(erases, isEmpty);
+            expect(cleared, isFalse);
+          }
+          expect(
+            coldBindingReads,
+            coldMismatch ? 2 : 1,
+            reason: 'a late or inactive stage cannot resume',
+          );
+          reconnectSessionCheck = null;
+          sessionGate.complete();
+          await t.pumpWidget(const SizedBox.shrink());
+          if (coldLostFocus) {
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          }
+          return;
+        }
+        if (freshCold) {
+          expect(coldBindingReads, 2);
+          expect(stagedGenerations, 1);
+          expect(stagedCatalogReads, 2);
+          await t.pump();
+          expect(
+            freshDigits,
+            findsOneWidget,
+            reason: 'first published frame uses the fresh scoped read',
+          );
+          expect(digits, findsNothing);
+          final capture = Platform.environment['OTPANDA_RECONNECT_SCREENSHOT'];
+          if (capture != null) {
+            final boundary = t.renderObject<RenderRepaintBoundary>(
+              find.byType(RepaintBoundary).first,
+            );
+            final bytes = await t.runAsync(() async {
+              final image = await boundary.toImage();
+              try {
+                return (await image.toByteData(format: ui.ImageByteFormat.png))!
+                    .buffer
+                    .asUint8List();
+              } finally {
+                image.dispose();
+              }
+            });
+            if (bytes != null) File(capture).writeAsBytesSync(bytes);
+          }
+        }
+        if (focus) {
+          expect(stagedCatalogReads, 0);
+          expect(stagedGenerations, 0);
+          expect(
+            coldBindingReads,
+            0,
+            reason: 'warm renewal never opens the staging lane',
+          );
+        }
+        if (!autoReconnect) steadyClock += 16000;
         final shell = t.widget<ProductShell>(find.byType(ProductShell));
         final priorRevision = shell.controller.publishedRevision;
-        final refresh = shell.controller.refresh();
+        final refresh = autoReconnect ? null : shell.controller.refresh();
         await checkFrames('session read pending', 8);
-        expect(reconnectSessionChecks, greaterThan(0));
+        if (!autoReconnect) expect(reconnectSessionChecks, greaterThan(0));
         reconnectSessionCheck = null;
         sessionGate.complete();
         await checkFrames('snapshot refresh', 70);
         await refresh;
-        expect(shell.controller.publishedRevision, greaterThan(priorRevision));
+        if (!autoReconnect) {
+          expect(
+            shell.controller.publishedRevision,
+            greaterThan(priorRevision),
+          );
+        }
+        // Test-only trace. No production instrumentation or account data.
+        for (final event in events) {
+          debugPrint('PROBE $action $event');
+        }
+        if (!focus) {
+          retiredBindingSession = true;
+          await session.forceRenew();
+          await t.pump();
+          expect(session.phase, NativeSessionPhase.signInRequired);
+          expect(
+            freshCold ? freshDigits : digits,
+            findsNothing,
+            reason: 'confirmed revocation still clears',
+          );
+          await t.pumpWidget(const SizedBox.shrink());
+          expect(
+            missingFrames,
+            isEmpty,
+            reason: 'available code must not flash',
+          );
+          return;
+        }
         expect(missingFrames, isEmpty, reason: 'available code must not flash');
         expect(digits, findsOneWidget);
 

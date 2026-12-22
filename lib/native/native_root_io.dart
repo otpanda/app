@@ -47,6 +47,7 @@ import 'native_platform_browser.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../browser_account_page.dart';
+import '../local_codes_display.dart';
 import '../browser_session_contract.dart' show ScopedSignOutResult;
 import '../phone_signin_requester_page.dart';
 import '../phone_signin_instant_scanner.dart';
@@ -799,6 +800,120 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   int _admissionSessionBoundary = 0;
 
+  ({
+    NativeSession candidate,
+    bool Function() eligible,
+    LocalDisplayResult result,
+  })?
+  _preparedColdDisplay;
+
+  Future<VoidCallback?> _prepareColdRenewalDisplay(
+    NativeSession candidate,
+    bool Function() pending,
+  ) async {
+    final scope = workspace.scope;
+    if (scope == null) return null;
+    final lock = localLock.lockGeneration;
+    final foreground = _foregroundLease();
+    bool eligible() =>
+        mounted &&
+        foreground() &&
+        !_signingOut &&
+        !controller.protectedLogoutBlocking &&
+        navigationHistory.route == 'codes' &&
+        localLock.foreground &&
+        localLock.mayPresent &&
+        localLock.lockGeneration == lock &&
+        identical(workspace.scope, scope) &&
+        workspace.hasLocalView;
+    bool current() => eligible() && workspace.showsColdHydration && pending();
+    if (!current()) return null;
+    await workspace.admission.requireRenewalBinding(scope, candidate.deviceId);
+    if (!current()) return null;
+    final custody = AndroidSeedCustody();
+    final result = await workspace.readColdRenewalDisplay(
+      scope,
+      pending: current,
+      source: (
+        readCatalog: () => custody.readColdRenewalCatalog(
+          ownerId: scope.owner,
+          installId: scope.install,
+          epoch: scope.epoch,
+          namespace: scope.namespace,
+          renewedDevice: candidate.deviceId,
+        ),
+        generate: (entry, version, seconds) =>
+            custody.generateColdRenewalDisplay(
+              ownerId: scope.owner,
+              installId: scope.install,
+              epoch: scope.epoch,
+              namespace: scope.namespace,
+              renewedDevice: candidate.deviceId,
+              entryId: entry,
+              seedVersion: version,
+              unixSeconds: seconds,
+            ),
+      ),
+    );
+    if (!current() || result == null || !result.current()) return null;
+    await workspace.admission.requireRenewalBinding(scope, candidate.deviceId);
+    if (!current() || !result.current()) return null;
+    return () {
+      if (eligible() && result.current()) {
+        final firstFrame = (
+          candidate: candidate,
+          eligible: eligible,
+          result: result,
+        );
+        _preparedColdDisplay = firstFrame;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (identical(
+            _preparedColdDisplay?.result.current,
+            firstFrame.result.current,
+          )) {
+            _preparedColdDisplay = null;
+          }
+        });
+      }
+    };
+  }
+
+  LocalDisplayResult? _takeColdRenewalDisplay(
+    String owner,
+    NativeSession? session,
+    int epoch,
+    bool Function() present,
+  ) {
+    final staged = _preparedColdDisplay;
+    if (staged == null) return null;
+    _preparedColdDisplay = null;
+    final scope = workspace.scope;
+    if (session == null ||
+        !identical(session, staged.candidate) ||
+        !identical(controller.session, session) ||
+        controller.identityEpoch != epoch ||
+        scope?.owner != owner ||
+        !staged.eligible() ||
+        !present() ||
+        !staged.result.current()) {
+      return null;
+    }
+    bool sameRegistration() =>
+        present() &&
+        staged.result.present() &&
+        controller.identityEpoch == epoch &&
+        controller.session?.deviceId == session.deviceId &&
+        (controller.phase == NativeSessionPhase.signedIn ||
+            controller.phase == NativeSessionPhase.offline);
+    return (
+      codes: staged.result.codes,
+      invalidated: staged.result.invalidated,
+      current: () =>
+          sameRegistration() && localLock.foreground && staged.result.current(),
+      present: sameRegistration,
+    );
+  }
+
   Future<void> _admitWorkspace({bool retryIfBusy = false}) async {
     if (!mounted ||
         !_importForeground ||
@@ -1386,6 +1501,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       locallyMayPresent: () => localLock.mayPresent,
       foregroundGeneration: () => _foregroundGeneration,
     );
+    controller.prepareColdRenewalView = _prepareColdRenewalDisplay;
     const seedChannel = MethodChannel('app.otpanda/seed-custody');
     final seedNative = SeedSyncChannel(seedChannel);
     offlineDisableReporter = SeedDisableReporter(
@@ -1765,6 +1881,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _qualificationHttp?.close();
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_maybeRecover);
+    if (controller.prepareColdRenewalView == _prepareColdRenewalDisplay) {
+      controller.prepareColdRenewalView = null;
+    }
+    _preparedColdDisplay = null;
     if (_ownsController) controller.dispose();
     startup.dispose();
     devices.dispose();
@@ -1855,6 +1975,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               final session = controller.session;
               final identityEpoch = controller.identityEpoch;
               final lockGeneration = localLock.lockGeneration;
+              bool localPresentation() =>
+                  mounted &&
+                  !_signingOut &&
+                  localLock.mayPresent &&
+                  controller.identityEpoch == identityEpoch &&
+                  localLock.lockGeneration == lockGeneration &&
+                  workspace.hasPresentationView;
               Future<bool> importCurrent() async =>
                   mounted &&
                   _importForeground &&
@@ -1970,13 +2097,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                           passkeys: passkeys,
                         ),
                       ),
-                mayRetainLocalDisplay: () =>
-                    mounted &&
-                    !_signingOut &&
-                    localLock.mayPresent &&
-                    controller.identityEpoch == identityEpoch &&
-                    localLock.lockGeneration == lockGeneration &&
-                    workspace.hasPresentationView,
+                takeColdRenewalDisplay: (owner) => _takeColdRenewalDisplay(
+                  owner,
+                  session,
+                  identityEpoch,
+                  localPresentation,
+                ),
+                mayRetainLocalDisplay: localPresentation,
                 localWorkspaceCodes: (owner, {periodStarts}) async {
                   // A cold offline renewal has no in-memory server session.
                   // Only this local-only callback may instead use the

@@ -22,6 +22,8 @@ class OwnerStateFileStore(context: Context) : OwnerStateStore {
         }
     }
 
+    override fun readSettled(key: String): String? = CustodyStateFiles.readSettled(dir, key, 1_048_576)
+
     override fun write(key: String, text: String) {
         check(dir.isDirectory || dir.mkdirs()) { "State directory unavailable" }
         val atomic = file(key)

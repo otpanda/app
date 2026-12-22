@@ -136,6 +136,14 @@ class NativeWorkspaceAdmission {
   Future<void> requireBoundSession(NativeWorkspaceScope scope) =>
       _validateScope('requireBoundSession', scope, {'install': scope.install});
 
+  Future<void> requireRenewalBinding(
+    NativeWorkspaceScope scope,
+    String device,
+  ) => _validateScope('requireRenewalBinding', scope, {
+    'install': scope.install,
+    'device': device,
+  });
+
   Future<void> _validateScope(
     String method,
     NativeWorkspaceScope scope,

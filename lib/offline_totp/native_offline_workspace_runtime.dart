@@ -1006,6 +1006,23 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     String owner, {
     Map<String, int>? periodStarts,
     bool Function()? isCurrent,
+  }) => _readLocalDisplay(
+    owner,
+    periodStarts: periodStarts,
+    isCurrent: isCurrent,
+  );
+
+  Future<LocalDisplayResult?> readColdRenewalDisplay(
+    String owner, {
+    required ColdRenewalCodeSource source,
+    required bool Function() isCurrent,
+  }) => _readLocalDisplay(owner, coldSource: source, isCurrent: isCurrent);
+
+  Future<LocalDisplayResult?> _readLocalDisplay(
+    String owner, {
+    Map<String, int>? periodStarts,
+    bool Function()? isCurrent,
+    ColdRenewalCodeSource? coldSource,
   }) async {
     final lease = _operationLease(isCurrent);
     final saved = snapshot, custody = _custody, generation = _generation;
@@ -1020,13 +1037,21 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     bool current() => present() && snapshot != null;
     bool readCurrent() => current() && lease();
     if (!readCurrent()) return null;
-    final reader = NativeWorkspaceCodeReader(
-      custody: custody,
-      owner: owner,
-      epoch: saved.epoch,
-      stillUnlocked: readCurrent,
-      clock: clock,
-    );
+    final reader = coldSource == null
+        ? NativeWorkspaceCodeReader(
+            custody: custody,
+            owner: owner,
+            epoch: saved.epoch,
+            stillUnlocked: readCurrent,
+            clock: clock,
+          )
+        : NativeWorkspaceCodeReader.coldRenewal(
+            coldSource,
+            owner: owner,
+            epoch: saved.epoch,
+            stillUnlocked: readCurrent,
+            clock: clock,
+          );
     try {
       final entries = saved.entries.where((e) => e.manage && e.totp);
       final read = await reader.readWithRouting(
@@ -1041,7 +1066,11 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         present: present,
       );
     } on CustodyException catch (e) {
-      if (e.error == CustodyError.missingKey && readCurrent()) {
+      // A speculative failure cannot author retirement on this side either.
+      // Normal display and post-tap reads still report authoritative loss.
+      if (coldSource == null &&
+          e.error == CustodyError.missingKey &&
+          readCurrent()) {
         _reportKeyLoss(owner);
       }
       return null;

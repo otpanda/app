@@ -60,6 +60,7 @@ internal class AndroidProtectedLogoutRecords(context: Context) {
     fun readForRecovery(): String? = cell.read()?.also { parse(it) }
     fun reserved(): Exact? = cell.read()?.let(::parse)
     fun confirmed(): Exact? = reserved()?.takeIf { it.phase == Phase.CONFIRMED }
+    fun confirmedForColdRenewal(): Exact? = cell.readSettled()?.let(::parse)?.takeIf { it.phase == Phase.CONFIRMED }
 
     /** Bounded message-thread adapters supply only exact compare-and-swap.
      * Any terminal clear must also verify the native scoped terminal proof. */

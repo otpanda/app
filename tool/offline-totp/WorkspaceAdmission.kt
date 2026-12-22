@@ -33,6 +33,8 @@ interface AdmissionDocs {
     fun write(text: String)
     /** Confirm already-visible bytes without replacing them. */
     fun confirmPublished(text: String)
+    fun readSettled(): String? { throw java.io.IOException("settled admission read unsupported") }
+    fun confirmSettled(text: String) { throw java.io.IOException("settled admission confirmation unsupported") }
 }
 /** The per-install workspace canary: create-only, durable. Backed by InstallIdFile on a device, so the same create-only machinery is reused. */
 typealias AdmissionCanary = InstallIdStore
@@ -160,6 +162,7 @@ class WorkspaceAdmissionCore(
     private val confirmedSuccessor: (String, String, Long, Long) -> String? = { _, _, _, _ -> null },
     private val automaticPredecessor: (String, String, Long) -> String? = { _, _, _ -> null },
     private val automaticSuccessor: (String, String, Long, Long) -> String? = { _, _, _, _ -> null },
+    private val settledOwnerState: (String) -> CustodyOwnerState = { throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE) },
 ) {
     private val lock = Any()
     private fun fail(e: AdmissionError): Nothing = throw AdmissionFailure(e)
@@ -169,13 +172,13 @@ class WorkspaceAdmissionCore(
     // worker. A restart or a write that threw after rename must force the
     // visible target before any cold/admitted/rollover reader can trust it.
     private var confirmedText: String? = null
-    private fun loadDoc(): AdmissionDoc? = try {
-        val text = docs.read()
+    private fun loadDoc(settledOnly: Boolean = false): AdmissionDoc? = try {
+        val text = if (settledOnly) docs.readSettled() else docs.read()
         if (text == null) { confirmedText = null; null } else {
             val decoded = AdmissionDoc.decode(text)
             if (confirmedText != text) {
                 confirmedText = null
-                docs.confirmPublished(text)
+                if (settledOnly) docs.confirmSettled(text) else docs.confirmPublished(text)
                 confirmedText = text
             }
             decoded
@@ -188,10 +191,10 @@ class WorkspaceAdmissionCore(
     }
     private fun readCanary(): String? = try { canary.read() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
     private fun install(): String = try { installIds.read() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) } ?: fail(AdmissionError.INSTALL_MISSING)
-    private fun custody(owner: String): CustodyOwnerState = try { ownerState(owner) } catch (_: CustodyFailure) { fail(AdmissionError.UNAVAILABLE) } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
+    private fun custody(owner: String, settledOnly: Boolean = false): CustodyOwnerState = try { if (settledOnly) settledOwnerState(owner) else ownerState(owner) } catch (_: CustodyFailure) { fail(AdmissionError.UNAVAILABLE) } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) }
     private fun prepare() { try { prepareStorage() } catch (_: Exception) { fail(AdmissionError.UNAVAILABLE) } }
     private fun checkInput(owner: String, epoch: Long) { if (!validCustodyId(owner) || epoch < 0 || epoch >= CUSTODY_MAX_SAFE_INT) fail(AdmissionError.INVALID_INPUT) }
-    private fun custodyOk(owner: String, epoch: Long) { val c = custody(owner); if (!c.enabled) fail(AdmissionError.DISABLED); if (c.epoch != epoch) fail(AdmissionError.EPOCH_MISMATCH) }
+    private fun custodyOk(owner: String, epoch: Long, settledOnly: Boolean = false) { val c = custody(owner, settledOnly); if (!c.enabled) fail(AdmissionError.DISABLED); if (c.epoch != epoch) fail(AdmissionError.EPOCH_MISMATCH) }
 
     /** The canary must exist and equal the document's id. A pending-only history (no scope was ever ready) may complete a missing canary from the document: nothing was bootstrapped yet,
      * or Dart will fail closed on an existing database it cannot open. Otherwise a missing or different canary is ambiguous. [mayComplete] is false for read-only calls. */
@@ -281,14 +284,14 @@ class WorkspaceAdmissionCore(
         scope(s)
     }
 
-    private fun exactActive(d: AdmissionDoc, owner: String, epoch: Long): LedgerScope {
+    private fun exactActive(d: AdmissionDoc, owner: String, epoch: Long, settledOnly: Boolean = false): LedgerScope {
         checkInput(owner, epoch)
         checkCanary(d, false)
         val key = workspaceScopeKey(owner, install())
         val active = d.scopes.firstOrNull { it.key == key && it.ready && it.epoch == epoch }
             ?: fail(AdmissionError.NOT_ADMITTED)
         if (d.active != key) fail(AdmissionError.NOT_ADMITTED)
-        custodyOk(owner, epoch)
+        custodyOk(owner, epoch, settledOnly)
         return active
     }
 
@@ -316,11 +319,23 @@ class WorkspaceAdmissionCore(
     }
 
     /** Read-only validation. Unlike discover, refuses an unbound legacy scope. */
-    fun requireBoundSession(owner: String, install: String, epoch: Long): WorkspaceScope = synchronized(lock) {
-        val d = loadDoc() ?: fail(AdmissionError.NOT_ADMITTED)
-        val active = exactActive(d, owner, epoch)
+    fun requireBoundSession(owner: String, install: String, epoch: Long): WorkspaceScope =
+        requireBoundSession(owner, install, epoch, null)
+
+    /** Read-only comparison with the actual candidate device from a successful renewal. */
+    fun requireRenewalBinding(owner: String, install: String, epoch: Long, renewedDevice: String): WorkspaceScope =
+        requireBoundSession(owner, install, epoch, renewedDevice)
+
+    private fun requireBoundSession(owner: String, install: String, epoch: Long, renewedDevice: String?): WorkspaceScope = synchronized(lock) {
+        val settledOnly = renewedDevice != null
+        val d = loadDoc(settledOnly) ?: fail(AdmissionError.NOT_ADMITTED)
+        val active = exactActive(d, owner, epoch, settledOnly)
         if (active.install != install) fail(AdmissionError.INSTALL_CHANGED)
-        if (active.sessionBinding == null || active.sessionBinding != sessionBinding(owner)) fail(AdmissionError.SESSION_MISMATCH)
+        val binding = active.sessionBinding ?: fail(AdmissionError.SESSION_MISMATCH)
+        val device = readDeviceId() ?: fail(AdmissionError.SESSION_MISMATCH)
+        if ((renewedDevice != null && device != renewedDevice) || binding != bindingFor(owner, device)) {
+            fail(AdmissionError.SESSION_MISMATCH)
+        }
         scope(active)
     }
 

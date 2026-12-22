@@ -69,6 +69,7 @@ data class ClearOutcome(val purged: Boolean) { val denied: Boolean get() = true 
 /** Durable non-secret metadata, one opaque text document per owner key. read/write/keys may throw IOException: custody then fails closed. */
 interface OwnerStateStore {
     fun read(key: String): String?
+    fun readSettled(key: String): String? { throw java.io.IOException("settled custody read unsupported") }
     /** Atomic replace. A failed write must leave the previous document intact. */
     fun write(key: String, text: String)
     /** Used only by confirmed logout; ordinary metadata writes are unchanged. */
@@ -104,6 +105,43 @@ internal object CustodyStateFiles {
             }
             owners
         }
+    }
+
+    /** Speculative reads never open AtomicFile. Refuse every unsettled sibling,
+     * even beside a readable primary. No backup restore or stale-stage cleanup. */
+    fun readSettled(dir: java.io.File, key: String, maxBytes: Int): String? {
+        require(Regex("[0-9a-f]{64}").matches(key))
+        return readSettledAtomicPrimary(dir, "$key.state", maxBytes, "$key-*.staged")?.let {
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(it)).toString()
+        }
+    }
+
+    /** Shared by the custody stores and the staging admission/journal readers.
+     * Product custody calls run on one native worker; the protected logout cell
+     * uses its own common lock. The second observation is an extra fail-closed
+     * check, not a lock or protection against code running as the app UID. */
+    fun readSettledAtomicPrimary(dir: java.io.File, name: String, maxBytes: Int, staged: String? = null): ByteArray? {
+        val parent = dir.toPath()
+        val path = parent.resolve(name)
+        fun observe(): java.nio.file.attribute.BasicFileAttributes? {
+            val d = attributes(parent) ?: return null
+            if (!d.isDirectory) throw java.io.IOException("State directory unavailable")
+            if (attributes(parent.resolve("$name.bak")) != null || attributes(parent.resolve("$name.new")) != null) {
+                throw java.io.IOException("Unsettled state")
+            }
+            if (staged != null) java.nio.file.Files.newDirectoryStream(parent, staged).use {
+                if (it.iterator().hasNext()) throw java.io.IOException("Unsettled state")
+            }
+            return attributes(path)
+        }
+        val before = observe() ?: return null
+        if (!before.isRegularFile || before.size() > maxBytes) throw java.io.IOException("Unreadable state")
+        val bytes = java.nio.file.Files.newInputStream(path, noFollow).use { readBounded(it, maxBytes + 1) }
+        val after = observe()
+        if (after == null || !after.isRegularFile || before.fileKey() != after.fileKey() ||
+            before.lastModifiedTime() != after.lastModifiedTime() || before.size() != after.size() ||
+            bytes.size.toLong() != after.size() || bytes.size > maxBytes) throw java.io.IOException("State changed while reading")
+        return bytes
     }
 
     /** False only when every canonical candidate is proven absent. A lone
@@ -252,8 +290,10 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
     private val lock = Any()
 
     private fun fail(e: CustodyError): Nothing = throw CustodyFailure(e)
-    private fun load(owner: String): OwnerState = try {
-        store.read(ownerKey(owner))?.let { OwnerState.decode(it, owner) } ?: OwnerState(owner)
+    private fun load(owner: String, settledOnly: Boolean = false): OwnerState = try {
+        val key = ownerKey(owner)
+        val text = if (settledOnly) store.readSettled(key) else store.read(key)
+        text?.let { OwnerState.decode(it, owner) } ?: OwnerState(owner)
     } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
     private fun save(state: OwnerState) {
         try { store.write(ownerKey(state.owner), state.encode()) } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
@@ -281,9 +321,12 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
     fun levelOf(owner: String, entry: String): String? = synchronized(lock) { checkIds(owner, entry); load(owner).records[entry]?.level }
 
     /** Read-only local opt-out metadata. Does not authorize sync or create keys. */
-    fun readOwnerState(owner: String): CustodyOwnerState = synchronized(lock) {
+    fun readOwnerState(owner: String): CustodyOwnerState = readOwnerState(owner, false)
+    internal fun readSettledOwnerState(owner: String): CustodyOwnerState = readOwnerState(owner, true)
+
+    private fun readOwnerState(owner: String, settledOnly: Boolean): CustodyOwnerState = synchronized(lock) {
         checkIds(owner)
-        val state = load(owner)
+        val state = load(owner, settledOnly)
         CustodyOwnerState(state.epoch, !state.disabled)
     }
 
@@ -320,12 +363,22 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
             } finally { seed.fill(0) }
         }
 
-    fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String = synchronized(lock) {
+    fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String =
+        generate(owner, entry, seedVersion, unixSeconds, null)
+
+    /** Same vault operation, additionally bound to the admitted presentation epoch. */
+    internal fun generateColdRenewalDisplay(owner: String, entry: String, seedVersion: Long, unixSeconds: Long, epoch: Long): String =
+        generate(owner, entry, seedVersion, unixSeconds, epoch)
+
+    private fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long, epoch: Long?): String = synchronized(lock) {
         checkIds(owner, entry); checkVersion(seedVersion)
-        val state = load(owner)
+        if (epoch != null) checkEpoch(epoch)
+        val state = load(owner, settledOnly = epoch != null)
+        if (epoch != null && state.epoch != epoch) fail(CustodyError.EPOCH_MISMATCH)
         val rec = state.records[entry]
         if (rec == null) fail(if (state.pending.any { it.entry == entry }) CustodyError.DENIED else CustodyError.NOT_FOUND)
         if (state.disabled) fail(CustodyError.DENIED)
+        if (epoch != null && rec.epoch != epoch) fail(CustodyError.EPOCH_MISMATCH)
         if (rec.alias != custodyAlias(owner, entry, rec.version, rec.algorithm, rec.digits, rec.period, rec.epoch)) fail(CustodyError.TAMPER)
         val key = try { vault.key(rec.alias) } catch (e: VaultException) {
             fail(when (e.kind) { VaultException.Kind.LOCKED -> CustodyError.LOCKED; VaultException.Kind.INVALIDATED -> CustodyError.MISSING_KEY; else -> CustodyError.UNAVAILABLE })
@@ -452,9 +505,14 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
 
     /** Durable read-only per-entry metadata and version marks, for restart. Does not touch the vault, create keys, mutate state or authorize sync.
      * Unreadable or non-canonical state fails closed with METADATA_UNAVAILABLE. */
-    fun readCatalog(owner: String): CustodyCatalog = synchronized(lock) {
+    fun readCatalog(owner: String): CustodyCatalog = readCatalog(owner, null)
+    internal fun readColdRenewalCatalog(owner: String, epoch: Long): CustodyCatalog = readCatalog(owner, epoch)
+
+    private fun readCatalog(owner: String, epoch: Long?): CustodyCatalog = synchronized(lock) {
         checkIds(owner)
-        val state = load(owner)
+        if (epoch != null) checkEpoch(epoch)
+        val state = load(owner, settledOnly = epoch != null)
+        if (epoch != null && state.epoch != epoch) fail(CustodyError.EPOCH_MISMATCH)
         CustodyCatalog(
             state.epoch, !state.disabled,
             if (state.disabled) emptyList() else state.records.toSortedMap().values.map { r -> // an opted-out owner exposes no entries, even if a delete is pending

@@ -29,6 +29,8 @@ class SeedSyncStateFileStore(context: Context, private val dirSync: DirSync = An
         }
     }
 
+    override fun readSettled(key: String): String? = CustodyStateFiles.readSettled(dir, key, 65_536)
+
     override fun write(key: String, text: String) {
         check(dir.isDirectory || dir.mkdirs()) { "State directory unavailable" }
         val atomic = file(key)

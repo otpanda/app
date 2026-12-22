@@ -50,6 +50,7 @@ interface SyncKeyVault {
 /** Durable non-secret enrollment state, one document per owner key. Same contract as [OwnerStateStore] but a SEPARATE store instance (its own directory). */
 interface SyncStateStore {
     fun read(key: String): String?
+    fun readSettled(key: String): String? { throw java.io.IOException("settled seed-sync read unsupported") }
     /** Atomic replace. A failed write must leave the previous document intact. */
     fun write(key: String, text: String)
     /** Checked replacement of an irreversible OFF record. Returns only after
@@ -263,8 +264,10 @@ class SeedSyncKeyCore(
     private val automaticIntents = HashMap<String, RetiredAutomaticWorkspace>()
     private fun fail(e: SyncKeyError): Nothing = throw SyncKeyFailure(e)
 
-    private fun load(owner: String): SyncState = try {
-        store.read(ownerKey(owner))?.let { SyncState.decode(it, owner) } ?: SyncState(owner)
+    private fun load(owner: String, settledOnly: Boolean = false): SyncState = try {
+        val key = ownerKey(owner)
+        val text = if (settledOnly) store.readSettled(key) else store.read(key)
+        text?.let { SyncState.decode(it, owner) } ?: SyncState(owner)
     } catch (_: Exception) { fail(SyncKeyError.METADATA_UNAVAILABLE) }
     private fun save(state: SyncState, checked: Boolean = state.disableNotices.isNotEmpty() || state.retiredOff.isNotEmpty() || state.retiredAutomatic.isNotEmpty() || state.logoutRetirement != null) {
         try {
@@ -290,7 +293,13 @@ class SeedSyncKeyCore(
 
     /** Cold workspace admission fails closed during deny-first erase, even
      * before custody records the advanced epoch. This is a read, not a replay. */
-    fun erasePending(owner: String): Boolean = synchronized(lock) { checkOwner(owner); owner in intents || load(owner).let { it.owed != Owed.NONE || it.logoutRetirement?.complete == false } }
+    fun erasePending(owner: String): Boolean = erasePending(owner, false)
+    internal fun erasePendingForColdRenewal(owner: String): Boolean = erasePending(owner, true)
+
+    private fun erasePending(owner: String, settledOnly: Boolean): Boolean = synchronized(lock) {
+        checkOwner(owner)
+        owner in intents || load(owner, settledOnly).let { it.owed != Owed.NONE || it.logoutRetirement?.complete == false }
+    }
 
     /** True while a seed purge or opt-out is still owed for the owner (durable). */
     fun purgeOwed(owner: String): Boolean = synchronized(lock) { checkOwner(owner); load(owner).owed != Owed.NONE }

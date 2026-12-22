@@ -51,6 +51,7 @@ private class SStore : SyncStateStore {
     val docs = HashMap<String, String>()
     var down = false; var writeDown = false; var writeDeathAt = -1; var writes = 0
     override fun read(key: String): String? { if (down || reads++ == staleReadAt) throw java.io.IOException("down"); return docs[key] }
+    override fun readSettled(key: String): String? = read(key)
     override fun write(key: String, text: String) {
         if (down || writeDown) throw java.io.IOException("down")
         if (writes++ == writeDeathAt) throw ProcessDeath()
@@ -77,9 +78,11 @@ private class CVault : KeyVault {
 }
 private class CStore : OwnerStateStore {
     val docs = HashMap<String, String>(); var down = false
+    var writes = 0
     var logoutForceDown = false
     override fun read(key: String): String? { if (down) throw java.io.IOException("d"); return docs[key] }
-    override fun write(key: String, text: String) { if (down) throw java.io.IOException("d"); docs[key] = text }
+    override fun readSettled(key: String): String? = read(key)
+    override fun write(key: String, text: String) { if (down) throw java.io.IOException("d"); writes++; docs[key] = text }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("d"); return docs.keys.toSet() }
     override fun writeLogoutChecked(key: String, text: String) { write(key, text); confirmLogoutChecked(key, text) }
     override fun confirmLogoutChecked(key: String, text: String) {
@@ -1183,6 +1186,148 @@ fun main() {
         check(finished.retiredOfflineQueue("o", INST, 0) == null)
         check(finished.disableNotices("o").isEmpty())
         check(!finished.permitsAutomaticEnrollment("o"))
+    }
+    // A genuinely missing seed during a speculative cold frame cannot run the
+    // ordinary retirement callback or change durable state. The exact same
+    // native failure on ordinary generation still retires the owner.
+    run {
+        val r = Rig(); r.c.enroll("o", INST, 1)
+        r.seed(); r.seed(entry = "still-present"); r.seed("other")
+        var reports = 0
+        var mayUseLocal = true
+        val h = NativeCustodyChannelHandler(r.custody,
+            onPositiveKeyLoss = { reports++; r.c.retireAfterNativeKeyLoss(it, installedId = INST) },
+            allowColdRenewalDisplay = { owner, install, epoch, namespace, device ->
+                mayUseLocal && !r.c.erasePendingForColdRenewal(owner) && owner == "o" && install == INST && epoch == 0L && namespace == "workspace" && device == "renewed"
+            },
+            allowLocalUse = { mayUseLocal && !r.c.erasePending(it) },
+        )
+        val window = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        val candidate = window + mapOf("install" to INST, "epoch" to 0L, "namespace" to "workspace", "device" to "renewed")
+        check(h.handle("generateColdRenewalDisplay", candidate) == h.handle("generate", window))
+        check(h.handle("generateColdRenewalDisplay", candidate) is ChannelReply.Ok)
+        check(NativeCustodyChannelHandler(r.custody).handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("DENIED"))
+        val changed = listOf("device" to "other-device", "namespace" to "other-workspace", "owner" to "other", "install" to "J".repeat(22), "epoch" to 1L)
+        for (binding in changed) check(h.handle("generateColdRenewalDisplay", candidate + binding) == ChannelReply.Err("DENIED"))
+        check(h.handle("generate", candidate) == ChannelReply.Err("INVALID_INPUT"))
+        mayUseLocal = false
+        check(h.handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("DENIED"))
+        mayUseLocal = true
+        val target = r.cv.keys.keys.toList().single { alias ->
+            val key = r.cv.keys.remove(alias)!!
+            try { h.handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("MISSING_KEY") }
+            finally { r.cv.keys[alias] = key }
+        }
+        r.cv.keys.remove(target)
+        val ownerDocs = r.cs.docs.toMap(); val syncDocs = r.ss.docs.toMap()
+        val ownerWrites = r.cs.writes; val syncWrites = r.ss.writes
+        val seeds = r.cv.keys.toMap(); val syncKeys = r.sv.keys.toMap()
+        val deletionEvents = r.sv.log.toList()
+        repeat(2) { check(h.handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("MISSING_KEY")) }
+        check(r.cs.docs == ownerDocs && r.ss.docs == syncDocs && r.cs.writes == ownerWrites && r.ss.writes == syncWrites)
+        check(r.cv.keys == seeds && r.sv.keys == syncKeys && r.sv.log == deletionEvents)
+        check(reports == 0 && r.c.enrolled("o") && r.custody.readOwnerState("o") == CustodyOwnerState(0L, true))
+        check(!r.c.erasePending("o") && r.c.nativeLossReceipt("o", INST) == null)
+        check(r.c.automaticPredecessor("o", INST, 0) == null && r.c.disableNotices("o").isEmpty())
+        check(h.handle("generate", window) == ChannelReply.Err("MISSING_KEY"))
+        check(reports == 1 && r.c.nativeLossReceipt("o", INST) == SeedSyncKeyCore.NativeLossReceipt(0, true, true))
+        check(r.custody.readOwnerState("o") == CustodyOwnerState(1L, false) && !r.c.enrolled("o"))
+        check(r.cv.keys.size == 1 && h.handle("generate", window + ("owner" to "other")) is ChannelReply.Ok)
+    }
+    // Real temporary files and the production settled-primary reader. The
+    // recovering reader below is a deliberately mutating test double for
+    // AtomicFile.openRead; the installed fixture exercises actual AtomicFile.
+    run {
+        val root = java.nio.file.Files.createTempDirectory("cold-custody-files").toFile()
+        try {
+            val owner = "file-backed-owner"; val key = ownerKey(owner)
+            class Cell(val dir: java.io.File, private val capacity: Int) {
+                val target = dir.resolve("$key.state")
+                val backup = dir.resolve("$key.state.bak")
+                val fresh = dir.resolve("$key.state.new")
+                val staged = dir.resolve("$key-fixture.staged")
+                var recovered = 0
+                fun settled() = CustodyStateFiles.readSettled(dir, key, capacity)
+                fun ordinary(): String? {
+                    if (!CustodyStateFiles.shouldRead(dir, key)) return null
+                    if (backup.isFile) {
+                        java.nio.file.Files.move(backup.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        recovered++
+                    }
+                    if (fresh.isFile && target.isFile) { check(fresh.delete()); recovered++ }
+                    return target.readText()
+                }
+                fun write(text: String) { check(dir.isDirectory || dir.mkdir()); target.writeText(text) }
+                fun snapshot() = dir.listFiles()!!.associate { it.name to (it.lastModified() to it.readBytes().toList()) }
+            }
+            val saved = Cell(root.resolve("custody"), 1_048_576); val synced = Cell(root.resolve("sync"), 65_536)
+            val v = CVault()
+            val core = NativeSeedCustodyCore(v, object : OwnerStateStore {
+                override fun read(key: String) = saved.ordinary()
+                override fun readSettled(key: String) = saved.settled()
+                override fun write(key: String, text: String) = saved.write(text)
+                override fun keys() = CustodyStateFiles.keys(saved.dir)
+            })
+            val sync = SeedSyncKeyCore(SVault(), object : SyncStateStore {
+                override fun read(key: String) = synced.ordinary()
+                override fun readSettled(key: String) = synced.settled()
+                override fun write(key: String, text: String) = synced.write(text)
+                override fun writeChecked(key: String, text: String) { write(key, text); confirmChecked(key, text) }
+                override fun confirmChecked(key: String, text: String) { check(read(key) == text) }
+                override fun keys() = CustodyStateFiles.keys(synced.dir)
+            }, core)
+            sync.enroll(owner, INST, 1)
+            core.provision(owner, "entry", 1, TotpCalculator.Algorithm.SHA1, 6, 30, "12345678901234567890".toByteArray(), 0)
+            var reports = 0
+            val h = NativeCustodyChannelHandler(core,
+                onPositiveKeyLoss = { reports++ },
+                allowLocalUse = { !sync.erasePending(it) },
+                allowColdRenewalDisplay = { o, i, epoch, ns, device ->
+                    o == owner && i == INST && epoch == 0L && ns == "unit-fixture" && device == "renewed" &&
+                        runCatching { !sync.erasePendingForColdRenewal(o) && core.readSettledOwnerState(o) == CustodyOwnerState(0, true) }.getOrDefault(false)
+                },
+            )
+            val ordinary = mapOf("owner" to owner, "entry" to "entry", "seedVersion" to 1L, "unixSeconds" to 59L)
+            val scope = mapOf("owner" to owner, "install" to INST, "epoch" to 0L, "namespace" to "unit-fixture", "device" to "renewed")
+            fun stage() = h.handle("generateColdRenewalDisplay", ordinary + scope)
+            fun catalog() = h.handle("readColdRenewalCatalog", scope)
+            fun noTouch(reply: ChannelReply) {
+                val custodyBytes = saved.snapshot(); val syncBytes = synced.snapshot()
+                val keys = v.keys.toMap(); val reads = saved.recovered to synced.recovered
+                check(stage() == reply && catalog() is ChannelReply.Err)
+                check(custodyBytes == saved.snapshot() && syncBytes == synced.snapshot())
+                check(keys == v.keys && (saved.recovered to synced.recovered) == reads && reports == 0)
+            }
+            val expected = h.handle("generate", ordinary)
+            check(expected is ChannelReply.Ok && stage() == expected && catalog() is ChannelReply.Ok)
+            for (cell in listOf(saved, synced)) {
+                val canonical = cell.target.readText()
+                cell.backup.writeText(canonical)
+                cell.target.writeText("unconfirmed wrong primary")
+                cell.fresh.writeText("unconfirmed staging")
+                noTouch(ChannelReply.Err("DENIED"))
+                check(h.handle("generate", ordinary) == expected)
+                check(cell.target.readText() == canonical && !cell.backup.exists() && !cell.fresh.exists() && cell.recovered == 2)
+                java.nio.file.Files.move(cell.target.toPath(), cell.backup.toPath())
+                noTouch(ChannelReply.Err("DENIED"))
+                check(h.handle("generate", ordinary) == expected && cell.target.readText() == canonical)
+                cell.fresh.writeText("unused new file")
+                noTouch(ChannelReply.Err("DENIED"))
+                check(h.handle("generate", ordinary) == expected && !cell.fresh.exists())
+                cell.staged.writeText("durable publication interrupted")
+                noTouch(ChannelReply.Err("DENIED"))
+                check(cell.staged.delete())
+                check(stage() == expected && catalog() is ChannelReply.Ok)
+            }
+            // Also confront the core directly, so dispatch-time denial is not
+            // the only reason a mid-stage unsettled owner file stays intact.
+            saved.backup.writeText(saved.target.readText())
+            val before = saved.snapshot()
+            check((runCatching { core.generateColdRenewalDisplay(owner, "entry", 1, 59, 0) }.exceptionOrNull() as? CustodyFailure)?.error == CustodyError.METADATA_UNAVAILABLE)
+            check((runCatching { core.readColdRenewalCatalog(owner, 0) }.exceptionOrNull() as? CustodyFailure)?.error == CustodyError.METADATA_UNAVAILABLE)
+            check(saved.snapshot() == before && saved.backup.exists())
+            println("PASS settled-only cold custody/sync staging leaves real primary, backup, new and checked-stage files untouched (JVM files, ordinary recovery double)")
+        } finally { root.deleteRecursively() }
     }
     // A positive native custody lookup is the only local signal for key-loss proof.
     run {

@@ -6,6 +6,7 @@ import '../codes_frequency.dart';
 import '../local_codes_display.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
+import '../offline_totp/native_workspace_code_reader.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
 import '../offline_totp/native_workspace_unlock.dart';
 import '../offline_totp/secret_store.dart';
@@ -151,6 +152,18 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
+  /// Only an already mounted, locally hydrated Codes screen is eligible to
+  /// prepare a cold renewal frame before publishing the server session.
+  bool get showsColdHydration {
+    final c = _controller;
+    return c != null &&
+        c.locallyHydrated &&
+        c.hasLoaded &&
+        c.signedIn &&
+        !c.suspended &&
+        c.store.ownerId == scope?.owner;
+  }
+
   /// True while the regular screen shows the saved copy.
   bool get offlineView => _controller?.offlineView ?? false;
   bool active(int generation) =>
@@ -179,6 +192,26 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<LocalDisplayResult?> readLocalDisplay(
     String owner, {
     Map<String, int>? periodStarts,
+  }) => _readLocalDisplay(owner, periodStarts: periodStarts);
+
+  Future<LocalDisplayResult?> readColdRenewalDisplay(
+    NativeWorkspaceScope expected, {
+    required ColdRenewalCodeSource source,
+    required bool Function() pending,
+  }) => _readLocalDisplay(
+    expected.owner,
+    cold: (expected: expected, source: source, pending: pending),
+  );
+
+  Future<LocalDisplayResult?> _readLocalDisplay(
+    String owner, {
+    Map<String, int>? periodStarts,
+    ({
+      NativeWorkspaceScope expected,
+      ColdRenewalCodeSource source,
+      bool Function() pending,
+    })?
+    cold,
   }) async {
     if (uploadOnly) return null;
     final s = scope, saved = runtime.snapshot, generation = _generation;
@@ -186,6 +219,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (c == null ||
         s == null ||
         saved == null ||
+        (cold != null && !identical(cold.expected, s)) ||
         s.owner != owner ||
         saved.ownerId != owner ||
         saved.installId != s.install ||
@@ -213,18 +247,32 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     bool readCurrent() =>
         current() &&
         identical(c.store, storeAtRead) &&
-        foregroundGeneration?.call() == foreground;
-    Future<bool> stillAdmitted() async =>
-        readCurrent() &&
-        await verifyMountedAuthority(s, permitRetiredUpload: false) &&
-        readCurrent();
+        foregroundGeneration?.call() == foreground &&
+        (cold?.pending() ?? true);
+    Future<bool> stillAdmitted() async {
+      if (!readCurrent()) return false;
+      if (cold == null) {
+        return await verifyMountedAuthority(s, permitRetiredUpload: false) &&
+            readCurrent();
+      }
+      // The root brackets this read with exact, settled native binding proofs.
+      // Each catalog/generation call also checks that proof on the worker.
+      // Ordinary discovery could recover files or alter mounted admission.
+      return true;
+    }
 
     if (!await stillAdmitted()) return null;
-    final answer = await runtime.readLocalDisplay(
-      owner,
-      periodStarts: periodStarts,
-      isCurrent: readCurrent,
-    );
+    final answer = cold == null
+        ? await runtime.readLocalDisplay(
+            owner,
+            periodStarts: periodStarts,
+            isCurrent: readCurrent,
+          )
+        : await runtime.readColdRenewalDisplay(
+            owner,
+            source: cold.source,
+            isCurrent: readCurrent,
+          );
     if (answer == null || !await stillAdmitted() || !answer.current()) {
       return null;
     }

@@ -135,6 +135,7 @@ class BrowserAccountPage extends StatefulWidget {
   final Widget? localSecuritySetting, pendingSignIns;
   final Widget? localDeviceUnlockSetting;
   final LocalCodesDisplay? localWorkspaceCodes;
+  final TakeColdRenewalDisplay? takeColdRenewalDisplay;
   final bool Function()? mayRetainLocalDisplay;
   final FutureOr<CachedOrganizationView?> Function(String owner)?
   cachedOrganizationRead;
@@ -200,6 +201,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.localSecuritySetting,
     this.localDeviceUnlockSetting,
     this.localWorkspaceCodes,
+    this.takeColdRenewalDisplay,
     this.mayRetainLocalDisplay,
     this.cachedOrganizationRead,
     this.cachedOrganizationAllowed,
@@ -3632,6 +3634,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         controller: workspace,
         batchSlot: batchSlot,
         localWorkspaceCodes: widget.localWorkspaceCodes,
+        takeColdRenewalDisplay: widget.takeColdRenewalDisplay,
         mayRetainLocalDisplay: widget.mayRetainLocalDisplay,
         batchPolicy: const BatchPolicy(
           maxEntries: int.fromEnvironment(

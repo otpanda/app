@@ -25,6 +25,17 @@ object SeedCustodyHost {
             Build.HARDWARE in setOf("ranchu", "goldfish")
         private fun ordinaryMutationAllowed(owner: String): Boolean = !qualification || logoutRecords.reserved()?.workspace?.owner != owner
 
+        /** Same denies as ordinary local use, but do not recover speculative reads. */
+        private fun localUseAllowed(owner: String, settledOnly: Boolean): Boolean = try {
+            val protected = if (!qualification) false else
+                (if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed())?.workspace?.owner == owner
+            !protected && !(if (settledOnly) syncCore.erasePendingForColdRenewal(owner) else syncCore.erasePending(owner))
+        } catch (_: Exception) { false }
+
+        private fun coldRenewalDisplayAllowed(owner: String, install: String, epoch: Long, namespace: String, device: String): Boolean =
+            try { admissionCore.requireRenewalBinding(owner, install, epoch, device).namespace == namespace }
+            catch (_: AdmissionFailure) { false }
+
         val custody = NativeSeedCustodyCore(AndroidSeedVault(), OwnerStateFileStore(context))
         val installIds = NoBackupInstallIdStore(context)
         val syncCore = SeedSyncKeyCore(AndroidSyncKeyVault(), SeedSyncStateFileStore(context), custody,
@@ -37,8 +48,9 @@ object SeedCustodyHost {
                 val knownInstall = try { installIds.read() } catch (_: Exception) { null }
                 try { if (ordinaryMutationAllowed(owner)) syncCore.retireAfterNativeKeyLoss(owner, installedId = knownInstall) } catch (_: Exception) {} // original typed loss reaches Dart
             },
-            allowLocalUse = { owner -> try { (!qualification || logoutRecords.confirmed()?.workspace?.owner != owner) && !syncCore.erasePending(owner) } catch (_: Exception) { false } },
+            allowLocalUse = { owner -> localUseAllowed(owner, false) },
             allowOwnerMutation = ::ordinaryMutationAllowed,
+            allowColdRenewalDisplay = ::coldRenewalDisplayAllowed,
         )
         // Both channels and the fused proof + erase run on the same worker.
         val admissionCore = WorkspaceAdmissionCore(
@@ -55,6 +67,10 @@ object SeedCustodyHost {
             confirmedSuccessor = { owner, install, previous, next -> syncCore.confirmedSuccessor(owner, install, previous, next)?.name?.lowercase() },
             automaticPredecessor = { owner, install, previous -> syncCore.automaticPredecessor(owner, install, previous)?.name?.lowercase() },
             automaticSuccessor = { owner, install, previous, next -> syncCore.confirmedAutomaticSuccessor(owner, install, previous, next)?.name?.lowercase() },
+            settledOwnerState = { owner ->
+                if (!localUseAllowed(owner, true)) throw CustodyFailure(CustodyError.UNAVAILABLE)
+                custody.readSettledOwnerState(owner)
+            },
         )
         val admission = WorkspaceAdmissionChannelHandler(admissionCore)
         private val logoutRecords by lazy { AndroidProtectedLogoutRecords(context) }

@@ -142,6 +142,44 @@ class FixtureV3(private val ctx: Context, private val out: (String) -> Unit) {
             need(rp["keyDeletesPending"] == 0L, "retry in a new process clears the pending delete")
             need(seedAliases().isEmpty() && core.pendingKeyDeletes(o) == 0, "the pending key is physically gone")
         }
+        "v3-settled-cold-read" -> {
+            // Actual Android AtomicFile and the production store adapters, in
+            // the disposable fixture app only. No customer data or output OTP.
+            val owner = "fixture-cold-recovery"
+            val key = ownerKey(owner)
+            val cStore = OwnerStateFileStore(ctx)
+            val sStore = SeedSyncStateFileStore(ctx)
+            val ownerDir = File(ctx.noBackupFilesDir, "otpanda-custody-v2")
+            val syncDir = File(ctx.noBackupFilesDir, "otpanda-seedsync-v1")
+            fun exercise(dir: File, write: (String, String) -> Unit, stagedRead: (String) -> String?, ordinaryRead: (String) -> String?) {
+                val primary = File(dir, "$key.state")
+                val backup = File(dir, "$key.state.bak")
+                val next = File(dir, "$key.state.new")
+                val staged = File(dir, "$key-fixture.staged")
+                val files = listOf(primary, backup, next, staged)
+                fun snapshot() = files.associate { it.name to (if (it.isFile) it.lastModified() to it.readBytes().toList() else null) }
+                val healthy = "synthetic fixture state"
+                need(files.none { it.exists() }, "fixture starts without state")
+                try {
+                    write(key, healthy)
+                    need(stagedRead(key) == healthy, "settled primary readable before crash shape")
+                    backup.writeText(healthy)
+                    primary.writeText("unsettled primary")
+                    next.writeText("uncommitted publish")
+                    val crash = snapshot()
+                    need(runCatching { stagedRead(key) }.isFailure, "staging refuses unsettled AtomicFile")
+                    need(snapshot() == crash, "staging preserves primary, backup and new bytes and mtimes")
+                    need(ordinaryRead(key) == healthy, "ordinary AtomicFile still recovers backup")
+                    need(primary.readText() == healthy && !backup.exists() && !next.exists(), "ordinary path recovers and cleans as before")
+                    staged.writeText("checked publication interrupted")
+                    val checked = snapshot()
+                    need(runCatching { stagedRead(key) }.isFailure && snapshot() == checked, "staging preserves interrupted checked publication")
+                } finally { files.forEach { if (it.isFile) it.delete() } }
+            }
+            check(ctx.packageName == "org.otpanda.totp.fixture")
+            exercise(ownerDir, cStore::write, cStore::readSettled, cStore::read)
+            exercise(syncDir, sStore::write, sStore::readSettled, sStore::read)
+        }
         "v3-install" -> {
             // The install id file on the real app filesystem, in a scratch directory of its own (never the production directory). Verifies the create-only hard link and the Os.open/fsync/close directory confirmation work for app data.
             val dir = File(ctx.noBackupFilesDir, "fx-install-scratch"); dir.deleteRecursively()
