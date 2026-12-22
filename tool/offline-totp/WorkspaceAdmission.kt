@@ -316,11 +316,22 @@ class WorkspaceAdmissionCore(
     }
 
     /** Read-only validation. Unlike discover, refuses an unbound legacy scope. */
-    fun requireBoundSession(owner: String, install: String, epoch: Long): WorkspaceScope = synchronized(lock) {
+    fun requireBoundSession(owner: String, install: String, epoch: Long): WorkspaceScope =
+        requireBoundSession(owner, install, epoch, null)
+
+    /** Read-only comparison with the actual candidate device from a successful renewal. */
+    fun requireRenewalBinding(owner: String, install: String, epoch: Long, renewedDevice: String): WorkspaceScope =
+        requireBoundSession(owner, install, epoch, renewedDevice)
+
+    private fun requireBoundSession(owner: String, install: String, epoch: Long, renewedDevice: String?): WorkspaceScope = synchronized(lock) {
         val d = loadDoc() ?: fail(AdmissionError.NOT_ADMITTED)
         val active = exactActive(d, owner, epoch)
         if (active.install != install) fail(AdmissionError.INSTALL_CHANGED)
-        if (active.sessionBinding == null || active.sessionBinding != sessionBinding(owner)) fail(AdmissionError.SESSION_MISMATCH)
+        val binding = active.sessionBinding ?: fail(AdmissionError.SESSION_MISMATCH)
+        val device = readDeviceId() ?: fail(AdmissionError.SESSION_MISMATCH)
+        if ((renewedDevice != null && device != renewedDevice) || binding != bindingFor(owner, device)) {
+            fail(AdmissionError.SESSION_MISMATCH)
+        }
         scope(active)
     }
 

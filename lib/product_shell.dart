@@ -29,8 +29,14 @@ import 'read_workspace_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, ValueListenable, defaultTargetPlatform, kIsWeb, setEquals;
-import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey;
+    show
+        TargetPlatform,
+        ValueListenable,
+        defaultTargetPlatform,
+        kIsWeb,
+        setEquals;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, LogicalKeyboardKey;
 
 import 'branding.dart';
 import 'profile_header.dart';
@@ -83,6 +89,7 @@ class ProductShell extends StatefulWidget {
   final VoidCallback? onOrganizationMessageDismissed;
   final BatchPolicy? batchPolicy;
   final LocalCodesDisplay? localWorkspaceCodes;
+  final TakeColdRenewalDisplay? takeColdRenewalDisplay;
   final bool Function()? mayRetainLocalDisplay;
 
   /// Holds the batch controller across this view being removed and rebuilt.
@@ -119,6 +126,7 @@ class ProductShell extends StatefulWidget {
   /// Pull-down action on the web: reload the whole page. Null on native
   /// clients, which refresh their data in place instead.
   final Future<void> Function()? pageReload;
+
   /// A native load's fixed use-frequency input. Other sort keys, pins and
   /// tags keep their own live behavior. Null retains the organization source.
   final Map<String, double>? frequencyScores;
@@ -151,6 +159,7 @@ class ProductShell extends StatefulWidget {
     this.copyHintStore,
     this.batchPolicy,
     this.localWorkspaceCodes,
+    this.takeColdRenewalDisplay,
     this.mayRetainLocalDisplay,
     this.batchSlot,
     this.batchClock,
@@ -476,6 +485,22 @@ class _ProductShellState extends State<ProductShell>
     }
   }
 
+  void _takeColdRenewalDisplay() {
+    final owner = _localOwner;
+    if (owner == null) return;
+    final fresh = widget.takeColdRenewalDisplay?.call(owner);
+    if (fresh == null || !fresh.current() || !fresh.present()) return;
+    _clearLocalPeriods();
+    _localPeriodOwner = owner;
+    _lastLocalWall = widget.clock();
+    for (final code in fresh.codes) {
+      if (!fresh.invalidated.contains(code.entryId)) {
+        _acceptLocalCode(code, fresh.current, fresh.present);
+      }
+    }
+    _scheduleLocalPeriods();
+  }
+
   void _localDisplayChanged() {
     queueBatchSelection();
     setState(() {});
@@ -668,8 +693,7 @@ class _ProductShellState extends State<ProductShell>
     return c.store.entries.any((e) {
       if (!'${e.service} ${e.account}'.toLowerCase().contains(q)) return false;
       if (e.totp) {
-        return _localTile(e) != null ||
-            (_batchTile(e.id)?.copyable ?? false);
+        return _localTile(e) != null || (_batchTile(e.id)?.copyable ?? false);
       }
       final code = codes[e.id];
       return code != null && c.canCopyAssigned(code);
@@ -875,6 +899,7 @@ class _ProductShellState extends State<ProductShell>
         });
     widget.controller.addListener(changed);
     _batchScroll.addListener(queueBatchSelection);
+    _takeColdRenewalDisplay();
     final policy = widget.batchPolicy, bridge = widget.controller.bridge;
     if (policy != null && bridge is TotpBatchBridge) {
       bool isActive() =>
@@ -922,6 +947,7 @@ class _ProductShellState extends State<ProductShell>
     } else {
       _discardKnownInvalidLocalPeriods();
     }
+    _takeColdRenewalDisplay();
     if (widget.navigation != oldWidget.navigation) {
       scheduledUnavailableRoute = null;
       if (widget.navigation == 'codes') detailOwner = null;
@@ -1453,8 +1479,11 @@ class _ProductShellState extends State<ProductShell>
           final copyController = widget.controller;
           final copyStore = copyController.store;
           final copied = await _copyWorkspaceLocal(e, displayedLocal!);
-          if (!copied && mounted && copyOwner != null &&
-              _localOwner == copyOwner && copyGeneration == _localReadGeneration &&
+          if (!copied &&
+              mounted &&
+              copyOwner != null &&
+              _localOwner == copyOwner &&
+              copyGeneration == _localReadGeneration &&
               identical(widget.controller, copyController) &&
               identical(copyController.store, copyStore) &&
               displayedLocal.current()) {
@@ -1561,7 +1590,9 @@ class _ProductShellState extends State<ProductShell>
             : generated == null
             ? null
             : '${e.id}/${generated.periodStartMs}',
-        local == null && e.totp && !arrival &&
+        local == null &&
+            e.totp &&
+            !arrival &&
             (batch?.awaitingBoundary(e.id) ?? false),
         copyId,
         local == null && generated != null && !generated.copyable,
@@ -2613,7 +2644,8 @@ class _ProductShellState extends State<ProductShell>
         suffixIcon: query.isEmpty
             ? (widget.controller.offlineView
                   ? Tooltip(
-                      message: 'Offline. Showing the copy saved on this device.',
+                      message:
+                          'Offline. Showing the copy saved on this device.',
                       child: Icon(
                         Icons.cloud_off_outlined,
                         key: const Key('offline-indicator'),
@@ -2696,7 +2728,10 @@ class _ProductShellState extends State<ProductShell>
       }());
     }
 
-    void tags() => editAccountTags(selectedAccounts.where(known).toSet(), fromSelection: true);
+    void tags() => editAccountTags(
+      selectedAccounts.where(known).toSet(),
+      fromSelection: true,
+    );
     final canEdit = org != null && !widget.organizationBusy;
     final canRemove =
         !removalBusy &&
@@ -2904,7 +2939,12 @@ class _ProductShellState extends State<ProductShell>
       if (slot != null &&
           adaptivePanelModeFor(size.maxWidth) == AdaptivePanelMode.fullScreen) {
         return widget.tagCheckNeeded && panel == null
-            ? Column(children: [tagRecoveryNotice(), Expanded(child: slot)])
+            ? Column(
+                children: [
+                  tagRecoveryNotice(),
+                  Expanded(child: slot),
+                ],
+              )
             : slot;
       }
       final desktop = size.maxWidth > 700;

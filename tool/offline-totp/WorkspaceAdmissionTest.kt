@@ -234,6 +234,15 @@ fun main() {
         chk(c.bindSession(A, 0, id) == s)
         val restarted = r.core()
         chk(restarted.requireBoundSession(A, s.install, 0) == s)
+        val beforeRenewalBinding = r.docs.text
+        chk(restarted.requireRenewalBinding(A, s.install, 0, "device-a") == s)
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireRenewalBinding(A, s.install, 0, "device-b") }
+        want(AdmissionError.INSTALL_CHANGED) { restarted.requireRenewalBinding(A, "J".repeat(22), 0, "device-a") }
+        r.localDevice = "device-b"
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireRenewalBinding(A, s.install, 0, "device-a") }
+        want(AdmissionError.SESSION_MISMATCH) { restarted.requireRenewalBinding(A, s.install, 0, "device-b") }
+        r.localDevice = "device-a"
+        chk(r.docs.text == beforeRenewalBinding, "renewal comparison never binds or changes the workspace")
         chk(restarted.retiredForUpload(A, id) == null)
         r.owners[A] = CustodyOwnerState(1, false)
         unavailable(restarted, AdmissionError.DISABLED)

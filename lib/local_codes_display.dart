@@ -16,3 +16,6 @@ typedef LocalDisplayResult = ({
   bool Function() current,
   bool Function() present,
 });
+
+/// One shot, verified fresh at a cold native renewal. Not a reusable read.
+typedef TakeColdRenewalDisplay = LocalDisplayResult? Function(String owner);

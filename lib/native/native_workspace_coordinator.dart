@@ -151,6 +151,18 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
+  /// Only an already mounted, locally hydrated Codes screen is eligible to
+  /// prepare a cold renewal frame before publishing the server session.
+  bool get showsColdHydration {
+    final c = _controller;
+    return c != null &&
+        c.locallyHydrated &&
+        c.hasLoaded &&
+        c.signedIn &&
+        !c.suspended &&
+        c.store.ownerId == scope?.owner;
+  }
+
   /// True while the regular screen shows the saved copy.
   bool get offlineView => _controller?.offlineView ?? false;
   bool active(int generation) =>
@@ -179,6 +191,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<LocalDisplayResult?> readLocalDisplay(
     String owner, {
     Map<String, int>? periodStarts,
+    bool Function()? pendingPresentation,
   }) async {
     if (uploadOnly) return null;
     final s = scope, saved = runtime.snapshot, generation = _generation;
@@ -213,7 +226,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     bool readCurrent() =>
         current() &&
         identical(c.store, storeAtRead) &&
-        foregroundGeneration?.call() == foreground;
+        foregroundGeneration?.call() == foreground &&
+        (pendingPresentation?.call() ?? true);
     Future<bool> stillAdmitted() async =>
         readCurrent() &&
         await verifyMountedAuthority(s, permitRetiredUpload: false) &&

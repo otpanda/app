@@ -19,6 +19,13 @@ enum NativeSessionPhase {
   offline,
 }
 
+/// A single optional presentation-only preparation for a cold renewal.
+/// The callback returned by the preparer may only install a staged view.
+typedef PrepareColdRenewalView = Future<VoidCallback?> Function(
+  NativeSession candidate,
+  bool Function() pending,
+);
+
 /// Holds the current native session and drives renewal. No UI, no secrets
 /// beyond the in-memory access handle.
 class NativeSessionController extends ChangeNotifier {
@@ -31,6 +38,10 @@ class NativeSessionController extends ChangeNotifier {
 
   final NativeAuth auth;
   final DateTime Function() _now;
+  PrepareColdRenewalView? prepareColdRenewalView;
+  ({int epoch, int boundary, Completer<void> settled})? _coldView;
+  int _sessionBoundary = 0;
+  bool _disposed = false;
 
   /// Returns a cancel handle for the scheduled action. Injectable so tests
   /// drive the offline retry by hand instead of waiting on real timers.
@@ -52,6 +63,7 @@ class NativeSessionController extends ChangeNotifier {
   void reportProtectedJournalUnreadable(bool unavailable) {
     if (_protectedJournalUnreadable == unavailable) return;
     _protectedJournalUnreadable = unavailable;
+    _sessionBoundary++;
     if (!_protectedCleanupPending) {
       lastError = unavailable ? 'logout_journal_unavailable' : null;
       notifyListeners();
@@ -92,6 +104,7 @@ class NativeSessionController extends ChangeNotifier {
       _identityEpoch++;
       _identityDevice = next;
     }
+    if (_phase != p || !identical(_session, s)) _sessionBoundary++;
     _phase = p;
     _session = s;
     lastError = err;
@@ -125,6 +138,7 @@ class NativeSessionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _cancelOfflineRetry();
     super.dispose();
   }
@@ -138,25 +152,100 @@ class NativeSessionController extends ChangeNotifier {
   Future<void> _renew() async {
     if (_protectedCleanupPending || _protectedJournalUnreadable) return;
     final epoch = _identityEpoch;
+    final preparing = _coldView;
+    if (preparing?.epoch == epoch &&
+        preparing?.boundary == _sessionBoundary &&
+        _phase == NativeSessionPhase.offline) {
+      await preparing!.settled.future;
+      return;
+    }
     try {
       var s = await auth.renew();
-      if (epoch != _identityEpoch) return;
+      if (_disposed || epoch != _identityEpoch) return;
       // Read the held grant after the await: enrollment may have consumed it
       // while renewal was in flight. Keep its original age and device scope.
       final held = _session;
       if (s != null && held != null) {
         s = s.keepFreshSeedGrantFrom(held);
       }
-      s == null
-          ? _set(NativeSessionPhase.signedOut)
-          : _set(NativeSessionPhase.signedIn, s);
+      if (s == null) {
+        _set(NativeSessionPhase.signedOut);
+        return;
+      }
+      final prepare = prepareColdRenewalView;
+      if (prepare != null &&
+          _phase == NativeSessionPhase.offline &&
+          held == null) {
+        final candidate = s;
+        final boundary = _sessionBoundary;
+        bool sameColdSession() =>
+            !_disposed &&
+            _identityEpoch == epoch &&
+            _sessionBoundary == boundary &&
+            _phase == NativeSessionPhase.offline &&
+            _session == null &&
+            !protectedLogoutBlocking;
+        final active = _coldView;
+        if (active?.epoch == epoch && active?.boundary == boundary) {
+          await active!.settled.future;
+          return;
+        }
+        final settled = Completer<void>();
+        _coldView = (epoch: epoch, boundary: boundary, settled: settled);
+        try {
+          final commit = await _prepareColdView(
+            candidate,
+            prepare,
+            sameColdSession,
+          );
+          if (!sameColdSession()) return;
+          if (identical(prepareColdRenewalView, prepare)) {
+            try {
+              commit?.call();
+            } catch (_) {
+              // Presentation failure must not change the result of renewal.
+            }
+          }
+          _set(NativeSessionPhase.signedIn, candidate);
+        } finally {
+          if (identical(_coldView?.settled, settled)) _coldView = null;
+          settled.complete();
+        }
+        return;
+      }
+      if (!_disposed) _set(NativeSessionPhase.signedIn, s);
     } on NativeAuthException catch (e) {
-      if (epoch != _identityEpoch || e.kind == 'superseded') return;
+      if (_disposed || epoch != _identityEpoch || e.kind == 'superseded') {
+        return;
+      }
       if (e.kind == 'invalid_grant') {
         _set(NativeSessionPhase.signInRequired, null, e.kind);
       } else {
         _set(NativeSessionPhase.offline, _session, e.kind);
       }
+    }
+  }
+
+  Future<VoidCallback?> _prepareColdView(
+    NativeSession candidate,
+    PrepareColdRenewalView prepare,
+    bool Function() sameColdSession,
+  ) async {
+    var preparing = true;
+    bool pending() =>
+        preparing &&
+        sameColdSession() &&
+        identical(prepare, prepareColdRenewalView);
+    try {
+      return await prepare(
+        candidate,
+        pending,
+      ).timeout(const Duration(milliseconds: 400));
+    } catch (_) {
+      // A local presentation cannot block or change the authentication result.
+      return null;
+    } finally {
+      preparing = false;
     }
   }
 
