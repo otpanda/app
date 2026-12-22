@@ -247,9 +247,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final _reconciledOrganization =
       ValueNotifier<({String owner, Object scope, String body})?>(null);
   final _admissionQueue = NativeAdmissionQueue();
+  bool Function()? _queuedLocalOffRead;
   late final NativeOfflineEnrollment offlineEnrollment;
   late final SeedStatusCoordinator offlineStatus;
   late final SeedDisableReporter offlineDisableReporter;
+  final _offlineReportAcknowledged = ValueNotifier(0);
+  late final Listenable _recoveryRefresh = Listenable.merge([
+    offlineEnrollment,
+    _offlineReportAcknowledged,
+  ]);
   late final SeedSyncCoordinator offlinePull;
   bool _pulling = false;
   Future<void> _pullOfflineCodes() async {
@@ -321,8 +327,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final retryLifecycle = _admissionQueue.finish(
       leaseInvalidated: retryInvalidatedLifecycle,
     );
+    final localOffRead = _queuedLocalOffRead;
+    _queuedLocalOffRead = null;
     if (!mounted) return;
-    if (retryLogin || retryLifecycle) {
+    if (retryLogin || retryLifecycle || localOffRead?.call() == true) {
       // Authenticate from scratch; never reuse the invalidated lease. Give a
       // fresh admission priority, then drain the exact-scope recheck when it
       // finishes (or immediately if admission is no longer eligible).
@@ -501,6 +509,36 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         ) &&
         current() &&
         workspaceSync.resumeForExplicitLogoutSuccessor();
+  }
+
+  void _localOfflineDisabled(String owner) {
+    unawaited(_reportOfflineDisabled(owner));
+    if (!_admissionQueue.busy) {
+      unawaited(_admitWorkspace());
+      return;
+    }
+    // A verified local OFF can overtake an older authenticated admission.
+    // Do not lose its one new read if that older request fails or took its
+    // snapshot before the erase. This event grants no authority: the fresh
+    // attempt still has to obtain its own exact native retirement proof.
+    final session = NativeAdmissionSessionFence(controller);
+    final lock = localLock.lockGeneration, boundary = _admissionSessionBoundary;
+    final foreground = _foregroundLease();
+    _queuedLocalOffRead = () =>
+        foreground() &&
+        !_signingOut &&
+        session.current &&
+        boundary == _admissionSessionBoundary &&
+        lock == localLock.lockGeneration &&
+        localLock.ready &&
+        !localLock.locked &&
+        localLock.foreground &&
+        _onlineOwner == owner &&
+        offlineEnrollment.owner == owner &&
+        !offlineEnrollment.enabled &&
+        !(workspace.uploadOnly &&
+            workspace.scope?.owner == owner &&
+            offlineRuntime.snapshot?.ownerId == owner);
   }
 
   Future<void> _reportOfflineDisabled(String owner) async {
@@ -1354,6 +1392,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       list: seedNative.disableNotices,
       acknowledge: seedNative.acknowledgeDisabled,
       post: bridge.reportOfflineDisabled,
+      onAcknowledged: (_) => _offlineReportAcknowledged.value++,
     );
     final statusNative = SeedStatusChannel(seedChannel);
     final statusTransport = _usesProtectedLogoutFixture
@@ -1398,10 +1437,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       onRetired: offlineRuntime.retireLocalCodesThrough,
       onAutomaticRetired: _automaticRetirementObserved,
       onEraseCheck: offlineRuntime.setEraseCheck,
-      onLocalDisabled: (owner) {
-        unawaited(_reportOfflineDisabled(owner));
-        unawaited(_admitWorkspace());
-      },
+      onLocalDisabled: _localOfflineDisabled,
       allowManualEnable: _manualEnableBound,
       prepareExplicitLogoutSuccessor: _usesProtectedLogoutFixture
           ? (owner, epoch) =>
@@ -1734,6 +1770,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     devices.dispose();
     bridge.disposeRealtime();
     _foreground.dispose();
+    _offlineReportAcknowledged.dispose();
     _importPicker.cancel();
     _pageLinks.dispose();
     workspace.removeListener(_workspaceChanged);
@@ -2060,7 +2097,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   controller: localLock,
                 ),
                 localSecuritySetting: NativeOfflineSetting(
-                  key: ValueKey(_offlineSettingScope),
+                  key: ValueKey((
+                    controller.identityEpoch,
+                    localLock.lockGeneration,
+                    offlineEnrollment.owner,
+                  )),
+                  readinessIdentity: _offlineSettingScope,
                   enrollment: offlineEnrollment,
                   canSetUp:
                       controller.phase == NativeSessionPhase.signedIn &&
@@ -2088,9 +2130,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         : offlineRuntime.discardPendingLocalWork(owner);
                   },
                 ),
-                // The offline toggle above the devices list changes what the
-                // list shows: enrollment notifications re-read the panel.
-                statusRefreshListenable: offlineEnrollment,
+                // Local enrollment and confirmed server retirement are
+                // different events. A pre-ack read cannot settle retirement.
+                statusRefreshListenable: _recoveryRefresh,
                 // Planned phone sign-in lives in Settings > Sign-in methods; missing
                 // adapters fail honestly on its page.
                 phoneSignIn: Column(

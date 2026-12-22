@@ -370,8 +370,7 @@ void main() {
       );
       await t.pumpWidget(panel(old));
       await t.pumpAndSettle();
-      final dynamic state = t.state(find.byType(RecoveryPanel));
-      final pending = state.enable() as Future<void>;
+      await t.tap(find.widgetWithText(SwitchListTile, 'Email-only recovery'));
       await t.pumpAndSettle();
       await t.pumpWidget(panel(next));
       await t.pumpAndSettle();
@@ -379,7 +378,6 @@ void main() {
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       await t.tap(find.text('Turn on'));
-      await pending;
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(old.log, isEmpty);

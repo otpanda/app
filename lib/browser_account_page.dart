@@ -1,3 +1,9 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'account_security/host_presentation.dart';
+import 'account_security/listenable_projection.dart';
+import 'account_security/settings_presentation.dart';
+import 'account_security/profile_presentation.dart';
 import 'codes_frequency.dart';
 import 'local_codes_display.dart';
 import 'otp_error_message.dart';
@@ -391,16 +397,28 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
-  bool accountOpen = false;
+  AccountRouteView get _routeView => _settingsProviders.read(accountRoute);
+  AccountRoute get _accountRoute =>
+      _settingsProviders.read(accountRoute.notifier);
+  bool get accountOpen => _routeView.open;
+  set accountOpen(bool value) => _accountRoute.open(value);
 
   /// Generated codes survive a Settings round trip: the codes view is rebuilt
   /// on return, but this keeps the held codes it shows.
   final batchSlot = MainPageBatchSlot();
-  SettingsCategory? settingsCategory;
-  bool passkeysOpen = false;
+  SettingsCategory? get settingsCategory => _routeView.category;
+  set settingsCategory(SettingsCategory? value) =>
+      _accountRoute.category(value);
+  bool get passkeysOpen => _routeView.passkeys;
+  set passkeysOpen(bool value) => _accountRoute.passkeys(value);
   bool securityRequested = false;
-  bool securityLoading = false;
-  bool securityFailed = false;
+  final _settingsProviders = ProviderContainer();
+  SettingsSecurity get _settingsSecurity =>
+      _settingsProviders.read(settingsSecurity.notifier);
+  SettingsSecurityView get _securityView =>
+      _settingsProviders.read(settingsSecurity);
+  bool get securityLoading => _securityView.loading;
+  bool get securityFailed => _securityView.failed;
   // Live updates for the security status: one shared-socket subscription while an
   // Account & security page is shown. A hint carries no data; it only asks for the
   // ordinary authenticated status read, coalesced to one in flight plus one trailing.
@@ -536,49 +554,57 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     workspace.refreshAfterReturn();
   }
 
-  bool busy = true;
-  String status = 'loading', _message = '';
+  AccountHostView get _hostView => _settingsProviders.read(accountHost);
+  AccountHost get _accountHost => _settingsProviders.read(accountHost.notifier);
+  bool get busy => _hostView.busy;
+  set busy(bool value) => _accountHost.busy(value);
+  String get status => _hostView.phase;
+  set status(String value) => _accountHost.phase(value);
   int _messageRevision = 0;
   ({PinSaveIntent intent, int epoch, Object instance})? _pinFailure;
-  String get message => _message;
+  String get message => _hostView.notice;
   set message(String value) {
-    _message = value;
+    _accountHost.notice(value);
     _messageRevision++;
     // A replacement or dismissal retires the notice even if its text matches.
     _pinFailure = null;
   }
 
-  bool messageIsError = true;
+  bool get messageIsError => _hostView.error;
+  set messageIsError(bool value) => _accountHost.error(value);
   int revision = 0;
   int? accountExpiresAt;
-  Map<String, dynamic>? overview, securityInfo;
+  SettingsProfile get _settingsProfile =>
+      _settingsProviders.read(settingsProfile.notifier);
+  AccountProfileView get _profileView =>
+      _settingsProviders.read(settingsProfile);
+  Map<String, dynamic>? get overview => _profileView.overview;
+  set overview(Map<String, dynamic>? value) => _settingsProfile.overview(value);
+  Map<String, dynamic>? get securityInfo => _securityView.status;
 
-  /// Last live-read extra-verification position for this sign-in, shown while
-  /// a later read is still in flight so the toggle rarely skeletons. Display
-  /// only: the live read decides the tile, and changing the setting always
-  /// runs the passkey ceremony against the server.
-  bool? lastExtraVerification;
-  RecoveryStatus? lastRecovery;
-  String? lastRecoveryOwner;
-  String? lastExtraVerificationOwner;
+  // Display-only positions belong to the account host's scoped provider.
+  bool? get lastExtraVerification => _securityView.verification?.enabled;
+  String? get lastExtraVerificationOwner => _securityView.verification?.owner;
+  String? get settingChange => _securityView.pendingChange;
 
   /// Static identity from this sign-in's cache (see ProfileCacheBridge). It only
   /// feeds the header; passkeys, Google status and the rest always come from the
   /// live overview.
-  CachedProfile? cachedProfile;
+  CachedProfile? get cachedProfile => _profileView.cached;
+  set cachedProfile(CachedProfile? value) => _settingsProfile.cache(value);
   String? sessionOwner, sessionKey;
-  bool overviewLoading = false, overviewAttempted = false;
-  // The held overview could not be refreshed: say so instead of implying it
-  // was just verified.
-  bool overviewStale = false;
+  bool overviewAttempted = false;
+  bool get overviewLoading => _profileView.loading;
+  set overviewLoading(bool value) => _settingsProfile.loading(value);
+  // A held overview may still display but must be marked as out of date.
+  bool get overviewStale => _profileView.stale;
+  set overviewStale(bool value) => _settingsProfile.stale(value);
   // When the held overview was read. The Account page appearing right after
   // that read (the open itself) does not read it a second time.
   DateTime? overviewFetchedAt;
   int overviewInFlightRevision = -1;
   int accountPagesShown = 0;
   int? overviewPreparedRevision;
-  String? settingChange;
-  bool securityOpen = false;
   var organization = OrganizationStore();
   bool organizationReady = false, organizationBusy = false;
   OrganizationStore? _offlineOrganization;
@@ -787,8 +813,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool _checkingOrganizationAdmission = false;
 
   // null: not yet evaluated (no card). true/false: last readiness answer.
-  bool? _offlineReady;
-  String? _offlineReadyOwner;
+  AccountOfflineReadinessView get _offlineReadiness =>
+      _settingsProviders.read(accountOfflineReadiness);
+  AccountOfflineReadiness get _offlineReadinessState =>
+      _settingsProviders.read(accountOfflineReadiness.notifier);
+  bool? get _offlineReady => _offlineReadiness.ready;
+  String? get _offlineReadyOwner => _offlineReadiness.owner;
   int _offlineReadyEpoch = 0;
   bool _offlineReadyBusy = false;
   bool _offlineReadinessForeground = true;
@@ -802,10 +832,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (!mounted) return;
     _offlineReadyEpoch++;
     if (_offlineReady == false) {
-      setState(() {
-        _offlineReady = null;
-        _offlineReadyOwner = null;
-      });
+      setState(_offlineReadinessState.clear);
     }
     _readOfflineReadiness();
   }
@@ -815,10 +842,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final owner = workspace.store.ownerId;
     if (read == null || owner == null || !_offlineReadinessForeground) {
       if (_offlineReady != null) {
-        setState(() {
-          _offlineReady = null;
-          _offlineReadyOwner = null;
-        });
+        setState(_offlineReadinessState.clear);
       }
       return;
     }
@@ -832,10 +856,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 epoch == _offlineReadyEpoch &&
                 workspace.store.ownerId == owner &&
                 (ready != _offlineReady || owner != _offlineReadyOwner)) {
-              setState(() {
-                _offlineReady = ready;
-                _offlineReadyOwner = owner;
-              });
+              setState(() => _offlineReadinessState.update(owner, ready));
             }
           })
           .catchError((Object _) {})
@@ -1038,7 +1059,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         workspace.resetSources();
         setState(() {
           resetIdentity();
-          securityInfo = null;
           busy = false;
           message = '';
         });
@@ -1291,8 +1311,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (status == 'restored' && accountPagesShown > 0) {
         if (keptOwner != null && keptPosition != null) {
           sessionOwner = keptOwner;
-          lastExtraVerification = keptPosition;
-          lastExtraVerificationOwner = keptOwner;
+          _settingsSecurity.displayVerification(keptOwner, keptPosition);
         }
         securityRequested = true;
         unawaited(refreshSecurity());
@@ -1894,7 +1913,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (securityInfo == null || accountPagesShown > 0) {
       listenSecurity(catchUp: false);
     }
-    securityLoading = true;
+    _settingsSecurity.begin();
     // securityFailed stays as it is while the read runs: a retry keeps its
     // notice on screen (with Retry disabled) until the read lands.
     Object? lastError;
@@ -1924,11 +1943,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             }
             lastError = null;
             setState(() {
-              securityInfo = value;
-              securityFailed = false;
-              securityOpen = true;
-              lastExtraVerification = value['enabled'] as bool;
-              lastExtraVerificationOwner = sessionOwner;
+              _settingsSecurity.verified(value, sessionOwner);
               // Only a current, valid read dispatched after this exact wait
               // notice resolves it. Leave unrelated messages alone.
               if (waiting != null &&
@@ -1946,12 +1961,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }
       } while (securityRerun && reads < _securityReadCap);
       if (lastError != null) {
-        setState(() => securityFailed = true);
+        _settingsSecurity.readFailed();
         throw lastError;
       }
     } finally {
       if (identical(securityFlightToken, token)) {
-        securityLoading = false;
+        _settingsSecurity.settle();
         securityRerun = false;
         securityFlight = null;
         securityFlightEpoch = null;
@@ -1998,7 +2013,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       final b = bridge as AuthEntryBridge;
       if (otherClient) {
         final value = jsonDecode(await b.security('request-change', enabled));
-        settingChange = value['changeId'] as String;
+        _settingsSecurity.request(value['changeId'] as String);
         message = 'Open Security on your other device to approve this exact change, then check here.';
       } else {
         await b.security('toggle', enabled);
@@ -2037,29 +2052,25 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   void resetIdentity() {
     overviewAgain = false;
     overviewPreparedRevision = null;
-    cachedProfile = null;
-    overview = null;
+    if (!disposingOrganization) {
+      cachedProfile = null;
+      overview = null;
+      overviewStale = false;
+    }
     stopIdentityRetry();
     sessionOwner = null;
     sessionKey = null;
     overviewAttempted = false;
-    overviewStale = false;
     overviewFetchedAt = null;
     // The cached extra-verification position belongs to the old identity.
-    lastExtraVerification = null;
-    lastExtraVerificationOwner = null;
-    lastRecovery = null;
-    lastRecoveryOwner = null;
+    if (!disposingOrganization) _settingsSecurity.reset();
   }
 
   void clearOrganization() {
     accountExpiresAt = null;
     resetIdentity();
-    securityInfo = null;
     securityRequested = false;
-    securityFailed = false;
     stopSecurityListening();
-    settingChange = null;
     retireOrganizationScope();
   }
 
@@ -2355,7 +2366,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           _messageRevision == messageRevision &&
           (message.isEmpty || retriesEarlierFailure)) {
         messageIsError = true;
-        message = "Couldn't confirm your pin change. Refresh to see what's pinned.";
+        message =
+            "Couldn't confirm your pin change. Refresh to see what's pinned.";
       }
     }
 
@@ -2457,6 +2469,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     stopSecurityListening();
     disposingOrganization = true;
     clearOrganization();
+    _settingsProviders.dispose();
     tagDialogEpoch.dispose();
     store.clear();
     WidgetsBinding.instance.removeObserver(this);
@@ -3036,7 +3049,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       false,
                       settingChange!,
                     );
-                    settingChange = null;
+                    _settingsSecurity.request(null);
                     await confirmSecurity();
                   }),
             child: const Text('Check approval for security change'),
@@ -3090,11 +3103,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// workspace read already lost the transport. Server-dependent settings
   /// sections show their last known or static state, disabled, behind the
   /// single offline status card - no scattered spinners or load errors.
+  late final _workspaceSettingsOffline = Provider<bool>(
+    (ref) =>
+        watchProjection(ref, workspace, () => workspace.settingsOfflineView),
+  );
+
   bool get settingsOffline =>
-      status == 'session-paused' || workspace.settingsOfflineView;
+      status == 'session-paused' ||
+      _settingsProviders.read(_workspaceSettingsOffline);
 
   Widget accountSecurityPage() {
     final r = _recovery;
+    final identity = (organizationEpoch, sessionOwner, sessionKey);
     final items = [
       ?widget.localDeviceUnlockSetting,
       ?widget.localSecuritySetting,
@@ -3132,15 +3152,20 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 _offlineCodesDefinitelyNotReady,
             // Returning to this page shows the last known state, disabled,
             // while the live read runs, never a spinner in place of a switch.
+            identity: identity,
             cachedStatus:
-                sessionOwner != null && lastRecoveryOwner == sessionOwner
-                ? lastRecovery
+                sessionOwner != null &&
+                    _securityView.recovery?.identity == identity
+                ? _securityView.recovery?.status
                 : null,
             offline: settingsOffline,
             refreshListenable: widget.statusRefreshListenable,
             onStatus: (v) {
-              lastRecovery = v;
-              lastRecoveryOwner = sessionOwner;
+              if (mounted &&
+                  !disposingOrganization &&
+                  identity == (organizationEpoch, sessionOwner, sessionKey)) {
+                _settingsSecurity.displayRecovery(identity, v);
+              }
             },
             sectionCard: stableSettingsCard,
             devicesCard: (children) => OfflineGate(
@@ -3176,6 +3201,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         : RecoveryPanel(
             bridge: r,
             extraVerificationEnabled: securityInfo?['enabled'] == true,
+            identity: (organizationEpoch, sessionOwner, sessionKey),
             offline: settingsOffline,
             sections: const {RecoverySection.passkeys},
             sectionCard: (title, children) => Padding(
@@ -3204,7 +3230,28 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
-  Widget settingsScaffold({bool paused = false}) {
+  Widget settingsScaffold({bool paused = false}) => UncontrolledProviderScope(
+    container: _settingsProviders,
+    child: Consumer(
+      builder: (context, ref, _) {
+        ref.watch(settingsSecurity);
+        ref.watch(settingsProfile);
+        ref.watch(accountHost);
+        ref.watch(accountRoute);
+        ref.watch(accountOfflineReadiness);
+        final workspaceOffline = ref.watch(_workspaceSettingsOffline);
+        return _settingsScaffold(
+          paused: paused,
+          workspaceOffline: workspaceOffline,
+        );
+      },
+    ),
+  );
+
+  Widget _settingsScaffold({
+    required bool paused,
+    required bool workspaceOffline,
+  }) {
     return LayoutBuilder(
       builder: (context, box) {
         final wide = box.maxWidth > settingsWideBreakpoint;
@@ -3212,7 +3259,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         // One offline concept for the whole settings page: a paused session
         // or a workspace that lost its transport. Every server-dependent
         // section degrades behind the single status card below.
-        final offline = paused || workspace.settingsOfflineView;
+        final offline = paused || workspaceOffline;
         final canContinueSession = paused && widget.showManualSettingsRestore;
         // The browser host can support sharing even when its paused session
         // cannot supply a live client. Keep capability separate from access.
@@ -3284,9 +3331,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     severity: OtpNoticeSeverity.info,
                     message: "You're offline.",
                     dismiss: OtpNoticeDismiss.persistent,
-                    actionLabel: canContinueSession
-                        ? 'Continue session'
-                        : null,
+                    actionLabel: canContinueSession ? 'Continue session' : null,
                     onAction: canContinueSession
                         ? () => run(() => bridge.start('restore'))
                         : null,

@@ -1,3 +1,5 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:otpanda_client/account_security/settings_presentation.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -177,9 +179,12 @@ void main() {
     expect(_switchOn(t), false);
     final dynamic state = t.state(find.byType(BrowserAccountPage));
     b.holdNextStatus = true;
-    state.setState(() {
-      state.securityInfo = null;
-    });
+    final context = t.element(
+      find.text('Extra verification on new devices').first,
+    );
+    ProviderScope.containerOf(context, listen: false)
+        .read(settingsSecurity.notifier)
+        .discardCurrentStatus();
     state.refreshSecurity();
     await t.pump();
     // The cached position shows disabled, never a spinner or skeleton.

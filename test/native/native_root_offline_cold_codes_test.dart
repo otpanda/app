@@ -104,6 +104,13 @@ void main() {
     'focus-local-read',
     'focus-biometric-grace',
     'disconnect',
+    'online-off-retired-available',
+    'online-off-retired-unavailable',
+    'online-off-retired-overlap',
+    'online-off-retired-overlap-denied',
+    'online-off-retired-overlap-success',
+    'online-off-retired-overlap-backgrounded',
+    'online-off-retired-overlap-retired-session',
     'disconnect-catalog-unavailable',
     'disconnect-remount-unavailable',
     'off',
@@ -231,6 +238,24 @@ void main() {
       }
       final warmReadiness = action.startsWith('warm-readiness-');
       final disconnect = action.startsWith('disconnect');
+      final onlineOff = action.startsWith('online-off-');
+      final overlappedOff = action.startsWith('online-off-retired-overlap');
+      final olderAdmissionSucceeds = action.endsWith('-overlap-success');
+      final backgroundedDuringOff = action.endsWith('-backgrounded');
+      final sessionRetiresAfterOff = action.endsWith('-retired-session');
+      final retiredAvailable =
+          action == 'online-off-retired-available' ||
+          action == 'online-off-retired-overlap' ||
+          olderAdmissionSucceeds ||
+          backgroundedDuringOff ||
+          sessionRetiresAfterOff;
+      final olderAdmission = Completer<void>();
+      var holdOlderAdmission = false;
+      var heldAdmissions = 0;
+
+      final allowReport = Completer<void>();
+      bool reportAccepted = false;
+      int recoveryReads = 0, retiredReads = 0;
       final automatic = action.startsWith('auto-');
       final wrongRegistration = action == 'auto-mismatched-registration';
       final noWrappingKey = action == 'auto-missing-workspace-key';
@@ -349,11 +374,12 @@ void main() {
       final bound =
           action == 'off' ||
           disconnect ||
+          onlineOff ||
           focus ||
           hasPending ||
           action == 'stale' ||
           action == 'report';
-      var online = disconnect || focus,
+      var online = disconnect || onlineOff || focus,
           queuedReport = false,
           liveOrganization = false;
       final overlapReport = Completer<SessionResponse>();
@@ -449,6 +475,12 @@ void main() {
             'reason': 'DISABLED',
             'scope': null,
           },
+          'retiredForUpload' when onlineOff && online && cleared => () {
+            retiredReads++;
+            return retiredAvailable
+                ? {'scope': scope(), 'queue': 'keep'}
+                : null;
+          }(),
           'retiredForUpload' when !automatic && restart && online && cleared =>
             {
               'scope': scope(),
@@ -467,11 +499,11 @@ void main() {
               'scope': scope(),
             };
           }(),
-          'admit' when disconnect || focus => {
+          'admit' when disconnect || onlineOff || focus => {
             'scope': scope(),
             'createAllowed': false,
           },
-          'confirm' when disconnect || focus => {'scope': scope()},
+          'confirm' when disconnect || onlineOff || focus => {'scope': scope()},
           'bindSession' when lateBinding => () {
             bindingCalls++;
             if (successorPhase != 'confirmed' || refuseBinding) {
@@ -591,7 +623,7 @@ void main() {
             return true;
           case 'syncDisableBound':
             erases.add(call.arguments);
-            queuedReport = action == 'report' || reenabling;
+            queuedReport = action == 'report' || reenabling || onlineOff;
             cleared = true;
             if (action == 'discard-restart' || liveRecovery) {
               throw PlatformException(code: 'INTERRUPTED_FIXTURE');
@@ -720,6 +752,15 @@ void main() {
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
           if (online && path == '/v1/manage/session') {
+            if (holdOlderAdmission) {
+              holdOlderAdmission = false;
+              heldAdmissions++;
+              await olderAdmission.future;
+              if (!olderAdmissionSucceeds) {
+                return const SessionResponse(503, '{}');
+              }
+            }
+
             if (reconnectSessionCheck case final gate?) {
               reconnectSessionChecks++;
               await gate.future;
@@ -728,7 +769,7 @@ void main() {
               200,
               jsonEncode({
                 'ownerId': owner,
-                if (disconnect || focus)
+                if (disconnect || onlineOff || focus)
                   'expiresAt': DateTime.now().millisecondsSinceEpoch + 3600000,
               }),
             );
@@ -795,16 +836,29 @@ void main() {
               }),
             );
           }
-          if (staleLocalProof && online && path == '/v1/manage/recovery/status') {
-            return SessionResponse(200, jsonEncode({
-              'emailEscape': {'enabled': false, 'delayDays': 7},
-              'passkeys': [],
-              'sessions': [
-                {'id': 'synthetic-device', 'clientKind': 'android',
-                  'createdAt': 1700000000000, 'current': true,
-                  'worksOffline': successorPhase == 'confirmed', 'name': 'Synthetic Pixel'},
-              ],
-            }));
+          if ((staleLocalProof || onlineOff) &&
+              online &&
+              path == '/v1/manage/recovery/status') {
+            recoveryReads++;
+            return SessionResponse(
+              200,
+              jsonEncode({
+                'emailEscape': {'enabled': false, 'delayDays': 7},
+                'passkeys': [],
+                'sessions': [
+                  {
+                    'id': 'synthetic-device',
+                    'clientKind': 'android',
+                    'createdAt': 1700000000000,
+                    'current': true,
+                    'worksOffline': onlineOff
+                        ? !reportAccepted
+                        : successorPhase == 'confirmed',
+                    'name': 'Synthetic Pixel',
+                  },
+                ],
+              }),
+            );
           }
           if (focus && online) {
             final body = switch (path) {
@@ -1001,6 +1055,10 @@ void main() {
             expectSync(bearer, 'synthetic-bearer');
             sent.add(jsonDecode(body!));
             if (reenabling) return overlapReport.future;
+            if (onlineOff) {
+              await allowReport.future;
+              reportAccepted = true;
+            }
             return SessionResponse(
               200,
               jsonEncode({
@@ -1238,7 +1296,8 @@ void main() {
           return null;
         });
         addTearDown(
-          () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
         );
         final beforeCopy = nativeGenerations;
         await t.tap(digits);
@@ -1780,7 +1839,7 @@ void main() {
         await t.pumpWidget(const SizedBox.shrink());
         return;
       }
-      if (disconnect) {
+      if (disconnect || onlineOff) {
         expect(session.phase, NativeSessionPhase.signedIn);
       } else {
         expect(session.phase, NativeSessionPhase.offline);
@@ -1859,7 +1918,113 @@ void main() {
         await settleUI();
         final tile = find.byKey(const Key('offline-setting-toggle'));
         final setting = t.widget<SwitchListTile>(tile);
-        if (disconnect) {
+        if (onlineOff) {
+          expect(setting.value, isTrue);
+          expect(setting.onChanged, isNotNull);
+          final dynamic boot = t.state(find.byWidget(liveRoot));
+          if (overlappedOff) {
+            holdOlderAdmission = true;
+            boot.didChangeAppLifecycleState(AppLifecycleState.resumed);
+            await settleUI();
+            expect(
+              heldAdmissions,
+              1,
+              reason: 'a pre-Off admission still owns its read',
+            );
+            expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          }
+          await t.ensureVisible(tile);
+          await t.tap(find.text('Offline authenticator codes'));
+          await settleUI();
+          await t.tap(find.text('Delete and turn off'));
+          await settleUI();
+          expect(erases, hasLength(1));
+          expect(sent, hasLength(1));
+          expect(reportAccepted, isFalse);
+          expect(find.text('Works offline'), findsOneWidget);
+          final beforeAck = recoveryReads;
+          expect(retiredReads, overlappedOff ? 0 : 1);
+          expect(t.widget<SwitchListTile>(tile).value, isFalse);
+          expect(
+            t.widget<SwitchListTile>(tile).onChanged != null,
+            retiredAvailable && !overlappedOff,
+          );
+          if (overlappedOff) {
+            if (sessionRetiresAfterOff) {
+              retiredBindingSession = true;
+              await session.forceRenew();
+              expect(session.phase, NativeSessionPhase.signInRequired);
+              olderAdmission.complete();
+              allowReport.complete();
+              await settleUI();
+              expect(
+                retiredReads,
+                0,
+                reason: 'an old Off event cannot check a replacement login',
+              );
+              expect(acknowledged, isEmpty);
+              await t.pumpWidget(const SizedBox.shrink());
+              return;
+            }
+            if (backgroundedDuringOff) {
+              boot.didChangeAppLifecycleState(AppLifecycleState.paused);
+              olderAdmission.complete();
+              allowReport.complete();
+              await settleUI();
+              expect(
+                retiredReads,
+                0,
+                reason: 'expired foreground cannot retry',
+              );
+              expect(acknowledged, isEmpty);
+              boot.didChangeAppLifecycleState(AppLifecycleState.resumed);
+              await settleUI();
+              expect(
+                retiredReads,
+                1,
+                reason: 'a new foreground can read its own proof',
+              );
+              expect(t.widget<SwitchListTile>(tile).value, isFalse);
+              expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+              await t.pumpWidget(const SizedBox.shrink());
+              return;
+            }
+            olderAdmission.complete();
+            await settleUI();
+            expect(
+              retiredReads,
+              1,
+              reason: 'perform exactly one retired-workspace proof read',
+            );
+            expect(
+              t.widget<SwitchListTile>(tile).onChanged != null,
+              retiredAvailable,
+              reason:
+                  'fresh read may enable setup only with verified native proof',
+            );
+            expect(t.widget<SwitchListTile>(tile).value, isFalse);
+          }
+          allowReport.complete();
+          await settleUI();
+          expect(reportAccepted, isTrue);
+          expect(acknowledged, hasLength(1));
+          expect(recoveryReads, greaterThan(beforeAck));
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'same page observes confirmed server retirement without navigation',
+          );
+          expect(
+            t.widget<SwitchListTile>(tile).onChanged != null,
+            retiredAvailable,
+            reason: 'server report does not confer permission to re-enroll',
+          );
+          if (overlappedOff) {
+            expect(retiredReads, 1, reason: 'no polling or second retry');
+          }
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        } else if (disconnect) {
           expect(setting.value, isTrue, reason: 'confirmed while online');
           expect(setting.onChanged, isNotNull);
           final remount = action == 'disconnect-remount-unavailable';

@@ -1,3 +1,6 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'account_security/modal_draft.dart';
 import 'app_theme.dart';
 import 'otp_error_message.dart';
 
@@ -122,7 +125,9 @@ class OtpNotice extends StatefulWidget {
 }
 
 class _OtpNoticeState extends State<OtpNotice> {
-  bool _hidden = false;
+  // Per-notice view state. Rotating the provider discards a dismissal when a
+  // different attempt or message replaces the notice at the same widget key.
+  var _dismissed = modalDraft(false);
 
   @override
   void didUpdateWidget(OtpNotice old) {
@@ -130,22 +135,30 @@ class _OtpNoticeState extends State<OtpNotice> {
     if (old.message != widget.message ||
         old.severity != widget.severity ||
         old.resetToken != widget.resetToken) {
-      _hidden = false;
+      _dismissed = modalDraft(false);
     }
   }
 
-  void _close() {
+  void _close(WidgetRef ref) {
     final owner = widget.onDismiss;
     if (owner != null) {
       owner();
     } else {
-      setState(() => _hidden = true);
+      ref.read(_dismissed.notifier).update(true);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (_hidden) return const SizedBox.shrink();
+  Widget build(BuildContext context) => ProviderScope(
+    child: Consumer(
+      builder: (context, ref, _) {
+        if (ref.watch(_dismissed)) return const SizedBox.shrink();
+        return _visible(context, () => _close(ref));
+      },
+    ),
+  );
+
+  Widget _visible(BuildContext context, VoidCallback close) {
     final w = widget;
     final scheme = Theme.of(context).colorScheme;
     final (bg, fg) = switch (w.severity) {
@@ -191,7 +204,11 @@ class _OtpNoticeState extends State<OtpNotice> {
                 child: SizedBox(
                   height: firstLine,
                   child: Center(
-                    child: Icon(OtpNotice.iconFor(w.severity), color: fg, size: 22),
+                    child: Icon(
+                      OtpNotice.iconFor(w.severity),
+                      color: fg,
+                      size: 22,
+                    ),
                   ),
                 ),
               ),
@@ -267,7 +284,7 @@ class _OtpNoticeState extends State<OtpNotice> {
                     label: 'Dismiss',
                     child: InkWell(
                       customBorder: const CircleBorder(),
-                      onTap: _close,
+                      onTap: close,
                       child: SizedBox(
                         width: firstLine,
                         height: firstLine,
