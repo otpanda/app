@@ -238,6 +238,69 @@ void main() {
     expect(find.byKey(const Key('recovery-message')), findsNothing);
   });
 
+  testWidgets(
+    'completed same-session refresh invalidates open recovery consent',
+    (t) async {
+      final bridge = FakeRecovery(st());
+      final trigger = ChangeNotifier();
+      final refresh = Completer<RecoveryStatus>();
+      var reads = 0;
+      bridge.statusReader = () =>
+          ++reads == 2 ? refresh.future : Future.value(bridge.state);
+      addTearDown(trigger.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RecoveryPanel(
+              bridge: bridge,
+              refreshListenable: trigger,
+              sections: const {RecoverySection.emailRecovery},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final setting = find.widgetWithText(
+        SwitchListTile,
+        'Email-only recovery',
+      );
+      await t.tap(setting);
+      await t.pumpAndSettle();
+      expect(find.textContaining('after a 7-day wait'), findsOneWidget);
+      await t.tap(find.byType(CheckboxListTile));
+      await t.pumpAndSettle();
+      trigger.notifyListeners();
+      await t.pump();
+      expect(reads, 2);
+      final old = bridge.state;
+      bridge.state = RecoveryStatus(
+        escapeEnabled: false,
+        blockedByGoogleProtection: false,
+        delayDays: 14,
+        passkeys: old.passkeys,
+        sessions: old.sessions,
+        request: null,
+      );
+      refresh.complete(bridge.state);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Turn on'));
+      await t.pumpAndSettle();
+      expect(
+        bridge.log,
+        isEmpty,
+        reason: 'the prior risk disclosure is not consent to the latest status',
+      );
+      await t.tap(setting);
+      await t.pumpAndSettle();
+      expect(find.textContaining('after a 14-day wait'), findsOneWidget);
+      await t.tap(find.byType(CheckboxListTile));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Turn on'));
+      await t.pumpAndSettle();
+      expect(bridge.log, ['change:email-escape-on:null:true']);
+    },
+  );
+
   testWidgets('extra verification does not block turning recovery on', (
     t,
   ) async {

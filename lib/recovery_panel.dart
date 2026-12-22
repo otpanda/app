@@ -123,6 +123,8 @@ class _RecoveryPanelView extends ConsumerStatefulWidget {
   ConsumerState<_RecoveryPanelView> createState() => _RecoveryPanelState();
 }
 
+typedef _ConfirmationEpoch = ({int action, int read});
+
 typedef _ActionState = ({
   bool running,
   String message,
@@ -163,7 +165,10 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
   String get message => _action.message;
   bool get messageIsError => _action.error;
   RecoverySection? get messageSection => _action.section;
-  int epoch = 0;
+  int _actionEpoch = 0, _readGeneration = 0;
+
+  _ConfirmationEpoch get _confirmationEpoch =>
+      (action: _actionEpoch, read: _readGeneration);
 
   @override
   void initState() {
@@ -178,6 +183,7 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
   }
 
   void _bindStatus(RecoveryStatus? cached) {
+    _readGeneration++;
     final bridge = config.bridge;
     late final NotifierProvider<
       ScopedAccountRead<RecoveryStatus>,
@@ -214,13 +220,13 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
       config.refreshListenable?.addListener(_onExternalRefresh);
     }
     if (!identical(old.bridge, config.bridge)) {
-      epoch++;
+      _actionEpoch++;
       _bindAction();
       _bindStatus(null);
     } else if (old.offline != config.offline) {
       // Let any already-sent mutation settle. Reconnect must not let a
       // second one start while the first is still in flight.
-      if (!_acting) epoch++;
+      if (!_acting) _actionEpoch++;
       _bindStatus(status ?? config.cachedStatus);
     } else if (config.offline &&
         !identical(old.cachedStatus, config.cachedStatus)) {
@@ -230,6 +236,7 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
 
   void _onExternalRefresh() {
     if (!mounted || _acting || config.offline) return;
+    _readGeneration++;
     // Enrollment can emit while its parent is rebuilding. Keep all writes to
     // the provider out of widget lifecycle/build callbacks.
     final provider = _statusProvider;
@@ -243,19 +250,28 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
   @override
   void dispose() {
     config.refreshListenable?.removeListener(_onExternalRefresh);
-    epoch++;
+    _actionEpoch++;
     super.dispose();
   }
 
-  Future<void> load() => ref.read(_statusProvider.notifier).refresh();
+  Future<void> load() {
+    // A dialog belongs to the status from which it opened. Even a completed
+    // same-session reread does not renew that confirmation. Do not change the
+    // action epoch here: a request already sent still owns its result.
+    _readGeneration++;
+    return ref.read(_statusProvider.notifier).refresh();
+  }
 
   Future<void> act(
     Future<void> Function() action,
     String done, {
+    required _ConfirmationEpoch confirmation,
     RecoverySection? section,
   }) async {
-    if (!mounted || !canAct) return;
-    final mine = ++epoch;
+    // Check at dispatch, not only when a dialog closes: returning through an
+    // awaited modal may allow a status signal to run before this callback.
+    if (!mounted || confirmation != _confirmationEpoch || !canAct) return;
+    final mine = ++_actionEpoch;
     final actionState = ref.read(_actionProvider.notifier);
     actionState.begin();
     var result = done;
@@ -272,13 +288,18 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
       // Anything else could have committed. Never claim it did not.
       result = 'We could not confirm that change. It may have gone through. Check the lists below before trying again.';
     }
-    if (!mounted || mine != epoch) return;
+    if (!mounted || mine != _actionEpoch) return;
     actionState.finish(result, failedAction, section);
     await load();
   }
 
-  Future<bool> confirm(String title, String body, String action) async {
-    final mine = epoch;
+  Future<_ConfirmationEpoch?> confirm(
+    String title,
+    String body,
+    String action,
+  ) async {
+    if (!mounted || !canAct) return null;
+    final mine = _confirmationEpoch;
     final r = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -297,11 +318,12 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
         ],
       ),
     );
-    return r == true && mounted && mine == epoch && canAct;
+    return r == true ? mine : null;
   }
 
   Future<void> enable() async {
-    final mine = epoch;
+    if (!mounted || !canAct) return;
+    final mine = _confirmationEpoch;
     final delayDays = status!.delayDays;
     final consent = modalDraft(false);
     final go = await showDialog<bool>(
@@ -351,34 +373,36 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
         ),
       ),
     );
-    if (go != true || !mounted || mine != epoch) return;
+    if (go != true) return;
     await act(
       () => config.bridge.recoveryChange(
         const RecoveryChange(RecoveryKind.emailEscapeOn, warningAccepted: true),
       ),
       // The switch already shows the state; no extra notice.
       '',
+      confirmation: mine,
     );
   }
 
   Future<void> disable() async {
-    if (!await confirm(
+    final consent = await confirm(
       'Turn off email-only recovery?',
       'Any waiting recovery request is canceled. You will confirm with a passkey.',
       'Turn off',
-    )) {
-      return;
-    }
+    );
+    if (consent == null) return;
     await act(
       () => config.bridge.recoveryChange(
         const RecoveryChange(RecoveryKind.emailEscapeOff),
       ),
       '',
+      confirmation: consent,
     );
   }
 
   Future<void> renamePasskey(RecoveryPasskey p) async {
-    final mine = epoch;
+    if (!mounted || !canAct || !status!.passkeys.contains(p)) return;
+    final mine = _confirmationEpoch;
     final draft = modalDraft(p.label ?? '');
     final name = await showDialog<String>(
       context: context,
@@ -420,12 +444,13 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
         ),
       ),
     );
-    if (name == null || !mounted || mine != epoch) return;
+    if (name == null) return;
     final next = name.isEmpty ? null : name;
     if (next == p.label) return;
     await act(
       () => (config.bridge as PasskeyLabelBridge).renamePasskey(p.id, next),
       next == null ? 'Name removed.' : 'Name saved.',
+      confirmation: mine,
     );
   }
 
@@ -448,43 +473,56 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
   );
 
   Future<void> removePasskey(RecoveryPasskey p) async {
-    if (!await confirm(
+    if (!mounted ||
+        !canAct ||
+        !status!.passkeys.contains(p) ||
+        status!.passkeys.length < 2) {
+      return;
+    }
+    final consent = await confirm(
       'Remove this passkey?',
       'You will confirm this with a passkey. If it cannot be removed, nothing changes.',
       'Remove',
-    )) {
-      return;
-    }
+    );
+    if (consent == null) return;
     await act(
       () => config.bridge.recoveryChange(
         RecoveryChange(RecoveryKind.passkeyRevoke, target: p.id),
       ),
       'Passkey removed.',
+      confirmation: consent,
     );
   }
 
   Future<void> signOutDevice(RecoverySession s) async {
-    if (!await confirm(
+    if (!mounted || !canAct || !status!.sessions.contains(s)) return;
+    final consent = await confirm(
       'Sign out this device?',
       'Synced data stays in your account. '
           "Changes that haven't synced from this device may be lost.",
       'Sign out',
-    )) {
-      return;
-    }
+    );
+    if (consent == null) return;
     await act(
       () => config.bridge.recoveryChange(
         RecoveryChange(RecoveryKind.sessionRevoke, target: s.id),
       ),
       'Device signed out.',
+      confirmation: consent,
       section: RecoverySection.devices,
     );
   }
 
-  Future<void> cancelRequest(EmailRecoveryRequest r) => act(
-    () => config.bridge.recoveryCancelRequest(r.requestId),
-    'Recovery request canceled.',
-  );
+  Future<void> cancelRequest(EmailRecoveryRequest r) async {
+    if (!mounted || !canAct || status?.request?.requestId != r.requestId) {
+      return;
+    }
+    await act(
+      () => config.bridge.recoveryCancelRequest(r.requestId),
+      'Recovery request canceled.',
+      confirmation: _confirmationEpoch,
+    );
+  }
 
   List<Widget> _groups(RecoveryStatus s) {
     final card = config.sectionCard;

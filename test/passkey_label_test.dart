@@ -385,6 +385,107 @@ void main() {
     },
   );
 
+  testWidgets('same-session reconnect read does not retire a sent rename', (
+    t,
+  ) async {
+    final inFlight = Completer<void>();
+    final bridge = HeldLabelRecovery(
+      status(const [RecoveryPasskey('retained', 1, null, label: 'Before')]),
+    )..heldRename = inFlight;
+    Widget panel(bool offline) => MaterialApp(
+      home: Scaffold(
+        body: RecoveryPanel(
+          bridge: bridge,
+          identity: 'same sign-in',
+          offline: offline,
+          sections: const {RecoverySection.passkeys},
+        ),
+      ),
+    );
+    await t.pumpWidget(panel(false));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Rename passkey'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'After');
+    await t.tap(find.text('Save'));
+    await t.pump();
+    expect(bridge.log, ['rename:retained:After']);
+    await t.pumpWidget(panel(true));
+    await t.pump();
+    await t.pumpWidget(panel(false));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(
+      bridge.reads,
+      2,
+      reason: 'reconnect read finished while rename was already sent',
+    );
+    final rename = find.widgetWithIcon(IconButton, Icons.edit_outlined);
+    expect(t.widget<IconButton>(rename).onPressed, isNull);
+    bridge.state = status(const [
+      RecoveryPasskey('retained', 1, null, label: 'After'),
+    ]);
+    inFlight.complete();
+    await t.pumpAndSettle();
+    expect(bridge.log, ['rename:retained:After']);
+    expect(bridge.reads, 3);
+    expect(find.text('Name saved.'), findsOneWidget);
+    expect(find.text('After'), findsOneWidget);
+    expect(t.widget<IconButton>(rename).onPressed, isNotNull);
+  });
+
+  for (final rename in [true, false]) {
+    testWidgets(
+      'same-session refresh invalidates the open ${rename ? 'rename' : 'remove'}',
+      (t) async {
+        final trigger = ChangeNotifier();
+        final bridge = HeldLabelRecovery(
+          status(const [
+            RecoveryPasskey('retained', 1, null, label: 'Old label'),
+            RecoveryPasskey('other', 1, null, label: 'Other key'),
+          ]),
+        );
+        addTearDown(trigger.dispose);
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: RecoveryPanel(
+                bridge: bridge,
+                refreshListenable: trigger,
+                sections: const {RecoverySection.passkeys},
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(
+          find.byTooltip(rename ? 'Rename passkey' : 'Remove passkey').first,
+        );
+        await t.pumpAndSettle();
+        if (rename) await t.enterText(find.byType(TextField), 'Old draft');
+        final fresh = bridge.heldStatus = Completer<RecoveryStatus>();
+        trigger.notifyListeners();
+        await t.pump();
+        expect(bridge.reads, 2);
+        fresh.complete(
+          status(const [
+            RecoveryPasskey('retained', 1, null, label: 'Updated elsewhere'),
+            RecoveryPasskey('other', 1, null, label: 'Other key'),
+          ]),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text(rename ? 'Save' : 'Remove'));
+        await t.pumpAndSettle();
+        expect(
+          bridge.log,
+          isEmpty,
+          reason: 'a stale dialog cannot act even on a still-listed id',
+        );
+        expect(find.text('Updated elsewhere'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('a bridge without rename support shows no rename button', (
     t,
   ) async {
