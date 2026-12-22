@@ -4,6 +4,14 @@ import 'native_seed_custody.dart';
 
 typedef LocalCodeRead = ({List<ReceivedCode> codes, Set<String> invalidated});
 
+/// Already bound to one native owner/install/epoch and renewed registration.
+/// This must not dispatch the ordinary generation or key-loss path.
+typedef ColdRenewalCodeGeneration = Future<String> Function(
+  String entryId,
+  int seedVersion,
+  int unixSeconds,
+);
+
 /// Generates only codes for entries already visible in an unlocked workspace.
 /// No network, seed extraction, session restoration or capability changes.
 final class NativeWorkspaceCodeReader {
@@ -13,8 +21,19 @@ final class NativeWorkspaceCodeReader {
     required this.epoch,
     required this.stillUnlocked,
     required this.clock,
-  });
+  }) : _coldRenewalGeneration = null;
+
+  NativeWorkspaceCodeReader.coldRenewal({
+    required this.custody,
+    required this.owner,
+    required this.epoch,
+    required this.stillUnlocked,
+    required this.clock,
+    required ColdRenewalCodeGeneration generate,
+  }) : _coldRenewalGeneration = generate;
+
   final NativeSeedCustody custody;
+  final ColdRenewalCodeGeneration? _coldRenewalGeneration;
   final String owner;
   final int epoch;
   final bool Function() stillUnlocked;
@@ -89,12 +108,15 @@ final class NativeWorkspaceCodeReader {
           return null;
         }
         try {
-          final value = await custody.generate(
-            ownerId: owner,
-            entryId: entry.entryId,
-            seedVersion: entry.seedVersion,
-            unixSeconds: start ~/ 1000,
-          );
+          final cold = _coldRenewalGeneration;
+          final value = await (cold == null
+              ? custody.generate(
+                  ownerId: owner,
+                  entryId: entry.entryId,
+                  seedVersion: entry.seedVersion,
+                  unixSeconds: start ~/ 1000,
+                )
+              : cold(entry.entryId, entry.seedVersion, start ~/ 1000));
           if (!RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) return null;
           return ReceivedCode.fromJson({
             'entryId': entry.entryId,

@@ -26,6 +26,7 @@ class NativeCustodyChannelHandler(
     private val core: NativeSeedCustodyCore,
     private val onPositiveKeyLoss: ((String) -> Unit)? = null,
     private val allowOwnerMutation: (String) -> Boolean = { true },
+    private val allowColdRenewalDisplay: (String, String, Long, String, String) -> Boolean = { _, _, _, _, _ -> false },
     private val allowLocalUse: (String) -> Boolean = { true },
 ) {
     private class Bad : Exception()
@@ -47,8 +48,8 @@ class NativeCustodyChannelHandler(
     }
 
     private val ownerMutations = setOf("provision", "delete", "clearOwner", "purgeOwner", "enableOwner", "reconcile")
-    private val localUse = setOf("provision", "generate", "generateBatch", "readCatalog", "enableOwner", "reconcile")
-    private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
+    private val localUse = setOf("provision", "generate", "generateColdRenewalDisplay", "generateBatch", "readCatalog", "enableOwner", "reconcile")
+    private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateColdRenewalDisplay", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) { ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0); return ChannelReply.NotImplemented }
         val seed = (arguments as? Map<*, *>)?.get("seed") as? ByteArray
@@ -59,6 +60,7 @@ class NativeCustodyChannelHandler(
                 "readOwnerState", "readCatalog" -> a.exact("owner")
                 "provision" -> a.exact("owner", "entry", "seedVersion", "algorithm", "digits", "periodSeconds", "seed", "epoch")
                 "generate" -> a.exact("owner", "entry", "seedVersion", "unixSeconds")
+                "generateColdRenewalDisplay" -> a.exact("owner", "install", "epoch", "namespace", "device", "entry", "seedVersion", "unixSeconds")
                 "generateBatch" -> {
                     a.exact("owner", "items")
                     val items = a["items"] as? List<*> ?: throw Bad()
@@ -86,6 +88,16 @@ class NativeCustodyChannelHandler(
                         if (e.error == CustodyError.MISSING_KEY) onPositiveKeyLoss?.invoke(owner)
                         throw e
                     }
+                }
+                "generateColdRenewalDisplay" -> {
+                    val owner = a.str("owner")
+                    val epoch = a.long("epoch")
+                    if (!allowColdRenewalDisplay(owner, a.str("install"), epoch, a.str("namespace"), a.str("device"))) {
+                        throw CustodyFailure(CustodyError.DENIED)
+                    }
+                    // A speculative first frame may fail or be abandoned. No
+                    // loss callback, retirement intent, erase or epoch write.
+                    ChannelReply.Ok(core.generateColdRenewalDisplay(owner, a.str("entry"), a.long("seedVersion"), a.long("unixSeconds"), epoch))
                 }
                 "generateBatch" -> {
                     val items = (a["items"] as List<*>).map { it as Map<*, *> }

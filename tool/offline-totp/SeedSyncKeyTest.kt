@@ -77,9 +77,10 @@ private class CVault : KeyVault {
 }
 private class CStore : OwnerStateStore {
     val docs = HashMap<String, String>(); var down = false
+    var writes = 0
     var logoutForceDown = false
     override fun read(key: String): String? { if (down) throw java.io.IOException("d"); return docs[key] }
-    override fun write(key: String, text: String) { if (down) throw java.io.IOException("d"); docs[key] = text }
+    override fun write(key: String, text: String) { if (down) throw java.io.IOException("d"); writes++; docs[key] = text }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("d"); return docs.keys.toSet() }
     override fun writeLogoutChecked(key: String, text: String) { write(key, text); confirmLogoutChecked(key, text) }
     override fun confirmLogoutChecked(key: String, text: String) {
@@ -1183,6 +1184,53 @@ fun main() {
         check(finished.retiredOfflineQueue("o", INST, 0) == null)
         check(finished.disableNotices("o").isEmpty())
         check(!finished.permitsAutomaticEnrollment("o"))
+    }
+    // A genuinely missing seed during a speculative cold frame cannot run the
+    // ordinary retirement callback or change durable state. The exact same
+    // native failure on ordinary generation still retires the owner.
+    run {
+        val r = Rig(); r.c.enroll("o", INST, 1)
+        r.seed(); r.seed(entry = "still-present"); r.seed("other")
+        var reports = 0
+        var mayUseLocal = true
+        val h = NativeCustodyChannelHandler(r.custody,
+            onPositiveKeyLoss = { reports++; r.c.retireAfterNativeKeyLoss(it, installedId = INST) },
+            allowColdRenewalDisplay = { owner, install, epoch, namespace, device ->
+                owner == "o" && install == INST && epoch == 0L && namespace == "workspace" && device == "renewed"
+            },
+            allowLocalUse = { mayUseLocal && !r.c.erasePending(it) },
+        )
+        val window = mapOf("owner" to "o", "entry" to "e", "seedVersion" to 1L, "unixSeconds" to 59L)
+        val candidate = window + mapOf("install" to INST, "epoch" to 0L, "namespace" to "workspace", "device" to "renewed")
+        check(h.handle("generateColdRenewalDisplay", candidate) == h.handle("generate", window))
+        check(h.handle("generateColdRenewalDisplay", candidate) is ChannelReply.Ok)
+        check(NativeCustodyChannelHandler(r.custody).handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("DENIED"))
+        val changed = listOf("device" to "other-device", "namespace" to "other-workspace", "owner" to "other", "install" to "J".repeat(22), "epoch" to 1L)
+        for (binding in changed) check(h.handle("generateColdRenewalDisplay", candidate + binding) == ChannelReply.Err("DENIED"))
+        check(h.handle("generate", candidate) == ChannelReply.Err("INVALID_INPUT"))
+        mayUseLocal = false
+        check(h.handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("DENIED"))
+        mayUseLocal = true
+        val target = r.cv.keys.keys.toList().single { alias ->
+            val key = r.cv.keys.remove(alias)!!
+            try { h.handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("MISSING_KEY") }
+            finally { r.cv.keys[alias] = key }
+        }
+        r.cv.keys.remove(target)
+        val ownerDocs = r.cs.docs.toMap(); val syncDocs = r.ss.docs.toMap()
+        val ownerWrites = r.cs.writes; val syncWrites = r.ss.writes
+        val seeds = r.cv.keys.toMap(); val syncKeys = r.sv.keys.toMap()
+        val deletionEvents = r.sv.log.toList()
+        repeat(2) { check(h.handle("generateColdRenewalDisplay", candidate) == ChannelReply.Err("MISSING_KEY")) }
+        check(r.cs.docs == ownerDocs && r.ss.docs == syncDocs && r.cs.writes == ownerWrites && r.ss.writes == syncWrites)
+        check(r.cv.keys == seeds && r.sv.keys == syncKeys && r.sv.log == deletionEvents)
+        check(reports == 0 && r.c.enrolled("o") && r.custody.readOwnerState("o") == CustodyOwnerState(0L, true))
+        check(!r.c.erasePending("o") && r.c.nativeLossReceipt("o", INST) == null)
+        check(r.c.automaticPredecessor("o", INST, 0) == null && r.c.disableNotices("o").isEmpty())
+        check(h.handle("generate", window) == ChannelReply.Err("MISSING_KEY"))
+        check(reports == 1 && r.c.nativeLossReceipt("o", INST) == SeedSyncKeyCore.NativeLossReceipt(0, true, true))
+        check(r.custody.readOwnerState("o") == CustodyOwnerState(1L, false) && !r.c.enrolled("o"))
+        check(r.cv.keys.size == 1 && h.handle("generate", window + ("owner" to "other")) is ChannelReply.Ok)
     }
     // A positive native custody lookup is the only local signal for key-loss proof.
     run {

@@ -320,12 +320,22 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
             } finally { seed.fill(0) }
         }
 
-    fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String = synchronized(lock) {
+    fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String =
+        generate(owner, entry, seedVersion, unixSeconds, null)
+
+    /** Same vault operation, additionally bound to the admitted presentation epoch. */
+    internal fun generateColdRenewalDisplay(owner: String, entry: String, seedVersion: Long, unixSeconds: Long, epoch: Long): String =
+        generate(owner, entry, seedVersion, unixSeconds, epoch)
+
+    private fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long, epoch: Long?): String = synchronized(lock) {
         checkIds(owner, entry); checkVersion(seedVersion)
+        if (epoch != null) checkEpoch(epoch)
         val state = load(owner)
+        if (epoch != null && state.epoch != epoch) fail(CustodyError.EPOCH_MISMATCH)
         val rec = state.records[entry]
         if (rec == null) fail(if (state.pending.any { it.entry == entry }) CustodyError.DENIED else CustodyError.NOT_FOUND)
         if (state.disabled) fail(CustodyError.DENIED)
+        if (epoch != null && rec.epoch != epoch) fail(CustodyError.EPOCH_MISMATCH)
         if (rec.alias != custodyAlias(owner, entry, rec.version, rec.algorithm, rec.digits, rec.period, rec.epoch)) fail(CustodyError.TAMPER)
         val key = try { vault.key(rec.alias) } catch (e: VaultException) {
             fail(when (e.kind) { VaultException.Kind.LOCKED -> CustodyError.LOCKED; VaultException.Kind.INVALIDATED -> CustodyError.MISSING_KEY; else -> CustodyError.UNAVAILABLE })

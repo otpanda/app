@@ -38,6 +38,49 @@ void main() {
     pending.complete({'epoch': 0, 'enabled': true});
     await t.pump();
   });
+  test('cold renewal sends only the exact speculative method, including on native loss', () async {
+    final calls = <String>[];
+    var lost = false;
+    messenger.setMockMethodCallHandler(channel, (c) async {
+      calls.add(c.method);
+      expect(c.arguments, {
+        'owner': 'owner',
+        'install': 'I' * 22,
+        'epoch': 4,
+        'namespace': 'workspace',
+        'device': 'renewed',
+        'entry': 'entry',
+        'seedVersion': 3,
+        'unixSeconds': 59,
+      });
+      if (lost) throw PlatformException(code: 'MISSING_KEY');
+      return '123456';
+    });
+    Future<String> staged() => custody.generateColdRenewalDisplay(
+      ownerId: 'owner',
+      installId: 'I' * 22,
+      epoch: 4,
+      namespace: 'workspace',
+      renewedDevice: 'renewed',
+      entryId: 'entry',
+      seedVersion: 3,
+      unixSeconds: 59,
+    );
+    expect(await staged(), '123456');
+    lost = true;
+    await expectLater(
+      staged(),
+      throwsA(
+        isA<CustodyException>().having(
+          (error) => error.error,
+          'error',
+          CustodyError.missingKey,
+        ),
+      ),
+    );
+    expect(calls, ['generateColdRenewalDisplay', 'generateColdRenewalDisplay']);
+  });
+
   test('owner state is strict, read-only metadata', () async {
     messenger.setMockMethodCallHandler(channel, (c) async {
       expect(c.method, 'readOwnerState');

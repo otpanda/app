@@ -6,6 +6,7 @@ import '../codes_frequency.dart';
 import '../local_codes_display.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_seed_custody.dart';
+import '../offline_totp/native_workspace_code_reader.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
 import '../offline_totp/native_workspace_unlock.dart';
 import '../offline_totp/secret_store.dart';
@@ -191,7 +192,26 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   Future<LocalDisplayResult?> readLocalDisplay(
     String owner, {
     Map<String, int>? periodStarts,
-    bool Function()? pendingPresentation,
+  }) => _readLocalDisplay(owner, periodStarts: periodStarts);
+
+  Future<LocalDisplayResult?> readColdRenewalDisplay(
+    NativeWorkspaceScope expected, {
+    required ColdRenewalCodeGeneration generate,
+    required bool Function() pending,
+  }) => _readLocalDisplay(
+    expected.owner,
+    cold: (expected: expected, generate: generate, pending: pending),
+  );
+
+  Future<LocalDisplayResult?> _readLocalDisplay(
+    String owner, {
+    Map<String, int>? periodStarts,
+    ({
+      NativeWorkspaceScope expected,
+      ColdRenewalCodeGeneration generate,
+      bool Function() pending,
+    })?
+    cold,
   }) async {
     if (uploadOnly) return null;
     final s = scope, saved = runtime.snapshot, generation = _generation;
@@ -199,6 +219,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     if (c == null ||
         s == null ||
         saved == null ||
+        (cold != null && !identical(cold.expected, s)) ||
         s.owner != owner ||
         saved.ownerId != owner ||
         saved.installId != s.install ||
@@ -227,18 +248,35 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         current() &&
         identical(c.store, storeAtRead) &&
         foregroundGeneration?.call() == foreground &&
-        (pendingPresentation?.call() ?? true);
-    Future<bool> stillAdmitted() async =>
-        readCurrent() &&
-        await verifyMountedAuthority(s, permitRetiredUpload: false) &&
-        readCurrent();
+        (cold?.pending() ?? true);
+    Future<bool> stillAdmitted() async {
+      if (!readCurrent()) return false;
+      if (cold == null) {
+        return await verifyMountedAuthority(s, permitRetiredUpload: false) &&
+            readCurrent();
+      }
+      // Do not change the mounted workspace's admission or settle its read
+      // generation based on a speculative result. Only this stage may fail.
+      try {
+        final native = await admission.discover();
+        return readCurrent() && native != null && s.same(native);
+      } catch (_) {
+        return false;
+      }
+    }
 
     if (!await stillAdmitted()) return null;
-    final answer = await runtime.readLocalDisplay(
-      owner,
-      periodStarts: periodStarts,
-      isCurrent: readCurrent,
-    );
+    final answer = cold == null
+        ? await runtime.readLocalDisplay(
+            owner,
+            periodStarts: periodStarts,
+            isCurrent: readCurrent,
+          )
+        : await runtime.readColdRenewalDisplay(
+            owner,
+            generate: cold.generate,
+            isCurrent: readCurrent,
+          );
     if (answer == null || !await stillAdmitted() || !answer.current()) {
       return null;
     }

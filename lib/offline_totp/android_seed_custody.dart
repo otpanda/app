@@ -255,6 +255,32 @@ final class AndroidSeedCustody implements NativeSeedCustody {
     return v;
   }
 
+  /// A read-only native lane for a speculative first frame. No fallback to
+  /// [generate]: ordinary loss reporting can retire the installed workspace.
+  Future<String> generateColdRenewalDisplay({
+    required String ownerId,
+    required String installId,
+    required int epoch,
+    required String namespace,
+    required String renewedDevice,
+    required String entryId,
+    required int seedVersion,
+    required int unixSeconds,
+  }) async {
+    final v = await _call('generateColdRenewalDisplay', {
+      'owner': ownerId,
+      'install': installId,
+      'epoch': epoch,
+      'namespace': namespace,
+      'device': renewedDevice,
+      'entry': entryId,
+      'seedVersion': seedVersion,
+      'unixSeconds': unixSeconds,
+    });
+    if (v is! String || v.isEmpty) _invalid();
+    return v;
+  }
+
   @override
   Future<List<BatchCodeResult>> generateBatch(
     String ownerId,
@@ -284,10 +310,7 @@ final class AndroidSeedCustody implements NativeSeedCustody {
       ],
     });
     if (v is! List || v.length != items.length) _invalid();
-    return [
-      for (var i = 0; i < items.length; i++)
-        _batchItem(items[i], v[i]),
-    ];
+    return [for (var i = 0; i < items.length; i++) _batchItem(items[i], v[i])];
   }
 
   BatchCodeResult _batchItem(BatchCodeRequest request, Object? v) {
@@ -297,17 +320,17 @@ final class AndroidSeedCustody implements NativeSeedCustody {
       _invalid();
     }
     final code = v['code'], error = v['error'];
-    if (code is String &&
-        code.isNotEmpty &&
-        error == null &&
-        v.length == 3) {
+    if (code is String && code.isNotEmpty && error == null && v.length == 3) {
       return BatchCodeResult.code(request, code);
     }
     if (error is String &&
         _errors.containsKey(error) &&
         code == null &&
         v.length == 3) {
-      return BatchCodeResult.failure(request, CustodyException(_errors[error]!));
+      return BatchCodeResult.failure(
+        request,
+        CustodyException(_errors[error]!),
+      );
     }
     _invalid();
   }

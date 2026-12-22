@@ -25,6 +25,10 @@ object SeedCustodyHost {
             Build.HARDWARE in setOf("ranchu", "goldfish")
         private fun ordinaryMutationAllowed(owner: String): Boolean = !qualification || logoutRecords.reserved()?.workspace?.owner != owner
 
+        private fun coldRenewalDisplayAllowed(owner: String, install: String, epoch: Long, namespace: String, device: String): Boolean =
+            try { admissionCore.requireRenewalBinding(owner, install, epoch, device).namespace == namespace }
+            catch (_: AdmissionFailure) { false }
+
         val custody = NativeSeedCustodyCore(AndroidSeedVault(), OwnerStateFileStore(context))
         val installIds = NoBackupInstallIdStore(context)
         val syncCore = SeedSyncKeyCore(AndroidSyncKeyVault(), SeedSyncStateFileStore(context), custody,
@@ -39,6 +43,7 @@ object SeedCustodyHost {
             },
             allowLocalUse = { owner -> try { (!qualification || logoutRecords.confirmed()?.workspace?.owner != owner) && !syncCore.erasePending(owner) } catch (_: Exception) { false } },
             allowOwnerMutation = ::ordinaryMutationAllowed,
+            allowColdRenewalDisplay = ::coldRenewalDisplayAllowed,
         )
         // Both channels and the fused proof + erase run on the same worker.
         val admissionCore = WorkspaceAdmissionCore(
