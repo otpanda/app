@@ -11,6 +11,7 @@ final class SeedDisableReporter {
     required this.list,
     required this.acknowledge,
     required this.post,
+    this.onAcknowledged,
   });
   final Future<List<SeedDisableNotice>> Function(String owner) list;
   final Future<void> Function(String owner, SeedDisableNotice notice)
@@ -20,6 +21,10 @@ final class SeedDisableReporter {
     bool Function() current,
   )
   post;
+
+  /// A readback hint, only after both the exact receipt and native ack.
+  /// Never report pending/lost/mismatched receipts as applied.
+  final void Function(String owner)? onAcknowledged;
   final _running = <String, Future<void>>{};
   final _manual = <String>{};
   final _deferred = <String, bool Function()>{};
@@ -82,6 +87,7 @@ final class SeedDisableReporter {
           return;
         }
         await acknowledge(owner, notice);
+        if (current()) onAcknowledged?.call(owner);
       }
     } catch (_) {
       // Native keeps the old proof. No guessed ack, no polling or new signature.

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,27 +17,33 @@ void main() {
 
   const channel = MethodChannel('otpanda.seedSync.settingTest');
   final erased = <Map<Object?, Object?>>[];
+  Completer<void>? eraseGate;
 
-  NativeOfflineEnrollment make({FakeSeedCustody? custody}) =>
-      NativeOfflineEnrollment(
-        enrollment: SeedEnrollmentCoordinator(
-          native: FakeNative(),
-          api: FakeApi(),
-          passkey: FakePasskey(),
-          isCurrent: (_) async => true,
-        ),
-        custody: custody ?? FakeSeedCustody(),
-        sync: SeedSyncChannel(channel),
-        isCurrent: (_) async => true,
-        installId: () async => 'I' * 43,
-      );
+  NativeOfflineEnrollment make({
+    FakeSeedCustody? custody,
+    Future<bool> Function(String)? current,
+    FakePasskey? passkey,
+  }) => NativeOfflineEnrollment(
+    enrollment: SeedEnrollmentCoordinator(
+      native: FakeNative(),
+      api: FakeApi(),
+      passkey: passkey ?? FakePasskey(),
+      isCurrent: (_) async => true,
+    ),
+    custody: custody ?? FakeSeedCustody(),
+    sync: SeedSyncChannel(channel),
+    isCurrent: current ?? (_) async => true,
+    installId: () async => 'I' * 43,
+  );
 
   setUp(() {
     erased.clear();
+    eraseGate = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
           if (call.method == 'syncErase') {
             erased.add(call.arguments as Map<Object?, Object?>);
+            await eraseGate?.future;
             return {
               'seedsPurged': true,
               'keyDeleted': true,
@@ -56,7 +64,7 @@ void main() {
   Future<void> pump(
     WidgetTester t,
     NativeOfflineEnrollment c, {
-    Future<bool> Function(String)? readiness,
+    Future<bool?> Function(String)? readiness,
     ValueNotifier<int>? readinessChanges,
     int Function()? pendingOfflineWork,
     bool Function()? pendingOfflineKeys,
@@ -290,6 +298,108 @@ void main() {
     expect(c.confirmed, isTrue);
     expect(find.textContaining('Nothing was turned off'), findsOneWidget);
   });
+
+  final progress = find.byKey(const Key('offline-setting-progress'));
+
+  for (final succeeds in [true, false]) {
+    testWidgets('On shows progress until setup settles: success=$succeeds', (
+      t,
+    ) async {
+      final gate = Completer<bool>();
+      final passkey = FakePasskey()..cancel = !succeeds;
+      final c = make(current: (_) => gate.future, passkey: passkey)
+        ..bindOwner('owner');
+      addTearDown(c.dispose);
+      await pump(t, c, readiness: (_) async => true);
+      expect(switchValue(t), isFalse);
+      final title = find.text('Offline authenticator codes');
+      final topLeft = t.getTopLeft(title);
+      await t.tap(toggle);
+      await t.pump();
+      expect(progress, findsOneWidget);
+      expect(toggle, findsNothing);
+      expect(t.getTopLeft(title), topLeft);
+      expect(
+        t.widget<CircularProgressIndicator>(progress).semanticsLabel,
+        'Updating offline authenticator codes',
+      );
+      gate.complete(true);
+      await t.pumpAndSettle();
+      expect(progress, findsNothing);
+      expect(switchValue(t), succeeds);
+      if (!succeeds) {
+        expect(
+          find.textContaining('Offline setup did not finish'),
+          findsOneWidget,
+        );
+      }
+      expect(erased, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'Off shows progress only after confirmation and until local completion',
+    (t) async {
+      final c = make()..bindOwner('owner');
+      addTearDown(c.dispose);
+      await t.runAsync(c.setUp);
+      await pump(t, c, readiness: (_) async => true);
+      await t.pumpAndSettle();
+      expect(switchValue(t), isTrue);
+      eraseGate = Completer<void>();
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(progress, findsNothing);
+      await t.tap(find.byKey(const Key('offline-off-confirm')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(progress, findsOneWidget);
+      expect(toggle, findsNothing);
+      expect(erased, hasLength(1));
+      eraseGate!.complete();
+      await t.pumpAndSettle();
+      expect(progress, findsNothing);
+      expect(switchValue(t), isFalse);
+    },
+  );
+
+  testWidgets('confirmed enrollment waits for the checked local result', (
+    t,
+  ) async {
+    final proof = Completer<bool?>();
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await pump(t, c, readiness: (_) => proof.future);
+    await t.tap(toggle);
+    await t.pump();
+    expect(c.confirmed, isTrue);
+    expect(c.busy, isFalse);
+    expect(progress, findsOneWidget);
+    expect(toggle, findsNothing);
+    proof.complete(true);
+    await t.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(switchValue(t), isTrue);
+  });
+
+  testWidgets(
+    'setup with an unreadable catalog stops spinning, never guesses On',
+    (t) async {
+      final proof = Completer<bool?>();
+      final c = make()..bindOwner('owner');
+      addTearDown(c.dispose);
+      await pump(t, c, readiness: (_) => proof.future);
+      await t.tap(toggle);
+      await t.pump(const Duration(seconds: 1));
+      expect(progress, findsOneWidget);
+      await t.pump(const Duration(seconds: 4));
+      await t.pump();
+      expect(progress, findsNothing);
+      expect(switchValue(t), isFalse);
+      proof.complete(null);
+      await t.pumpAndSettle();
+      expect(switchValue(t), isFalse);
+    },
+  );
 
   testWidgets('setup is disabled with no signed-in account', (t) async {
     final c = make();

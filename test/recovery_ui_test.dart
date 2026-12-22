@@ -137,7 +137,10 @@ void main() {
       find.textContaining('The 7-day wait starts after verification.'),
       findsOneWidget,
     );
-    expect(find.text('Approval from another enrolled device is unavailable.'), findsOneWidget);
+    expect(
+      find.text('Approval from another enrolled device is unavailable.'),
+      findsOneWidget,
+    );
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     expect(
       find.widgetWithText(SwitchListTile, 'Email-only recovery'),
@@ -235,6 +238,69 @@ void main() {
     expect(find.byKey(const Key('recovery-message')), findsNothing);
   });
 
+  testWidgets(
+    'completed same-session refresh invalidates open recovery consent',
+    (t) async {
+      final bridge = FakeRecovery(st());
+      final trigger = ChangeNotifier();
+      final refresh = Completer<RecoveryStatus>();
+      var reads = 0;
+      bridge.statusReader = () =>
+          ++reads == 2 ? refresh.future : Future.value(bridge.state);
+      addTearDown(trigger.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RecoveryPanel(
+              bridge: bridge,
+              refreshListenable: trigger,
+              sections: const {RecoverySection.emailRecovery},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final setting = find.widgetWithText(
+        SwitchListTile,
+        'Email-only recovery',
+      );
+      await t.tap(setting);
+      await t.pumpAndSettle();
+      expect(find.textContaining('after a 7-day wait'), findsOneWidget);
+      await t.tap(find.byType(CheckboxListTile));
+      await t.pumpAndSettle();
+      trigger.notifyListeners();
+      await t.pump();
+      expect(reads, 2);
+      final old = bridge.state;
+      bridge.state = RecoveryStatus(
+        escapeEnabled: false,
+        blockedByGoogleProtection: false,
+        delayDays: 14,
+        passkeys: old.passkeys,
+        sessions: old.sessions,
+        request: null,
+      );
+      refresh.complete(bridge.state);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Turn on'));
+      await t.pumpAndSettle();
+      expect(
+        bridge.log,
+        isEmpty,
+        reason: 'the prior risk disclosure is not consent to the latest status',
+      );
+      await t.tap(setting);
+      await t.pumpAndSettle();
+      expect(find.textContaining('after a 14-day wait'), findsOneWidget);
+      await t.tap(find.byType(CheckboxListTile));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Turn on'));
+      await t.pumpAndSettle();
+      expect(bridge.log, ['change:email-escape-on:null:true']);
+    },
+  );
+
   testWidgets('extra verification does not block turning recovery on', (
     t,
   ) async {
@@ -255,10 +321,21 @@ void main() {
         find.textContaining('If Email-only recovery is on'),
         findsOneWidget,
       );
-      expect(find.textContaining('without a passkey or signed-in device'), findsOneWidget);
-      expect(find.textContaining('anyone with access to your email can request recovery'), findsOneWidget);
+      expect(
+        find.textContaining('without a passkey or signed-in device'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'anyone with access to your email can request recovery',
+        ),
+        findsOneWidget,
+      );
       expect(find.textContaining('After the 7-day wait'), findsOneWidget);
-      expect(find.textContaining('regain access by creating a new passkey'), findsOneWidget);
+      expect(
+        find.textContaining('regain access by creating a new passkey'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -413,7 +490,10 @@ void main() {
       );
       await panel(t, f);
       expect(find.byKey(const Key('recovery-request')), findsOneWidget);
-      expect(find.text('Approval from another enrolled device is unavailable.'), findsOneWidget);
+      expect(
+        find.text('Approval from another enrolled device is unavailable.'),
+        findsOneWidget,
+      );
       await t.tap(find.text('Cancel recovery request'));
       await t.pumpAndSettle();
       expect(f.log, ['cancel:rq']);
@@ -779,9 +859,7 @@ void main() {
     expect(deco.border, isNotNull);
   });
 
-  testWidgets('a refresh notification re-reads the status in place', (
-    t,
-  ) async {
+  testWidgets('a refresh notification re-reads the status in place', (t) async {
     t.view.physicalSize = const Size(400, 1800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
@@ -827,4 +905,114 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Works offline'), findsOneWidget);
   });
+
+  testWidgets(
+    'retirement hint queues a fresh devices read while one is pending',
+    (t) async {
+      final source = _PendingRecoveryStatus();
+      final trigger = ChangeNotifier();
+      addTearDown(trigger.dispose);
+      RecoveryStatus status({required bool offline}) => RecoveryStatus(
+        escapeEnabled: false,
+        blockedByGoogleProtection: false,
+        delayDays: 7,
+        passkeys: const [],
+        sessions: [
+          RecoverySession(
+            'd1',
+            'android',
+            1700000000000,
+            null,
+            true,
+            worksOffline: offline,
+          ),
+        ],
+        request: null,
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RecoveryPanel(
+              bridge: source,
+              refreshListenable: trigger,
+              sections: const {RecoverySection.devices},
+            ),
+          ),
+        ),
+      );
+      expect(source.pending, hasLength(1));
+      source.pending[0].complete(status(offline: true));
+      await t.pumpAndSettle();
+      expect(find.text('Works offline'), findsOneWidget);
+      trigger.notifyListeners();
+      await t.pump();
+      expect(source.pending, hasLength(2));
+      trigger.notifyListeners();
+      trigger.notifyListeners();
+      await t.pump();
+      expect(source.pending, hasLength(2));
+      source.pending[1].complete(status(offline: true));
+      await t.pump();
+      expect(source.pending, hasLength(3));
+      source.pending[2].complete(status(offline: false));
+      await t.pumpAndSettle();
+      expect(source.pending, hasLength(3));
+      expect(find.text('Works offline'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a new sign-in on the same bridge ignores an older recovery response',
+    (t) async {
+      final source = _PendingRecoveryStatus();
+      Widget account(Object identity) => MaterialApp(
+        home: Scaffold(
+          body: RecoveryPanel(
+            bridge: source,
+            identity: identity,
+            sections: const {RecoverySection.devices},
+          ),
+        ),
+      );
+      await t.pumpWidget(account('old-sign-in'));
+      expect(source.pending, hasLength(1));
+      await t.pumpWidget(account('new-sign-in'));
+      expect(source.pending, hasLength(2));
+      RecoveryStatus labeled(String name) => RecoveryStatus(
+        escapeEnabled: false,
+        blockedByGoogleProtection: false,
+        delayDays: 7,
+        passkeys: const [],
+        sessions: [
+          RecoverySession(
+            'd1',
+            'android',
+            1700000000000,
+            null,
+            true,
+            name: name,
+          ),
+        ],
+        request: null,
+      );
+      source.pending[1].complete(labeled('New session only'));
+      await t.pumpAndSettle();
+      source.pending[0].complete(labeled('Old session only'));
+      await t.pumpAndSettle();
+      expect(find.text('New session only'), findsOneWidget);
+      expect(find.text('Old session only'), findsNothing);
+    },
+  );
+}
+
+class _PendingRecoveryStatus extends Fake implements RecoveryBridge {
+  final pending = <Completer<RecoveryStatus>>[];
+  @override
+  bool get enrolledClientApprovalAvailable => false;
+  @override
+  Future<RecoveryStatus> recoveryStatus() {
+    final next = Completer<RecoveryStatus>();
+    pending.add(next);
+    return next.future;
+  }
 }

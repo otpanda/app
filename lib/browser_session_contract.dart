@@ -13,6 +13,15 @@ abstract interface class BrowserSessionBridge {
   Future<SessionResponse> copied(String entryId, int createdAt);
 }
 
+/// Native-only successor staging. Every request attempt needs the original
+/// Settings/host lease at the actual dispatch boundary, not just at the call.
+abstract interface class SuccessorSnapshotReadBridge {
+  Future<SessionResponse> readSuccessorSnapshot(
+    String path,
+    bool Function() canDispatch,
+  );
+}
+
 /// Native organization writes ordinarily retry after authorization failure.
 /// The Tags dialog cannot assume a late 401 means the write was refused.
 abstract interface class SingleDispatchTagBridge {

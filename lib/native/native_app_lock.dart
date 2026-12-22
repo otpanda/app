@@ -1,4 +1,7 @@
+import '../account_security/listenable_projection.dart';
 import '../otp_notice.dart';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -583,39 +586,66 @@ class LockScreen extends StatelessWidget {
   }
 }
 
+typedef _DeviceUnlockState = ({
+  bool enabled,
+  bool ready,
+  bool busy,
+  String? error,
+  bool passkeyDisableOffered,
+});
+
+final _deviceUnlockSetting = Provider.autoDispose
+    .family<_DeviceUnlockState, LocalLockController>(
+      (ref, controller) => watchProjection(
+        ref,
+        controller,
+        () => (
+          enabled: controller.enabled,
+          ready: controller.ready,
+          busy: controller.busy,
+          error: controller.error,
+          passkeyDisableOffered: controller.passkeyDisableOffered,
+        ),
+      ),
+    );
+
 class LocalLockSetting extends StatelessWidget {
   const LocalLockSetting({super.key, required this.controller});
   final LocalLockController controller;
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: controller,
-    builder: (context, _) => Column(
-      children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Device unlock'),
-          subtitle: const Text(
-            'Use your fingerprint, face or screen lock when you open OTPanda or return after more than a minute away. Hides app previews and blocks screenshots.',
-          ),
-          value: controller.enabled,
-          onChanged: controller.ready && !controller.busy
-              ? controller.change
-              : null,
-        ),
-        if (controller.error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OtpNotice(
-              message: controller.error!,
-              dismiss: OtpNoticeDismiss.persistent,
+  Widget build(BuildContext context) => ProviderScope(
+    child: Consumer(
+      builder: (context, ref, _) {
+        final setting = ref.watch(_deviceUnlockSetting(controller));
+        return Column(
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Device unlock'),
+              subtitle: const Text(
+                'Use your fingerprint, face or screen lock when you open OTPanda or return after more than a minute away. Hides app previews and blocks screenshots.',
+              ),
+              value: setting.enabled,
+              onChanged: setting.ready && !setting.busy
+                  ? controller.change
+                  : null,
             ),
-          ),
-        if (controller.passkeyDisableOffered)
-          TextButton(
-            onPressed: controller.busy ? null : controller.disableWithPasskey,
-            child: const Text('Turn off with a passkey'),
-          ),
-      ],
+            if (setting.error case final error?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: OtpNotice(
+                  message: error,
+                  dismiss: OtpNoticeDismiss.persistent,
+                ),
+              ),
+            if (setting.passkeyDisableOffered)
+              TextButton(
+                onPressed: setting.busy ? null : controller.disableWithPasskey,
+                child: const Text('Turn off with a passkey'),
+              ),
+          ],
+        );
+      },
     ),
   );
 }

@@ -112,6 +112,37 @@ void main() {
     },
   );
 
+  test(
+    'readback hint waits for native ack and is fenced by current owner',
+    () async {
+      final began = Completer<void>(), ack = Completer<void>();
+      var current = true, failAck = true;
+      final events = <String>[];
+      final reporter = SeedDisableReporter(
+        list: (_) async => [proof],
+        acknowledge: (_, _) async {
+          if (failAck) throw StateError('native ack failed');
+          if (!began.isCompleted) began.complete();
+          await ack.future;
+        },
+        post: (_, _) async => SessionResponse(200, jsonEncode(receipt)),
+        onAcknowledged: events.add,
+      );
+      await reporter.drain('owner', () => current);
+      expect(events, isEmpty);
+      failAck = false;
+      final pending = reporter.drain('owner', () => current);
+      await began.future;
+      expect(events, isEmpty);
+      current = false;
+      ack.complete();
+      await pending;
+      expect(events, isEmpty);
+      await reporter.drain('owner', () => true);
+      expect(events, ['owner']);
+    },
+  );
+
   test('a receipt arriving after account retirement does not ack', () async {
     var current = true, acknowledgements = 0;
     final reporter = SeedDisableReporter(

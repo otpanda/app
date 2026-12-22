@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../account_security/scoped_read.dart';
 import '../otp_notice.dart';
 import 'native_offline_enrollment.dart';
 
@@ -11,12 +13,13 @@ import 'native_offline_enrollment.dart';
 /// runs the existing verified setup and only shows On once codes are usable.
 /// Turning it off deletes this device's offline copies locally, without
 /// waiting for the server; cloud originals and other devices are untouched.
-class NativeOfflineSetting extends StatefulWidget {
+class NativeOfflineSetting extends StatelessWidget {
   const NativeOfflineSetting({
     super.key,
     required this.enrollment,
     this.readiness,
     this.readinessChanges,
+    this.readinessIdentity,
     this.pendingOfflineWork,
     this.pendingOfflineKeys,
     this.discardPendingOfflineWork,
@@ -34,6 +37,10 @@ class NativeOfflineSetting extends StatefulWidget {
   /// Notifies when the inputs to [readiness] may have changed.
   final Listenable? readinessChanges;
 
+  /// A change withdraws the old proof, not the user-initiated spinner. The
+  /// host keys this widget separately by the enclosing sign-in/unlock scope.
+  final Object? readinessIdentity;
+
   /// Offline changes still waiting to reach the server (the whole queue).
   final int Function()? pendingOfflineWork;
 
@@ -49,100 +56,209 @@ class NativeOfflineSetting extends StatefulWidget {
   final bool canSetUp, canDisable;
 
   @override
-  State<NativeOfflineSetting> createState() => _NativeOfflineSettingState();
+  Widget build(BuildContext context) =>
+      ProviderScope(child: _NativeOfflineView(config: this));
 }
 
-class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
-  bool? _ready;
-  String? _readyOwner;
-  int _epoch = 0;
-  bool _busy = false;
+class _NativeOfflineView extends ConsumerStatefulWidget {
+  const _NativeOfflineView({required this.config});
+  final NativeOfflineSetting config;
+
+  @override
+  ConsumerState<_NativeOfflineView> createState() =>
+      _NativeOfflineSettingState();
+}
+
+typedef _ReadinessProof = ({String owner, bool ready});
+
+typedef _RowState = ({
+  String? owner,
+  bool busy,
+  bool enabled,
+  bool confirmed,
+  bool eraseUnknown,
+  String? message,
+});
+
+final class _OfflineRow extends Notifier<_RowState> {
+  _OfflineRow(this.enrollment);
+  final NativeOfflineEnrollment enrollment;
+  int _toggle = 0;
+  bool _refreshQueued = false;
+
+  _RowState _snapshot() => (
+    owner: enrollment.owner,
+    busy: enrollment.busy || _toggle != 0,
+    enabled: enrollment.enabled,
+    confirmed: enrollment.confirmed,
+    eraseUnknown: enrollment.eraseUnknown,
+    message: enrollment.message,
+  );
+
+  @override
+  _RowState build() {
+    void publish() {
+      if (_refreshQueued) return;
+      _refreshQueued = true;
+      scheduleMicrotask(() {
+        _refreshQueued = false;
+        if (ref.mounted) state = _snapshot();
+      });
+    }
+
+    enrollment.addListener(publish);
+    ref.onDispose(() => enrollment.removeListener(publish));
+    return _snapshot();
+  }
+
+  Future<void> toggle(Future<void> Function() action) async {
+    if (_toggle != 0 || enrollment.busy) return;
+    _toggle++;
+    state = _snapshot();
+    try {
+      await action();
+    } finally {
+      _toggle--;
+      if (ref.mounted) state = _snapshot();
+    }
+  }
+}
+
+class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
+  NativeOfflineSetting get config => widget.config;
+  late NotifierProvider<_OfflineRow, _RowState> _rowProvider;
+  late NotifierProvider<
+    ScopedAccountRead<_ReadinessProof?>,
+    ScopedReadState<_ReadinessProof?>
+  >
+  _readyProvider;
+  bool _refreshQueued = false;
 
   @override
   void initState() {
     super.initState();
-    widget.readinessChanges?.addListener(_changed);
-    widget.enrollment.addListener(_changed);
+    config.readinessChanges?.addListener(_changed);
+    config.enrollment.addListener(_changed);
+    _bindRow();
+    _bindReadiness();
+  }
+
+  void _bindRow() {
+    final enrollment = config.enrollment;
+    _rowProvider = NotifierProvider.autoDispose(() => _OfflineRow(enrollment));
+  }
+
+  void _bindReadiness() {
+    final enrollment = config.enrollment;
+    late final NotifierProvider<
+      ScopedAccountRead<_ReadinessProof?>,
+      ScopedReadState<_ReadinessProof?>
+    >
+    provider;
+    provider = NotifierProvider.autoDispose(
+      () => ScopedAccountRead(
+        read: () async {
+          final owner = enrollment.owner;
+          final readiness = config.readiness;
+          if (owner == null ||
+              readiness == null ||
+              !enrollment.confirmed ||
+              !enrollment.enabled ||
+              enrollment.eraseUnknown) {
+            return null;
+          }
+          final ready = await readiness(owner);
+          return enrollment.owner == owner && ready != null
+              ? (owner: owner, ready: ready)
+              : null;
+        },
+        current: () =>
+            mounted &&
+            identical(provider, _readyProvider) &&
+            identical(config.enrollment, enrollment),
+      ),
+    );
+    _readyProvider = provider;
     _changed();
   }
 
   @override
-  void didUpdateWidget(NativeOfflineSetting old) {
+  void didUpdateWidget(_NativeOfflineView old) {
     super.didUpdateWidget(old);
-    if (!identical(old.readinessChanges, widget.readinessChanges) ||
-        !identical(old.enrollment, widget.enrollment)) {
-      old.readinessChanges?.removeListener(_changed);
-      old.enrollment.removeListener(_changed);
-      widget.readinessChanges?.addListener(_changed);
-      widget.enrollment.addListener(_changed);
-      _changed();
+    final prior = old.config;
+    final newEnrollment = !identical(prior.enrollment, config.enrollment);
+    final newSource = !identical(
+      prior.readinessChanges,
+      config.readinessChanges,
+    );
+    if (newEnrollment || newSource) {
+      prior.readinessChanges?.removeListener(_changed);
+      prior.enrollment.removeListener(_changed);
+      config.readinessChanges?.addListener(_changed);
+      config.enrollment.addListener(_changed);
+    }
+    if (newEnrollment) _bindRow();
+    if (newEnrollment ||
+        newSource ||
+        prior.readinessIdentity != config.readinessIdentity) {
+      _bindReadiness();
     }
   }
 
   @override
   void dispose() {
-    widget.readinessChanges?.removeListener(_changed);
-    widget.enrollment.removeListener(_changed);
+    config.readinessChanges?.removeListener(_changed);
+    config.enrollment.removeListener(_changed);
     super.dispose();
   }
 
   void _changed() {
-    if (!mounted) return;
-    _epoch++;
-    _read();
+    if (_refreshQueued) return;
+    _refreshQueued = true;
+    scheduleMicrotask(() {
+      _refreshQueued = false;
+      if (mounted) unawaited(ref.read(_readyProvider.notifier).refresh());
+    });
   }
 
-  void _read() {
-    final read = widget.readiness;
-    final owner = widget.enrollment.owner;
-    if (read == null || owner == null || !widget.enrollment.confirmed) {
-      if (_ready != null || _readyOwner != null) {
-        setState(() {
-          _ready = null;
-          _readyOwner = null;
-        });
+  Future<void> _turnOn() async {
+    final enrollment = config.enrollment;
+    final owner = enrollment.owner;
+    final row = _rowProvider;
+    await ref.read(row.notifier).toggle(() async {
+      await enrollment.setUp();
+      if (!mounted ||
+          !identical(row, _rowProvider) ||
+          enrollment.owner != owner ||
+          !enrollment.confirmed ||
+          !enrollment.enabled ||
+          enrollment.eraseUnknown) {
+        return;
       }
-      return;
-    }
-    if (_busy) return;
-    _busy = true;
-    final epoch = _epoch;
-    unawaited(
-      Future.sync(() => read(owner))
-          .then((ready) {
-            if (mounted &&
-                epoch == _epoch &&
-                widget.enrollment.owner == owner &&
-                (ready != _ready || owner != _readyOwner)) {
-              setState(() {
-                _ready = ready;
-                _readyOwner = owner;
-              });
-            }
-          })
-          .catchError((Object _) {})
-          .whenComplete(() {
-            _busy = false;
-            // Coalesce a change that arrived during this catalog read.
-            if (mounted && epoch != _epoch) _read();
-          }),
-    );
+      // Enrollment is not proof that saved codes are already readable. Keep
+      // the user-initiated spinner through one scoped read, without waiting
+      // indefinitely for native discovery. Later catalog events still read.
+      await ref
+          .read(_readyProvider.notifier)
+          .refresh()
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+    });
   }
-
-  /// Confirmed setup alone never sets On. The readiness callback must supply
-  /// a checked result for this workspace.
-  bool get _on =>
-      widget.enrollment.confirmed &&
-      widget.enrollment.enabled &&
-      _readyOwner == widget.enrollment.owner &&
-      _ready == true;
 
   Future<void> _turnOff() async {
-    final capture = widget.captureDisable;
+    final capture = config.captureDisable;
+    final enrollment = config.enrollment;
+    final row = _rowProvider, identity = config.readinessIdentity;
+    final owner = enrollment.owner;
+    bool current() =>
+        mounted &&
+        identical(row, _rowProvider) &&
+        config.readinessIdentity == identity &&
+        enrollment.owner == owner;
     final proof = capture == null ? null : await capture();
-    if (!mounted || (capture != null && proof == null)) return;
-    final pending = widget.pendingOfflineWork?.call() ?? 0;
-    final keys = widget.pendingOfflineKeys?.call() ?? false;
+    if (!mounted || !current() || (capture != null && proof == null)) return;
+    final pending = config.pendingOfflineWork?.call() ?? 0;
+    final keys = config.pendingOfflineKeys?.call() ?? false;
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
@@ -173,58 +289,89 @@ class _NativeOfflineSettingState extends State<NativeOfflineSetting> {
         ],
       ),
     );
-    if (choice == null || !mounted) return;
+    if (choice == null || !current()) return;
     if (proof != null && !proof.current()) return;
-    await widget.enrollment.disable(
-      proof: proof,
-      discard: choice == 'discard'
-          ? (widget.discardPendingOfflineWork ?? () async => false)
-          : null,
-    );
+    await ref
+        .read(row.notifier)
+        .toggle(
+          () => enrollment.disable(
+            proof: proof,
+            discard: choice == 'discard'
+                ? (config.discardPendingOfflineWork ?? () async => false)
+                : null,
+          ),
+        );
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.enrollment,
-    builder: (context, _) {
-      final enrollment = widget.enrollment;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+  Widget build(BuildContext context) {
+    final enrollment = ref.watch(_rowProvider);
+    final checked = ref.watch(_readyProvider);
+    final on =
+        enrollment.confirmed &&
+        enrollment.enabled &&
+        !enrollment.eraseUnknown &&
+        checked.value?.owner == enrollment.owner &&
+        checked.value?.ready == true;
+    const title = Text('Offline authenticator codes');
+    const subtitle = Text(
+      'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (enrollment.busy)
+          const ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: title,
+            subtitle: subtitle,
+            trailing: SizedBox(
+              width: 60,
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(
+                    key: Key('offline-setting-progress'),
+                    strokeWidth: 3,
+                    semanticsLabel: 'Updating offline authenticator codes',
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
           SwitchListTile(
             key: const Key('offline-setting-toggle'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Offline authenticator codes'),
-            subtitle: const Text(
-              'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
-            ),
-            value: _on,
+            title: title,
+            subtitle: subtitle,
+            value: on,
             onChanged:
                 enrollment.owner == null ||
-                    enrollment.busy ||
                     enrollment.eraseUnknown ||
-                    (_on ? !widget.canDisable : !widget.canSetUp)
+                    (on ? !config.canDisable : !config.canSetUp)
                 ? null
-                : (on) => on ? enrollment.setUp() : _turnOff(),
+                : (enable) => enable ? _turnOn() : _turnOff(),
           ),
-          if (enrollment.message case final message?)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: OtpNotice(
-                message: message,
-                dismiss: OtpNoticeDismiss.persistent,
-              ),
+        if (enrollment.message case final message?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: OtpNotice(
+              message: message,
+              dismiss: OtpNoticeDismiss.persistent,
             ),
-          if (enrollment.eraseUnknown && !enrollment.busy)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                onPressed: enrollment.refresh,
-                child: const Text('Check offline status'),
-              ),
+          ),
+        if (enrollment.eraseUnknown && !enrollment.busy)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: config.enrollment.refresh,
+              child: const Text('Check offline status'),
             ),
-        ],
-      );
-    },
-  );
+          ),
+      ],
+    );
+  }
 }
