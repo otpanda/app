@@ -672,9 +672,46 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       published = true;
       if (controller != null && !controller.suspended) {
         unawaited(controller.refresh());
+      } else if (!automatic && controller != null) {
+        await _readSuspendedManualSuccessor(controller, next, current);
       }
     });
     return published;
+  }
+
+  Future<void> _readSuspendedManualSuccessor(
+    ReadWorkspaceController controller,
+    NativeWorkspaceScope successor,
+    bool Function() currentAdmission,
+  ) async {
+    final viewCurrent = controller.captureSuspendedSnapshotLease();
+    bool current() =>
+        currentAdmission() &&
+        identical(scope, successor) &&
+        identical(_controller, controller) &&
+        viewCurrent() &&
+        !uploadOnly &&
+        runtime.snapshot == null;
+    if (!current()) return;
+    try {
+      await admission.requireBoundSession(successor);
+      if (!current()) return;
+      final fresh = await controller.readSuspendedSuccessorSnapshot(
+        owner: successor.owner,
+        install: successor.install,
+        epoch: successor.epoch,
+        stillCurrent: current,
+      );
+      if (fresh == null || !current()) return;
+      await admission.requireBoundSession(successor);
+      if (!current()) return;
+      runtime.publishAuthenticated(fresh);
+      unavailable = false;
+      notifyListeners();
+    } catch (_) {
+      // No positive fresh proof: leave the new cache empty, never use the
+      // retired projection or infer readiness from the enrollment response.
+    }
   }
 
   void bind(ReadWorkspaceController controller) {

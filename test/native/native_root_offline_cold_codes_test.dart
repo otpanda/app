@@ -124,6 +124,9 @@ void main() {
     'discard-restart',
     'discard-live',
     'reenable',
+    'reenable-ready-catalog',
+    'reenable-ready-catalog-revoked',
+    'reenable-ready-catalog-foreground-lost',
     'auto-keep',
     'auto-reenable',
     'auto-mismatched-registration',
@@ -259,7 +262,17 @@ void main() {
       final automatic = action.startsWith('auto-');
       final wrongRegistration = action == 'auto-mismatched-registration';
       final noWrappingKey = action == 'auto-missing-workspace-key';
-      final reenabling = action == 'reenable' || action == 'auto-reenable';
+      final reenableReadyCatalog = action.startsWith('reenable-ready-catalog');
+      final revokeSuccessorBinding = action == 'reenable-ready-catalog-revoked';
+      final backgroundSuccessorRead =
+          action == 'reenable-ready-catalog-foreground-lost';
+      final heldSuccessorEntries = Completer<void>();
+      var rejectedSuccessorProofs = 0;
+      final reenabling =
+          action == 'reenable' ||
+          action == 'auto-reenable' ||
+          reenableReadyCatalog;
+      var freshEntries = 0, freshCatalogReads = 0;
       final keepOnReconnect = action == 'keep-restart' || action == 'auto-keep';
       final liveRecovery = action == 'discard-live';
       final fullQueue =
@@ -305,6 +318,7 @@ void main() {
         'discard-restart',
         'discard-live',
         'reenable',
+        if (reenableReadyCatalog) action,
         'auto-keep',
         'auto-reenable',
         'auto-mismatched-registration',
@@ -461,6 +475,12 @@ void main() {
               steps.add('publish');
               published = true;
               return {'scope': scope(1)};
+            }(),
+          'requireBoundSession'
+              when published && revokeSuccessorBinding && freshEntries != 0 =>
+            () {
+              rejectedSuccessorProofs++;
+              throw PlatformException(code: 'SESSION_MISMATCH');
             }(),
           'requireBoundSession' when published => {'scope': scope(1)},
           'discover' when published => {
@@ -634,6 +654,26 @@ void main() {
               'epoch': 1,
               'retiredThrough': 0,
             };
+          case 'readCatalog' when reenableReadyCatalog && cleared && published:
+            freshCatalogReads++;
+            return {
+              'enabled': true,
+              'epoch': 1,
+              'pendingPurge': [],
+              'entries': [
+                {
+                  'entry': entry,
+                  'seedVersion': 1,
+                  'epoch': 1,
+                  'algorithm': 'sha1',
+                  'digits': 6,
+                  'periodSeconds': 30,
+                  'protection': 'fixture',
+                  'floor': 1,
+                  'minAcceptedVersion': 1,
+                },
+              ],
+            };
           case 'readCatalog' when cleared:
             return {
               'enabled': manuallyEnabled,
@@ -746,7 +786,9 @@ void main() {
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       Widget root() => buildAndroidNativeRootForTest(
-        workspaceClock: focus ? () => steadyClock : null,
+        workspaceClock: focus || reenableReadyCatalog
+            ? () => steadyClock
+            : null,
         session: session,
         localLock: lock,
         request: (method, path, {body, query, required bearer}) async {
@@ -769,7 +811,7 @@ void main() {
               200,
               jsonEncode({
                 'ownerId': owner,
-                if (disconnect || onlineOff || focus)
+                if (disconnect || onlineOff || focus || reenableReadyCatalog)
                   'expiresAt': DateTime.now().millisecondsSinceEpoch + 3600000,
               }),
             );
@@ -860,7 +902,13 @@ void main() {
               }),
             );
           }
-          if (focus && online) {
+          if (online && (focus || reenableReadyCatalog)) {
+            if (reenableReadyCatalog &&
+                published &&
+                path == '/v1/manage/entries') {
+              freshEntries++;
+              if (backgroundSuccessorRead) await heldSuccessorEntries.future;
+            }
             final body = switch (path) {
               '/v1/manage/entries' => {
                 'entries': [
@@ -870,7 +918,7 @@ void main() {
                     'service_id': 'custom-totp',
                     'capabilities': {'manage': true},
                   },
-                  if (!lateCatalog && !staleLocalProof)
+                  if (!lateCatalog && !staleLocalProof && !reenableReadyCatalog)
                     {
                       'entry_id': second,
                       'label': 'Alphabetical other',
@@ -2119,7 +2167,12 @@ void main() {
           if (action == 'stale') stale = true;
           await t.tap(
             find.text(switch (action) {
-              'keep' || 'keep-restart' || 'reenable' => 'Sync when online',
+              'keep' ||
+              'keep-restart' ||
+              'reenable' ||
+              'reenable-ready-catalog' ||
+              'reenable-ready-catalog-revoked' ||
+              'reenable-ready-catalog-foreground-lost' => 'Sync when online',
               'discard' || 'discard-restart' || 'discard-live' => 'Discard',
               _ => 'Delete and turn off',
             }),
@@ -2291,6 +2344,56 @@ void main() {
               'confirm',
               'publish',
             ]);
+            if (reenableReadyCatalog) {
+              expect(
+                freshEntries,
+                1,
+                reason: 'one fresh authenticated successor snapshot while still in Settings',
+              );
+              if (backgroundSuccessorRead) {
+                t.binding.handleAppLifecycleStateChanged(
+                  AppLifecycleState.inactive,
+                );
+                await t.pump();
+                heldSuccessorEntries.complete();
+                await settleUI();
+                expect(freshEntries, 1, reason: 'no hidden retry');
+              }
+              final mustRemainOff =
+                  backgroundSuccessorRead || revokeSuccessorBinding;
+              expect(rejectedSuccessorProofs, revokeSuccessorBinding ? 1 : 0);
+              expect(freshCatalogReads, mustRemainOff ? 0 : greaterThan(0));
+              expect(t.widget<SwitchListTile>(tile).value, !mustRemainOff);
+              if (!mustRemainOff) {
+                expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+              }
+              expect(find.byTooltip('Back to settings'), findsOneWidget);
+              final reopened = EncryptedWorkspaceDatabase.open(
+                path: path,
+                key: key(),
+                owner: owner,
+                install: install,
+                epoch: 1,
+                allowCreate: false,
+              );
+              try {
+                final fresh = NativeWorkspaceCache(reopened).read();
+                if (mustRemainOff) {
+                  expect(
+                    fresh,
+                    isNull,
+                    reason: 'the late snapshot grants no successor cache',
+                  );
+                } else {
+                  expect(fresh?.epoch, 1);
+                  expect(fresh?.entries.map((row) => row.id), [entry]);
+                }
+              } finally {
+                reopened.close();
+              }
+              await t.pumpWidget(const SizedBox.shrink());
+              return;
+            }
             expect(
               t.widget<SwitchListTile>(tile).value,
               isFalse,

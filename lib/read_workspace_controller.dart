@@ -634,6 +634,57 @@ class ReadWorkspaceController extends ChangeNotifier {
     }
   }
 
+  /// Keep the same suspended Codes view through the final native proof,
+  /// including a leave-and-reenter while that proof is in flight.
+  bool Function() captureSuspendedSnapshotLease() {
+    final viewEpoch = _epoch;
+    return () => !_disposed && _epoch == viewEpoch && suspended && signedIn;
+  }
+
+  /// A manual native re-enrollment can create a new local scope while Codes
+  /// is suspended in Settings. Stage one fresh authenticated snapshot for
+  /// that scope without changing the Codes projection, refresh gate or hints.
+  Future<NativeWorkspaceSnapshot?> readSuspendedSuccessorSnapshot({
+    required String owner,
+    required String install,
+    required int epoch,
+    required bool Function() stillCurrent,
+  }) async {
+    var open = true;
+    final viewCurrent = captureSuspendedSnapshotLease();
+    bool current() => open && viewCurrent() && stillCurrent();
+    if (!current()) return null;
+    final staged = CodeStore(_BrowserReadTransport(bridge, current));
+    try {
+      await staged
+          .load(clock, includePrivateInbox: true)
+          .timeout(const Duration(seconds: 8));
+      if (!current() || staged.ownerId != owner) return null;
+      final now = clock();
+      if (bridge is SessionContinuityBridge) {
+        staged.updateSessionExpiry(
+          (bridge as SessionContinuityBridge).accessExpiresAt,
+          now,
+        );
+      }
+      return NativeWorkspaceSnapshot(
+        ownerId: owner,
+        installId: install,
+        epoch: epoch,
+        savedAtMs: now,
+        entries: staged.entries,
+        codes: staged.visibleCodes(now),
+        sources: staged.sources,
+        unassigned: staged.visibleUnassigned(now),
+      );
+    } catch (_) {
+      // A failed or expired read cannot publish an empty or inherited view.
+      return null;
+    } finally {
+      open = false;
+    }
+  }
+
   Future<void> refresh() async {
     if (!canRefresh || _disposed) return;
     _readRetryTimer?.cancel();
