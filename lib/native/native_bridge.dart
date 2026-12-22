@@ -73,6 +73,7 @@ class NativeSessionBridge
     implements
         UnsyncedWorkBridge,
         BrowserSessionBridge,
+        SuccessorSnapshotReadBridge,
         SingleDispatchTagBridge,
         ClientApprovalBridge,
         ProtectionWatchBridge,
@@ -1363,6 +1364,23 @@ class NativeSessionBridge
   Future<SessionResponse> read(String path) {
     if (!_reads.contains(path)) throw StateError('Read path required');
     return _call('GET', path);
+  }
+
+  @override
+  Future<SessionResponse> readSuccessorSnapshot(
+    String path,
+    bool Function() canDispatch,
+  ) {
+    if (!const {
+      '/v1/manage/session',
+      '/v1/manage/entries',
+      '/v1/manage/active-codes',
+      '/v1/manage/sources',
+      '/v1/manage/unassigned',
+    }.contains(path)) {
+      throw StateError('Snapshot read path required');
+    }
+    return _call('GET', path, canDispatch: canDispatch);
   }
 
   @override

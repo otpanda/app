@@ -12,13 +12,19 @@ import 'codes_frequency.dart';
 import 'session_contract.dart';
 
 class _BrowserReadTransport implements SessionTransport {
-  final BrowserSessionBridge bridge;
+  final Future<SessionResponse> Function(String) read;
   final bool Function()? active;
-  const _BrowserReadTransport(this.bridge, [this.active]);
+  _BrowserReadTransport(BrowserSessionBridge bridge, [this.active])
+    : read = bridge.read;
+  _BrowserReadTransport.successor(
+    SuccessorSnapshotReadBridge bridge,
+    bool Function() current,
+  ) : active = current,
+      read = ((path) => bridge.readSuccessorSnapshot(path, current));
   @override
   Future<SessionResponse> getManagement(String path) => active?.call() == false
       ? Future.value(const SessionResponse(503, '{}'))
-      : bridge.read(path);
+      : read(path);
   @override
   Future<void> close() async {}
 }
@@ -653,8 +659,11 @@ class ReadWorkspaceController extends ChangeNotifier {
     var open = true;
     final viewCurrent = captureSuspendedSnapshotLease();
     bool current() => open && viewCurrent() && stillCurrent();
-    if (!current()) return null;
-    final staged = CodeStore(_BrowserReadTransport(bridge, current));
+    final Object capability = bridge;
+    if (capability is! SuccessorSnapshotReadBridge || !current()) return null;
+    final staged = CodeStore(
+      _BrowserReadTransport.successor(capability, current),
+    );
     try {
       await staged
           .load(clock, includePrivateInbox: true)

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -50,7 +51,10 @@ class _G implements GoogleIdTokenSource {
 void main() {
   var now = DateTime.fromMillisecondsSinceEpoch(1000000);
 
-  Future<NativeSessionController> signedIn() async {
+  Future<NativeSessionController> signedIn({
+    Future<void> Function()? holdRenew,
+  }) async {
+    var renews = 0;
     final c = NativeSessionController(
       NativeAuth(
         post: (p, b) async {
@@ -61,6 +65,7 @@ void main() {
             );
           }
           if (p == '/auth/native/renew') {
+            if (++renews > 1) await holdRenew?.call();
             return (
               status: 200,
               body: {
@@ -89,13 +94,16 @@ void main() {
   test('the session cache-v1 view is an allowed read (#518)', () async {
     final c = await signedIn();
     final seen = <String>[];
-    final bridge = NativeSessionBridge(
-      c,
-      (m, p, {body, query, required bearer}) async {
-        seen.add(p);
-        return const SessionResponse(200, '{}');
-      },
-    );
+    final bridge = NativeSessionBridge(c, (
+      m,
+      p, {
+      body,
+      query,
+      required bearer,
+    }) async {
+      seen.add(p);
+      return const SessionResponse(200, '{}');
+    });
     final r = await bridge.read('/v1/manage/session?view=cache-v1');
     expect(r.status, 200);
     expect(seen, ['/v1/manage/session?view=cache-v1']);
@@ -112,5 +120,73 @@ void main() {
       () => bridge.read('/v1/manage/session?view=cache-v2'),
       throwsStateError,
     );
+  });
+
+  test('expired successor lease prevents a late bearer dispatch', () async {
+    final renewing = Completer<void>();
+    final allowRenewal = Completer<void>();
+    final c = await signedIn(
+      holdRenew: () {
+        renewing.complete();
+        return allowRenewal.future;
+      },
+    );
+    final sent = <String>[];
+    final bridge = NativeSessionBridge(c, (
+      m,
+      p, {
+      body,
+      query,
+      required bearer,
+    }) async {
+      sent.add(p);
+      return const SessionResponse(200, '{}');
+    });
+    // Start the snapshot request with an access token about to expire. Native
+    // renewal is allowed, but the original Settings scope is lost before its
+    // successful reply releases the first possible bearer dispatch.
+    now = now.add(const Duration(minutes: 5));
+    var scope = Object();
+    final captured = scope;
+    final result = bridge.readSuccessorSnapshot(
+      '/v1/manage/entries',
+      () => identical(scope, captured),
+    );
+    await renewing.future;
+    expect(sent, isEmpty);
+    scope = Object();
+    allowRenewal.complete();
+    expect((await result).status, 409);
+    expect(sent, isEmpty);
+    expect((await bridge.read('/v1/manage/entries')).status, 200);
+    expect(sent, ['/v1/manage/entries']);
+  });
+
+  test('successor lease also prevents a late retry after 401', () async {
+    final renewing = Completer<void>();
+    final allowRenewal = Completer<void>();
+    final c = await signedIn(
+      holdRenew: () {
+        renewing.complete();
+        return allowRenewal.future;
+      },
+    );
+    var live = true;
+    var sent = 0;
+    final bridge = NativeSessionBridge(
+      c,
+      (m, p, {body, query, required bearer}) async =>
+          SessionResponse(++sent == 1 ? 401 : 200, '{}'),
+    );
+    final result = bridge.readSuccessorSnapshot(
+      '/v1/manage/session',
+      () => live,
+    );
+    await renewing.future;
+    expect(sent, 1);
+    live = false;
+    allowRenewal.complete();
+    expect((await result).status, 409);
+    expect(sent, 1);
   });
 }
