@@ -12,28 +12,41 @@ typedef ColdRenewalCodeGeneration = Future<String> Function(
   int unixSeconds,
 );
 
+/// Both calls are the settled-only, exact native renewal lane. Ordinary
+/// custody cannot be reached from a speculative reader.
+typedef ColdRenewalCodeSource = ({
+  Future<CustodyCatalog> Function() readCatalog,
+  ColdRenewalCodeGeneration generate,
+});
+
 /// Generates only codes for entries already visible in an unlocked workspace.
 /// No network, seed extraction, session restoration or capability changes.
 final class NativeWorkspaceCodeReader {
   NativeWorkspaceCodeReader({
-    required this.custody,
+    required NativeSeedCustody custody,
     required this.owner,
     required this.epoch,
     required this.stillUnlocked,
     required this.clock,
-  }) : _coldRenewalGeneration = null;
+  }) : _source = (
+         readCatalog: (() => custody.readCatalog(owner)),
+         generate: ((entry, version, seconds) => custody.generate(
+           ownerId: owner,
+           entryId: entry,
+           seedVersion: version,
+           unixSeconds: seconds,
+         )),
+       );
 
-  NativeWorkspaceCodeReader.coldRenewal({
-    required this.custody,
+  NativeWorkspaceCodeReader.coldRenewal(
+    this._source, {
     required this.owner,
     required this.epoch,
     required this.stillUnlocked,
     required this.clock,
-    required ColdRenewalCodeGeneration generate,
-  }) : _coldRenewalGeneration = generate;
+  });
 
-  final NativeSeedCustody custody;
-  final ColdRenewalCodeGeneration? _coldRenewalGeneration;
+  final ColdRenewalCodeSource _source;
   final String owner;
   final int epoch;
   final bool Function() stillUnlocked;
@@ -69,7 +82,7 @@ final class NativeWorkspaceCodeReader {
     };
     LocalCodeRead retired() =>
         (codes: const [], invalidated: {...?periodStarts?.keys});
-    final catalog = await custody.readCatalog(owner);
+    final catalog = await _source.readCatalog();
     if (!alive()) return empty;
     if (!catalog.enabled || catalog.epoch != epoch) return retired();
     bool eligible(CustodyCatalogEntry entry, CustodyCatalog from) =>
@@ -108,15 +121,11 @@ final class NativeWorkspaceCodeReader {
           return null;
         }
         try {
-          final cold = _coldRenewalGeneration;
-          final value = await (cold == null
-              ? custody.generate(
-                  ownerId: owner,
-                  entryId: entry.entryId,
-                  seedVersion: entry.seedVersion,
-                  unixSeconds: start ~/ 1000,
-                )
-              : cold(entry.entryId, entry.seedVersion, start ~/ 1000));
+          final value = await _source.generate(
+            entry.entryId,
+            entry.seedVersion,
+            start ~/ 1000,
+          );
           if (!RegExp('^[0-9]{${entry.digits}}\$').hasMatch(value)) return null;
           return ReceivedCode.fromJson({
             'entryId': entry.entryId,
@@ -137,7 +146,7 @@ final class NativeWorkspaceCodeReader {
       }),
     );
     if (!alive() || clock() < now) return empty;
-    final finalCatalog = await custody.readCatalog(owner);
+    final finalCatalog = await _source.readCatalog();
     final finish = clock();
     if (!alive() || finish < now) return empty;
     if (!finalCatalog.enabled || finalCatalog.epoch != epoch) return retired();

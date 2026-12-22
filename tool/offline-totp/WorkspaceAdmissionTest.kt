@@ -5,6 +5,12 @@ private fun chk(c: Boolean, m: String = "check failed") { if (!c) throw IllegalS
 private class Docs : AdmissionDocs {
     var text: String? = null; var readDown = false; var writeDown = false; var forceDown = false; var writes = 0
     override fun read(): String? { if (readDown) throw java.io.IOException("down"); return text }
+    var unsettled = false; var settledConfirms = 0
+    override fun readSettled(): String? { if (unsettled) throw java.io.IOException("unsettled"); return read() }
+    override fun confirmSettled(text: String) {
+        settledConfirms++
+        if (forceDown || readSettled() != text) throw java.io.IOException("unconfirmed")
+    }
     override fun write(text: String) { if (writeDown) throw java.io.IOException("down"); this.text = text; writes++; confirmPublished(text) }
     override fun confirmPublished(text: String) {
         if (forceDown || read() != text) throw java.io.IOException("unconfirmed")
@@ -36,7 +42,8 @@ private class Rig {
         { k -> disposableFiles?.resolve("$k.db")?.absolutePath ?: "/data/noBackup/otpanda-workspace-v1/$k.db" },
         { "C${(++n).toString().padStart(21, '0')}" },
         { if (prepareDown) throw java.io.IOException("down"); prepared++ }, { localDevice }, { _, _, _ -> queue }, { _, _, _, _ -> successor },
-        { _, _, _ -> autoPrevious }, { _, _, _, _ -> autoNext })
+        { _, _, _ -> autoPrevious }, { _, _, _, _ -> autoNext },
+        { o -> if (ownersDown) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE); owners[o] ?: CustodyOwnerState(0, true) })
 }
 private fun err(w: () -> Any?): AdmissionError? = try { w(); null } catch (e: AdmissionFailure) { e.error }
 private fun want(e: AdmissionError, w: () -> Any?) { val got = err(w); chk(got == e, "expected $e got $got") }
@@ -235,6 +242,18 @@ fun main() {
         val restarted = r.core()
         chk(restarted.requireBoundSession(A, s.install, 0) == s)
         val beforeRenewalBinding = r.docs.text
+        val newWorker = r.core()
+        val writesBefore = r.docs.writes
+        r.docs.forceDown = true
+        want(AdmissionError.UNAVAILABLE) { newWorker.requireRenewalBinding(A, s.install, 0, "device-a") }
+        chk(r.docs.settledConfirms == 1 && r.docs.writes == writesBefore)
+        r.docs.forceDown = false
+        chk(newWorker.requireRenewalBinding(A, s.install, 0, "device-a") == s)
+        chk(r.docs.settledConfirms == 2 && r.docs.writes == writesBefore)
+        r.docs.unsettled = true
+        want(AdmissionError.UNAVAILABLE) { newWorker.requireRenewalBinding(A, s.install, 0, "device-a") }
+        chk(newWorker.requireBoundSession(A, s.install, 0) == s)
+        r.docs.unsettled = false
         chk(restarted.requireRenewalBinding(A, s.install, 0, "device-a") == s)
         want(AdmissionError.SESSION_MISMATCH) { restarted.requireRenewalBinding(A, s.install, 0, "device-b") }
         want(AdmissionError.INSTALL_CHANGED) { restarted.requireRenewalBinding(A, "J".repeat(22), 0, "device-a") }

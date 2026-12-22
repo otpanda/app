@@ -123,6 +123,7 @@ void main() {
     'reconnect-codes-cold-auto-fresh',
     'reconnect-codes-cold-auto-mismatch',
     'reconnect-codes-cold-auto-staged-key-loss',
+    'reconnect-codes-cold-auto-unsettled-storage',
     'reconnect-codes-cold-auto-late-staged-key-loss',
     'reconnect-codes-cold-auto-timeout',
     'reconnect-codes-cold-auto-lost-focus',
@@ -189,6 +190,7 @@ void main() {
       final coldTimeout = action.endsWith('-auto-timeout');
       final coldLostFocus = action.endsWith('-auto-lost-focus');
       final coldRetired = action.endsWith('-auto-retired-during-preparation');
+      final unsettledStorage = action.endsWith('-unsettled-storage');
       final stagedKeyLoss = action.endsWith('-staged-key-loss');
       final lateStagedKeyLoss = action.endsWith('-late-staged-key-loss');
       final stagedGenerationGate = lateStagedKeyLoss ? Completer<void>() : null;
@@ -197,12 +199,15 @@ void main() {
           coldTimeout ||
           coldLostFocus ||
           coldRetired ||
-          stagedKeyLoss;
+          stagedKeyLoss ||
+          unsettledStorage;
       final coldBindingGate = coldTimeout || coldLostFocus || coldRetired
           ? Completer<void>()
           : null;
       var coldBindingReads = 0;
-      var stagedGenerations = 0, stagedLossReceiptReads = 0;
+      var stagedGenerations = 0,
+          stagedLossReceiptReads = 0,
+          stagedCatalogReads = 0;
       final networkFixture = focus || reconnectCodes;
       Completer<void>? reconnectRenewal, reconnectSessionCheck;
       var reconnectRenewals = 0, reconnectSessionChecks = 0;
@@ -764,8 +769,23 @@ void main() {
               'pendingPurge': [],
               'entries': [],
             };
+          case 'readColdRenewalCatalog' when reconnectCodes && !focus:
           case 'readCatalog':
-            final catalogGate = heldCatalog;
+            final scoped = call.method == 'readColdRenewalCatalog';
+            if (scoped) {
+              stagedCatalogReads++;
+              expectSync(call.arguments, {
+                'owner': owner,
+                'install': install,
+                'epoch': 0,
+                'namespace': scope()['namespace'],
+                'device': 'DEV',
+              });
+              if (unsettledStorage) {
+                throw PlatformException(code: 'METADATA_UNAVAILABLE');
+              }
+            }
+            final catalogGate = scoped ? null : heldCatalog;
             if (catalogGate != null) {
               heldCatalog = null;
               heldCatalogReads++;
@@ -1489,6 +1509,7 @@ void main() {
           if (lateStagedKeyLoss) stagedGenerationGate!.complete();
           await t.pump();
           expect(stagedGenerations, stagedKeyLoss || coldMismatch ? 1 : 0);
+          if (unsettledStorage) expect(stagedCatalogReads, 1);
           expect(
             stagedLossReceiptReads,
             0,
@@ -1518,6 +1539,7 @@ void main() {
         if (freshCold) {
           expect(coldBindingReads, 2);
           expect(stagedGenerations, 1);
+          expect(stagedCatalogReads, 2);
           await t.pump();
           expect(
             freshDigits,
@@ -1544,6 +1566,8 @@ void main() {
           }
         }
         if (focus) {
+          expect(stagedCatalogReads, 0);
+          expect(stagedGenerations, 0);
           expect(
             coldBindingReads,
             0,

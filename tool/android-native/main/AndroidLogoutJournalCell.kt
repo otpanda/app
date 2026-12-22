@@ -17,6 +17,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.otpanda.totp.AndroidDirSync
 import org.otpanda.totp.DocPresence
+import org.otpanda.totp.CustodyStateFiles
 import org.otpanda.totp.admissionDocPresence
 import org.otpanda.totp.readBounded
 
@@ -65,8 +66,9 @@ internal class AndroidLogoutJournalCell(context: Context, private val purpose: P
         dirs.sync(dir.parentFile ?: throw IOException("logout journal directory unavailable"))
     }
 
-    private fun readPresent(): String? {
-        val bytes = file.openRead().use { readBounded(it, 1 + IV + TAG + MAX_VALUE + 1) }
+    private fun readPresent(): String? = decode(file.openRead().use { readBounded(it, 1 + IV + TAG + MAX_VALUE + 1) })
+
+    private fun decode(bytes: ByteArray): String? {
         require(bytes.size in (1 + IV + TAG)..(1 + IV + TAG + MAX_VALUE) && bytes[0] == 1.toByte())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, bytes.copyOfRange(1, 1 + IV)))
@@ -90,6 +92,18 @@ internal class AndroidLogoutJournalCell(context: Context, private val purpose: P
                 value
             }
         }
+    }
+
+    /** Qualification-only gate. Keep force/readback, but leave AtomicFile
+     * recovery to the ordinary reader if publication is unsettled. */
+    fun readSettled(): String? = synchronized(lock) {
+        fun bytes() = CustodyStateFiles.readSettledAtomicPrimary(dir, NAME, 1 + IV + TAG + MAX_VALUE)
+        val first = bytes() ?: return@synchronized null
+        val value = decode(first)
+        forcePublished()
+        val second = bytes() ?: throw IOException("logout journal read mismatch")
+        if (!first.contentEquals(second)) throw IOException("logout journal read mismatch")
+        value
     }
 
     fun compareAndSwap(expected: String?, replacement: String?): Boolean = synchronized(lock) {

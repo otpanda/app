@@ -196,11 +196,11 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
 
   Future<LocalDisplayResult?> readColdRenewalDisplay(
     NativeWorkspaceScope expected, {
-    required ColdRenewalCodeGeneration generate,
+    required ColdRenewalCodeSource source,
     required bool Function() pending,
   }) => _readLocalDisplay(
     expected.owner,
-    cold: (expected: expected, generate: generate, pending: pending),
+    cold: (expected: expected, source: source, pending: pending),
   );
 
   Future<LocalDisplayResult?> _readLocalDisplay(
@@ -208,7 +208,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     Map<String, int>? periodStarts,
     ({
       NativeWorkspaceScope expected,
-      ColdRenewalCodeGeneration generate,
+      ColdRenewalCodeSource source,
       bool Function() pending,
     })?
     cold,
@@ -255,14 +255,10 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
         return await verifyMountedAuthority(s, permitRetiredUpload: false) &&
             readCurrent();
       }
-      // Do not change the mounted workspace's admission or settle its read
-      // generation based on a speculative result. Only this stage may fail.
-      try {
-        final native = await admission.discover();
-        return readCurrent() && native != null && s.same(native);
-      } catch (_) {
-        return false;
-      }
+      // The root brackets this read with exact, settled native binding proofs.
+      // Each catalog/generation call also checks that proof on the worker.
+      // Ordinary discovery could recover files or alter mounted admission.
+      return true;
     }
 
     if (!await stillAdmitted()) return null;
@@ -274,7 +270,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
           )
         : await runtime.readColdRenewalDisplay(
             owner,
-            generate: cold.generate,
+            source: cold.source,
             isCurrent: readCurrent,
           );
     if (answer == null || !await stillAdmitted() || !answer.current()) {

@@ -24,8 +24,12 @@ class AndroidWorkspaceAdmissionDocs(context: Context, private val dirSync: DirSy
         try { out.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(out) } catch (e: Exception) { atomic.failWrite(out); throw e }
         confirmPublished(text)
     }
-    override fun confirmPublished(text: String) {
-        if (read() != text) throw IOException("admission write mismatch")
+    override fun readSettled(): String? = CustodyStateFiles.readSettledAtomicPrimary(dir, "admission", 65_536)?.let { String(it, Charsets.UTF_8) }
+    override fun confirmPublished(text: String) = confirm(text, ::read)
+    override fun confirmSettled(text: String) = confirm(text, ::readSettled)
+
+    private fun confirm(text: String, readback: () -> String?) {
+        if (readback() != text) throw IOException("admission write mismatch")
         // AtomicFile can log a sync/rename error without throwing. A
         // successful adapter write also syncs the actual published file and
         // checks the exact payload before a caller uses it as admission proof.
@@ -33,7 +37,7 @@ class AndroidWorkspaceAdmissionDocs(context: Context, private val dirSync: DirSy
         java.nio.channels.FileChannel.open(target, java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
         dirSync.sync(dir)
         dirSync.sync(dir.parentFile ?: throw IOException("admission parent unavailable"))
-        if (read() != text) throw IOException("admission write mismatch")
+        if (readback() != text) throw IOException("admission write mismatch")
     }
 }
 

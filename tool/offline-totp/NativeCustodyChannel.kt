@@ -48,8 +48,8 @@ class NativeCustodyChannelHandler(
     }
 
     private val ownerMutations = setOf("provision", "delete", "clearOwner", "purgeOwner", "enableOwner", "reconcile")
-    private val localUse = setOf("provision", "generate", "generateColdRenewalDisplay", "generateBatch", "readCatalog", "enableOwner", "reconcile")
-    private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateColdRenewalDisplay", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
+    private val localUse = setOf("provision", "generate", "generateBatch", "readCatalog", "enableOwner", "reconcile")
+    private val known = setOf("readOwnerState", "capability", "provision", "generate", "generateColdRenewalDisplay", "readColdRenewalCatalog", "generateBatch", "delete", "clearOwner", "purgeOwner", "readCatalog", "enableOwner", "purgePending", "sweepOrphans", "reconcile")
     fun handle(method: String, arguments: Any?): ChannelReply {
         if (method !in known) { ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0); return ChannelReply.NotImplemented }
         val seed = (arguments as? Map<*, *>)?.get("seed") as? ByteArray
@@ -60,6 +60,7 @@ class NativeCustodyChannelHandler(
                 "readOwnerState", "readCatalog" -> a.exact("owner")
                 "provision" -> a.exact("owner", "entry", "seedVersion", "algorithm", "digits", "periodSeconds", "seed", "epoch")
                 "generate" -> a.exact("owner", "entry", "seedVersion", "unixSeconds")
+                "readColdRenewalCatalog" -> a.exact("owner", "install", "epoch", "namespace", "device")
                 "generateColdRenewalDisplay" -> a.exact("owner", "install", "epoch", "namespace", "device", "entry", "seedVersion", "unixSeconds")
                 "generateBatch" -> {
                     a.exact("owner", "items")
@@ -77,6 +78,13 @@ class NativeCustodyChannelHandler(
                 if (!validCustodyId(owner)) throw Bad()
                 if (!allowLocalUse(owner)) throw CustodyFailure(CustodyError.DENIED)
             }
+            if (method == "generateColdRenewalDisplay" || method == "readColdRenewalCatalog") {
+                val owner = a.str("owner")
+                if (!validCustodyId(owner)) throw Bad()
+                if (!allowColdRenewalDisplay(owner, a.str("install"), a.long("epoch"), a.str("namespace"), a.str("device"))) {
+                    throw CustodyFailure(CustodyError.DENIED)
+                }
+            }
             when (method) {
                 "readOwnerState" -> core.readOwnerState(a.str("owner")).let { ChannelReply.Ok(mapOf("epoch" to it.epoch, "enabled" to it.enabled)) }
                 "capability" -> core.capability().let { ChannelReply.Ok(mapOf("protection" to it.protection.name, "reason" to it.reason)) }
@@ -92,9 +100,6 @@ class NativeCustodyChannelHandler(
                 "generateColdRenewalDisplay" -> {
                     val owner = a.str("owner")
                     val epoch = a.long("epoch")
-                    if (!allowColdRenewalDisplay(owner, a.str("install"), epoch, a.str("namespace"), a.str("device"))) {
-                        throw CustodyFailure(CustodyError.DENIED)
-                    }
                     // A speculative first frame may fail or be abandoned. No
                     // loss callback, retirement intent, erase or epoch write.
                     ChannelReply.Ok(core.generateColdRenewalDisplay(owner, a.str("entry"), a.long("seedVersion"), a.long("unixSeconds"), epoch))
@@ -115,7 +120,9 @@ class NativeCustodyChannelHandler(
                 "delete" -> { core.delete(a.str("owner"), a.str("entry"), a.long("seedVersion")); ChannelReply.Ok(null) }
                 "clearOwner" -> ChannelReply.Ok(mapOf("denied" to true, "purged" to core.clearOwner(a.str("owner"), a.long("epoch")).purged))
                 "purgeOwner" -> core.purgeOwner(a.str("owner"), a.long("epoch")).let { ChannelReply.Ok(mapOf("purged" to it.purged, "epoch" to it.epoch)) }
-                "readCatalog" -> core.readCatalog(a.str("owner")).let { c ->
+                "readCatalog", "readColdRenewalCatalog" -> {
+                    val owner = a.str("owner")
+                    val c = if (method == "readColdRenewalCatalog") core.readColdRenewalCatalog(owner, a.long("epoch")) else core.readCatalog(owner)
                     ChannelReply.Ok(mapOf("epoch" to c.epoch, "enabled" to c.enabled, "pendingPurge" to c.pendingPurge, "entries" to c.entries.map {
                         mapOf("entry" to it.entry, "seedVersion" to it.version, "epoch" to it.epoch, "algorithm" to it.algorithm.name.lowercase(), "digits" to it.digits.toLong(),
                             "periodSeconds" to it.period.toLong(), "protection" to it.level, "floor" to it.floor, "minAcceptedVersion" to it.minAccept)

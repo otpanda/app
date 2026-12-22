@@ -116,12 +116,27 @@ final class AndroidSeedCustody implements NativeSeedCustody {
     if (!validCustodyId(ownerId)) {
       throw const CustodyException(CustodyError.invalidInput);
     }
-    final v = _map(await _call('readCatalog', {'owner': ownerId}), {
-      'epoch',
-      'enabled',
-      'entries',
-      'pendingPurge',
-    });
+    return _parseCatalog(await _call('readCatalog', {'owner': ownerId}));
+  }
+
+  Future<CustodyCatalog> readColdRenewalCatalog({
+    required String ownerId,
+    required String installId,
+    required int epoch,
+    required String namespace,
+    required String renewedDevice,
+  }) async => _parseCatalog(
+    await _call('readColdRenewalCatalog', {
+      'owner': ownerId,
+      'install': installId,
+      'epoch': epoch,
+      'namespace': namespace,
+      'device': renewedDevice,
+    }),
+  );
+
+  CustodyCatalog _parseCatalog(Object? data) {
+    final v = _map(data, {'epoch', 'enabled', 'entries', 'pendingPurge'});
     final epoch = _number(v['epoch'], max: custodyMaxSafeInt - 1);
     if (v['enabled'] is! bool || v['entries'] is! List) _invalid();
     final entries = v['entries'] as List;

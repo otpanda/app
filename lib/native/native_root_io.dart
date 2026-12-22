@@ -834,15 +834,25 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final result = await workspace.readColdRenewalDisplay(
       scope,
       pending: current,
-      generate: (entry, version, seconds) => custody.generateColdRenewalDisplay(
-        ownerId: scope.owner,
-        installId: scope.install,
-        epoch: scope.epoch,
-        namespace: scope.namespace,
-        renewedDevice: candidate.deviceId,
-        entryId: entry,
-        seedVersion: version,
-        unixSeconds: seconds,
+      source: (
+        readCatalog: () => custody.readColdRenewalCatalog(
+          ownerId: scope.owner,
+          installId: scope.install,
+          epoch: scope.epoch,
+          namespace: scope.namespace,
+          renewedDevice: candidate.deviceId,
+        ),
+        generate: (entry, version, seconds) =>
+            custody.generateColdRenewalDisplay(
+              ownerId: scope.owner,
+              installId: scope.install,
+              epoch: scope.epoch,
+              namespace: scope.namespace,
+              renewedDevice: candidate.deviceId,
+              entryId: entry,
+              seedVersion: version,
+              unixSeconds: seconds,
+            ),
       ),
     );
     if (!current() || result == null || !result.current()) return null;

@@ -1014,16 +1014,15 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   Future<LocalDisplayResult?> readColdRenewalDisplay(
     String owner, {
-    required ColdRenewalCodeGeneration generate,
+    required ColdRenewalCodeSource source,
     required bool Function() isCurrent,
-  }) =>
-      _readLocalDisplay(owner, coldGeneration: generate, isCurrent: isCurrent);
+  }) => _readLocalDisplay(owner, coldSource: source, isCurrent: isCurrent);
 
   Future<LocalDisplayResult?> _readLocalDisplay(
     String owner, {
     Map<String, int>? periodStarts,
     bool Function()? isCurrent,
-    ColdRenewalCodeGeneration? coldGeneration,
+    ColdRenewalCodeSource? coldSource,
   }) async {
     final lease = _operationLease(isCurrent);
     final saved = snapshot, custody = _custody, generation = _generation;
@@ -1038,7 +1037,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     bool current() => present() && snapshot != null;
     bool readCurrent() => current() && lease();
     if (!readCurrent()) return null;
-    final reader = coldGeneration == null
+    final reader = coldSource == null
         ? NativeWorkspaceCodeReader(
             custody: custody,
             owner: owner,
@@ -1047,12 +1046,11 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
             clock: clock,
           )
         : NativeWorkspaceCodeReader.coldRenewal(
-            custody: custody,
+            coldSource,
             owner: owner,
             epoch: saved.epoch,
             stillUnlocked: readCurrent,
             clock: clock,
-            generate: coldGeneration,
           );
     try {
       final entries = saved.entries.where((e) => e.manage && e.totp);
@@ -1070,7 +1068,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     } on CustodyException catch (e) {
       // A speculative failure cannot author retirement on this side either.
       // Normal display and post-tap reads still report authoritative loss.
-      if (coldGeneration == null &&
+      if (coldSource == null &&
           e.error == CustodyError.missingKey &&
           readCurrent()) {
         _reportKeyLoss(owner);
