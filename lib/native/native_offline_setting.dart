@@ -330,7 +330,8 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         checked.value?.ready == true;
     const title = Text('Offline authenticator codes');
     const subtitle = Text(
-      'Your own saved authenticator codes can work without a connection. Shared codes expire normally. This device keeps an encrypted local copy protected by the operating system.',
+      'Use your own authenticator codes offline. Shared codes still expire. '
+      'Your operating system protects the encrypted copy on this device.',
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

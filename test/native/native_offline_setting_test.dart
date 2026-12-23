@@ -60,6 +60,9 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
+  const subtitle =
+      'Use your own authenticator codes offline. Shared codes still expire. '
+      'Your operating system protects the encrypted copy on this device.';
   final toggle = find.byKey(const Key('offline-setting-toggle'));
   Future<void> pump(
     WidgetTester t,
@@ -126,6 +129,8 @@ void main() {
     final otherRow = t.widget<SwitchListTile>(otherTile);
     final offlineSubtitle = find.byWidget(offlineRow.subtitle!);
     final otherSubtitle = find.byWidget(otherRow.subtitle!);
+    expect(offlineSubtitle, findsOneWidget);
+    expect(t.widget<Text>(offlineSubtitle).data, subtitle);
     expect(t.getTopLeft(offlineSubtitle).dx, t.getTopLeft(otherSubtitle).dx);
     expect(
       t.getTopLeft(offlineSubtitle).dy - t.getBottomLeft(offline).dy,
@@ -151,7 +156,7 @@ void main() {
     expect(c.confirmed, isFalse);
     expect(switchValue(t), isFalse);
     await t.runAsync(() async {
-      await t.tap(find.textContaining('Your own saved authenticator codes'));
+      await t.tap(find.text(subtitle));
       await Future<void>.delayed(Duration.zero);
     });
     await t.pumpAndSettle();
@@ -352,11 +357,13 @@ void main() {
       expect(switchValue(t), isFalse);
       final title = find.text('Offline authenticator codes');
       final topLeft = t.getTopLeft(title);
+      expect(find.text(subtitle), findsOneWidget);
       await t.tap(toggle);
       await t.pump();
       expect(progress, findsOneWidget);
       expect(toggle, findsNothing);
       expect(t.getTopLeft(title), topLeft);
+      expect(find.text(subtitle), findsOneWidget);
       expect(
         t.widget<CircularProgressIndicator>(progress).semanticsLabel,
         'Updating offline authenticator codes',
