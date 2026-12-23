@@ -87,7 +87,9 @@ void main() {
       'refresh-required feedback stays visible at $width, text scale $scale',
       (t) async {
         final capture = !kIsWeb && Platform.environment['THEME_SHOTS'] != null;
-        if (capture) await fonts(t);
+        // Measure the actual extension typography in CI as well as in
+        // screenshot runs. The synthetic test font changes line wrapping.
+        if (!kIsWeb) await fonts(t);
         t.view.physicalSize = Size(width, 600);
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.reset);
@@ -122,6 +124,42 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'the sticky prompt can be reached by scrolling a shorter compact dialog',
+    (t) async {
+      if (!kIsWeb) await fonts(t);
+      t.view.physicalSize = const Size(320, 520);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        screen(
+          ExtensionAutofillDialog(
+            readStatus: () async => (total: 2, granted: 1, feedback: null),
+            allowSites: () async => 'refresh',
+            revokeSites: () async => 'removed',
+          ),
+          scale: 2,
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Allow autofill'));
+      await t.pumpAndSettle();
+      final feedback = find.text(AutofillFeedback.forAllow('refresh').message);
+      final scroll = find.byType(SingleChildScrollView);
+      expect(feedback.hitTestable(), findsOneWidget);
+      await t.drag(scroll, const Offset(0, 400));
+      await t.pumpAndSettle();
+      expect(feedback.hitTestable(), findsNothing);
+      await t.drag(scroll, const Offset(0, -400));
+      await t.pumpAndSettle();
+      expect(feedback.hitTestable(), findsOneWidget);
+      final text = t.getRect(feedback), viewport = t.getRect(scroll);
+      expect(text.top, greaterThanOrEqualTo(viewport.top));
+      expect(text.bottom, lessThanOrEqualTo(viewport.bottom));
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'retiring an old dialog prevents its late result from rereading',
