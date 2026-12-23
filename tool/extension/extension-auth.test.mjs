@@ -39,6 +39,36 @@ test('sign-in sends exact exchange keys with PKCE S256 and a 65-byte public key;
   assert.equal(t.records.peek().deviceId, 'dev_1'); assert.equal(t.records.peek().privateKey.extractable, false);
   assert.equal(t.session.m.has('pending'), false); assert.equal(t.calls[0].o.credentials, 'omit');
 });
+test('ordinary API response with no enrollment grant keeps the existing sign-in behavior', async () => {
+  const reply = { device_id: 'dev_ordinary', access: 'synthetic_access', access_expires_at: 1e12 + 900000, grant_state: 'none' };
+  const t = mk({ identity: goodIdentity(), net: async () => R(200, reply) });
+  assert.deepEqual(await t.auth.signIn(), { ok: true });
+  assert.equal(t.records.peek().deviceId, reply.device_id);
+  assert.equal(t.records.peek().privateKey.extractable, false);
+  assert.equal(t.session.m.get('access').token, reply.access);
+  assert.equal(t.session.m.has('grant_state'), false);
+  assert.equal(t.session.m.has('pending'), false);
+});
+test('grant-bearing, ambiguous and incomplete API success bodies never replace an existing session', async () => {
+  const normal = { device_id: 'dev_ordinary', access: 'synthetic_access', access_expires_at: 1e12 + 900000, grant_state: 'none' };
+  for (const reply of [
+    { ...normal, grant_state: 'delivered', enroll_grant: 'synthetic_grant', enroll_grant_expires_at: 1e12 + 60000 },
+    { ...normal, grant_state: 'unavailable' }, { ...normal, grant_state: null }, { ...normal, grant_state: 'unexpected' },
+    { ...normal, enroll_grant: 'synthetic_grant' }, { ...normal, ignored_surplus: true },
+    { ...normal, device_id: null }, { ...normal, access: 5 }, { ...normal, access_expires_at: 'not-an-integer' },
+    { device_id: normal.device_id, outcome: 'existing', grant_state: 'none' },
+  ]) {
+    const old = { deviceId: 'old', privateKey: {}, publicKey: 'p' };
+    const t = mk({ identity: goodIdentity(), net: async () => R(200, reply) });
+    t.records.put(old);
+    await t.session.set('access', { token: 'existing_access', receivedAt: 1e12 });
+    assert.deepEqual(await t.auth.signIn(), { ok: false, error: 'unavailable' });
+    assert.equal(t.records.peek(), old);
+    assert.equal(t.session.m.get('access').token, 'existing_access');
+    assert.equal(t.session.m.has('pending'), false);
+    assert.equal(t.calls.length, 1);
+  }
+});
 test('failed, rejected or cancelled sign-in never replaces an existing record', async () => {
   for (const [identity, net] of [[goodIdentity(), async () => R(401, { error: 'invalid_grant' })], [goodIdentity(), async () => R(503)], [goodIdentity(), async () => { throw Error('net'); }], [undefined, undefined]]) {
     const t = mk({ identity, net }); t.records.put({ deviceId: 'old', privateKey: {}, publicKey: 'p' });

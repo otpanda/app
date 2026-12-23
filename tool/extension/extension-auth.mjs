@@ -104,7 +104,14 @@ export function createExtensionAuth({ api, webUrl, redirectKey, identity, fetch:
   };
   const setAccess = async token => session.set('access', { token, receivedAt: now() });
   const freshAccess = a => a && typeof a.token === 'string' && Number.isSafeInteger(a.receivedAt) && now() >= a.receivedAt && now() - a.receivedAt < ACCESS_TTL_MS - MARGIN_MS;
-  const validExchange = j => j && typeof j === 'object' && Object.keys(j).sort().join(',') === 'access,access_expires_at,device_id';
+  const validExchange = j => {
+    if (!j || typeof j !== 'object') return false;
+    const keys = Object.keys(j).sort().join(',');
+    // Only the ordinary session response is supported. Enrollment grants and
+    // replay outcomes have a different contract; never save them as a session.
+    return keys === 'access,access_expires_at,device_id' ||
+      (keys === 'access,access_expires_at,device_id,grant_state' && j.grant_state === 'none');
+  };
 
   async function signIn() {
     // A new sign-in cancels the previous pending flow (its window result is ignored).
