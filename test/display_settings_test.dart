@@ -33,6 +33,50 @@ class _ThemeStore implements ThemeStore {
 }
 
 void main() {
+  testWidgets('Display shows two top-level controls and centers the picker', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(520, 820);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final tiles = TileDisplayPreference(Store());
+    final theme = ThemeController(_ThemeStore());
+    addTearDown(tiles.dispose);
+    addTearDown(theme.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [DisplaySettings(preference: tiles, theme: theme)],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final panel = find.byType(DisplaySettings);
+    final picker = find.byKey(const Key('theme-choice'));
+    final tags = find.byKey(const Key('show-tile-tags'));
+    expect(
+      find.descendant(of: panel, matching: find.byType(Card)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.byType(Divider)),
+      findsNothing,
+    );
+    expect(find.text('Theme'), findsOneWidget);
+    expect(find.text('Account tiles'), findsNothing);
+    expect(find.text('Show tags on account tiles'), findsOneWidget);
+    expect(
+      t.widget<SegmentedButton<ThemeChoice>>(picker).direction,
+      Axis.horizontal,
+    );
+    expect(t.getCenter(picker).dx, closeTo(t.getCenter(panel).dx, 0.5));
+    expect(t.getBottomLeft(picker).dy, lessThan(t.getTopLeft(tags).dy));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Theme options stay whole at 320px and 200% text', (t) async {
     t.view.physicalSize = const Size(320, 820);
     t.view.devicePixelRatio = 1;

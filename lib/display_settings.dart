@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
 import 'display_settings_presentation.dart';
-import 'settings_hub.dart';
 import 'theme_choice.dart';
 import 'theme_controller.dart';
 import 'tile_display_preference.dart';
@@ -116,103 +115,107 @@ class _DisplaySettingsState extends State<_DisplayPanel> {
     ThemeChoice themeChoice,
     bool showTags,
   ) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      settingsCard('Theme', [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final style = SegmentedButtonTheme.of(context).style;
-                final labelStyle =
-                    style?.textStyle?.resolve({}) ??
-                    Theme.of(context).textTheme.labelLarge;
-                final iconSize = style?.iconSize?.resolve({}) ?? 18.0;
-                final label = TextPainter(
-                  textDirection: Directionality.of(context),
-                  textScaler: MediaQuery.textScalerOf(context),
-                );
-                var longest = 0.0;
-                for (final choice in ThemeChoice.values) {
-                  label.text = TextSpan(text: choice.label, style: labelStyle);
-                  label.layout();
-                  if (label.width > longest) longest = label.width;
-                }
-                label.dispose();
-                // Horizontal segments are equal width. Reserve the icon,
-                // an 8px gap and up to 28px of horizontal button padding.
-                final widthPerOption = longest.ceil() + iconSize + 8 + 28;
-                final fitsInRow =
-                    constraints.maxWidth >=
-                    widthPerOption * ThemeChoice.values.length;
-                return SizedBox(
-                  width: fitsInRow ? null : double.infinity,
-                  child: SegmentedButton<ThemeChoice>(
-                    key: const Key('theme-choice'),
-                    direction: fitsInRow ? Axis.horizontal : Axis.vertical,
-                    style: fitsInRow
-                        ? null
-                        : const ButtonStyle(
-                            shape: WidgetStatePropertyAll(
-                              RoundedRectangleBorder(
-                                borderRadius: BorderRadius.all(
-                                  Radius.circular(18),
-                                ),
-                              ),
-                            ),
-                          ),
-                    showSelectedIcon: false,
-                    segments: [
-                      for (final c in ThemeChoice.values)
-                        ButtonSegment(
-                          value: c,
-                          label: Text(c.label),
-                          icon: Icon(switch (c) {
-                            ThemeChoice.system =>
-                              Icons.brightness_auto_outlined,
-                            ThemeChoice.light => Icons.light_mode_outlined,
-                            ThemeChoice.dark => Icons.dark_mode_outlined,
-                          }),
-                        ),
-                    ],
-                    selected: {themeChoice},
-                    onSelectionChanged: (s) => changeTheme(s.first),
-                  ),
-                );
-              },
-            ),
-            if (view.themeError != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 8),
-                child: Text(
-                  view.themeError!,
-                  key: const Key('theme-save-error'),
-                  style: TextStyle(color: context.pal.danger),
-                ),
-              ),
-          ],
-        ),
-      ]),
-      settingsCard('Account tiles', [
-        SwitchListTile(
-          key: const Key('show-tile-tags'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Show tags on account tiles'),
-          value: showTags,
-          onChanged: view.loading || view.saving ? null : change,
-        ),
-        if (view.loading || view.saving) const LinearProgressIndicator(),
-        if (view.error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OtpNotice(
-              message: view.error!,
-              key: const Key('display-save-error'),
-              dismiss: OtpNoticeDismiss.manual,
-            ),
+      Semantics(
+        header: true,
+        child: Text(
+          'Theme',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: context.pal.ink,
           ),
-      ]),
+        ),
+      ),
+      const SizedBox(height: 8),
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final style = SegmentedButtonTheme.of(context).style;
+          final labelStyle =
+              style?.textStyle?.resolve({}) ??
+              Theme.of(context).textTheme.labelLarge;
+          final iconSize = style?.iconSize?.resolve({}) ?? 18.0;
+          final label = TextPainter(
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          );
+          var longest = 0.0;
+          for (final choice in ThemeChoice.values) {
+            label.text = TextSpan(text: choice.label, style: labelStyle);
+            label.layout();
+            if (label.width > longest) longest = label.width;
+          }
+          label.dispose();
+          // Horizontal segments are equal width. Reserve the icon,
+          // an 8px gap and up to 28px of horizontal button padding.
+          final widthPerOption = longest.ceil() + iconSize + 8 + 28;
+          final fitsInRow =
+              constraints.maxWidth >=
+              widthPerOption * ThemeChoice.values.length;
+          return Align(
+            alignment: Alignment.center,
+            child: SizedBox(
+              width: fitsInRow ? null : double.infinity,
+              child: SegmentedButton<ThemeChoice>(
+                key: const Key('theme-choice'),
+                direction: fitsInRow ? Axis.horizontal : Axis.vertical,
+                style: fitsInRow
+                    ? null
+                    : const ButtonStyle(
+                        shape: WidgetStatePropertyAll(
+                          RoundedRectangleBorder(
+                            borderRadius: BorderRadius.all(Radius.circular(18)),
+                          ),
+                        ),
+                      ),
+                showSelectedIcon: false,
+                segments: [
+                  for (final c in ThemeChoice.values)
+                    ButtonSegment(
+                      value: c,
+                      label: Text(c.label),
+                      icon: Icon(switch (c) {
+                        ThemeChoice.system => Icons.brightness_auto_outlined,
+                        ThemeChoice.light => Icons.light_mode_outlined,
+                        ThemeChoice.dark => Icons.dark_mode_outlined,
+                      }),
+                    ),
+                ],
+                selected: {themeChoice},
+                onSelectionChanged: (s) => changeTheme(s.first),
+              ),
+            ),
+          );
+        },
+      ),
+      if (view.themeError != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 8),
+          child: Text(
+            view.themeError!,
+            key: const Key('theme-save-error'),
+            style: TextStyle(color: context.pal.danger),
+          ),
+        ),
+      const SizedBox(height: 16),
+      SwitchListTile(
+        key: const Key('show-tile-tags'),
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Show tags on account tiles'),
+        value: showTags,
+        onChanged: view.loading || view.saving ? null : change,
+      ),
+      if (view.loading || view.saving) const LinearProgressIndicator(),
+      if (view.error != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: OtpNotice(
+            message: view.error!,
+            key: const Key('display-save-error'),
+            dismiss: OtpNoticeDismiss.manual,
+          ),
+        ),
     ],
   );
 }
