@@ -228,6 +228,16 @@ class _ProductShellState extends State<ProductShell>
         // Keep previously checked glyphs, but reject any in-flight generation
         // or clipboard request that spans a loss of focus.
         _localReadGeneration++;
+        // A scheduled read retired by blur never settled this period. Let
+        // the next foreground make one fresh attempt after the old read ends.
+        // Leave earlier failures and already accepted periods alone.
+        final interrupted = _pendingLocalPeriodTargets;
+        _pendingLocalPeriodTargets = null;
+        if (interrupted != null) {
+          for (final e in interrupted.entries) {
+            if (e.key.attempted == e.value) e.key.attempted = null;
+          }
+        }
         // A revoked foreground copy did not disprove the existing code. Its
         // late answer cannot alter the retained presentation or write a copy.
         for (final slot in _localPeriods.values) {
@@ -242,6 +252,7 @@ class _ProductShellState extends State<ProductShell>
   static const _localReadTimeout = Duration(seconds: 2);
   final _localPeriods = <String, _LocalPeriod>{};
   Future<LocalDisplayResult?>? _localReadInFlight;
+  Map<_LocalPeriod, int>? _pendingLocalPeriodTargets;
   final _localReadClock = Stopwatch()..start();
   int _nextInitialLocalAttempt = 0;
   int? _lastLocalWall;
@@ -274,6 +285,7 @@ class _ProductShellState extends State<ProductShell>
   void _clearLocalPeriods() {
     _localPeriodTimer?.cancel();
     _localPeriods.clear();
+    _pendingLocalPeriodTargets = null;
     _localPeriodOwner = null;
     _lastLocalWall = null;
     _nextInitialLocalAttempt = 0;
@@ -403,9 +415,13 @@ class _ProductShellState extends State<ProductShell>
       return;
     }
     if (initial) _nextInitialLocalAttempt = _localTick + 3000;
-    for (final e in targets.entries) {
-      _localPeriods[e.key]?.attempted = e.value;
+    final attempted = <_LocalPeriod, int>{
+      for (final e in targets.entries) _localPeriods[e.key]!: e.value,
+    };
+    for (final e in attempted.entries) {
+      e.key.attempted = e.value;
     }
+    _pendingLocalPeriodTargets = attempted;
     final generation = _localReadGeneration;
     LocalDisplayResult? answer;
     try {
@@ -419,6 +435,10 @@ class _ProductShellState extends State<ProductShell>
     } catch (_) {
       // Keep the already verified period, but never publish digits for a
       // period whose generation failed or timed out.
+    } finally {
+      if (identical(_pendingLocalPeriodTargets, attempted)) {
+        _pendingLocalPeriodTargets = null;
+      }
     }
     if (!mounted ||
         generation != _localReadGeneration ||
