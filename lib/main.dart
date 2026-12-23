@@ -1,3 +1,4 @@
+import 'account_security/modal_draft.dart';
 import 'adaptive_panel.dart';
 import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
@@ -251,101 +252,142 @@ class _ClientHomeState extends State<ClientHome> {
 
   Future<void> editEntry([AccountEntry? entry]) async {
     if (entry != null && !entry.manage) return;
-    final service = TextEditingController(text: entry?.service ?? '');
-    final account = TextEditingController(text: entry?.account ?? '');
     final form = GlobalKey<FormState>();
-    String? retainedId = entry?.serviceId, retainedHost = entry?.websiteHost;
-    String retainedLabel = entry?.service ?? '';
+    final draft = modalDraft((
+      service: entry?.service ?? '',
+      account: entry?.account ?? '',
+      retainedLabel: entry?.service ?? '',
+      serviceId: entry?.serviceId,
+      websiteHost: entry?.websiteHost,
+    ));
+    // The service field uses a controller only so the picker can repaint its
+    // text without rebuilding that field or its focus and selection.
+    final service = TextEditingController(text: entry?.service ?? '');
     final result = await showDialog<AccountEntry>(
       context: context,
-      builder: (context) => AlertDialog(
-        constraints: const BoxConstraints(maxWidth: 400),
-        title: dialogTitle(context, entry == null ? 'Add entry' : 'Edit entry'),
-        content: SingleChildScrollView(
-          child: Form(
-            key: form,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Fictional preview only. This does not create a real account, connect a source or add an authenticator key.',
-                ),
-                const SizedBox(height: 14),
-                if (entry == null)
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.search),
-                    label: const Text('Find a service'),
-                    onPressed: () async {
-                      final selected = await showDialog<PublicService>(
-                        context: context,
-                        builder: (_) => const PublicServicePicker(),
-                      );
-                      if (selected != null && context.mounted) {
-                        service.text = selected.name;
-                        retainedLabel = selected.name;
-                        retainedId = selected.id;
-                        retainedHost = selected.host;
-                      }
-                    },
+      builder: (_) => ProviderScope(
+        child: Consumer(
+          builder: (context, ref, _) {
+            final view = ref.watch(draft);
+            ref.listen(draft.select((value) => value.service), (_, value) {
+              if (service.text != value) service.text = value;
+            });
+            return AlertDialog(
+              constraints: const BoxConstraints(maxWidth: 400),
+              title: dialogTitle(
+                context,
+                entry == null ? 'Add entry' : 'Edit entry',
+              ),
+              content: SingleChildScrollView(
+                child: Form(
+                  key: form,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Fictional preview only. This does not create a real account, connect a source or add an authenticator key.',
+                      ),
+                      const SizedBox(height: 14),
+                      if (entry == null)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.search),
+                          label: const Text('Find a service'),
+                          onPressed: () async {
+                            final selected = await showDialog<PublicService>(
+                              context: context,
+                              builder: (_) => const PublicServicePicker(),
+                            );
+                            if (selected != null && context.mounted) {
+                              final view = ref.read(draft);
+                              ref.read(draft.notifier).update((
+                                service: selected.name,
+                                account: view.account,
+                                retainedLabel: selected.name,
+                                serviceId: selected.id,
+                                websiteHost: selected.host,
+                              ));
+                            }
+                          },
+                        ),
+                      TextFormField(
+                        controller: service,
+                        onChanged: (value) {
+                          final view = ref.read(draft);
+                          ref.read(draft.notifier).update((
+                            service: value,
+                            account: view.account,
+                            retainedLabel: view.retainedLabel,
+                            serviceId: value == view.retainedLabel
+                                ? view.serviceId
+                                : null,
+                            websiteHost: value == view.retainedLabel
+                                ? view.websiteHost
+                                : null,
+                          ));
+                        },
+                        maxLength: 120,
+                        decoration: const InputDecoration(
+                          labelText: 'Service or entry label',
+                        ),
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Enter a service or label.'
+                            : null,
+                      ),
+                      TextFormField(
+                        initialValue: view.account,
+                        onChanged: (value) {
+                          final view = ref.read(draft);
+                          ref.read(draft.notifier).update((
+                            service: view.service,
+                            account: value,
+                            retainedLabel: view.retainedLabel,
+                            serviceId: view.serviceId,
+                            websiteHost: view.websiteHost,
+                          ));
+                        },
+                        maxLength: 120,
+                        decoration: const InputDecoration(
+                          labelText: 'Username or login (optional)',
+                        ),
+                      ),
+                    ],
                   ),
-                TextFormField(
-                  controller: service,
-                  onChanged: (value) {
-                    if (value != retainedLabel) {
-                      retainedId = null;
-                      retainedHost = null;
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    if (form.currentState!.validate()) {
+                      final view = ref.read(draft);
+                      Navigator.pop(
+                        context,
+                        AccountEntry(
+                          entry?.id ?? 'demo-${++entrySequence}',
+                          view.service.trim(),
+                          view.account.trim(),
+                          true,
+                          serviceId: view.serviceId,
+                          websiteHost: view.websiteHost,
+                        ),
+                      );
                     }
                   },
-                  maxLength: 120,
-                  decoration: const InputDecoration(
-                    labelText: 'Service or entry label',
-                  ),
-                  validator: (v) => v == null || v.trim().isEmpty
-                      ? 'Enter a service or label.'
-                      : null,
-                ),
-                TextFormField(
-                  controller: account,
-                  maxLength: 120,
-                  decoration: const InputDecoration(
-                    labelText: 'Username or login (optional)',
-                  ),
+                  child: Text(entry == null ? 'Create entry' : 'Save changes'),
                 ),
               ],
-            ),
-          ),
+            );
+          },
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (form.currentState!.validate()) {
-                Navigator.pop(
-                  context,
-                  AccountEntry(
-                    entry?.id ?? 'demo-${++entrySequence}',
-                    service.text.trim(),
-                    account.text.trim(),
-                    true,
-                    serviceId: retainedId,
-                    websiteHost: retainedHost,
-                  ),
-                );
-              }
-            },
-            child: Text(entry == null ? 'Create entry' : 'Save changes'),
-          ),
-        ],
       ),
     );
     // Dispose after the dialog's closing animation releases its text fields.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     service.dispose();
-    account.dispose();
     if (result != null && mounted) {
       _actions.save(result, replacing: entry != null);
     }

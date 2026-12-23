@@ -69,6 +69,20 @@ class _NativeOfflineView extends ConsumerStatefulWidget {
       _NativeOfflineSettingState();
 }
 
+// Sample only for this confirmation, after the existing workspace proof.
+// The immutable result never changes what an already-open dialog asks to do.
+final _offlineOffWarning = Provider.autoDispose
+    .family<({int pending, bool retainsKeys}), (NativeOfflineSetting, Object)>((
+      ref,
+      request,
+    ) {
+      final config = request.$1;
+      return (
+        pending: config.pendingOfflineWork?.call() ?? 0,
+        retainsKeys: config.pendingOfflineKeys?.call() ?? false,
+      );
+    });
+
 typedef _ReadinessProof = ({String owner, bool ready});
 
 typedef _RowState = ({
@@ -257,8 +271,9 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         enrollment.owner == owner;
     final proof = capture == null ? null : await capture();
     if (!mounted || !current() || (capture != null && proof == null)) return;
-    final pending = config.pendingOfflineWork?.call() ?? 0;
-    final keys = config.pendingOfflineKeys?.call() ?? false;
+    final (:pending, retainsKeys: keys) = ref.read(
+      _offlineOffWarning((config, Object())),
+    );
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(

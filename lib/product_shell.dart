@@ -715,6 +715,11 @@ class _ProductShellState extends State<ProductShell>
   }
 
   final _codesProviders = ProviderContainer();
+
+  /// Freeze what the user was shown when a confirmation or picker opened.
+  /// The command still revalidates against live controller state after it closes.
+  List<ManagedEntry> _dialogEntries(ReadWorkspaceController controller) =>
+      _codesProviders.read(codesWorkspace(controller)).data.entries;
   CodesInteraction get _interaction =>
       _codesProviders.read(codesInteraction.notifier);
   CodesInteractionView get _interactionView =>
@@ -1341,7 +1346,7 @@ class _ProductShellState extends State<ProductShell>
         !review.retained(widget.clock())) {
       return;
     }
-    final owned = widget.controller.store.entries
+    final owned = _dialogEntries(widget.controller)
         .where((e) => e.manage)
         .toList();
     final entry = await showDialog<ManagedEntry>(
@@ -2363,7 +2368,9 @@ class _ProductShellState extends State<ProductShell>
       }
       return;
     }
-    final owned = store.entries.where((e) => e.manage).toList();
+    final owned = _dialogEntries(widget.controller)
+        .where((e) => e.manage)
+        .toList();
     final target = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -2669,7 +2676,7 @@ class _ProductShellState extends State<ProductShell>
           entry.service == saved.service &&
           entry.account == saved.account,
     );
-    final rows = controller.store.entries
+    final rows = _dialogEntries(controller)
         .where((e) => selection.contains(e.id))
         .toList();
     if (!current() || rows.isEmpty || !_interaction.beginRemoval()) return;

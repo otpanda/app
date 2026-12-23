@@ -5,6 +5,7 @@ import 'account_security/listenable_projection.dart';
 import 'account_security/settings_presentation.dart';
 import 'account_security/profile_presentation.dart';
 import 'codes_frequency.dart';
+import 'codes/workspace_presentation.dart';
 import 'local_codes_display.dart';
 import 'otp_error_message.dart';
 import 'otp_error.dart';
@@ -78,6 +79,16 @@ import 'session_contract.dart';
 import 'main_page_batch.dart';
 import 'settings_hub.dart';
 import 'offline_gate.dart';
+
+// Each confirmation samples the current count once, without keeping a second
+// mutable copy or changing what the user has already been asked to accept.
+final _signOutWarningCount = Provider.autoDispose
+    .family<int, (BrowserSessionBridge, Object)>((ref, request) {
+      final bridge = request.$1;
+      return bridge is UnsyncedWorkBridge
+          ? (bridge as UnsyncedWorkBridge).unsyncedCount
+          : 0;
+    });
 
 // One static, state-neutral description: it never loads, so it is never
 // skeletonized and never reserves height for a longer variant. Only the
@@ -2586,7 +2597,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return;
     }
     final epoch = revision;
-    final owned = store.entries.where((entry) => entry.manage).toList();
+    final owned = _settingsProviders
+        .read(codesWorkspace(workspace))
+        .data
+        .entries
+        .where((entry) => entry.manage)
+        .toList();
     final target = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -2681,10 +2697,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// Asks before signing out when changes have not synced yet, because signing
   /// out throws them away. Returns true to go ahead.
   Future<bool> confirmSignOutWithUnsynced() async {
-    final b = bridge;
-    final n = b is UnsyncedWorkBridge
-        ? (b as UnsyncedWorkBridge).unsyncedCount
-        : 0;
+    final n = _settingsProviders.read(_signOutWarningCount((bridge, Object())));
     if (n <= 0) return true;
     final go = await showDialog<bool>(
       context: context,

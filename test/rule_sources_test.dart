@@ -19,8 +19,10 @@ class Rules implements RuleBridge {
   String state = 'idle';
   int sends = 0, begins = 0, deletes = 0, reads = 0;
   bool empty = false;
+  String? activePhrase;
   Completer<void>? readGate, prepareGate, confirmGate;
   String result = 'applied';
+  Map<String, dynamic>? preparedTarget;
   @override
   Future<String> rulesCapabilities() async => capability;
   String capability = rulesAvailableJson;
@@ -38,8 +40,8 @@ class Rules implements RuleBridge {
           'sourceLabel': 'Personal Gmail',
           'kind': 'gmail',
           'sender': 'noreply@bank.example',
-          'basis': 'template',
-          'phrase': null,
+          'basis': activePhrase == null ? 'template' : 'phrase',
+          'phrase': activePhrase,
           'status': 'active',
         },
         {
@@ -67,7 +69,8 @@ class Rules implements RuleBridge {
     begins++;
     await prepareGate?.future;
     state = 'confirm';
-    final t = jsonDecode(target);
+    final t = jsonDecode(target) as Map<String, dynamic>;
+    preparedTarget = t;
     return jsonEncode({
       'operation': t['operation'] == 'resume' ? 'rule-resume' : 'rule-edit',
       'entryId': 'entry',
@@ -153,6 +156,62 @@ void main() {
       );
     },
   );
+  testWidgets('matching draft prepares only the latest reviewed phrase', (
+    t,
+  ) async {
+    final b = Rules()..activePhrase = 'shop';
+    final capture = Platform.environment['RULES_SHOTS'] != null;
+    final key = GlobalKey();
+    if (capture) await t.binding.setSurfaceSize(const Size(390, 760));
+    addTearDown(() async {
+      if (capture) await t.binding.setSurfaceSize(null);
+    });
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: key,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(fontFamily: 'Figtree'),
+          home: Scaffold(
+            body: EntryRuleSources(bridge: b, entryId: 'entry'),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final change = find.text('Change match').last;
+    await t.tap(change);
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TextField>(find.byType(TextField)).controller?.text,
+      'shop',
+    );
+    await t.enterText(find.byType(TextField), 'Canceled');
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(b.begins, 0);
+    await t.tap(change);
+    await t.pumpAndSettle();
+    expect(find.text('Canceled'), findsNothing);
+    await t.enterText(find.byType(TextField), '  Weekend Sale  ');
+    if (capture) {
+      await t.pumpAndSettle();
+      final boundary =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      await t.runAsync(() async {
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('/downloads/otp669-rule-matching-draft.png')
+            .writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.tap(find.text('Review change'));
+    await t.pumpAndSettle();
+    expect(b.preparedTarget?['phrase'], 'weekend sale');
+    expect(b.sends, 0);
+  });
+
   testWidgets(
     'unknown reopen never begins a replacement and paused result never says confirmed',
     (t) async {

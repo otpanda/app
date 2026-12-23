@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'account_security/modal_draft.dart';
 import 'browser_session_contract.dart';
 import 'codes/rule_sources_presentation.dart';
 import 'rule_action_dialog.dart';
@@ -152,38 +153,47 @@ class _EntryRuleSourcesState extends State<EntryRuleSources> {
     }
     String? phrase;
     if (op == 'edit') {
-      final input = TextEditingController(text: r['phrase'] ?? '');
+      final draft = modalDraft(r['phrase'] as String? ?? '');
       final value = await showDialog<String>(
         context: context,
-        builder: (c) => AlertDialog(
-          title: const Text('Change matching basis'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Set a phrase, or leave blank to restore the saved template. A phrase can match other message templates.',
-              ),
-              TextField(
-                controller: input,
-                maxLength: 120,
-                decoration: const InputDecoration(labelText: 'Matching phrase'),
-              ),
-            ],
+        builder: (_) => ProviderScope(
+          child: Consumer(
+            builder: (c, ref, _) {
+              ref.watch(draft);
+              return AlertDialog(
+                title: const Text('Change matching basis'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Set a phrase, or leave blank to restore the saved template. A phrase can match other message templates.',
+                    ),
+                    TextFormField(
+                      initialValue: ref.read(draft),
+                      onChanged: ref.read(draft.notifier).update,
+                      maxLength: 120,
+                      decoration: const InputDecoration(
+                        labelText: 'Matching phrase',
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(c),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(c, ref.read(draft).trim()),
+                    child: const Text('Review change'),
+                  ),
+                ],
+              );
+            },
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(c, input.text.trim()),
-              child: const Text('Review change'),
-            ),
-          ],
         ),
       );
-      input.dispose();
       if (value == null || !canReview()) return;
       phrase = value.isEmpty ? null : value.toLowerCase();
     }

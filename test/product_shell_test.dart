@@ -2145,6 +2145,82 @@ void main() {
     },
   );
 
+  testWidgets(
+    'bulk removal reviews the shown labels and refuses a later rename',
+    (t) async {
+      final tr = RemovalFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      final controller = ReadWorkspaceController(bridge: tr, clock: () => now);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      await t.pumpWidget(
+        MaterialApp(
+          home: ProductShell(
+            controller: controller,
+            onSignedOut: () {},
+            onCopyAssigned: (_) async {},
+            onCopyPrivate: (_) async {},
+            clock: () => now,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Alpha'));
+      await t.pumpAndSettle();
+      final open = find.byKey(const Key('selection-delete'));
+      final confirm = find.byKey(const Key('selection-delete-confirm'));
+      await t.tap(open);
+      await t.pumpAndSettle();
+      expect(
+        find.textContaining('Alpha (me): delete owned account'),
+        findsOneWidget,
+      );
+
+      controller.applyEntryEdit('a', service: 'Renamed');
+      await t.pumpAndSettle();
+      expect(
+        find.textContaining('Alpha (me): delete owned account'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Renamed (me): delete owned account'),
+        findsNothing,
+      );
+      await t.tap(confirm);
+      await t.pumpAndSettle();
+      expect(tr.calls2, isEmpty);
+      expect(
+        find.text(
+          'The selected accounts changed. Review the selection before trying again.',
+        ),
+        findsOneWidget,
+      );
+
+      ScaffoldMessenger.of(t.element(find.byType(ProductShell)))
+          .removeCurrentSnackBar();
+      await t.pumpAndSettle();
+      await t.tap(open);
+      await t.pumpAndSettle();
+      expect(
+        find.textContaining('Renamed (me): delete owned account'),
+        findsOneWidget,
+      );
+      await t.tap(confirm);
+      await t.pumpAndSettle();
+      expect(tr.calls2, ['delete a']);
+    },
+  );
+
   testWidgets('partial selection failure hides only confirmed removals', (
     t,
   ) async {

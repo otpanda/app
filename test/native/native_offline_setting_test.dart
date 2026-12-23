@@ -195,6 +195,44 @@ void main() {
     expect(switchValue(t), isTrue);
   });
 
+  testWidgets('Off warning samples the current queue for each opening', (
+    t,
+  ) async {
+    var pending = 1;
+    var keys = true;
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.runAsync(c.setUp);
+    await pump(
+      t,
+      c,
+      readiness: (_) async => true,
+      pendingOfflineWork: () => pending,
+      pendingOfflineKeys: () => keys,
+    );
+    await t.pumpAndSettle();
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(
+      find.textContaining('1 change made on this device has'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('encrypted for upload only'), findsOneWidget);
+
+    pending = 0;
+    keys = false;
+    await t.pump();
+    expect(find.textContaining('encrypted for upload only'), findsOneWidget);
+    await t.tap(find.byKey(const Key('offline-off-cancel')));
+    await t.pumpAndSettle();
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(find.textContaining('not reached the server'), findsNothing);
+    expect(find.byKey(const Key('offline-off-confirm')), findsOneWidget);
+    expect(find.byKey(const Key('offline-off-sync')), findsNothing);
+    expect(erased, isEmpty);
+  });
+
   testWidgets('confirming off deletes the offline copies on this device', (
     t,
   ) async {
