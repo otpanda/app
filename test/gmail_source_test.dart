@@ -24,7 +24,7 @@ class Bridge implements GmailSourceBridge, RuleBridge {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 
   bool ready = false, passkey = false;
-  bool blocked = false;
+  bool blocked = false, delayed = false;
   int connects = 0, checks = 0, pending = 0, skipped = 0, leftover = 0;
   GmailDisconnectResult result = const GmailDisconnectResult(
     disconnected: true,
@@ -40,6 +40,7 @@ class Bridge implements GmailSourceBridge, RuleBridge {
         'ready': ready,
         'passkeyRequired': passkey,
         'pending': pending,
+        'full': delayed,
         'skipped': {'too_large': skipped},
         'lifecycleBlocked': blocked,
         'leftoverLabels': leftover,
@@ -77,6 +78,7 @@ void main() {
     t,
   ) async {
     final b = Bridge()
+      ..ready = true
       ..pending = 1
       ..skipped = 1;
     await t.pumpWidget(
@@ -85,21 +87,36 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.textContaining('1 message is waiting'), findsOneWidget);
     expect(
-      find.textContaining('1 message in the last 8 days was not collected'),
+      find.text(
+        'Collect codes from a Gmail inbox. Google sign-in is separate.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('1 message waiting. OTPanda retries automatically.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Skipped 1 message in the last 8 days: too large or invalid.'),
       findsOneWidget,
     );
     b.pending = 2;
     b.skipped = 2;
+    b.delayed = true;
     expect(b.checks, 1, reason: 'no timer read');
     await t.pump(const Duration(seconds: 95));
     expect(b.checks, 1, reason: 'still no timer read');
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await t.pumpAndSettle();
-    expect(find.textContaining('2 messages are waiting'), findsOneWidget);
     expect(
-      find.textContaining('2 messages in the last 8 days were not collected'),
+      find.text(
+        'Collection delayed: 2 messages waiting. OTPanda retries automatically.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Skipped 2 messages in the last 8 days: too large or invalid.'),
       findsOneWidget,
     );
     await t.pumpWidget(const MaterialApp(home: SizedBox()));
