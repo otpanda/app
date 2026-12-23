@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'browser_session_contract.dart';
@@ -34,7 +35,13 @@ class ClientApprovalRequest {
           ms is! int) {
         continue;
       }
-      out.add(ClientApprovalRequest(id, c.cast<String>(), ms));
+      out.add(
+        ClientApprovalRequest(
+          id,
+          List<String>.unmodifiable(c.cast<String>()),
+          ms,
+        ),
+      );
     }
     return out;
   }
@@ -48,7 +55,7 @@ class ClientApprovalRequest {
 /// Below this width the request card stacks its buttons under the text.
 const _wideCard = 520.0;
 
-class ClientSecondFactorPending extends StatefulWidget {
+class ClientSecondFactorPending extends StatelessWidget {
   const ClientSecondFactorPending({
     super.key,
     required this.approver,
@@ -56,196 +63,306 @@ class ClientSecondFactorPending extends StatefulWidget {
   });
   final ClientApprovalBridge approver;
   final RealtimeBridge realtime;
+
   @override
-  State<ClientSecondFactorPending> createState() => _State();
+  Widget build(BuildContext context) => _ClientApprovalScope(
+    key: ValueKey((approver, realtime)),
+    approver: approver,
+    realtime: realtime,
+  );
 }
 
-class _State extends State<ClientSecondFactorPending>
-    with WidgetsBindingObserver {
-  List<ClientApprovalRequest> requests = [];
+class _ClientApprovalScope extends StatefulWidget {
+  const _ClientApprovalScope({
+    super.key,
+    required this.approver,
+    required this.realtime,
+  });
+  final ClientApprovalBridge approver;
+  final RealtimeBridge realtime;
+
+  @override
+  State<_ClientApprovalScope> createState() => _State();
+}
+
+typedef _ClientApprovalView = ({
+  List<ClientApprovalRequest> requests,
+  ({String message, OtpNoticeSeverity severity})? notice,
+  bool refreshFailed,
+  Set<String> busy,
+});
+
+final _clientApprovalPresentation =
+    NotifierProvider<_ClientApprovalPresentation, _ClientApprovalView>(
+      _ClientApprovalPresentation.new,
+    );
+
+final class _ClientApprovalPresentation extends Notifier<_ClientApprovalView> {
+  @override
+  _ClientApprovalView build() =>
+      (requests: const [], notice: null, refreshFailed: false, busy: const {});
+
+  void refresh(List<ClientApprovalRequest>? requests) => state = (
+    requests: requests == null ? state.requests : List.unmodifiable(requests),
+    notice: state.notice,
+    refreshFailed: requests == null,
+    busy: state.busy,
+  );
+
+  bool hasMatch(ClientApprovalRequest r) => state.requests.any(
+    (q) =>
+        q.pendingId == r.pendingId &&
+        q.choices.join(',') == r.choices.join(','),
+  );
+
+  bool begin(ClientApprovalRequest r) {
+    if (state.busy.contains(r.pendingId) || !hasMatch(r)) return false;
+    _setBusy({...state.busy, r.pendingId});
+    return true;
+  }
+
+  void finish(String id) => _setBusy({...state.busy}..remove(id));
+
+  void _setBusy(Set<String> busy) => state = (
+    requests: state.requests,
+    notice: state.notice,
+    refreshFailed: state.refreshFailed,
+    busy: Set.unmodifiable(busy),
+  );
+
+  void show(
+    String? message, [
+    OtpNoticeSeverity severity = OtpNoticeSeverity.info,
+  ]) => state = (
+    requests: state.requests,
+    notice: message == null ? null : (message: message, severity: severity),
+    refreshFailed: state.refreshFailed,
+    busy: state.busy,
+  );
+}
+
+class _State extends State<_ClientApprovalScope> with WidgetsBindingObserver {
+  final _providers = ProviderContainer();
+  _ClientApprovalPresentation get _view =>
+      _providers.read(_clientApprovalPresentation.notifier);
+  _ClientApprovalView get _state =>
+      _providers.read(_clientApprovalPresentation);
   void Function()? stop;
   Timer? refetch;
-  bool loading = false, disposed = false, again = false, foreground = true;
+  Completer<void>? _reads;
+  bool _choosing = false;
+  bool disposed = false, again = false, foreground = true;
   int generation = 0;
-  String? notice;
-  OtpNoticeSeverity noticeSeverity = OtpNoticeSeverity.info;
-  bool refreshFailed = false;
-  @override
-  void didUpdateWidget(ClientSecondFactorPending old) {
-    super.didUpdateWidget(old);
-    // A replaced approver (account switch, new session) must never keep the old
-    // account's rows or callbacks: drop rows, invalidate in-flight loads, resubscribe.
-    if (!identical(old.approver, widget.approver) ||
-        !identical(old.realtime, widget.realtime)) {
-      generation++;
-      refetch?.cancel();
-      requests = [];
-      notice = null;
-      refreshFailed = false;
-      loading = false;
-      again = false;
-      listen();
-    }
-  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    listen();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    foreground =
+        lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
+    // The retired scope releases its realtime listener before a replacement
+    // mounts a new one, including when both use the same adapter.
+    scheduleMicrotask(() {
+      if (mounted && !disposed && foreground && stop == null) listen();
+    });
+  }
+
+  void _unlisten() {
+    ++generation;
+    refetch?.cancel();
+    final cancel = stop;
+    stop = null;
+    cancel?.call();
   }
 
   void listen() {
-    stop?.call();
+    _unlisten();
+    final active = generation;
     stop = widget.realtime.realtimeSubscribe((reason) {
-      if (reason == 'changed' || reason == 'connect') unawaited(load());
+      if (generation == active &&
+          (reason == 'changed' || reason == 'connect')) {
+        unawaited(load());
+      }
     });
     unawaited(load());
   }
 
   Future<void> load() async {
     if (disposed || !foreground) return;
-    if (loading) {
+    final active = _reads;
+    if (active != null) {
       again = true;
-      return;
+      return active.future;
     }
-    final current = generation;
-    loading = true;
+    final done = _reads = Completer<void>();
     try {
-      final rows = ClientApprovalRequest.parse(
-        await widget.approver.clientApproval('status'),
-      );
-      if (mounted && foreground && generation == current) {
-        setState(() {
-          requests = rows;
-          refreshFailed = false;
-        });
-        refetch?.cancel();
-        if (rows.isNotEmpty) {
-          final soonest = rows
-              .map((r) => r.expiresInMs)
-              .reduce((a, b) => a < b ? a : b);
-          refetch = Timer(
-            Duration(milliseconds: soonest < 1000 ? 1000 : soonest + 500),
-            () => unawaited(load()),
-          );
-        }
-      }
-    } catch (_) {
-      // Keep the rows already shown: a failed refresh must not silently drop a
-      // live request. Mark it, and retry soon without changing anything.
-      if (mounted && generation == current) {
-        setState(() => refreshFailed = true);
-        refetch?.cancel();
-        refetch = Timer(const Duration(seconds: 15), () => unawaited(load()));
-      }
-    } finally {
-      if (generation == current) loading = false;
-      if (again && !disposed && foreground) {
+      do {
         again = false;
-        unawaited(load());
-      }
+        final current = generation;
+        List<ClientApprovalRequest>? rows;
+        try {
+          rows = ClientApprovalRequest.parse(
+            await widget.approver.clientApproval('status'),
+          );
+        } catch (_) {
+          // Keep the last live rows while the status cannot be confirmed.
+        }
+        if (mounted && !disposed && foreground && current == generation) {
+          _view.refresh(rows);
+          refetch?.cancel();
+          final delay = rows == null
+              ? const Duration(seconds: 15)
+              : rows.isEmpty
+              ? null
+              : _refetchDelay(rows);
+          if (delay != null) {
+            refetch = Timer(delay, () {
+              if (generation == current) unawaited(load());
+            });
+          }
+        }
+      } while (again && !disposed && foreground);
+    } finally {
+      _reads = null;
+      done.complete();
     }
+  }
+
+  Duration _refetchDelay(List<ClientApprovalRequest> rows) {
+    final soonest = rows
+        .map((r) => r.expiresInMs)
+        .reduce((a, b) => a < b ? a : b);
+    return Duration(milliseconds: soonest < 1000 ? 1000 : soonest + 500);
   }
 
   Future<void> decide(ClientApprovalRequest r, String? number) async {
     final current = generation;
-    String result;
+    if (!mounted || !foreground || !_view.begin(r)) return;
     try {
-      result = await widget.approver.clientApproval(
-        number == null ? 'deny' : 'approve',
-        r.pendingId,
-        number ?? '',
-      );
-    } catch (_) {
-      result = 'error';
-    }
-    if (!mounted || generation != current) return;
-    // An unknown outcome is never presented as expired or denied: refetch and
-    // say only what the server shows.
-    setState(() {
-      notice = switch (result) {
-        'approved' => 'Approved. The other device will sign in.',
-        'denied' =>
-          number == null
-              ? 'Request denied.'
-              : 'Wrong number. The request was denied.',
-        _ => null,
-      };
-      noticeSeverity = switch (result) {
-        'approved' => OtpNoticeSeverity.success,
-        'denied' when number != null => OtpNoticeSeverity.warning,
-        _ => OtpNoticeSeverity.info,
-      };
-    });
-    await load();
-    if (!mounted || generation != current) return;
-    if (result == 'error') {
-      final still = requests.any((q) => q.pendingId == r.pendingId);
-      setState(() {
-        notice = still
-            ? 'Could not reach the server. The request is still waiting; try again.'
-            : refreshFailed
-            ? 'Could not confirm the result. Check your connection.'
-            : 'This request is no longer pending.';
-        noticeSeverity = still || refreshFailed
-            ? OtpNoticeSeverity.error
-            : OtpNoticeSeverity.info;
-      });
+      String result;
+      try {
+        result = await widget.approver.clientApproval(
+          number == null ? 'deny' : 'approve',
+          r.pendingId,
+          number ?? '',
+        );
+      } catch (_) {
+        result = 'error';
+      }
+      if (!mounted || generation != current) return;
+      switch (result) {
+        case 'approved':
+          _view.show(
+            'Approved. The other device will sign in.',
+            OtpNoticeSeverity.success,
+          );
+        case 'denied':
+          if (number == null) {
+            _view.show('Request denied.');
+          } else {
+            _view.show(
+              'Wrong number. The request was denied.',
+              OtpNoticeSeverity.warning,
+            );
+          }
+        default:
+          _view.show(null);
+      }
+      // The load coalescer waits for the trailing status read if a poll was
+      // already in flight. An uncertain command no longer interprets old rows
+      // as post-decision confirmation.
+      await load();
+      if (!mounted || generation != current || result != 'error') return;
+      final view = _state;
+      final still = view.requests.any((q) => q.pendingId == r.pendingId);
+      if (view.refreshFailed) {
+        _view.show(
+          'Could not reach the server to confirm the result. Check your connection.',
+          OtpNoticeSeverity.error,
+        );
+      } else if (still) {
+        _view.show(
+          'Could not confirm the decision. The request is still waiting; try again.',
+          OtpNoticeSeverity.error,
+        );
+      } else {
+        _view.show('This request is no longer pending.');
+      }
+    } finally {
+      if (mounted) _view.finish(r.pendingId);
     }
   }
 
   Future<void> open(ClientApprovalRequest r) async {
-    final pick = await showDialog<String?>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text(
-          'Which number is on the other screen?',
-          textAlign: TextAlign.center,
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: Row(
-            children: [
-              for (var k = 0; k < r.choices.length; k++) ...[
-                if (k > 0) const SizedBox(width: 8),
-                Expanded(
-                  child: FilledButton(
-                    key: ValueKey('choice-${r.choices[k]}'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 72),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    onPressed: () => Navigator.of(c).pop(r.choices[k]),
-                    // One line always: shrink the digits rather than wrap.
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        r.choices[k],
-                        maxLines: 1,
-                        softWrap: false,
-                        style: const TextStyle(
-                          fontSize: 36,
-                          fontWeight: FontWeight.w800,
+    if (!mounted ||
+        !foreground ||
+        _choosing ||
+        !_view.hasMatch(r) ||
+        _state.busy.contains(r.pendingId)) {
+      return;
+    }
+    final current = generation;
+    _choosing = true;
+    String? pick;
+    try {
+      pick = await showDialog<String?>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text(
+            'Which number is on the other screen?',
+            textAlign: TextAlign.center,
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 80,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var k = 0; k < r.choices.length; k++) ...[
+                  if (k > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      key: ValueKey('choice-${r.choices[k]}'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 72),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: () => Navigator.of(c).pop(r.choices[k]),
+                      // One line always: shrink the digits rather than wrap.
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          r.choices[k],
+                          maxLines: 1,
+                          softWrap: false,
+                          style: const TextStyle(
+                            fontSize: 36,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
+          actions: [
+            TextButton(
+              key: const ValueKey('deny-request'),
+              onPressed: () => Navigator.of(c).pop(''),
+              child: const Text('Deny'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            key: const ValueKey('deny-request'),
-            onPressed: () => Navigator.of(c).pop(''),
-            child: const Text('Deny'),
-          ),
-        ],
-      ),
-    );
-    if (pick == null) return;
+      );
+    } finally {
+      _choosing = false;
+    }
+    if (pick == null || !mounted || current != generation) return;
     await decide(r, pick.isEmpty ? null : pick);
   }
 
@@ -256,26 +373,31 @@ class _State extends State<ClientSecondFactorPending>
       listen();
     } else if (state != AppLifecycleState.inactive) {
       foreground = false;
-      generation++;
-      refetch?.cancel();
-      stop?.call();
-      stop = null;
+      _unlisten();
     }
   }
 
   @override
   void dispose() {
     disposed = true;
-    refetch?.cancel();
-    stop?.call();
+    _unlisten();
     WidgetsBinding.instance.removeObserver(this);
+    _providers.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(ref.watch(_clientApprovalPresentation)),
+    ),
+  );
+
+  Widget _build(_ClientApprovalView view) => Column(
     children: [
-      if (refreshFailed)
+      if (view.refreshFailed)
         const Padding(
           padding: EdgeInsets.only(bottom: 8),
           child: OtpNotice(
@@ -285,30 +407,36 @@ class _State extends State<ClientSecondFactorPending>
             dismiss: OtpNoticeDismiss.manual,
           ),
         ),
-      if (notice != null)
+      if (view.notice case final notice?)
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: OtpNotice(
             key: const ValueKey('client-approval-notice'),
-            severity: noticeSeverity,
-            message: notice!,
+            severity: notice.severity,
+            message: notice.message,
             dismiss: OtpNoticeDismiss.manual,
-            onDismiss: () => setState(() => notice = null),
+            onDismiss: () {
+              if (mounted) _view.show(null);
+            },
           ),
         ),
-      for (final r in requests)
+      for (final r in view.requests)
         LayoutBuilder(
           key: ValueKey('client-approval-${r.pendingId}'),
           builder: (context, box) {
             final actions = [
               TextButton(
                 key: const ValueKey('card-deny'),
-                onPressed: () => decide(r, null),
+                onPressed: view.busy.contains(r.pendingId)
+                    ? null
+                    : () => decide(r, null),
                 child: const Text('Deny'),
               ),
               FilledButton(
                 key: const ValueKey('card-approve'),
-                onPressed: () => open(r),
+                onPressed: view.busy.contains(r.pendingId)
+                    ? null
+                    : () => open(r),
                 child: const Text('Approve'),
               ),
             ];

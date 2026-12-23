@@ -392,6 +392,31 @@ class LocalLockController extends ChangeNotifier {
   }
 }
 
+typedef _LockPresentation = ({
+  bool ready,
+  bool locked,
+  bool busy,
+  bool failed,
+  bool deviceUnavailable,
+  bool passkeyAttempted,
+  bool canPasskey,
+  String? error,
+});
+
+final _localLockPresentation =
+    Provider.family<_LockPresentation, LocalLockController>(
+      (ref, controller) => (
+        ready: controller.ready,
+        locked: controller.locked,
+        busy: controller.busy,
+        failed: controller.failed,
+        deviceUnavailable: controller.deviceUnavailable,
+        passkeyAttempted: controller.passkeyAttempted,
+        canPasskey: controller.recovery != null,
+        error: controller.error,
+      ),
+    );
+
 class NativeAppLock extends StatefulWidget {
   const NativeAppLock({
     super.key,
@@ -411,15 +436,67 @@ class NativeAppLock extends StatefulWidget {
 
 class _NativeAppLockState extends State<NativeAppLock>
     with WidgetsBindingObserver {
+  LocalLockController? _promptQueued;
+  ProviderContainer _providers = ProviderContainer();
+
+  void _controllerChanged() {
+    // Do not defer the curtain to a later frame. The provider snapshot is
+    // invalidated synchronously and sampled by the next render. The display
+    // does not keep a second lock flag or change the controller.
+    if (!mounted) return;
+    _providers.invalidate(_localLockPresentation(widget.controller));
+    setState(() {});
+    _schedulePrompt();
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.controller.load();
+    widget.controller.addListener(_controllerChanged);
+    unawaited(widget.controller.load());
+  }
+
+  @override
+  void didUpdateWidget(NativeAppLock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_controllerChanged);
+      widget.controller.addListener(_controllerChanged);
+      _providers.dispose();
+      _providers = ProviderContainer();
+      _promptQueued = null;
+      if (!widget.controller.ready) unawaited(widget.controller.load());
+    }
+    _schedulePrompt();
+  }
+
+  void _schedulePrompt() {
+    final controller = widget.controller;
+    if (!widget.autoUnlock ||
+        !controller.ready ||
+        !controller.locked ||
+        identical(_promptQueued, controller)) {
+      return;
+    }
+    _promptQueued = controller;
+    // This is an operation, not a display transition. A lifecycle notification
+    // can make the same lock view eligible again after the app comes back.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (identical(_promptQueued, controller)) _promptQueued = null;
+      if (mounted &&
+          widget.autoUnlock &&
+          identical(widget.controller, controller)) {
+        unawaited(controller.autoUnlock());
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_controllerChanged);
+    _providers.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -434,75 +511,73 @@ class _NativeAppLockState extends State<NativeAppLock>
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.controller,
-    builder: (context, _) {
-      final c = widget.controller;
-      final hide = !c.ready || c.locked;
-      if (hide && c.ready && widget.autoUnlock) {
-        // Idempotent per lock entry; see LocalLockController.autoUnlock.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.controller.autoUnlock();
-        });
-      }
-      return Directionality(
-        textDirection: TextDirection.ltr,
-        child: Stack(
-          children: [
-            Offstage(offstage: hide, child: widget.child),
-            if (hide) Positioned.fill(child: LockScreen(controller: c)),
-          ],
-        ),
-      );
-    },
-  );
+  Widget build(BuildContext context) {
+    final view = _providers.read(_localLockPresentation(widget.controller));
+    final hide = !view.ready || view.locked;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Stack(
+        children: [
+          Offstage(offstage: hide, child: widget.child),
+          if (hide)
+            Positioned.fill(
+              child: _LockScreen(controller: widget.controller, view: view),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// The lock curtain. Device unlock starts by itself; the buttons only appear
 /// after it fails, so there is nothing to press on the happy path.
-class LockScreen extends StatelessWidget {
-  const LockScreen({super.key, required this.controller});
+class _LockScreen extends StatelessWidget {
+  const _LockScreen({required this.controller, required this.view});
   final LocalLockController controller;
+  final _LockPresentation view;
+
   @override
   Widget build(BuildContext context) {
     final c = controller;
     final pal = context.pal;
     final text = Theme.of(context).textTheme;
-    final canPasskey = c.recovery != null;
+    final canPasskey = view.canPasskey;
     // Passkey is offered only after device unlock has failed or is unavailable.
-    final showChoices = c.ready && !c.busy && (c.failed || c.deviceUnavailable);
-    final working = c.ready && (c.busy || (!c.failed && c.error == null));
+    final showChoices =
+        view.ready && !view.busy && (view.failed || view.deviceUnavailable);
+    final working =
+        view.ready && (view.busy || (!view.failed && view.error == null));
     final String subtitle;
-    if (!c.ready) {
+    if (!view.ready) {
       subtitle = 'Could not read the lock setting.';
-    } else if (c.busy && c.passkeyAttempted && c.deviceUnavailable) {
+    } else if (view.busy && view.passkeyAttempted && view.deviceUnavailable) {
       subtitle = 'Device unlock is unavailable. Verify with your passkey.';
-    } else if (c.busy) {
+    } else if (view.busy) {
       subtitle = 'Confirm with your fingerprint, face or screen lock.';
-    } else if (c.deviceUnavailable) {
+    } else if (view.deviceUnavailable) {
       subtitle = 'Device unlock is unavailable on this device.';
-    } else if (c.failed) {
+    } else if (view.failed) {
       subtitle = 'Device unlock did not complete.';
     } else {
       subtitle = 'Confirm with your fingerprint, face or screen lock.';
     }
-    final deviceBtn = c.deviceUnavailable
+    final deviceBtn = view.deviceUnavailable
         ? null
         : FilledButton(
-            onPressed: c.busy ? null : c.unlock,
+            onPressed: view.busy ? null : c.unlock,
             child: const Text('Try again'),
           );
     final passkeyBtn = !canPasskey
         ? null
-        : c.deviceUnavailable
+        : view.deviceUnavailable
         ? FilledButton(
-            onPressed: c.busy ? null : () => c.recover(disable: false),
+            onPressed: view.busy ? null : () => c.recover(disable: false),
             child: Text(
-              c.passkeyAttempted ? 'Try passkey again' : 'Use passkey',
+              view.passkeyAttempted ? 'Try passkey again' : 'Use passkey',
             ),
           )
         : OutlinedButton(
-            onPressed: c.busy ? null : () => c.recover(disable: false),
+            onPressed: view.busy ? null : () => c.recover(disable: false),
             child: const Text('Use passkey'),
           );
     return Material(
@@ -548,18 +623,18 @@ class LockScreen extends StatelessWidget {
                     textAlign: TextAlign.center,
                     style: text.bodyMedium?.copyWith(color: pal.muted),
                   ),
-                  if (c.error != null) ...[
+                  if (view.error != null) ...[
                     const SizedBox(height: 16),
                     OtpNotice(
                       key: const Key('lock-error'),
-                      message: c.error!,
+                      message: view.error!,
                       dismiss: OtpNoticeDismiss.persistent,
                     ),
                   ],
                   const SizedBox(height: 24),
-                  if (!c.ready)
+                  if (!view.ready)
                     FilledButton(
-                      onPressed: c.busy ? null : c.load,
+                      onPressed: view.busy ? null : c.load,
                       child: const Text('Retry'),
                     )
                   else if (working && !showChoices)

@@ -48,3 +48,42 @@ final class SettingsProfile extends Notifier<AccountProfileView> {
     stale: value,
   );
 }
+
+/// The host samples these safe capabilities; only the live command path may
+/// act on the bridge. A projected button is not permission to run a command.
+typedef SignInMethodCapabilities = ({
+  bool firstPasskey,
+  bool additionalPasskey,
+  bool connectGoogle,
+  bool disconnectGoogle,
+});
+
+typedef SignInMethodsView = ({
+  bool loading,
+  int? passkeyCount,
+  bool googleConnected,
+  bool hasPasskey,
+  bool addPasskey,
+  bool connectGoogle,
+  bool disconnectGoogle,
+  bool repeatGoogleSignIn,
+});
+
+final settingsSignInMethods = Provider.autoDispose
+    .family<SignInMethodsView, SignInMethodCapabilities>((ref, capabilities) {
+      final overview = ref.watch(settingsProfile.select((v) => v.overview));
+      final count = overview?['passkeys'] as int?;
+      final google = overview?['google'] == true;
+      return (
+        loading: overview == null,
+        passkeyCount: count,
+        googleConnected: google,
+        hasPasskey: count != null && count >= 1,
+        addPasskey: count == 0
+            ? capabilities.firstPasskey
+            : count != null && count > 0 && capabilities.additionalPasskey,
+        connectGoogle: capabilities.connectGoogle,
+        disconnectGoogle: capabilities.disconnectGoogle,
+        repeatGoogleSignIn: count == 0 && google && !capabilities.firstPasskey,
+      );
+    });

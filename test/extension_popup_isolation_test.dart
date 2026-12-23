@@ -1,11 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_popup.dart';
+import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/session_contract.dart';
+
+import 'theme_screens_test.dart' show fonts, shot;
 
 class IdentityBridge implements BrowserSessionBridge, RealtimeBridge {
   String state = 'restored', identity = 'old';
@@ -80,6 +85,127 @@ SessionResponse codes(String id, int now) => SessionResponse(
   }),
 );
 void main() {
+  testWidgets(
+    'display tick expires a row without a read; stale copy never uses the clipboard',
+    (t) async {
+      final capture = Platform.environment['THEME_SHOTS'] != null;
+      if (capture) await fonts(t);
+      final b = IdentityBridge();
+      t.view.physicalSize = const Size(390, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final clipboard =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var clipboardWrites = 0;
+      clipboard.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') clipboardWrites++;
+        return null;
+      });
+      addTearDown(
+        () => clipboard.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await t.pumpWidget(
+        RepaintBoundary(
+          key: const Key('shot-root'),
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: otpandaTheme(),
+            home: ExtensionPopupView(bridge: b, clock: () => b.now),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('old service'), findsOneWidget);
+      final readCount = b.reads.length;
+      final copy = t
+          .widget<TextButton>(find.widgetWithText(TextButton, '111111'))
+          .onPressed!;
+      copy();
+      await t.pumpAndSettle();
+      expect(clipboardWrites, 1);
+      expect(find.text('Copied'), findsOneWidget);
+      b.now += 3000;
+      await t.pump(const Duration(seconds: 3));
+      expect(find.text('Copied'), findsNothing);
+      if (capture) await shot(t, 'extension-popup-active-390');
+      b.now += 57000;
+      copy(); // Old callback, before the next visible clock tick.
+      await t.pump(const Duration(seconds: 1));
+      expect(clipboardWrites, 1);
+      expect(find.text('111111'), findsNothing);
+      expect(find.textContaining('No codes right now'), findsOneWidget);
+      expect(b.reads.length, readCount);
+      if (capture) await shot(t, 'extension-popup-expired-390');
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('replacing the bridge retires the popup with its delayed rows', (
+    t,
+  ) async {
+    final old = IdentityBridge()..codeGate = Completer<SessionResponse>();
+    final next = IdentityBridge()..identity = 'new';
+    Widget page(IdentityBridge b) => MaterialApp(
+      home: ExtensionPopupView(bridge: b, clock: () => b.now),
+    );
+    await t.pumpWidget(page(old));
+    await t.pumpAndSettle();
+    expect(find.text('Loading your codes...'), findsOneWidget);
+    final oldHint = old.hint!;
+    await t.pumpWidget(page(next));
+    await t.pumpAndSettle();
+    old.codeGate!.complete(codes('old', old.now));
+    oldHint('identity-lost');
+    await t.pumpAndSettle();
+    expect(find.text('222222'), findsOneWidget);
+    expect(find.text('old service'), findsNothing);
+    expect(find.text('111111'), findsNothing);
+    expect(next.reads, hasLength(2));
+    expect(old.reads, hasLength(1));
+    await t.pumpWidget(const SizedBox());
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'clipboard completion from a retired identity cannot mark a fresh row copied',
+    (t) async {
+      final b = IdentityBridge();
+      final pending = Completer<void>();
+      final clipboard =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var writes = 0;
+      clipboard.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          writes++;
+          await pending.future;
+        }
+        return null;
+      });
+      addTearDown(
+        () => clipboard.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: ExtensionPopupView(bridge: b, clock: () => b.now),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('111111'));
+      await t.pumpAndSettle();
+      expect(writes, 1);
+      await t.tap(find.text('Sign out'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Sign in'));
+      await t.pumpAndSettle();
+      pending.complete();
+      await t.pumpAndSettle();
+      expect(find.text('222222'), findsOneWidget);
+      expect(find.text('Copied'), findsNothing);
+      expect(find.text('111111'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'local logout failure stays private and stale failure cannot replace new identity',
     (t) async {

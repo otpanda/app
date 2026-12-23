@@ -1,6 +1,10 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'account_security/listenable_projection.dart';
 import 'service_directory.dart';
 
 /// The 36px rounded tile used on code tiles and entry rows. Cosmetic only: a
@@ -36,70 +40,84 @@ class ServiceAvatar extends StatefulWidget {
   State<ServiceAvatar> createState() => _ServiceAvatarState();
 }
 
+typedef _LogoScope = ({
+  ServiceDirectory directory,
+  String name,
+  String? serviceId,
+  String? websiteHost,
+});
+
+final _serviceIcon = Provider.autoDispose.family<String?, _LogoScope>(
+  (ref, args) => watchProjection(
+    ref,
+    args.directory,
+    () => args.directory
+        .resolve(
+          serviceId: args.serviceId,
+          host: args.websiteHost,
+          name: args.name,
+        )
+        ?.icon,
+  ),
+);
+
+final _serviceLogo = FutureProvider.autoDispose.family<LogoImage?, _LogoScope>((
+  ref,
+  args,
+) {
+  final icon = ref.watch(_serviceIcon(args));
+  if (icon == null) return null;
+  final cached = args.directory.cachedLogo(icon);
+  if (cached != null) return cached;
+  return args.directory.logo(icon);
+}, retry: (_, _) => null);
+
 class _ServiceAvatarState extends State<ServiceAvatar> {
-  ServiceDirectory get _dir => widget.directory ?? ServiceDirectory.instance;
-  LogoImage? _logo;
-  String? _wanted;
-  int _gen = 0;
+  final _providers = ProviderContainer();
+  late _LogoScope _bound;
+  late ProviderSubscription<AsyncValue<LogoImage?>> _logo;
+
+  _LogoScope get _scope => (
+    directory: widget.directory ?? ServiceDirectory.instance,
+    name: widget.issuer ?? widget.service,
+    serviceId: widget.serviceId,
+    websiteHost: widget.websiteHost,
+  );
 
   @override
   void initState() {
     super.initState();
-    _dir.addListener(_resolve);
-    _dir.ensureLoaded();
-    _resolve();
+    _watch(_scope);
+  }
+
+  void _watch(_LogoScope args) {
+    _bound = args;
+    unawaited(args.directory.ensureLoaded());
+    _logo = _providers.listen(_serviceLogo(args), (_, _) {
+      if (mounted && args == _bound) setState(() {});
+    });
   }
 
   @override
   void didUpdateWidget(ServiceAvatar old) {
     super.didUpdateWidget(old);
-    if (old.service != widget.service ||
-        old.issuer != widget.issuer ||
-        old.serviceId != widget.serviceId ||
-        old.websiteHost != widget.websiteHost ||
-        old.directory != widget.directory) {
-      if (old.directory != widget.directory) {
-        (old.directory ?? ServiceDirectory.instance).removeListener(_resolve);
-        _dir.addListener(_resolve);
-        _dir.ensureLoaded();
-      }
-      _logo = null;
-      _wanted = null;
-      _resolve();
+    final current = _scope;
+    if (current != _bound) {
+      _logo.close();
+      _watch(current);
     }
   }
 
   @override
   void dispose() {
-    _dir.removeListener(_resolve);
+    _logo.close();
+    _providers.dispose();
     super.dispose();
-  }
-
-  void _resolve() {
-    final icon = _dir
-        .resolve(
-          serviceId: widget.serviceId,
-          host: widget.websiteHost,
-          name: widget.issuer ?? widget.service,
-        )
-        ?.icon;
-    if (icon == null || icon == _wanted) return;
-    _wanted = icon;
-    final cached = _dir.cachedLogo(icon);
-    if (cached != null) {
-      _logo = cached;
-      return;
-    }
-    final gen = ++_gen;
-    _dir.logo(icon).then((l) {
-      if (!mounted || gen != _gen || l == null) return;
-      setState(() => _logo = l);
-    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final logo = _logo;
+    final logo = _logo.read().asData?.value;
     return Container(
       width: 36,
       height: 36,

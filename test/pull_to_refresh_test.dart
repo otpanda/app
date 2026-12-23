@@ -1,7 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/pull_to_refresh.dart';
+
+import 'theme_screens_test.dart' show fonts, shot;
 
 Widget listPage(String name) => Scaffold(
   appBar: AppBar(title: Text(name)),
@@ -11,34 +17,38 @@ Widget listPage(String name) => Scaffold(
 Widget host(
   Future<void> Function()? cb, {
   TargetPlatform platform = TargetPlatform.android,
-}) => MaterialApp(
-  theme: ThemeData(platform: platform),
-  builder: (context, child) => PullReloadHost(onReload: cb, child: child!),
-  home: Builder(
-    builder: (context) => Scaffold(
-      appBar: AppBar(title: const Text('Home')),
-      body: ListView(
-        children: [
-          TextButton(
-            onPressed: () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute<void>(builder: (_) => listPage('Second'))),
-            child: const Text('open second'),
-          ),
-          TextButton(
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => AlertDialog(
-                content: SizedBox(
-                  height: 100,
-                  width: 200,
-                  child: SingleChildScrollView(child: Text('dialog row')),
+}) => RepaintBoundary(
+  key: const Key('shot-root'),
+  child: MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: buildOtpandaTheme(Brightness.light).copyWith(platform: platform),
+    builder: (context, child) => PullReloadHost(onReload: cb, child: child!),
+    home: Builder(
+      builder: (context) => Scaffold(
+        appBar: AppBar(title: const Text('Home')),
+        body: ListView(
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => listPage('Second')),
+              ),
+              child: const Text('open second'),
+            ),
+            TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => AlertDialog(
+                  content: SizedBox(
+                    height: 100,
+                    width: 200,
+                    child: SingleChildScrollView(child: Text('dialog row')),
+                  ),
                 ),
               ),
+              child: const Text('open dialog'),
             ),
-            child: const Text('open dialog'),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   ),
@@ -89,6 +99,54 @@ void main() {
     await t.pumpAndSettle();
     expect(ind, findsNothing);
   });
+
+  testWidgets(
+    'one in-flight reload ignores new pulls; retired completion is inert',
+    (t) async {
+      t.view.physicalSize = const Size(390, 840);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      if (Platform.environment['THEME_SHOTS'] != null) await fonts(t);
+      final wait = Completer<void>();
+      var calls = 0;
+      await t.pumpWidget(
+        host(() {
+          calls++;
+          return wait.future;
+        }),
+      );
+      await t.drag(
+        find.text('open second'),
+        const Offset(0, 400),
+        kind: PointerDeviceKind.touch,
+      );
+      await t.pump();
+      final ind = find.byKey(const Key('pull-reload-indicator'));
+      final spinner = find.descendant(
+        of: ind,
+        matching: find.byType(CircularProgressIndicator),
+      );
+      expect(t.widget<CircularProgressIndicator>(spinner).value, isNull);
+      await t.drag(
+        find.text('open second'),
+        const Offset(0, 400),
+        kind: PointerDeviceKind.touch,
+      );
+      await t.pump();
+      expect(calls, 1);
+      if (Platform.environment['THEME_SHOTS'] != null) {
+        await shot(t, 'web-pull-reloading');
+      }
+      await t.pumpWidget(
+        const MaterialApp(home: Scaffold(body: Text('Replacement'))),
+      );
+      wait.complete();
+      await t.pumpAndSettle();
+      expect(find.text('Replacement'), findsOneWidget);
+      expect(ind, findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets('short pull, upward scroll and mid-list pulls do nothing', (
     t,

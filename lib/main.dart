@@ -1,3 +1,4 @@
+import 'account_security/modal_draft.dart';
 import 'adaptive_panel.dart';
 import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
@@ -6,6 +7,7 @@ import 'page_reload_stub.dart'
     if (dart.library.js_interop) 'page_reload_web.dart'
     as platform;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/foundation.dart'
@@ -14,6 +16,7 @@ import 'package:flutter/services.dart';
 
 import 'app_theme.dart';
 import 'client_second_factor_pending.dart';
+import 'demo_workspace_presentation.dart';
 import 'theme_controller.dart';
 import 'models.dart';
 import 'app_navigation_stub.dart'
@@ -24,6 +27,7 @@ import 'source_preview.dart';
 import 'access_preview.dart';
 import 'browser_account_page.dart';
 import 'browser_session_contract.dart';
+import 'browser_route_presentation.dart';
 import 'fictional_totp_dialog.dart';
 import 'native/native_root_stub.dart'
     if (dart.library.io) 'native/native_root_io.dart';
@@ -102,7 +106,7 @@ class OTPandaApp extends StatelessWidget {
         child: PullReloadHost(
           onReload: platform.pageReload,
           child: Navigator(
-          reportsRouteUpdateToEngine: false,
+            reportsRouteUpdateToEngine: false,
             onGenerateRoute: (_) => MaterialPageRoute<void>(
               builder: (_) => const AccountEntryRouter(),
             ),
@@ -125,19 +129,26 @@ class AccountEntryRouter extends StatefulWidget {
 class _AccountEntryRouterState extends State<AccountEntryRouter>
     with WidgetsBindingObserver {
   late final AppNavigation navigation;
+  final _providers = ProviderContainer();
+  late final ProviderSubscription<String> _route;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     navigation = AppNavigation();
-    navigation.onChange = () {
+    // The URL sits outside Flutter's navigator. Subscribe to the projection
+    // without replacing the provider scopes used by the mounted pages.
+    _route = _providers.listen(browserRoutePresentation(navigation), (_, _) {
       if (mounted) setState(() {});
-    };
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _route.close();
+    _providers.dispose();
     navigation.dispose();
     super.dispose();
   }
@@ -146,26 +157,32 @@ class _AccountEntryRouterState extends State<AccountEntryRouter>
   Future<bool> didPopRoute() => Navigator.of(context).maybePop();
 
   @override
-  Widget build(BuildContext context) => navigation.current == 'demo'
-      ? ClientHome(fictionalCatalog: true, onExit: () => navigation.go('codes'))
-      : BrowserAccountPage(
-          bridge: widget.bridge,
-          pendingSignIns:
-              widget.bridge is ClientApprovalBridge &&
-                  widget.bridge is RealtimeBridge
-              ? ClientSecondFactorPending(
-                  approver: widget.bridge as ClientApprovalBridge,
-                  realtime: widget.bridge as RealtimeBridge,
-                )
-              : null,
-          navigation: navigation.current,
-          onNavigate: navigation.go,
-          loginEnabled: true,
-          accountOnly: true,
-          workspaceEnabled: true,
-          assignmentEnabled: kIsWeb,
-          entryEditEnabled: kIsWeb,
-        );
+  Widget build(BuildContext context) {
+    final route = _route.read();
+    return route == 'demo'
+        ? ClientHome(
+            fictionalCatalog: true,
+            onExit: () => navigation.go('codes'),
+          )
+        : BrowserAccountPage(
+            bridge: widget.bridge,
+            pendingSignIns:
+                widget.bridge is ClientApprovalBridge &&
+                    widget.bridge is RealtimeBridge
+                ? ClientSecondFactorPending(
+                    approver: widget.bridge as ClientApprovalBridge,
+                    realtime: widget.bridge as RealtimeBridge,
+                  )
+                : null,
+            navigation: route,
+            onNavigate: navigation.go,
+            loginEnabled: true,
+            accountOnly: true,
+            workspaceEnabled: true,
+            assignmentEnabled: kIsWeb,
+            entryEditEnabled: kIsWeb,
+          );
+  }
 }
 
 class ClientHome extends StatefulWidget {
@@ -187,22 +204,22 @@ class ClientHome extends StatefulWidget {
 }
 
 class _ClientHomeState extends State<ClientHome> {
-  late int tab = widget.initialTab;
-  String query = '';
+  final _providers = ProviderContainer();
+  late final DemoWorkspaceSeed _seed = (
+    initialTab: widget.initialTab,
+    empty: widget.emptyFixture,
+  );
+  DemoWorkspaceView get _demo => _providers.read(demoWorkspace(_seed));
+  DemoWorkspace get _actions => _providers.read(demoWorkspace(_seed).notifier);
+  List<AccountEntry> get entries => _demo.entries;
   int entrySequence = 0;
-  bool sourceRevoked = false;
-  bool tokenRevoked = false;
-  late final entries = widget.emptyFixture
-      ? <AccountEntry>[]
-      : [
-          const AccountEntry('north', 'Northstar', 'alex@example.test', true),
-          const AccountEntry('harbor', 'Harbor', 'team@example.test', false),
-          const AccountEntry('orchard', 'Orchard', 'alex-work', true),
-        ];
-  late final codes = <String, String>{
-    if (!widget.emptyFixture) 'north': '123456',
-  };
-  late bool unassigned = !widget.emptyFixture;
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
   static const names = ['Codes', 'Sources', 'Access', 'Unassigned', 'Entries'];
   static const icons = [
     Icons.password,
@@ -211,77 +228,15 @@ class _ClientHomeState extends State<ClientHome> {
     Icons.crop_free,
     Icons.list,
   ];
-  void navigate(int value) => setState(() {
-    tab = value;
-    query = '';
-  });
+  void navigate(int value) => _actions.navigate(value);
+
   Future<void> chooseAccount() async {
-    String? selected;
+    if (!_demo.unassigned) return;
     final choice = await showDialog<String>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialog) => AlertDialog(
-          constraints: const BoxConstraints(maxWidth: 400),
-          title: Row(
-            children: [
-              const Expanded(child: Text('Assign this code')),
-              IconButton(
-                tooltip: 'Close dialog',
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Choose an owned entry. Shared recipients could read this code. This assigns only this code, not future messages.',
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  decoration: const InputDecoration(labelText: 'Owned entry'),
-                  initialValue: null,
-                  items: entries
-                      .where((e) => e.manage)
-                      .map(
-                        (e) => DropdownMenuItem(
-                          value: e.id,
-                          child: Text(
-                            e.service,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) => setDialog(() => selected = v),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: selected == null
-                  ? null
-                  : () => Navigator.pop(context, selected),
-              child: const Text('Assign code'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _DemoAssignDialog(entries: entries),
     );
-    if (choice != null && mounted) {
-      setState(() {
-        codes[choice] = '654321';
-        unassigned = false;
-      });
-    }
+    if (choice != null && mounted) _actions.assign(choice);
   }
 
   Widget dialogTitle(BuildContext context, String title) => Row(
@@ -297,110 +252,144 @@ class _ClientHomeState extends State<ClientHome> {
 
   Future<void> editEntry([AccountEntry? entry]) async {
     if (entry != null && !entry.manage) return;
-    final service = TextEditingController(text: entry?.service ?? '');
-    final account = TextEditingController(text: entry?.account ?? '');
     final form = GlobalKey<FormState>();
-    String? retainedId = entry?.serviceId, retainedHost = entry?.websiteHost;
-    String retainedLabel = entry?.service ?? '';
+    final draft = modalDraft((
+      service: entry?.service ?? '',
+      account: entry?.account ?? '',
+      retainedLabel: entry?.service ?? '',
+      serviceId: entry?.serviceId,
+      websiteHost: entry?.websiteHost,
+    ));
+    // The service field uses a controller only so the picker can repaint its
+    // text without rebuilding that field or its focus and selection.
+    final service = TextEditingController(text: entry?.service ?? '');
     final result = await showDialog<AccountEntry>(
       context: context,
-      builder: (context) => AlertDialog(
-        constraints: const BoxConstraints(maxWidth: 400),
-        title: dialogTitle(context, entry == null ? 'Add entry' : 'Edit entry'),
-        content: SingleChildScrollView(
-          child: Form(
-            key: form,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Fictional preview only. This does not create a real account, connect a source or add an authenticator key.',
-                ),
-                const SizedBox(height: 14),
-                if (entry == null)
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.search),
-                    label: const Text('Find a service'),
-                    onPressed: () async {
-                      final selected = await showDialog<PublicService>(
-                        context: context,
-                        builder: (_) => const PublicServicePicker(),
-                      );
-                      if (selected != null && context.mounted) {
-                        service.text = selected.name;
-                        retainedLabel = selected.name;
-                        retainedId = selected.id;
-                        retainedHost = selected.host;
-                      }
-                    },
+      builder: (_) => ProviderScope(
+        child: Consumer(
+          builder: (context, ref, _) {
+            final view = ref.watch(draft);
+            ref.listen(draft.select((value) => value.service), (_, value) {
+              if (service.text != value) service.text = value;
+            });
+            return AlertDialog(
+              constraints: const BoxConstraints(maxWidth: 400),
+              title: dialogTitle(
+                context,
+                entry == null ? 'Add entry' : 'Edit entry',
+              ),
+              content: SingleChildScrollView(
+                child: Form(
+                  key: form,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Fictional preview only. This does not create a real account, connect a source or add an authenticator key.',
+                      ),
+                      const SizedBox(height: 14),
+                      if (entry == null)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.search),
+                          label: const Text('Find a service'),
+                          onPressed: () async {
+                            final selected = await showDialog<PublicService>(
+                              context: context,
+                              builder: (_) => const PublicServicePicker(),
+                            );
+                            if (selected != null && context.mounted) {
+                              final view = ref.read(draft);
+                              ref.read(draft.notifier).update((
+                                service: selected.name,
+                                account: view.account,
+                                retainedLabel: selected.name,
+                                serviceId: selected.id,
+                                websiteHost: selected.host,
+                              ));
+                            }
+                          },
+                        ),
+                      TextFormField(
+                        controller: service,
+                        onChanged: (value) {
+                          final view = ref.read(draft);
+                          ref.read(draft.notifier).update((
+                            service: value,
+                            account: view.account,
+                            retainedLabel: view.retainedLabel,
+                            serviceId: value == view.retainedLabel
+                                ? view.serviceId
+                                : null,
+                            websiteHost: value == view.retainedLabel
+                                ? view.websiteHost
+                                : null,
+                          ));
+                        },
+                        maxLength: 120,
+                        decoration: const InputDecoration(
+                          labelText: 'Service or entry label',
+                        ),
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Enter a service or label.'
+                            : null,
+                      ),
+                      TextFormField(
+                        initialValue: view.account,
+                        onChanged: (value) {
+                          final view = ref.read(draft);
+                          ref.read(draft.notifier).update((
+                            service: view.service,
+                            account: value,
+                            retainedLabel: view.retainedLabel,
+                            serviceId: view.serviceId,
+                            websiteHost: view.websiteHost,
+                          ));
+                        },
+                        maxLength: 120,
+                        decoration: const InputDecoration(
+                          labelText: 'Username or login (optional)',
+                        ),
+                      ),
+                    ],
                   ),
-                TextFormField(
-                  controller: service,
-                  onChanged: (value) {
-                    if (value != retainedLabel) {
-                      retainedId = null;
-                      retainedHost = null;
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    if (form.currentState!.validate()) {
+                      final view = ref.read(draft);
+                      Navigator.pop(
+                        context,
+                        AccountEntry(
+                          entry?.id ?? 'demo-${++entrySequence}',
+                          view.service.trim(),
+                          view.account.trim(),
+                          true,
+                          serviceId: view.serviceId,
+                          websiteHost: view.websiteHost,
+                        ),
+                      );
                     }
                   },
-                  maxLength: 120,
-                  decoration: const InputDecoration(
-                    labelText: 'Service or entry label',
-                  ),
-                  validator: (v) => v == null || v.trim().isEmpty
-                      ? 'Enter a service or label.'
-                      : null,
-                ),
-                TextFormField(
-                  controller: account,
-                  maxLength: 120,
-                  decoration: const InputDecoration(
-                    labelText: 'Username or login (optional)',
-                  ),
+                  child: Text(entry == null ? 'Create entry' : 'Save changes'),
                 ),
               ],
-            ),
-          ),
+            );
+          },
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (form.currentState!.validate()) {
-                Navigator.pop(
-                  context,
-                  AccountEntry(
-                    entry?.id ?? 'demo-${++entrySequence}',
-                    service.text.trim(),
-                    account.text.trim(),
-                    true,
-                    serviceId: retainedId,
-                    websiteHost: retainedHost,
-                  ),
-                );
-              }
-            },
-            child: Text(entry == null ? 'Create entry' : 'Save changes'),
-          ),
-        ],
       ),
     );
     // Dispose after the dialog's closing animation releases its text fields.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     service.dispose();
-    account.dispose();
     if (result != null && mounted) {
-      setState(() {
-        final index = entries.indexWhere((e) => e.id == result.id);
-        if (index < 0) {
-          entries.add(result);
-        } else {
-          entries[index] = result;
-        }
-      });
+      _actions.save(result, replacing: entry != null);
     }
   }
 
@@ -426,12 +415,7 @@ class _ClientHomeState extends State<ClientHome> {
         ],
       ),
     );
-    if (confirmed == true && mounted) {
-      setState(() {
-        entries.removeWhere((e) => e.id == entry.id);
-        codes.remove(entry.id);
-      });
-    }
+    if (confirmed == true && mounted) _actions.remove(entry.id);
   }
 
   Widget entryManagement(List<AccountEntry> visible) => Column(
@@ -502,7 +486,8 @@ class _ClientHomeState extends State<ClientHome> {
     );
   }
 
-  Future<void> copy(String value) async {
+  Future<void> copy(String entryId, String value) async {
+    if (!mounted || _demo.codes[entryId] != value) return;
     await Clipboard.setData(ClipboardData(text: value));
     if (mounted) {
       OtpNotices.of(context).show(
@@ -550,7 +535,7 @@ class _ClientHomeState extends State<ClientHome> {
     ),
   );
   Widget card(AccountEntry e, bool compact) {
-    final code = codes[e.id];
+    final code = _demo.codes[e.id];
     final digits = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -568,7 +553,7 @@ class _ClientHomeState extends State<ClientHome> {
         const SizedBox(width: 4),
         IconButton.filledTonal(
           tooltip: 'Copy fictional code',
-          onPressed: code == null ? null : () => copy(code),
+          onPressed: code == null ? null : () => copy(e.id, code),
           icon: const Icon(Icons.copy_outlined, size: 18),
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         ),
@@ -695,8 +680,17 @@ class _ClientHomeState extends State<ClientHome> {
       ],
     ),
   );
-  Widget content(bool desktop) => LayoutBuilder(
+  Widget content(bool desktop, DemoWorkspaceView view) => LayoutBuilder(
     builder: (context, size) {
+      final (
+        :tab,
+        :query,
+        :entries,
+        :codes,
+        :unassigned,
+        :sourceRevoked,
+        :tokenRevoked,
+      ) = view;
       final visible = entries.where((e) => e.matches(query)).toList();
       final received = visible.where((e) => codes.containsKey(e.id)).toList();
       final rest = visible.where((e) => !codes.containsKey(e.id)).toList();
@@ -762,7 +756,7 @@ class _ClientHomeState extends State<ClientHome> {
                   borderSide: BorderSide(color: context.pal.line),
                 ),
               ),
-              onChanged: (v) => setState(() => query = v),
+              onChanged: _actions.search,
             ),
             const SizedBox(height: 15),
           ],
@@ -863,12 +857,12 @@ class _ClientHomeState extends State<ClientHome> {
           else if (tab == 1)
             SourcePreview(
               revoked: sourceRevoked,
-              onRevoke: () => setState(() => sourceRevoked = true),
+              onRevoke: _actions.revokeSource,
             )
           else
             AccessPreview(
               tokenRevoked: tokenRevoked,
-              onRevoke: () => setState(() => tokenRevoked = true),
+              onRevoke: _actions.revokeToken,
             ),
           const SizedBox(height: 24),
           Text(
@@ -880,8 +874,17 @@ class _ClientHomeState extends State<ClientHome> {
     },
   );
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(demoWorkspace(_seed))),
+    ),
+  );
+
+  Widget _build(BuildContext context, DemoWorkspaceView view) => LayoutBuilder(
     builder: (context, size) {
+      final tab = view.tab;
       final desktop = size.maxWidth > 700;
       return Scaffold(
         body: SafeArea(
@@ -1007,11 +1010,11 @@ class _ClientHomeState extends State<ClientHome> {
                                   ),
                                 ),
                                 const SizedBox(width: 10),
-                                Expanded(child: content(true)),
+                                Expanded(child: content(true, view)),
                               ],
                             ),
                           )
-                        : content(false),
+                        : content(false, view),
                   ),
                 ),
               ),
@@ -1035,5 +1038,96 @@ class _ClientHomeState extends State<ClientHome> {
               ),
       );
     },
+  );
+}
+
+final _demoAssignment = NotifierProvider<_DemoAssignment, String?>(
+  _DemoAssignment.new,
+);
+
+final class _DemoAssignment extends Notifier<String?> {
+  @override
+  String? build() => null;
+  void select(String? value) => state = value;
+}
+
+class _DemoAssignDialog extends StatefulWidget {
+  const _DemoAssignDialog({required this.entries});
+  final List<AccountEntry> entries;
+  @override
+  State<_DemoAssignDialog> createState() => _DemoAssignDialogState();
+}
+
+class _DemoAssignDialogState extends State<_DemoAssignDialog> {
+  final _providers = ProviderContainer();
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final selected = ref.watch(_demoAssignment);
+        return AlertDialog(
+          constraints: const BoxConstraints(maxWidth: 400),
+          title: Row(
+            children: [
+              const Expanded(child: Text('Assign this code')),
+              IconButton(
+                tooltip: 'Close dialog',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Choose an owned entry. Shared recipients could read this code. This assigns only this code, not future messages.',
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  decoration: const InputDecoration(labelText: 'Owned entry'),
+                  initialValue: null,
+                  items: widget.entries
+                      .where((e) => e.manage)
+                      .map(
+                        (e) => DropdownMenuItem(
+                          value: e.id,
+                          child: Text(
+                            e.service,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _providers.read(_demoAssignment.notifier).select,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: selected == null
+                  ? null
+                  : () => Navigator.pop(context, selected),
+              child: const Text('Assign code'),
+            ),
+          ],
+        );
+      },
+    ),
   );
 }

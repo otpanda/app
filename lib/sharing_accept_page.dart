@@ -1,8 +1,10 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
 import 'session_contract.dart';
 import 'sharing_contract.dart';
+import 'sharing_accept_presentation.dart';
 
 /// Candidate invite-accept page for the sharing deep link (`#/invite/<token>`).
 /// Mounted by the authenticated host once its session identity is known.
@@ -51,7 +53,10 @@ String _scopeText(InviteAccepted a) {
 }
 
 class _SharingAcceptPageState extends State<SharingAcceptPage> {
-  /// ready -> accepting -> accepted | failed (failed may retry)
+  final _providers = ProviderContainer();
+  SharingAcceptPresentation get _view =>
+      _providers.read(sharingAcceptPresentation.notifier);
+
   @override
   void initState() {
     super.initState();
@@ -62,54 +67,56 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
     }
   }
 
-  String state = 'ready';
-  InviteAccepted? accepted;
-  String error = '';
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
 
   bool get tokenValid => widget.pending ?? _tokenPattern.hasMatch(widget.token);
 
   Future<void> accept() async {
-    if (!tokenValid || state == 'accepting' || state == 'accepted') return;
-    setState(() {
-      state = 'accepting';
-      error = '';
-    });
+    if (!mounted || !tokenValid || !_view.begin(oneUse: widget.consumeOnce)) {
+      return;
+    }
     try {
       final r =
           await (widget.acceptPending?.call() ??
               widget.client!.acceptInvite(widget.token));
-      if (!mounted) return;
-      setState(() {
-        state = 'accepted';
-        accepted = r;
-      });
+      if (mounted) _view.accept(r);
     } on ClientFailure catch (e) {
       if (!mounted) return;
-      setState(() {
-        state = 'failed';
-        error = switch (e.status) {
-          404 => 'This invite link is invalid, expired or revoked. Ask the owner for a new one.',
-          401 || 403 => 'Sign in, then open the link again to accept.',
-          429 => 'Too many attempts. Wait a moment, then try again.',
-          // The on-device guard also answers 503 after the server may have
-          // committed the accept, so it keeps the unconfirmed wording.
-          503 => 'Could not confirm the accept. Check your codes list before trying again; it may already have worked.',
-          _ => 'Could not accept this invite. Try again later.',
-        };
-      });
+      _view.fail(switch (e.status) {
+        404 => 'This invite link is invalid, expired or revoked. Ask the owner for a new one.',
+        401 || 403 => 'Sign in, then open the link again to accept.',
+        429 => 'Too many attempts. Wait a moment, then try again.',
+        // The on-device guard also answers 503 after the server may have
+        // committed the accept, so it keeps the unconfirmed wording.
+        503 => 'Could not confirm the accept. Check your codes list before trying again; it may already have worked.',
+        _ => 'Could not accept this invite. Try again later.',
+      }, unconfirmed: e.status == 503);
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        state = 'failed';
-        // A network or malformed response can follow a committed accept; the
-        // next open of the codes list shows whether it happened.
-        error = 'Could not confirm the accept. Check your codes list before trying again; it may already have worked.';
-      });
+      // A network or malformed response can follow a committed accept.
+      if (mounted) {
+        _view.fail(
+          'Could not confirm the accept. Check your codes list before trying again; it may already have worked.',
+          unconfirmed: true,
+        );
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildAccept(context, ref.watch(sharingAcceptPresentation)),
+    ),
+  );
+
+  Widget _buildAccept(BuildContext context, SharingAcceptView view) {
+    final state = view.phase;
     final pal = context.pal;
     return Center(
       child: ConstrainedBox(
@@ -122,7 +129,7 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  state == 'accepted'
+                  state == SharingAcceptPhase.accepted
                       ? 'Shared access added'
                       : 'Accept shared accounts',
                   style: TextStyle(
@@ -133,10 +140,10 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
                 ),
                 const SizedBox(height: 12),
                 ...switch (state) {
-                  'accepted' => [
+                  SharingAcceptPhase.accepted => [
                     Text(
                       key: const Key('accept-success'),
-                      "You're in. ${_scopeText(accepted!)} Shared accounts appear in your codes list, read-only. The owner can stop sharing at any time.",
+                      "You're in. ${_scopeText(view.grant!)} Shared accounts appear in your codes list, read-only. The owner can stop sharing at any time.",
                       style: TextStyle(color: pal.ink),
                     ),
                     if (widget.onOpenCodes != null) ...[
@@ -148,7 +155,7 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
                       ),
                     ],
                   ],
-                  _ when !tokenValid && state == 'ready' => [
+                  _ when !tokenValid && state == SharingAcceptPhase.ready => [
                     Text(
                       key: const Key('accept-invalid'),
                       widget.pending == false
@@ -156,9 +163,18 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
                           : 'This invite link is incomplete or damaged. Ask the owner for a new one.',
                     ),
                   ],
-                  'failed' when widget.consumeOnce => [
+                  SharingAcceptPhase.failed
+                      when widget.consumeOnce && view.unconfirmed =>
+                    [
+                      Text(
+                        "Could not confirm whether this invite was accepted. Check Codes first. If the shared accounts aren't there, reopen the original invite link to try again.",
+                        key: const Key('accept-error'),
+                        style: TextStyle(color: pal.ink),
+                      ),
+                    ],
+                  SharingAcceptPhase.failed when widget.consumeOnce => [
                     Text(
-                      error,
+                      view.error,
                       key: const Key('accept-error'),
                       style: TextStyle(color: pal.ink),
                     ),
@@ -167,10 +183,10 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
                       'Open the original invite link again to try another acceptance. Check your codes first, since this attempt may already have worked.',
                     ),
                   ],
-                  'failed' => [
+                  SharingAcceptPhase.failed => [
                     Text(
                       key: const Key('accept-error'),
-                      error,
+                      view.error,
                       style: TextStyle(color: pal.ink),
                     ),
                     const SizedBox(height: 16),
@@ -188,9 +204,13 @@ class _SharingAcceptPageState extends State<SharingAcceptPage> {
                     const SizedBox(height: 16),
                     FilledButton(
                       key: const Key('accept-confirm'),
-                      onPressed: state == 'accepting' ? null : accept,
+                      onPressed: state == SharingAcceptPhase.accepting
+                          ? null
+                          : accept,
                       child: Text(
-                        state == 'accepting' ? 'Accepting…' : 'Accept share',
+                        state == SharingAcceptPhase.accepting
+                            ? 'Accepting…'
+                            : 'Accept share',
                       ),
                     ),
                   ],

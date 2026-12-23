@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,10 +11,14 @@ import 'package:otpanda_client/tile_display_preference.dart';
 
 class Store implements TileDisplayStore {
   bool value = false, fail = false;
+  int writes = 0;
+  Completer<void>? gate;
   @override
   Future<bool> showTags() async => value;
   @override
   Future<void> setShowTags(bool enabled) async {
+    writes++;
+    await gate?.future;
     if (fail) throw StateError('unavailable');
     value = enabled;
   }
@@ -143,6 +149,40 @@ void main() {
     expect(changes, 1);
     expect(find.byKey(const Key('display-save-error')), findsOneWidget);
   });
+  testWidgets(
+    'queued toggle writes once and a retired panel cannot repaint its replacement',
+    (t) async {
+      final oldStore = Store()..gate = Completer<void>();
+      final nextStore = Store();
+      final first = TileDisplayPreference(oldStore);
+      final next = TileDisplayPreference(nextStore);
+      var callbacks = 0;
+      Widget panel(TileDisplayPreference p) => MaterialApp(
+        home: Scaffold(
+          body: DisplaySettings(preference: p, onChanged: () => callbacks++),
+        ),
+      );
+      final tile = find.byKey(const Key('show-tile-tags'));
+      await t.pumpWidget(panel(first));
+      await t.pumpAndSettle();
+      final queued = t.widget<SwitchListTile>(tile).onChanged!;
+      queued(true);
+      queued(true);
+      await t.pump();
+      expect(oldStore.writes, 1);
+      expect(t.widget<SwitchListTile>(tile).value, isFalse);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await t.pumpWidget(panel(next));
+      await t.pumpAndSettle();
+      oldStore.gate!.complete();
+      await t.pumpAndSettle();
+      expect(oldStore.value, isTrue);
+      expect(callbacks, 0);
+      expect(nextStore.writes, 0);
+      expect(t.widget<SwitchListTile>(tile).value, isFalse);
+    },
+  );
+
   testWidgets('restores saved local choice', (t) async {
     final store = Store()..value = true;
     await t.pumpWidget(

@@ -80,6 +80,36 @@ void main() {
     expect(find.text('Filter row'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+  testWidgets('independent mobile lists do not share a revealed filter row', (
+    t,
+  ) async {
+    Widget pane(String label) => Expanded(
+      child: RevealedFilterList(
+        mobile: true,
+        filters: Text('$label filters'),
+        child: ListView(
+          key: Key(label),
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [SizedBox(height: 70, child: Text('$label account'))],
+        ),
+      ),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.android),
+        home: Scaffold(body: Row(children: [pane('left'), pane('right')])),
+      ),
+    );
+    await t.drag(find.byKey(const Key('left')), const Offset(0, 100));
+    await t.pumpAndSettle();
+    expect(find.text('left filters'), findsOneWidget);
+    expect(find.text('right filters'), findsNothing);
+    await t.drag(find.byKey(const Key('right')), const Offset(0, 100));
+    await t.pumpAndSettle();
+    expect(find.text('left filters'), findsOneWidget);
+    expect(find.text('right filters'), findsOneWidget);
+  });
+
   testWidgets('desktop row always visible', (t) async {
     await t.pumpWidget(
       const MaterialApp(

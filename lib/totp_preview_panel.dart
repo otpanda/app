@@ -1,15 +1,17 @@
 import 'otp_notice.dart';
+
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'offline_totp/code_format.dart';
 import 'totp_read_contract.dart';
 
-/// Synthetic-only display, deliberately absent from the application entrypoint.
+/// Fictional demo display, not used by the signed-in product.
 /// The caller owns one store for this panel and changes scopeKey on account,
 /// session, catalog or permission changes. No clipboard or automatic refresh.
-class TotpPreviewPanel extends StatefulWidget {
+class TotpPreviewPanel extends StatelessWidget {
   final TotpReadStore store;
   final String entryId;
   final Object scopeKey;
@@ -20,96 +22,161 @@ class TotpPreviewPanel extends StatefulWidget {
     required this.scopeKey,
   });
   @override
-  State<TotpPreviewPanel> createState() => _TotpPreviewPanelState();
+  Widget build(BuildContext context) => _TotpPreviewScope(
+    key: ValueKey((store, entryId, scopeKey)),
+    store: store,
+    entryId: entryId,
+  );
 }
 
-class _TotpPreviewPanelState extends State<TotpPreviewPanel>
+typedef _PreviewFrame = ({
+  bool active,
+  bool loading,
+  String? error,
+  GeneratedTotp? code,
+  int remaining,
+});
+
+final _previewPresentation =
+    NotifierProvider<_PreviewPresentation, _PreviewFrame>(
+      _PreviewPresentation.new,
+    );
+
+final class _PreviewPresentation extends Notifier<_PreviewFrame> {
+  @override
+  _PreviewFrame build() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return (
+      active: lifecycle == null || lifecycle == AppLifecycleState.resumed,
+      loading: false,
+      error: null,
+      code: null,
+      remaining: 0,
+    );
+  }
+
+  void reset(bool active) => state = (
+    active: active,
+    loading: false,
+    error: null,
+    code: null,
+    remaining: 0,
+  );
+
+  bool begin() {
+    if (!state.active || state.loading) return false;
+    state = (
+      active: true,
+      loading: true,
+      error: null,
+      code: null,
+      remaining: 0,
+    );
+    return true;
+  }
+
+  void finish(TotpReadStore store, {String? error}) =>
+      _sample(store, loading: false, error: error);
+
+  void tick(TotpReadStore store) =>
+      _sample(store, loading: state.loading, error: state.error);
+
+  void _sample(TotpReadStore store, {required bool loading, String? error}) {
+    if (!state.active) return;
+    final remaining = store.remainingSeconds();
+    final code = remaining > 0 ? store.visible() : null;
+    final next = (
+      active: true,
+      loading: loading,
+      error: error,
+      code: code,
+      remaining: code == null ? 0 : remaining,
+    );
+    if (next != state) state = next;
+  }
+}
+
+class _TotpPreviewScope extends StatefulWidget {
+  const _TotpPreviewScope({
+    super.key,
+    required this.store,
+    required this.entryId,
+  });
+  final TotpReadStore store;
+  final String entryId;
+
+  @override
+  State<_TotpPreviewScope> createState() => _TotpPreviewPanelState();
+}
+
+class _TotpPreviewPanelState extends State<_TotpPreviewScope>
     with WidgetsBindingObserver {
+  final _providers = ProviderContainer();
+  _PreviewPresentation get _view =>
+      _providers.read(_previewPresentation.notifier);
   Timer? _timer;
-  bool _active = true, _loading = false;
-  String? _error;
   int _generation = 0;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _active =
-        WidgetsBinding.instance.lifecycleState == null ||
-        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     widget.store.clear();
     _startTimer();
   }
 
   void _startTimer() {
     _timer?.cancel();
-    if (_active) {
+    if (_providers.read(_previewPresentation).active) {
       _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-        if (mounted) setState(() {});
+        if (mounted) _view.tick(widget.store);
       });
-    }
-  }
-
-  void _invalidate() {
-    _generation++;
-    widget.store.clear();
-    _loading = false;
-    _error = null;
-  }
-
-  @override
-  void didUpdateWidget(covariant TotpPreviewPanel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.store != widget.store ||
-        oldWidget.entryId != widget.entryId ||
-        oldWidget.scopeKey != widget.scopeKey) {
-      oldWidget.store.clear();
-      _invalidate();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _invalidate();
-    _active = state == AppLifecycleState.resumed;
+    ++_generation;
+    widget.store.clear();
+    _view.reset(state == AppLifecycleState.resumed);
     _startTimer();
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    ++_generation;
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    _invalidate();
+    widget.store.clear();
+    _providers.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
-    if (!_active || _loading) return;
+    if (!mounted || !_view.begin()) return;
     final generation = ++_generation, store = widget.store;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    String? error;
     try {
       await store.load(widget.entryId);
     } catch (_) {
-      if (mounted && generation == _generation) {
-        _error = 'Could not load the fictional code. Try again.';
-      }
+      error = 'Could not load the fictional code. Try again.';
     } finally {
       if (mounted && generation == _generation) {
-        setState(() {
-          _loading = false;
-        });
+        _view.finish(store, error: error);
       }
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    // Never retain a GeneratedTotp across builds or keep its code in state.
-    final remaining = _active ? widget.store.remainingSeconds() : 0;
-    final code = remaining > 0 ? widget.store.visible() : null;
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) => _build(ref.watch(_previewPresentation)),
+    ),
+  );
+
+  Widget _build(_PreviewFrame view) {
+    final (:active, :loading, :error, :code, :remaining) = view;
     final text = code?.value;
     return Card(
       child: Padding(
@@ -154,17 +221,18 @@ class _TotpPreviewPanelState extends State<TotpPreviewPanel>
             const SizedBox(height: 10),
             Text(
               text == null
-                  ? (_active
+                  ? (active
                         ? 'Load a fresh fictional code to preview its expiry.'
                         : 'Preview paused. Return and load a fresh code.')
                   : 'Expires in $remaining ${remaining == 1 ? 'second' : 'seconds'}',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 20),
-            if (_error != null) OtpNotice(message: _error!, dismiss: OtpNoticeDismiss.manual),
+            if (error != null)
+              OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
             FilledButton(
-              onPressed: _active && !_loading ? _load : null,
-              child: Text(_loading ? 'Loading...' : 'Load fictional code'),
+              onPressed: active && !loading ? _load : null,
+              child: Text(loading ? 'Loading...' : 'Load fictional code'),
             ),
             const SizedBox(height: 10),
             const Text(

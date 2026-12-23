@@ -1,3 +1,5 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:otpanda_client/transfer/export_selection_presentation.dart';
 import 'package:otpanda_client/otp_notice.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -53,6 +55,7 @@ final class _Tr implements ExportTransport {
 }
 
 Widget _app(Widget child) => MaterialApp(
+  debugShowCheckedModeBanner: false,
   theme: buildOtpandaTheme(Brightness.light),
   home: Scaffold(body: child),
 );
@@ -276,6 +279,65 @@ void main() {
       expect(find.text('0 selected'), findsOneWidget);
     },
   );
+
+  test('a queued last-slot choice cannot exceed capacity or bind the wrong run', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final state = container.read(exportSelectionPresentation.notifier);
+    final entries = _many(202);
+    expect(state.beginLoad(), isTrue);
+    expect(state.beginLoad(), isFalse);
+    state.load(entries);
+    state.selectShown();
+    state.toggle(entries[0].entryId, false);
+    state.toggle(entries[200].entryId, true);
+    state.toggle(entries[201].entryId, true);
+    state.toggle('not-in-catalogue', true);
+    final chosen = container.read(exportSelectionPresentation);
+    expect(chosen.selected, hasLength(200));
+    expect(chosen.selected, contains(entries[200].entryId));
+    expect(chosen.selected, isNot(contains(entries[201].entryId)));
+    state.chooseExport();
+    state.back(0);
+    state.chooseExport();
+    state.back(0);
+    expect(container.read(exportSelectionPresentation).phase, ExportSelectionPhase.exporting);
+    expect(container.read(exportSelectionPresentation).exporting, hasLength(200));
+  });
+
+  testWidgets('search and exact choice survive returning from export formats', (t) async {
+    t.view.physicalSize = const Size(390, 760);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final made = <List<String>>[];
+    await t.pumpWidget(_page(_many(12), made));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('export-clear')));
+    await t.enterText(find.byKey(const Key('export-search')), 'Service 10');
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('export-select-shown')));
+    await t.pump();
+    final go = t.widget<FilledButton>(find.byKey(const Key('export-continue'))).onPressed!;
+    go();
+    go();
+    await t.pumpAndSettle();
+    expect(made.single, [_many(12)[10].entryId]);
+    await t.tap(find.byKey(const Key('export-back')));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(find.byKey(const Key('export-search'))).controller!.text, 'Service 10');
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.text('Service 11'), findsNothing);
+    final dir = Platform.environment['SCREENSHOT_DIR'];
+    if (dir != null) {
+      final boundary = t.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first);
+      await t.runAsync(() async {
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        File('$dir/otp669-export-choices.png').writeAsBytesSync(bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
+        image.dispose();
+      });
+    }
+  });
 
   testWidgets('empty list and load failure are plain and recoverable', (
     t,

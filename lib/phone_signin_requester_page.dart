@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'native/native_phone_requester.dart';
 import 'native/native_auth.dart';
+import 'phone_signin_requester_presentation.dart';
 import 'transfer/qr_view.dart';
 
 /// Shared requester page. The root owns authenticated session adoption and the
@@ -26,53 +28,62 @@ class PhoneSigninRequesterPage extends StatefulWidget {
 
 class _State extends State<PhoneSigninRequesterPage>
     with WidgetsBindingObserver {
-  NativePhoneRequest? request;
-  String status = 'starting';
-  String? failureCode;
-  bool busy = false, adopted = false, adopting = false;
+  final _providers = ProviderContainer();
+  PhoneRequesterPresentation get _view =>
+      _providers.read(phoneRequesterPresentation.notifier);
+  PhoneRequesterView get _state => _providers.read(phoneRequesterPresentation);
+  // Only the QR widget gets the rendezvous payload, never a provider state.
+  String? _qr;
+  static const _terminal = {
+    'denied',
+    'expired',
+    'restart-required',
+    'update-required',
+  };
   void Function()? stop;
+  int _watchEpoch = 0;
+  bool _foreground = true;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(begin());
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    scheduleMicrotask(() => unawaited(begin()));
+  }
+
+  void _stopWatch() {
+    ++_watchEpoch;
+    final cancel = stop;
+    stop = null;
+    cancel?.call();
   }
 
   Future<void> begin() async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      failureCode = null;
-      status = 'starting';
-    });
-    stop?.call();
-    stop = null;
+    if (!mounted || !_view.start(preparing: true)) return;
+    _qr = null;
+    _stopWatch();
     try {
       final value = await widget.start();
       if (!mounted) return;
-      setState(() {
-        request = value;
-        status = 'pending';
-      });
-      watch();
+      _qr = value.qr;
+      _view.show('pending', newQr: true);
+      if (_foreground) watch();
     } on NativeAuthException catch (e) {
       if (mounted) {
-        setState(() {
-          const known = {
-            'phone_update_required',
-            'phone_server_update_required',
-            'phone_clock_unavailable',
-            'phone_request_refused',
-            'protocol',
-            'phone_expired',
-            'phone_key_changed',
-            'phone_pending_unreadable',
-          };
-          failureCode = known.contains(e.kind)
-              ? e.kind
-              : 'phone_start_unavailable';
-          status =
-              const {
+        const known = {
+          'phone_update_required',
+          'phone_server_update_required',
+          'phone_clock_unavailable',
+          'phone_request_refused',
+          'protocol',
+          'phone_expired',
+          'phone_key_changed',
+          'phone_pending_unreadable',
+        };
+        _view.show(
+          const {
                 'phone_update_required',
                 'phone_server_update_required',
               }.contains(e.kind)
@@ -82,63 +93,77 @@ class _State extends State<PhoneSigninRequesterPage>
                   'phone_request_refused',
                 }.contains(e.kind)
               ? 'begin-retry'
-              : 'restart-required';
-        });
+              : 'restart-required',
+          failureCode: known.contains(e.kind)
+              ? e.kind
+              : 'phone_start_unavailable',
+        );
       }
     } catch (_) {
       if (mounted) {
-        setState(() {
-          status = 'restart-required';
-          failureCode = 'phone_start_unavailable';
-        });
+        _view.show('restart-required', failureCode: 'phone_start_unavailable');
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) _view.finish();
     }
   }
 
   void watch() {
-    stop?.call();
-    stop = widget.watch((next, value) {
-      if (!mounted || adopted) return;
-      setState(() {
-        status = next;
-        request = value ?? request;
-      });
+    if (!mounted || !_foreground) return;
+    _stopWatch();
+    final epoch = _watchEpoch;
+    var registering = true;
+    void apply(String next, NativePhoneRequest? value) {
+      if (!mounted || !_foreground || epoch != _watchEpoch) return;
+      if (value != null) _qr = value.qr;
+      _view.show(next, newQr: value != null);
       if (next == 'approved') unawaited(adopt());
+    }
+
+    final cancel = widget.watch((next, value) {
+      // Install the stop function before a synchronous first result can adopt.
+      if (registering) {
+        scheduleMicrotask(() => apply(next, value));
+      } else {
+        apply(next, value);
+      }
     });
+    registering = false;
+    if (mounted && epoch == _watchEpoch) {
+      stop = cancel;
+    } else {
+      cancel();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        !adopted &&
-        !adopting &&
-        request != null &&
-        ['pending', 'unavailable'].contains(status)) {
-      watch();
-    } else if (state != AppLifecycleState.resumed) {
-      stop?.call();
-      stop = null;
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
+      final view = _state;
+      if (view.qrFrame != null &&
+          ['pending', 'unavailable'].contains(view.status)) {
+        watch();
+      }
+    } else {
+      _stopWatch();
     }
   }
 
   Future<void> adopt() async {
-    if (adopted || adopting) return;
-    adopting = true;
+    if (!mounted || !['approved', 'claim-retry'].contains(_state.status)) {
+      return;
+    }
     // No queued status may demote the authenticated state after completion.
-    stop?.call();
-    stop = null;
-    if (mounted) setState(() => status = 'completing');
+    _stopWatch();
+    _view.show('completing');
     try {
       await widget.claim();
-      adopted = true;
-      if (mounted) setState(() => status = 'complete');
+      if (mounted) _view.show('complete');
     } on NativeAuthException catch (e) {
       if (mounted) {
-        setState(
-          () => status =
-              const {
+        _view.show(
+          const {
                 'phone_identity_changed',
                 'phone_key_changed',
                 'phone_key_missing',
@@ -149,24 +174,24 @@ class _State extends State<PhoneSigninRequesterPage>
         );
       }
     } catch (_) {
-      if (mounted) setState(() => status = 'claim-retry');
-    } finally {
-      adopting = false;
+      if (mounted) _view.show('claim-retry');
     }
   }
 
   Future<void> restart() async {
-    if (busy) return;
-    stop?.call();
-    stop = null;
-    setState(() => busy = true);
+    if (!mounted ||
+        !_terminal.contains(_state.status) ||
+        !_view.start(preparing: false)) {
+      return;
+    }
+    _stopWatch();
     try {
       await widget.restart();
     } catch (_) {
-      if (mounted) setState(() => status = 'restart-required');
+      if (mounted) _view.show('restart-required');
       return;
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) _view.finish();
     }
     if (mounted) await begin();
   }
@@ -174,19 +199,25 @@ class _State extends State<PhoneSigninRequesterPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    stop?.call();
+    _stopWatch();
+    _qr = null;
+    _providers.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final p = request;
-    final terminal = [
-      'denied',
-      'expired',
-      'restart-required',
-      'update-required',
-    ].contains(status);
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(phoneRequesterPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, PhoneRequesterView view) {
+    final (:status, :failureCode, :busy, :qrFrame) = view;
+    final qr = qrFrame == null ? null : _qr;
+    final terminal = _terminal.contains(status);
     return Scaffold(
       appBar: AppBar(title: const Text('Sign in with your phone')),
       body: SafeArea(
@@ -228,7 +259,7 @@ class _State extends State<PhoneSigninRequesterPage>
                     child: const Text('Try again'),
                   ),
                 ],
-                if (p != null &&
+                if (qr != null &&
                     !terminal &&
                     ![
                       'complete',
@@ -236,7 +267,7 @@ class _State extends State<PhoneSigninRequesterPage>
                       'claim-retry',
                     ].contains(status)) ...[
                   const SizedBox(height: 24),
-                  Center(child: QrView(p.qr, size: 264)),
+                  Center(child: QrView(qr, size: 264)),
                 ],
                 if (terminal) ...[
                   const SizedBox(height: 24),

@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../branding.dart';
@@ -99,21 +102,144 @@ class NativeSessionPage extends StatefulWidget {
   State<NativeSessionPage> createState() => _State();
 }
 
+typedef _NativeSessionView = ({
+  NativeSessionPhase phase,
+  bool protectedLogoutBlocking,
+  bool showWorkspace,
+  String? error,
+  int errorVersion,
+  String? authStatus,
+  bool canRecover,
+});
+
+final _nativeSessionRead = Provider<_NativeSessionView Function()>(
+  (ref) => throw StateError('Native session page scope required'),
+  dependencies: const [],
+);
+final _nativeSessionView = Provider<_NativeSessionView>(
+  (ref) => ref.watch(_nativeSessionRead)(),
+  dependencies: [_nativeSessionRead],
+);
+final _nativeSessionBusy = NotifierProvider<_NativeSessionBusy, bool>(
+  _NativeSessionBusy.new,
+);
+
+final class _NativeSessionBusy extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  bool begin() {
+    if (state) return false;
+    state = true;
+    return true;
+  }
+
+  void finish() => state = false;
+}
+
 class _State extends State<NativeSessionPage> {
-  bool busy = false;
+  late ProviderContainer _providers;
+
+  ProviderContainer _newScope() => ProviderContainer(
+    overrides: [_nativeSessionRead.overrideWithValue(_readView)],
+  );
+
+  _NativeSessionView _readView() {
+    final c = widget.controller;
+    final phase = c.phase;
+    final shared = widget.authBridge;
+    final canEnter =
+        phase == NativeSessionPhase.signedOut ||
+        phase == NativeSessionPhase.signInRequired;
+    final blocked = c.protectedLogoutBlocking;
+    return (
+      phase: phase,
+      protectedLogoutBlocking: blocked,
+      showWorkspace:
+          !blocked &&
+          widget.signedInBuilder != null &&
+          (phase == NativeSessionPhase.signedIn ||
+              (widget.hasLocalView != null &&
+                  (phase == NativeSessionPhase.offline ||
+                      (phase == NativeSessionPhase.unknown &&
+                          widget.hasLocalView!())))),
+      error: _error(c.lastError),
+      errorVersion: c.errorVersion,
+      authStatus: !blocked && canEnter && shared != null
+          ? _authStatus(shared.status)
+          : null,
+      canRecover:
+          !blocked &&
+          canEnter &&
+          shared is RecoveryBridge &&
+          (shared as RecoveryBridge).recoveryAvailable,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    widget.controller.start();
+    _providers = _newScope();
+    widget.controller.addListener(_controllerChanged);
+    unawaited(widget.controller.start());
   }
 
-  Future<void> _run(Future<void> Function() f) async {
-    setState(() => busy = true);
+  void _controllerChanged() {
+    if (!mounted) return;
+    _providers.invalidate(_nativeSessionView);
+    setState(() {});
+  }
+
+  @override
+  void didUpdateWidget(NativeSessionPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final controllerChanged = !identical(
+      oldWidget.controller,
+      widget.controller,
+    );
+    if (controllerChanged) {
+      oldWidget.controller.removeListener(_controllerChanged);
+      widget.controller.addListener(_controllerChanged);
+    }
+    if (controllerChanged ||
+        !identical(oldWidget.authBridge, widget.authBridge)) {
+      _providers.dispose();
+      _providers = _newScope();
+      if (controllerChanged) unawaited(widget.controller.start());
+    } else {
+      _providers.invalidate(_nativeSessionView);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_controllerChanged);
+    _providers.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(
+    ProviderContainer scope,
+    int identity,
+    NativeSessionPhase phase,
+    Future<void> Function() f,
+  ) async {
+    if (!mounted ||
+        !identical(scope, _providers) ||
+        identity != widget.controller.identityEpoch ||
+        phase != widget.controller.phase) {
+      return;
+    }
+    final operation = scope.read(_nativeSessionBusy.notifier);
+    if (!operation.begin()) return;
+    setState(() {});
     try {
       await f();
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && identical(scope, _providers)) {
+        operation.finish();
+        setState(() {});
+      }
     }
   }
 
@@ -157,53 +283,54 @@ class _State extends State<NativeSessionPage> {
   };
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.controller,
-    builder: (context, _) {
-      final c = widget.controller;
-      if (c.protectedLogoutBlocking) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('OTPanda')),
-          body: Center(
-            child: Text(_error(c.lastError) ?? 'Local cleanup is pending.'),
-          ),
-        );
-      }
-      if (c.phase == NativeSessionPhase.signedIn &&
-          widget.signedInBuilder != null) {
-        return widget.signedInBuilder!(context);
-      }
-      // A kept session with no connection, or one still starting with a saved
-      // copy on this device, is still the regular screen: it shows the saved
-      // copy and reconnects in the background.
-      if (widget.signedInBuilder != null &&
-          widget.hasLocalView != null &&
-          (c.phase == NativeSessionPhase.offline ||
-              (c.phase == NativeSessionPhase.unknown &&
-                  widget.hasLocalView!()))) {
-        return widget.signedInBuilder!(context);
-      }
-      final err = _error(c.lastError);
-      final shared = widget.authBridge;
-      if (shared != null &&
-          (c.phase == NativeSessionPhase.signedOut ||
-              c.phase == NativeSessionPhase.signInRequired)) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('OTPanda')),
-          body: AuthEntry(
-            bridge: shared,
-            status: _authStatus(shared.status),
-            message: err ?? '',
-            messageResetToken: c.errorVersion,
-            busy: busy,
-            showRemember: false,
-            onPhoneSignIn: widget.onPhoneSignIn == null
-                ? null
-                : (_) => widget.onPhoneSignIn!(context),
-            onLostAccess:
-                shared is RecoveryBridge &&
-                    (shared as RecoveryBridge).recoveryAvailable
-                ? () => Navigator.of(context).push(
+  Widget build(BuildContext context) {
+    // External workspace proof can change without a controller notification,
+    // for example after local lock/unlock. Sample it from the current frame.
+    _providers.invalidate(_nativeSessionView);
+    final scope = _providers;
+    final view = scope.read(_nativeSessionView);
+    final busy = scope.read(_nativeSessionBusy);
+    final c = widget.controller;
+    final identity = c.identityEpoch;
+    bool current() =>
+        mounted &&
+        identical(scope, _providers) &&
+        c.identityEpoch == identity &&
+        c.phase == view.phase &&
+        !c.protectedLogoutBlocking;
+    Future<void> run(Future<void> Function() f) async {
+      if (current()) await _run(scope, identity, view.phase, f);
+    }
+
+    if (view.protectedLogoutBlocking) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('OTPanda')),
+        body: Center(child: Text(view.error ?? 'Local cleanup is pending.')),
+      );
+    }
+    if (view.showWorkspace) return widget.signedInBuilder!(context);
+    final err = view.error;
+    final shared = widget.authBridge;
+    final status = view.authStatus;
+    if (shared != null && status != null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('OTPanda')),
+        body: AuthEntry(
+          bridge: shared,
+          status: status,
+          message: err ?? '',
+          messageResetToken: view.errorVersion,
+          busy: busy,
+          showRemember: false,
+          onPhoneSignIn: widget.onPhoneSignIn == null
+              ? null
+              : (_) {
+                  if (current()) widget.onPhoneSignIn?.call(context);
+                },
+          onLostAccess: view.canRecover
+              ? () {
+                  if (!current()) return;
+                  Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => Scaffold(
                         appBar: AppBar(title: const Text('OTPanda')),
@@ -213,147 +340,144 @@ class _State extends State<NativeSessionPage> {
                         ),
                       ),
                     ),
-                  )
-                : null,
-            run: _run,
-          ),
-        );
-      }
-      final (title, body) = switch (c.phase) {
-        NativeSessionPhase.unknown => ('OTPanda', 'Checking your session...'),
-        NativeSessionPhase.signedIn => (
-          'You are signed in',
-          'Your account screens are not on this device yet. Open OTPanda in the browser for them.',
+                  );
+                }
+              : null,
+          run: run,
         ),
-        NativeSessionPhase.signInRequired => (
-          'Sign in again',
-          'This device could not renew its session. Sign in to continue.',
-        ),
-        NativeSessionPhase.offline => (
-          'Cannot reach OTPanda',
-          'Your session is kept on this device. Try again when you are online.',
-        ),
-        NativeSessionPhase.signedOut => (
-          'Sign in to OTPanda',
-          'Use your Google account or sign in with the browser.',
-        ),
-      };
-      return Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Image.memory(
-                      ottyImage,
-                      width: 72,
-                      height: 72,
-                      semanticLabel: 'OTPanda mascot',
+      );
+    }
+    final (title, body) = switch (view.phase) {
+      NativeSessionPhase.unknown => ('OTPanda', 'Checking your session...'),
+      NativeSessionPhase.signedIn => (
+        'You are signed in',
+        'Your account screens are not on this device yet. Open OTPanda in the browser for them.',
+      ),
+      NativeSessionPhase.signInRequired => (
+        'Sign in again',
+        'This device could not renew its session. Sign in to continue.',
+      ),
+      NativeSessionPhase.offline => (
+        'Cannot reach OTPanda',
+        'Your session is kept on this device. Try again when you are online.',
+      ),
+      NativeSessionPhase.signedOut => (
+        'Sign in to OTPanda',
+        'Use your Google account or sign in with the browser.',
+      ),
+    };
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Image.memory(
+                    ottyImage,
+                    width: 72,
+                    height: 72,
+                    semanticLabel: 'OTPanda mascot',
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: context.pal.ink,
+                      fontFamily: 'BricolageGrotesque',
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
                     ),
-                    const SizedBox(height: 20),
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: context.pal.ink,
-                        fontFamily: 'BricolageGrotesque',
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                      ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    body,
+                    style: TextStyle(
+                      color: context.pal.muted,
+                      fontSize: 15,
+                      height: 1.4,
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      body,
-                      style: TextStyle(
-                        color: context.pal.muted,
-                        fontSize: 15,
-                        height: 1.4,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    if (c.phase == NativeSessionPhase.signedOut ||
-                        c.phase == NativeSessionPhase.signInRequired) ...[
-                      if (widget.googleAvailable)
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton(
-                            key: const Key('native-google'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: context.pal.brand,
-                            ),
-                            onPressed: busy
-                                ? null
-                                : () => _run(c.signInWithGoogle),
-                            child: const Text('Continue with Google'),
-                          ),
-                        ),
-                      if (widget.googleAvailable) const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child:
-                            (widget.googleAvailable
-                            ? OutlinedButton.new
-                            : FilledButton.new)(
-                              key: const Key('native-browser'),
-                              onPressed: busy
-                                  ? null
-                                  : () => _run(c.signInWithBrowser),
-                              child: const Text('Sign in with browser'),
-                            ),
-                      ),
-                    ],
-                    if (c.phase == NativeSessionPhase.offline)
+                  ),
+                  const SizedBox(height: 20),
+                  if (view.phase == NativeSessionPhase.signedOut ||
+                      view.phase == NativeSessionPhase.signInRequired) ...[
+                    if (widget.googleAvailable)
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton(
-                          key: const Key('native-retry'),
+                          key: const Key('native-google'),
                           style: FilledButton.styleFrom(
                             backgroundColor: context.pal.brand,
                           ),
-                          onPressed: busy ? null : () => _run(c.start),
-                          child: const Text('Try again'),
+                          onPressed: busy
+                              ? null
+                              : () => run(c.signInWithGoogle),
+                          child: const Text('Continue with Google'),
                         ),
                       ),
-                    if (c.phase == NativeSessionPhase.signedIn)
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton(
-                          key: const Key('native-signout'),
-                          onPressed: busy ? null : () => _run(c.signOut),
-                          child: const Text('Sign out'),
-                        ),
-                      ),
-                    if (err != null) ...[
-                      const SizedBox(height: 12),
-                      // The controller owns lastError and clears it on the
-                      // next attempt, so the notice has no close button.
-                      OtpNotice(
-                        key: const Key('native-error'),
-                        message: err,
-                        dismiss: OtpNoticeDismiss.persistent,
-                      ),
-                    ],
-                    if (widget.version.isNotEmpty) ...[
-                      const SizedBox(height: 24),
-                      Text(
-                        'Version ${widget.version}',
-                        style: TextStyle(
-                          color: context.pal.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
+                    if (widget.googleAvailable) const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child:
+                          (widget.googleAvailable
+                          ? OutlinedButton.new
+                          : FilledButton.new)(
+                            key: const Key('native-browser'),
+                            onPressed: busy
+                                ? null
+                                : () => run(c.signInWithBrowser),
+                            child: const Text('Sign in with browser'),
+                          ),
+                    ),
                   ],
-                ),
+                  if (view.phase == NativeSessionPhase.offline)
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        key: const Key('native-retry'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: context.pal.brand,
+                        ),
+                        onPressed: busy ? null : () => run(c.start),
+                        child: const Text('Try again'),
+                      ),
+                    ),
+                  if (view.phase == NativeSessionPhase.signedIn)
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        key: const Key('native-signout'),
+                        onPressed: busy ? null : () => run(c.signOut),
+                        child: const Text('Sign out'),
+                      ),
+                    ),
+                  if (err != null) ...[
+                    const SizedBox(height: 12),
+                    // The controller owns lastError and clears it on the
+                    // next attempt, so the notice has no close button.
+                    OtpNotice(
+                      key: const Key('native-error'),
+                      message: err,
+                      dismiss: OtpNoticeDismiss.persistent,
+                    ),
+                  ],
+                  if (widget.version.isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    Text(
+                      'Version ${widget.version}',
+                      style: TextStyle(color: context.pal.muted, fontSize: 12),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 }

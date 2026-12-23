@@ -2,6 +2,7 @@ import '../otp_notice.dart';
 import '../scanner_overlay.dart';
 import '../sharing_invite_link.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../offline_totp/import_outcome.dart';
@@ -13,6 +14,7 @@ import '../phone_signin_qr.dart';
 import '../qr_camera.dart';
 import '../totp_enrollment.dart' show QrCameraBuilder;
 import 'qr_import_detector.dart';
+import 'scanner_presentation.dart';
 
 /// What the scanner hands back. Exactly one of the two.
 sealed class ScanOutcome {
@@ -45,30 +47,47 @@ String migrationErrorMessage(OtpFormatError e) => switch (e) {
   OtpFormatError.tooLarge => 'This export is too large to import.',
   OtpFormatError.unsupportedType =>
     'This export has a code type that is not supported.',
-  _ =>
-    'The QR code was scanned, but its contents are not a valid Google Authenticator export. Show the export again, or export again from the source app.',
+  _ => 'The QR code was scanned, but its contents are not a valid Google Authenticator export. Show the export again, or export again from the source app.',
 };
 
 /// The one scanner for adding keys. It reads the QR itself: a normal setup QR
 /// completes at once; a Google export QR starts a collection that waits for
 /// every part (any order, repeats ignored) before returning. Cancelling returns
 /// null and nothing was saved.
-class UniversalScannerPage extends StatefulWidget {
+class UniversalScannerPage extends StatelessWidget {
   const UniversalScannerPage({super.key, this.camera});
 
   /// Replaceable in tests.
   final QrCameraBuilder? camera;
+
   @override
-  State<UniversalScannerPage> createState() => _UniversalScannerState();
+  Widget build(BuildContext context) =>
+      _UniversalScannerPanel(key: ObjectKey(camera), camera: camera);
 }
 
-class _UniversalScannerState extends State<UniversalScannerPage> {
+class _UniversalScannerPanel extends StatefulWidget {
+  const _UniversalScannerPanel({super.key, this.camera});
+  final QrCameraBuilder? camera;
+
+  @override
+  State<_UniversalScannerPanel> createState() => _UniversalScannerState();
+}
+
+class _UniversalScannerState extends State<_UniversalScannerPanel> {
   final collection = MigrationCollection();
-  ScannerStatus? status;
-  QrCameraProblem? problem;
+  final _providers = ProviderContainer();
   bool done = false;
 
+  TransferScannerPresentation get _view =>
+      _providers.read(transferScannerPresentation.notifier);
+  bool get _cameraIsCurrent =>
+      mounted &&
+      !done &&
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      _providers.read(transferScannerPresentation).problem == null;
+
   void onText(String text) {
+    if (!_cameraIsCurrent) return;
     try {
       _onText(text);
     } catch (_) {
@@ -76,8 +95,14 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
     }
   }
 
+  void _complete(ScanOutcome result) {
+    if (!_cameraIsCurrent) return;
+    done = true;
+    collection.clear();
+    Navigator.of(context).pop<ScanOutcome>(result);
+  }
+
   void _onText(String text) {
-    if (done) return;
     if (PhoneSigninQr.belongsToFamily(text)) {
       _say(PhoneSigninQr.wrongScannerNotice);
       return;
@@ -85,15 +110,10 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
     switch (detectImportQr(text)) {
       case ImportQrKind.sharingInvite:
         final token = parseSharingInvite(text.trim());
-        if (token != null) {
-          done = true;
-          Navigator.of(context).pop<ScanOutcome>(ScannedSharingInvite(token));
-        }
+        if (token != null) _complete(ScannedSharingInvite(token));
       case ImportQrKind.otpauthSingle:
         try {
-          final v = parseOtpauth(text.trim());
-          done = true;
-          Navigator.of(context).pop<ScanOutcome>(ScannedSingle(v));
+          _complete(ScannedSingle(parseOtpauth(text.trim())));
         } on OtpauthException catch (e) {
           _say(e.message);
         }
@@ -101,13 +121,10 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
         try {
           collection.scan(text.trim());
           if (collection.complete) {
-            final outcome = collection.outcome();
-            collection.clear();
-            done = true;
-            Navigator.of(context).pop<ScanOutcome>(ScannedMigration(outcome));
-          } else if (mounted) {
-            setState(
-              () => status = ScannerStatus(
+            _complete(ScannedMigration(collection.outcome()));
+          } else if (_cameraIsCurrent) {
+            _view.notice(
+              ScannerStatus(
                 OtpNoticeSeverity.success,
                 'Scanned ${collection.collected} of ${collection.expected} Google export QR codes. Show the next one, in any order.',
               ),
@@ -128,12 +145,13 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
           : OtpNoticeSeverity.error,
       m,
     );
-    if (mounted && status != next) setState(() => status = next);
+    if (_cameraIsCurrent) _view.notice(next);
   }
 
   @override
   void dispose() {
     collection.clear();
+    _providers.dispose();
     super.dispose();
   }
 
@@ -142,16 +160,24 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
       'The image is read on this device only.';
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildScanner(ref.watch(transferScannerPresentation)),
+    ),
+  );
+
+  Widget _buildScanner(TransferScannerView view) => Scaffold(
     appBar: AppBar(title: const Text('Scan QR code')),
     body: Stack(
       fit: StackFit.expand,
       children: [
-        if (problem == null)
+        if (view.problem == null)
           (widget.camera ?? (t, e) => QrCameraView(onText: t, onError: e))(
             onText,
             (p) {
-              if (mounted) setState(() => problem = p);
+              if (_cameraIsCurrent) _view.cameraFailed(p);
             },
           )
         else
@@ -159,14 +185,14 @@ class _UniversalScannerState extends State<UniversalScannerPage> {
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                problem == QrCameraProblem.permissionDenied
+                view.problem == QrCameraProblem.permissionDenied
                     ? 'Camera permission is off. Allow camera access in settings, or go back and enter the setup key by hand.'
                     : 'The camera is not available. Go back and enter the setup key by hand.',
                 textAlign: TextAlign.center,
               ),
             ),
           ),
-        ScannerOverlay(instruction: hint, status: status),
+        ScannerOverlay(instruction: hint, status: view.status),
       ],
     ),
   );

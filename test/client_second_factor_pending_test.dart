@@ -1,4 +1,9 @@
-// NOT EXECUTED by the author: no Flutter/Dart toolchain was available.
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
@@ -40,6 +45,22 @@ class Failing extends Fake {
   ]) async {
     if (fail) throw StateError('network');
     return super.clientApproval(action, pendingId, number);
+  }
+}
+
+class Sequenced extends Fake {
+  final reads = <Completer<String>>[];
+  @override
+  Future<String> clientApproval(
+    String action, [
+    String pendingId = '',
+    String number = '',
+  ]) async {
+    calls.add([action, pendingId, number]);
+    if (action != 'status') throw StateError('unknown outcome');
+    final read = Completer<String>();
+    reads.add(read);
+    return read.future;
   }
 }
 
@@ -103,7 +124,8 @@ void main() {
     await t.pumpWidget(
       MaterialApp(
         builder: (c, w) => MediaQuery(
-          data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.6)),
+          data: MediaQuery.of(c)
+              .copyWith(textScaler: const TextScaler.linear(1.6)),
           child: w!,
         ),
         home: Scaffold(
@@ -168,6 +190,126 @@ void main() {
       body: ClientSecondFactorPending(approver: f, realtime: live),
     ),
   );
+  testWidgets('old number dialog cannot send for the replacement account', (
+    t,
+  ) async {
+    final f1 = Fake(), f2 = Fake(), live = Live();
+    await t.pumpWidget(host(f1, live));
+    await t.pumpAndSettle();
+    final saved = live.listener!;
+    await t.tap(find.byKey(const ValueKey('card-approve')));
+    await t.pumpAndSettle();
+    await t.pumpWidget(host(f2, live));
+    await t.pumpAndSettle();
+    final seen = f2.calls.length;
+    expect(live.listener, isNotNull);
+    saved('changed');
+    await t.tap(find.byKey(const ValueKey('choice-22')));
+    await t.pumpAndSettle();
+    expect(f1.calls.map((c) => c.first), ['status']);
+    expect(f2.calls.length, seen);
+    expect(f2.calls.every((c) => c.first == 'status'), isTrue);
+  });
+
+  testWidgets(
+    'unknown outcome waits for a status read started after the decision',
+    (t) async {
+      final s = Sequenced(), live = Live();
+      await t.pumpWidget(host(s, live));
+      s.reads.single.complete(s.status);
+      await t.pumpAndSettle();
+      live.listener!('changed');
+      final deny = t
+          .widget<TextButton>(find.byKey(const ValueKey('card-deny')))
+          .onPressed!;
+      deny();
+      deny();
+      await t.pump();
+      expect(s.calls.where((c) => c.first == 'deny'), hasLength(1));
+      expect(
+        find.byKey(const ValueKey('client-approval-notice')),
+        findsNothing,
+      );
+      s.reads[1].complete(s.status);
+      await t.pump();
+      expect(s.reads, hasLength(3));
+      expect(
+        find.byKey(const ValueKey('client-approval-notice')),
+        findsNothing,
+      );
+      s.reads[2].complete('{"pending":[]}');
+      await t.pumpAndSettle();
+      expect(find.text('This request is no longer pending.'), findsOneWidget);
+      expect(find.textContaining('Request denied'), findsNothing);
+    },
+  );
+
+  testWidgets('synthetic number chooser is legible at 320px and 200 percent', (
+    t,
+  ) async {
+    final out = Platform.environment['CLIENT_APPROVAL_PROOF'];
+    if (out == null) return;
+    t.view.physicalSize = const Size(320, 720);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.runAsync(() async {
+      final loader = FontLoader('Figtree')
+        ..addFont(
+          File('assets/fonts/Figtree-400.ttf')
+              .readAsBytes()
+              .then(ByteData.sublistView),
+        );
+      await loader.load();
+      final fontPath =
+          '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+      final icons = FontLoader('MaterialIcons')
+        ..addFont(File(fontPath).readAsBytes().then(ByteData.sublistView));
+      await icons.load();
+    });
+    final f = Fake(), live = Live(), pixels = GlobalKey();
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: pixels,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(fontFamily: 'Figtree'),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: ClientSecondFactorPending(approver: f, realtime: live),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('card-approve')));
+    await t.pumpAndSettle();
+    final sizes = [
+      '11',
+      '22',
+      '33',
+    ].map((n) => t.getSize(find.byKey(ValueKey('choice-$n'))).height);
+    expect(sizes.toSet(), {80.0});
+    expect(t.takeException(), isNull);
+    await t.runAsync(() async {
+      final image =
+          await (pixels.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(out).create(recursive: true);
+        await File('$out/numbers-320-200.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+      } finally {
+        image.dispose();
+      }
+    });
+  });
+
   OtpNoticeSeverity? severityOf(WidgetTester t, String key) =>
       t.widgetList<OtpNotice>(find.byKey(ValueKey(key))).firstOrNull?.severity;
 

@@ -1,4 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -236,6 +241,96 @@ void main() {
       1,
     );
   });
+  testWidgets('picker results and taps stay tied to the current literal query', (
+    t,
+  ) async {
+    await prime(t);
+    t.view.physicalSize = const Size(390, 660);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final pixels = GlobalKey();
+    final out = Platform.environment['CATALOG_PROOF_DIR'];
+    if (out != null) {
+      await t.runAsync(() async {
+        final font = FontLoader('Figtree')
+          ..addFont(
+            File('assets/fonts/Figtree-400.ttf')
+                .readAsBytes()
+                .then(ByteData.sublistView),
+          );
+        await font.load();
+        final icons = FontLoader('MaterialIcons')
+          ..addFont(
+            File(
+              '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+            ).readAsBytes().then(ByteData.sublistView),
+          );
+        await icons.load();
+      });
+    }
+    PublicService? selected;
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: pixels,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(fontFamily: 'Figtree'),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  selected = await showDialog<PublicService>(
+                    context: context,
+                    builder: (_) => const PublicServicePicker(),
+                  );
+                },
+                child: const Text('Find a service'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Find a service'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'github.com');
+    await t.pumpAndSettle();
+    final tap = t
+        .widget<ListTile>(
+          find.ancestor(
+            of: find.text('github.com'),
+            matching: find.byType(ListTile),
+          ),
+        )
+        .onTap!;
+    if (out != null) {
+      await t.runAsync(() async {
+        final image =
+            await (pixels.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary)
+                .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(out).create(recursive: true);
+        await File('$out/service-picker-390.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    final change = t.widget<TextField>(find.byType(TextField)).onChanged!;
+    change('no-match-unusual-service');
+    tap();
+    await t.enterText(find.byType(TextField), 'no-match-unusual-service');
+    await t.pumpAndSettle();
+    expect(selected, isNull);
+    expect(find.textContaining('No matching service'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'github.com');
+    await t.pumpAndSettle();
+    expect(find.text('GitHub'), findsOneWidget);
+    await t.tap(find.text('GitHub'));
+    await t.pumpAndSettle();
+    expect(selected?.id, 'github.com');
+  });
+
   testWidgets('no-match fallback and close control fit popup size', (t) async {
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);

@@ -180,6 +180,52 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'replacing the auth bridge retires the old pending and remember state',
+    (t) async {
+      final old = Bridge(), next = Bridge();
+      Widget app(Bridge b) => MaterialApp(
+        home: Scaffold(
+          body: AuthEntry(
+            bridge: b,
+            status: 'idle',
+            message: '',
+            busy: false,
+            run: (f) => f(),
+          ),
+        ),
+      );
+      final passkey = find.widgetWithText(
+        OutlinedButton,
+        'Sign in with a passkey',
+      );
+      final remember = find.byType(CheckboxListTile);
+      await t.pumpWidget(app(old));
+      await t.tap(remember);
+      await t.pumpAndSettle();
+      expect(t.widget<CheckboxListTile>(remember).value, isFalse);
+      final queuedTap = t.widget<OutlinedButton>(passkey).onPressed!;
+      queuedTap();
+      queuedTap();
+      await t.pump();
+      expect(old.calls, 1);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await t.pumpWidget(app(next));
+      await t.pumpAndSettle();
+      expect(t.widget<CheckboxListTile>(remember).value, isTrue);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await t.tap(passkey);
+      await t.pump();
+      old.wait.complete();
+      await t.pump();
+      expect(next.calls, 1);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      next.wait.complete();
+      await t.pumpAndSettle();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
   for (final outcome in ['cancel', 'error']) {
     testWidgets('signup-ready inline loading clears on $outcome', (t) async {
       final b = Bridge();

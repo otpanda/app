@@ -3,6 +3,12 @@ import 'sharing_invite_link.dart';
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'codes/generated_dialog_presentation.dart';
+import 'codes/enrollment_form_presentation.dart';
+import 'codes/enrollment_capture_presentation.dart';
+
 import 'transfer/import_review.dart';
 import 'transfer/migration_collection.dart';
 import 'transfer/qr_import_detector.dart';
@@ -38,46 +44,93 @@ class _TotpTransport implements SessionTransport {
   Future<void> close() async {}
 }
 
-class TotpEntryDialog extends StatefulWidget {
+class TotpEntryDialog extends StatelessWidget {
   final BrowserSessionBridge bridge;
   final String entryId;
+  final bool Function()? identityAlive;
+  final void Function() Function(void Function())? observeRetirement;
+
   const TotpEntryDialog({
     super.key,
     required this.bridge,
     required this.entryId,
+    this.identityAlive,
+    this.observeRetirement,
   });
+
   @override
-  State<TotpEntryDialog> createState() => _TotpEntryDialogState();
+  Widget build(BuildContext context) => KeyedSubtree(
+    key: ObjectKey(bridge),
+    child: _TotpEntryPanel(key: ValueKey(entryId), dialog: this),
+  );
 }
 
-class _TotpEntryDialogState extends State<TotpEntryDialog>
+class _TotpEntryPanel extends StatefulWidget {
+  final TotpEntryDialog dialog;
+  const _TotpEntryPanel({super.key, required this.dialog});
+
+  @override
+  State<_TotpEntryPanel> createState() => _TotpEntryPanelState();
+}
+
+class _TotpEntryPanelState extends State<_TotpEntryPanel>
     with WidgetsBindingObserver {
+  final _presentation = ProviderContainer();
+  GeneratedDialogPresentation get _view =>
+      _presentation.read(generatedDialogPresentation.notifier);
   bool paused = false;
+  bool retired = false;
+  int _request = 0;
+  void Function()? _stopObserving;
+  bool get _active =>
+      mounted && !retired && (widget.dialog.identityAlive?.call() ?? true);
+
+  void _clear() {
+    ++_request;
+    loading = false;
+    retryAt = 0;
+    store.clear();
+  }
+
+  void _retire() {
+    retired = true;
+    timer?.cancel();
+    _clear();
+    // The source may be retiring during its widget tree's build or disposal.
+    scheduleMicrotask(() {
+      if (mounted) _view.show();
+    });
+  }
+
+  bool _backgrounded(AppLifecycleState? state) =>
+      state == AppLifecycleState.hidden ||
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.detached;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    paused =
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached;
+    paused = _backgrounded(state);
     if (paused) {
-      store.clear();
+      _clear();
+      _view.show();
     } else if (state == AppLifecycleState.resumed) {
       retryAt = 0;
       load();
     }
-    if (mounted) setState(() {});
   }
 
   final watch = Stopwatch()..start();
   late final store = TotpReadStore(
-    _TotpTransport(widget.bridge, widget.entryId),
+    _TotpTransport(widget.dialog.bridge, widget.dialog.entryId),
     monotonicMilliseconds: () => watch.elapsedMilliseconds,
   );
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopObserving?.call();
     timer?.cancel();
-    store.clear();
+    _clear();
+    _presentation.dispose();
     watch.stop();
     super.dispose();
   }
@@ -89,36 +142,62 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
   @override
   void initState() {
     super.initState();
+    paused = _backgrounded(WidgetsBinding.instance.lifecycleState);
     WidgetsBinding.instance.addObserver(this);
+    _stopObserving = widget.dialog.observeRetirement?.call(_retire);
     WidgetsBinding.instance.addPostFrameCallback((_) => load());
     timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || paused) return;
-      if (store.remainingSeconds() == 0 &&
+      if (_active &&
+          store.remainingSeconds() == 0 &&
           DateTime.now().millisecondsSinceEpoch >= retryAt) {
         load();
       }
-      setState(() {});
+      _publish();
     });
   }
 
+  void _publish() {
+    if (!_active || paused) {
+      _view.show();
+      return;
+    }
+    final seconds = store.remainingSeconds();
+    final code = seconds > 0 ? store.visible()?.value : null;
+    _view.show(code: code, seconds: seconds, error: error);
+  }
+
   Future<void> load() async {
-    if (loading || paused) return;
+    if (!_active || paused || loading) return;
+    final request = ++_request;
     loading = true;
     try {
-      await store.load(widget.entryId);
-      error = '';
+      await store.load(widget.dialog.entryId);
+      if (request == _request && _active) error = '';
     } catch (_) {
-      error = 'Waiting for your connection. Retrying automatically.';
+      if (request == _request && _active) {
+        error = 'Waiting for your connection. Retrying automatically.';
+      }
     } finally {
-      retryAt = DateTime.now().millisecondsSinceEpoch + 5000;
-      loading = false;
-      if (mounted) setState(() {});
+      if (request == _request && _active) {
+        retryAt = DateTime.now().millisecondsSinceEpoch + 5000;
+        loading = false;
+        _publish();
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final code = store.visible(), left = store.remainingSeconds();
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _presentation,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildDialog(context, ref.watch(generatedDialogPresentation)),
+    ),
+  );
+
+  Widget _buildDialog(BuildContext context, GeneratedDialogView view) {
+    final code = _active && !paused ? view.code : null, left = view.seconds;
     return AlertDialog(
       constraints: const BoxConstraints(maxWidth: 520),
       title: const Text('Authenticator code'),
@@ -128,7 +207,7 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              code?.value ?? '------',
+              code ?? '------',
               style: const TextStyle(
                 fontSize: 36,
                 fontFamily: 'Figtree',
@@ -141,14 +220,16 @@ class _TotpEntryDialogState extends State<TotpEntryDialog>
                   ? 'Checking automatically...'
                   : 'Expires in $left seconds',
             ),
-            if (error.isNotEmpty)
-              OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
+            if (view.error.isNotEmpty)
+              OtpNotice(message: view.error, dismiss: OtpNoticeDismiss.manual),
             IconButton(
               tooltip: 'Copy code',
               onPressed: code == null
                   ? null
                   : () async {
-                      final current = store.visible();
+                      final current = _active && !paused
+                          ? store.visible()
+                          : null;
                       if (current != null) {
                         await Clipboard.setData(
                           ClipboardData(text: current.value),
@@ -239,13 +320,17 @@ class _AddTotpState extends State<_AddTotp> {
       key = TextEditingController();
   OtpauthImport? found;
 
-  /// The catalogue service the user chose. Kept until the user removes or
-  /// replaces it: editing the name never rebinds or drops it.
-  PublicService? chosen;
-  bool manual = false, busy = false, showKey = false, noCamera = false;
-  QrCameraProblem? problem;
-  String scanError = '', error = '';
-  String _progress = '';
+  final _formContainer = ProviderContainer();
+  EnrollmentFormPresentation get _form =>
+      _formContainer.read(enrollmentFormPresentation.notifier);
+  EnrollmentFormView get _formValue =>
+      _formContainer.read(enrollmentFormPresentation);
+
+  EnrollmentCapturePresentation get _capture =>
+      _formContainer.read(enrollmentCapturePresentation.notifier);
+  EnrollmentCaptureView get _captureValue =>
+      _formContainer.read(enrollmentCapturePresentation);
+  Object _cameraGeneration = Object();
   Timer? _progressTimer;
 
   @override
@@ -253,6 +338,8 @@ class _AddTotpState extends State<_AddTotp> {
     _progressTimer?.cancel();
     _identityWatch?.cancel();
     migration.clear();
+    found = null;
+    _formContainer.dispose();
     key.clear();
     label.dispose();
     account.dispose();
@@ -261,14 +348,12 @@ class _AddTotpState extends State<_AddTotp> {
   }
 
   void advance(OtpauthImport v) {
-    if (found != null || !mounted) return;
+    if (found != null || !mounted || !_checkIdentity()) return;
     key.clear();
-    setState(() {
-      found = v;
-      label.text = v.name;
-      account.text = v.account;
-      error = '';
-    });
+    found = v;
+    label.text = v.name;
+    account.text = v.account;
+    _form.review(v.issuer);
   }
 
   final migration = MigrationCollection();
@@ -280,7 +365,7 @@ class _AddTotpState extends State<_AddTotp> {
   void initState() {
     super.initState();
     _loadDirectory();
-    if (widget.importSaverNow != null) {
+    if (widget.importSaverNow != null || widget.identityAlive != null) {
       _identityWatch = Timer.periodic(
         const Duration(seconds: 1),
         (_) => _checkIdentity(),
@@ -298,10 +383,13 @@ class _AddTotpState extends State<_AddTotp> {
   bool _checkIdentity() {
     if (_lost) return false;
     final live = widget.importSaverNow;
-    if (live == null) return true;
+    final alive = widget.identityAlive?.call() ?? true;
+    if (live == null) {
+      if (!alive) _lose();
+      return alive;
+    }
     final now = live();
     if (_pinned == null && now != null) _pinned = now;
-    final alive = widget.identityAlive?.call() ?? true;
     if (alive && (_pinned == null || identical(_pinned, now))) return true;
     _lose();
     return false;
@@ -320,11 +408,11 @@ class _AddTotpState extends State<_AddTotp> {
     final r = _reviewRoute;
     _reviewRoute = null;
     if (!mounted) return;
-    setState(() {
-      found = null;
-      scanError = '';
-      error = '';
-    });
+    found = null;
+    _cameraGeneration = Object();
+    _progressTimer?.cancel();
+    _capture.reset();
+    _form.reset();
     final nav = Navigator.of(context);
     if (r != null && r.isActive) nav.removeRoute(r);
     if (mounted) nav.pop();
@@ -336,23 +424,31 @@ class _AddTotpState extends State<_AddTotp> {
     return _checkIdentity() ? live() : null;
   }
 
-  void onScan(String text) {
-    if (_lost) return;
+  bool _cameraActive(Object generation) =>
+      mounted &&
+      !_lost &&
+      found == null &&
+      !collectingReview &&
+      identical(generation, _cameraGeneration) &&
+      !_captureValue.manual &&
+      _captureValue.problem == null &&
+      _checkIdentity();
+
+  void onScan(String text, Object generation) {
+    if (!_cameraActive(generation)) return;
     try {
       _onScan(text);
     } catch (_) {
       // A handler error must be visible, never a scanner that just sits there.
-      const m = 'That QR code could not be processed. Try again.';
-      if (mounted && scanError != m) setState(() => scanError = m);
+      if (mounted && !_lost) {
+        _capture.notice('That QR code could not be processed. Try again.');
+      }
     }
   }
 
   void _onScan(String text) {
-    if (found != null || collectingReview) return;
     if (PhoneSigninQr.belongsToFamily(text)) {
-      if (mounted && scanError != PhoneSigninQr.wrongScannerNotice) {
-        setState(() => scanError = PhoneSigninQr.wrongScannerNotice);
-      }
+      _capture.notice(PhoneSigninQr.wrongScannerNotice);
       return;
     }
     final invite = parseSharingInvite(text.trim());
@@ -363,34 +459,32 @@ class _AddTotpState extends State<_AddTotp> {
       if (accepted && mounted) Navigator.of(context).pop();
       return;
     }
-    if (migration.collected > 0 &&
-        detectImportQr(text) != ImportQrKind.googleMigration) {
-      setState(
-        () => scanError =
-            'Finish scanning this Google export, or cancel and start again.',
+    final kind = detectImportQr(text);
+    if (migration.collected > 0 && kind != ImportQrKind.googleMigration) {
+      _capture.notice(
+        'Finish scanning this Google export, or cancel and start again.',
       );
       return;
     }
-    if (detectImportQr(text) == ImportQrKind.googleMigration) {
+    if (kind == ImportQrKind.googleMigration) {
       final saver = _currentSaver();
       if (saver == null) {
-        setState(
-          () => scanError = 'Google export import is not ready yet. Keep the code in view for a few seconds. If this stays, close this and reopen the app.',
-        );
+        if (!_lost) {
+          _capture.notice(
+            'Google export import is not ready yet. Keep the code in view for a few seconds. If this stays, close this and reopen the app.',
+          );
+        }
         return;
       }
       try {
         migration.scan(text);
         if (!migration.complete) {
-          final m =
+          final message =
               'Scanned ${migration.collected} of ${migration.expected} Google export QR codes. Show the next one, in any order.';
-          setState(() {
-            scanError = m;
-            _progress = m;
-          });
+          _capture.notice(message, progress: true);
           _progressTimer?.cancel();
           _progressTimer = Timer(const Duration(seconds: 4), () {
-            if (mounted && scanError == m) setState(() => scanError = '');
+            if (mounted && !_lost) _capture.clearProgress(message);
           });
           return;
         }
@@ -410,19 +504,19 @@ class _AddTotpState extends State<_AddTotp> {
         Navigator.of(context).push<bool>(route).then((saved) {
           collectingReview = false;
           _reviewRoute = null;
-          if (mounted && !_lost) {
+          if (mounted && !_lost && _checkIdentity()) {
             if (saved == true) {
               Navigator.of(context).pop<String>('');
             } else {
-              setState(
-                () => scanError = 'Import review closed. If a save was started, open Transfer codes to check its result.',
+              _capture.notice(
+                'Import review closed. If a save was started, open Transfer codes to check its result.',
               );
             }
           }
         });
       } on OtpFormatException {
-        setState(
-          () => scanError = 'The QR code was scanned, but it is not a valid part of this Google export. Show the export again, or cancel and start again.',
+        _capture.notice(
+          'The QR code was scanned, but it is not a valid part of this Google export. Show the export again, or cancel and start again.',
         );
       }
       return;
@@ -430,84 +524,79 @@ class _AddTotpState extends State<_AddTotp> {
     try {
       advance(parseOtpauth(text));
     } on OtpauthException catch (e) {
-      if (mounted && scanError != e.message) {
-        setState(() => scanError = e.message);
-      }
+      if (mounted && !_lost) _capture.notice(e.message);
     }
   }
 
-  void onProblem(QrCameraProblem p) {
-    if (!mounted) return;
-    setState(() {
-      problem = p;
-      // No camera at all (a desktop without one): go straight to manual
-      // entry. The button still offers the camera again. A denied permission
-      // keeps its own explanation, since the user can fix that.
-      if (p == QrCameraProblem.unavailable && found == null) {
-        manual = true;
-        noCamera = true;
-        showKey = false;
-        scanError = '';
-        key.clear();
-      }
-    });
+  void onProblem(QrCameraProblem problem, Object generation) {
+    if (!_cameraActive(generation)) return;
+    // The old camera can keep a queued callback after it has gone offstage.
+    _cameraGeneration = Object();
+    if (problem == QrCameraProblem.unavailable) key.clear();
+    _capture.cameraProblem(problem);
+  }
+
+  void _nextFromManual() {
+    if (!mounted || !_checkIdentity() || !_captureValue.manual) return;
+    final v = parseSetupKey(key.text);
+    if (v != null) advance(v);
   }
 
   Future<void> save() async {
     final v = found;
-    if (busy || v == null || !_checkIdentity()) return;
-    if (label.text.trim().isEmpty) {
-      setState(() => error = 'Enter a name.');
+    if (!mounted || _formValue.busy || v == null || !_checkIdentity()) return;
+    final name = label.text.trim();
+    if (name.isEmpty) {
+      _form.nameRequired();
       return;
     }
-    setState(() {
-      busy = true;
-      error = '';
-    });
+    final login = account.text.trim();
+    final service = _formValue.chosen?.id;
+    if (!_form.beginSave()) return;
     try {
       final id = await widget.bridge.addTotp(
-        label.text.trim(),
-        account.text.trim(),
+        name,
+        login,
         v.uri,
-        catalogId: chosen?.id,
+        catalogId: service,
       );
-      if (mounted) Navigator.pop(context, id);
+      if (mounted && _checkIdentity()) Navigator.pop(context, id);
     } catch (_) {
-      if (mounted) {
-        setState(
-          () => error =
-              'Could not add authenticator. Check the key and try again.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && _checkIdentity()) _form.saveFailed();
     }
+    // A successful reply closes this route, so keep its actions locked until
+    // disposal. A refusal unlocks only the still-current form.
   }
 
-  Widget stageOne() {
-    final valid = parseSetupKey(key.text) != null;
+  Widget stageOne(EnrollmentCaptureView view) {
+    final generation = _cameraGeneration;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!manual)
+        if (!view.manual)
           // The preview fills the panel width and stays at least square so a
           // QR code is easy to frame (#418).
           AspectRatio(
             aspectRatio: 1,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: problem == null
-                  ? widget.camera(onScan, onProblem)
+              child: view.problem == null
+                  ? widget.camera(
+                      (text) => onScan(text, generation),
+                      (problem) => onProblem(problem, generation),
+                    )
                   : Center(
                       child: SingleChildScrollView(
                         padding: const EdgeInsets.all(16),
                         child: OtpNotice(
                           key: const Key('camera-problem'),
-                          message: problem == QrCameraProblem.permissionDenied
+                          message:
+                              view.problem == QrCameraProblem.permissionDenied
                               ? 'Camera permission is off. Allow camera access in settings, or enter the key manually.'
                               : 'The camera is not available. Enter the key manually.',
-                          severity: problem == QrCameraProblem.permissionDenied
+                          severity:
+                              view.problem == QrCameraProblem.permissionDenied
                               ? OtpNoticeSeverity.warning
                               : OtpNoticeSeverity.error,
                           dismiss: OtpNoticeDismiss.manual,
@@ -517,7 +606,7 @@ class _AddTotpState extends State<_AddTotp> {
             ),
           )
         else ...[
-          if (noCamera)
+          if (view.noCamera)
             const Padding(
               padding: EdgeInsets.only(bottom: 8),
               child: OtpNotice(
@@ -530,36 +619,43 @@ class _AddTotpState extends State<_AddTotp> {
           TextField(
             controller: key,
             autofocus: true,
-            obscureText: !showKey,
+            obscureText: !view.showKey,
             autocorrect: false,
             enableSuggestions: false,
             maxLength: 2048,
-            onChanged: (_) => setState(() {}),
+            onChanged: (text) {
+              if (mounted && !_lost && _captureValue.manual) {
+                _capture.keyValidity(parseSetupKey(text) != null);
+              }
+            },
             decoration: InputDecoration(
               labelText: 'Setup key',
               helperText: 'Key from the service, or an otpauth link',
               suffixIcon: IconButton(
-                tooltip: showKey ? 'Hide key' : 'Show key',
-                icon: Icon(showKey ? Icons.visibility_off : Icons.visibility),
-                onPressed: () => setState(() => showKey = !showKey),
+                tooltip: view.showKey ? 'Hide key' : 'Show key',
+                icon: Icon(
+                  view.showKey ? Icons.visibility_off : Icons.visibility,
+                ),
+                onPressed: () {
+                  if (mounted && _checkIdentity() && _captureValue.manual) {
+                    _capture.toggleKeyVisibility();
+                  }
+                },
               ),
             ),
-            onSubmitted: (_) {
-              final v = parseSetupKey(key.text);
-              if (v != null) advance(v);
-            },
+            onSubmitted: (_) => _nextFromManual(),
           ),
         ],
-        if (!manual && scanError.isNotEmpty)
+        if (!view.manual && view.notice.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: OtpNotice(
-              message: scanError,
+              message: view.notice,
               // A sign-in code in this scanner is the user's own QR, not a
               // failure: show it as a warning, never as an error.
-              severity: scanError == _progress && _progress.isNotEmpty
+              severity: view.noticeIsProgress
                   ? OtpNoticeSeverity.success
-                  : scanError == PhoneSigninQr.wrongScannerNotice
+                  : view.notice == PhoneSigninQr.wrongScannerNotice
                   ? OtpNoticeSeverity.warning
                   : OtpNoticeSeverity.error,
               dismiss: OtpNoticeDismiss.manual,
@@ -567,25 +663,19 @@ class _AddTotpState extends State<_AddTotp> {
           ),
         const SizedBox(height: 8),
         TextButton(
-          onPressed: () => setState(() {
-            manual = !manual;
-            noCamera = false;
-            problem = null;
-            scanError = '';
-            showKey = false;
+          onPressed: () {
+            if (!_checkIdentity()) return;
+            _cameraGeneration = Object();
+            _progressTimer?.cancel();
             key.clear();
-          }),
-          child: Text(manual ? 'Scan QR code' : 'Enter key manually'),
+            _capture.toggleMode();
+          },
+          child: Text(view.manual ? 'Scan QR code' : 'Enter key manually'),
         ),
-        if (manual) ...[
+        if (view.manual) ...[
           const SizedBox(height: 4),
           FilledButton(
-            onPressed: valid
-                ? () {
-                    final v = parseSetupKey(key.text);
-                    if (v != null) advance(v);
-                  }
-                : null,
+            onPressed: view.keyValid ? _nextFromManual : null,
             child: const Text('Next'),
           ),
         ],
@@ -597,13 +687,12 @@ class _AddTotpState extends State<_AddTotp> {
       widget.directory ?? ServiceDirectory.instance;
 
   /// Matches shown under the display name while no service is chosen.
-  List<PublicService> suggestions = const [];
   bool _directoryReady = false;
 
   void _loadDirectory() {
     if (_directoryReady) return;
     _directory.ensureReady().then((_) {
-      if (!mounted) return;
+      if (!mounted || _lost) return;
       _directoryReady = true;
       _suggest(label.text);
     }, onError: (Object _) {});
@@ -613,21 +702,20 @@ class _AddTotpState extends State<_AddTotp> {
   /// service is chosen, and none until two characters are typed.
   void _suggest(String text) {
     final q = text.trim();
-    final next = chosen != null || !_directoryReady || q.length < 2
+    if (!mounted || _lost) return;
+    final next = _formValue.chosen != null || !_directoryReady || q.length < 2
         ? const <PublicService>[]
         : PublicServiceCatalog.fromDirectory(
             _directory.services,
             _directory.fetchedAtMs,
           ).search(q).take(5).toList(growable: false);
-    if (mounted) setState(() => suggestions = next);
+    _form.suggest(next);
   }
 
   void _choose(PublicService selected) {
-    setState(() {
-      chosen = selected;
-      label.text = selected.name;
-      suggestions = const [];
-    });
+    if (!mounted || _formValue.busy || !_checkIdentity()) return;
+    label.text = selected.name;
+    _form.choose(selected);
   }
 
   Widget _serviceTile(PublicService s, {Widget? trailing, Key? key}) =>
@@ -646,36 +734,37 @@ class _AddTotpState extends State<_AddTotp> {
         trailing: trailing,
       );
 
-  Widget chosenService() => _serviceTile(
-    chosen!,
+  Widget chosenService(EnrollmentFormView view) => _serviceTile(
+    view.chosen!,
     key: const Key('chosen-service'),
     trailing: IconButton(
       key: const Key('remove-service'),
       tooltip: 'Remove service',
       icon: const Icon(Icons.close),
-      onPressed: busy
+      onPressed: view.busy
           ? null
-          : () => setState(() {
-              chosen = null;
-              suggestions = const [];
-            }),
+          : () {
+              if (mounted && !_formValue.busy && _checkIdentity()) {
+                _form.choose(null);
+              }
+            },
     ),
   );
 
-  Widget suggestionList() => Column(
+  Widget suggestionList(EnrollmentFormView view) => Column(
     key: const Key('service-suggestions'),
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      for (final s in suggestions)
+      for (final s in view.suggestions)
         InkWell(
           key: Key('suggest-${s.id}'),
-          onTap: busy ? null : () => _choose(s),
+          onTap: view.busy ? null : () => _choose(s),
           child: _serviceTile(s),
         ),
     ],
   );
 
-  Widget stageTwo() => Column(
+  Widget stageTwo(EnrollmentFormView view) => Column(
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -683,45 +772,66 @@ class _AddTotpState extends State<_AddTotp> {
         'The key is encrypted in your cloud account so OTPanda can generate codes.',
       ),
       const SizedBox(height: 8),
-      if (found?.issuer != null) Text('Issuer: ${found!.issuer}'),
+      if (view.issuer != null) Text('Issuer: ${view.issuer}'),
       TextField(
         controller: label,
         maxLength: 120,
-        enabled: !busy,
+        enabled: !view.busy,
         decoration: const InputDecoration(labelText: 'Display name'),
         onChanged: _suggest,
       ),
-      if (chosen != null) chosenService(),
-      if (suggestions.isNotEmpty) suggestionList(),
+      if (view.chosen != null) chosenService(view),
+      if (view.suggestions.isNotEmpty) suggestionList(view),
       TextField(
         controller: account,
         maxLength: 120,
-        enabled: !busy,
+        enabled: !view.busy,
         decoration: const InputDecoration(labelText: 'Account (optional)'),
       ),
-      if (error.isNotEmpty)
-        OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
-      if (busy) const LinearProgressIndicator(),
+      if (view.error.isNotEmpty)
+        OtpNotice(message: view.error, dismiss: OtpNoticeDismiss.manual),
+      if (view.busy) const LinearProgressIndicator(),
     ],
   );
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _formContainer,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final form = ref.watch(enrollmentFormPresentation);
+        return _buildForm(
+          context,
+          form,
+          form.ready ? null : ref.watch(enrollmentCapturePresentation),
+        );
+      },
+    ),
+  );
+
+  Widget _buildForm(
+    BuildContext context,
+    EnrollmentFormView view,
+    EnrollmentCaptureView? capture,
+  ) => PopScope(
     // No dismissal (outside tap, back, route pop) while saving or verifying:
     // a finished add must always return its entry id so the shell can refresh.
-    canPop: !busy,
+    canPop: !view.busy,
     child: AdaptivePanel(
       title: 'Add authenticator',
-      onClose: busy ? null : () => Navigator.pop(context),
+      onClose: view.busy ? null : () => Navigator.pop(context),
       actions: [
         TextButton(
-          onPressed: busy ? null : () => Navigator.pop(context),
+          onPressed: view.busy ? null : () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        if (found != null)
-          FilledButton(onPressed: busy ? null : save, child: const Text('Add')),
+        if (view.ready)
+          FilledButton(
+            onPressed: view.busy ? null : save,
+            child: const Text('Add'),
+          ),
       ],
-      child: found == null ? stageOne() : stageTwo(),
+      child: view.ready ? stageTwo(view) : stageOne(capture!),
     ),
   );
 }

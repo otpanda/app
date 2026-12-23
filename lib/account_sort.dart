@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 enum AccountSort {
@@ -81,56 +82,98 @@ class AccountSortButton extends StatelessWidget {
     key: const Key('account-sort-button'),
     icon: const Icon(Icons.sort),
     tooltip: 'Sort accounts: ${value.label}',
-    onPressed: () async {
-      var current = value;
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => StatefulBuilder(
-          builder: (context, refresh) => AlertDialog(
-            key: const Key('account-sort-dialog'),
-            constraints: const BoxConstraints(maxWidth: 460),
-            title: const Text('Sort accounts by'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Applies to your accounts list'),
-                  for (final option in AccountSort.values)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        current == option
-                            ? Icons.radio_button_checked
-                            : Icons.radio_button_unchecked,
-                      ),
-                      selected: current == option,
-                      title: Text(option.label),
-                      subtitle: option == AccountSort.frequentlyUsed
-                          ? const Text(
-                              'Weighted by copy history. Recent copies count more.',
-                            )
-                          : null,
-                      onTap: () {
-                        refresh(() => current = option);
-                        onChanged(option);
-                      },
+    onPressed: () => showDialog<void>(
+      context: context,
+      builder: (_) => _SortDialog(initial: value, onChanged: onChanged),
+    ),
+  );
+}
+
+final _draftSort =
+    NotifierProvider.family<_DraftSort, AccountSort, AccountSort>(
+      _DraftSort.new,
+    );
+
+final class _DraftSort extends Notifier<AccountSort> {
+  _DraftSort(this.initial);
+  final AccountSort initial;
+  @override
+  AccountSort build() => initial;
+  void choose(AccountSort value) => state = value;
+}
+
+class _SortDialog extends StatefulWidget {
+  const _SortDialog({required this.initial, required this.onChanged});
+  final AccountSort initial;
+  final ValueChanged<AccountSort> onChanged;
+  @override
+  State<_SortDialog> createState() => _SortDialogState();
+}
+
+class _SortDialogState extends State<_SortDialog> {
+  final _providers = ProviderContainer();
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final current = ref.watch(_draftSort(widget.initial));
+        return AlertDialog(
+          key: const Key('account-sort-dialog'),
+          constraints: const BoxConstraints(maxWidth: 460),
+          title: const Text('Sort accounts by'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Applies to your accounts list'),
+                for (final option in AccountSort.values)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      current == option
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
                     ),
-                  const Text(
-                    'Pinned accounts stay at the top in every sort order.',
+                    selected: current == option,
+                    title: Text(option.label),
+                    subtitle: option == AccountSort.frequentlyUsed
+                        ? const Text(
+                            'Weighted by copy history. Recent copies count more.',
+                          )
+                        : null,
+                    onTap: () {
+                      if (!mounted ||
+                          ModalRoute.of(context)?.isCurrent == false) {
+                        return;
+                      }
+                      _providers
+                          .read(_draftSort(widget.initial).notifier)
+                          .choose(option);
+                      widget.onChanged(option);
+                    },
                   ),
-                ],
-              ),
+                const Text(
+                  'Pinned accounts stay at the top in every sort order.',
+                ),
+              ],
             ),
-            actions: [
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Done'),
-              ),
-            ],
           ),
-        ),
-      );
-    },
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Done'),
+            ),
+          ],
+        );
+      },
+    ),
   );
 }

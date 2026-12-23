@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -9,12 +10,13 @@ import 'package:otpanda_client/desktop_connect.dart';
 
 class Bridge implements DesktopConnectBridge {
   int sends = 0, cancels = 0;
+  Completer<String>? attempt;
   @override
   String get desktopIntent => 'desktop';
   @override
   Future<String> connectDesktop() async {
     sends++;
-    return 'retry';
+    return attempt?.future ?? 'retry';
   }
 
   @override
@@ -27,7 +29,7 @@ void main() {
   testWidgets('desktop connection needs explicit confirm and can cancel', (
     t,
   ) async {
-    await t.binding.setSurfaceSize(const Size(420, 720));
+    await t.binding.setSurfaceSize(const Size(390, 720));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.runAsync(() async {
       final loader = FontLoader('Roboto')
@@ -74,9 +76,29 @@ void main() {
         await File('$out/confirm.png').writeAsBytes(data!.buffer.asUint8List());
       });
     }
-    await t.tap(find.byKey(const Key('desktop-connect-confirm')));
-    await t.pumpAndSettle();
+    b.attempt = Completer<String>();
+    final confirm = t
+        .widget<FilledButton>(find.byKey(const Key('desktop-connect-confirm')))
+        .onPressed!;
+    final cancel = t
+        .widget<TextButton>(find.byKey(const Key('desktop-connect-cancel')))
+        .onPressed!;
+    confirm();
+    confirm();
+    cancel();
     expect(b.sends, 1);
+    expect(b.cancels, 0);
+    await t.pump();
+    expect(
+      t
+          .widget<FilledButton>(
+            find.byKey(const Key('desktop-connect-confirm')),
+          )
+          .onPressed,
+      isNull,
+    );
+    b.attempt!.complete('retry');
+    await t.pumpAndSettle();
     expect(
       find.text('Too many tries. Wait a minute and press Connect again.'),
       findsOneWidget,

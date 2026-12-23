@@ -1,3 +1,4 @@
+import 'account_security/listenable_projection.dart';
 import 'adaptive_panel.dart';
 import 'offline_totp/code_format.dart';
 import 'otp_notice.dart';
@@ -9,8 +10,16 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'copy_hint.dart';
+import 'display_settings_presentation.dart';
+import 'tile_display_preference.dart';
 import 'organization_contract.dart';
 import 'account_sort.dart';
+import 'codes/detail_presentation.dart';
+import 'codes/generated_presentation.dart';
+import 'codes/interaction_presentation.dart';
+import 'codes/tag_dialog_presentation.dart';
+import 'codes/time_presentation.dart';
+import 'codes/workspace_presentation.dart';
 import 'code_filter_row.dart';
 import 'revealed_filter_list.dart';
 import 'unassigned_context.dart';
@@ -28,6 +37,7 @@ import 'transfer/import_review.dart';
 import 'read_workspace_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart'
     show
         TargetPlatform,
@@ -47,6 +57,8 @@ import 'app_theme.dart';
 import 'refresh_bar.dart';
 import 'service_logo.dart';
 import 'session_contract.dart';
+
+final _tagDialogEligibility = Provider<bool>((ref) => false);
 
 /// Read-only everyday shell for a signed-in account, backed by [CodeStore].
 /// Loading, failure and a successfully loaded empty account are distinct
@@ -76,6 +88,7 @@ class ProductShell extends StatefulWidget {
   final Future<TagSaveResult> Function(OrganizationStore source)?
   saveOrganizationQuietly;
   final bool showTileTags;
+  final TileDisplayPreference? tileDisplayPreference;
   final bool organizationBusy;
   final ValueListenable<int>? tagDialogEpoch;
   final int organizationEpoch;
@@ -147,6 +160,7 @@ class ProductShell extends StatefulWidget {
     this.savePinOrganization,
     this.saveOrganizationQuietly,
     this.showTileTags = false,
+    this.tileDisplayPreference,
     this.organizationBusy = false,
     this.tagDialogEpoch,
     this.organizationEpoch = 0,
@@ -180,8 +194,6 @@ class ProductShell extends StatefulWidget {
   @override
   State<ProductShell> createState() => _ProductShellState();
 }
-
-enum _Phase { loading, loaded, cleared, failed, rateLimited, signedOut }
 
 typedef _LocalProof = ({
   ReceivedCode code,
@@ -243,9 +255,9 @@ class _ProductShellState extends State<ProductShell>
         for (final slot in _localPeriods.values) {
           slot.checkingCopy = false;
         }
-        if (mounted) setState(() {});
       }
     }
+    _generatedTiles.changed();
     queueBatchSelection();
   }
 
@@ -323,11 +335,57 @@ class _ProductShellState extends State<ProductShell>
   // Native entries never use a mixed-batch local period as a display or
   // clipboard fallback. An API-only entry keeps the existing server gates.
   bool get _serverOnlyBatchTiles => widget.localWorkspaceCodes != null;
-  BatchCode? _batchTile(String id) =>
-      _localPeriodOwner == _localDisplayOwner &&
-          _localPeriods[id]?.present() == true
-      ? null
-      : batch?.tileCurrent(id, serverOnly: _serverOnlyBatchTiles);
+  Object _generatedBinding = Object();
+  late final _generatedTiles = GeneratedTilesSource(_readGeneratedTiles);
+
+  GeneratedTilesView _readGeneratedTiles(CodesWorkspaceView workspace) {
+    final owner = workspace.data.ownerId;
+    if (owner == null ||
+        owner != widget.controller.store.ownerId ||
+        !widget.controller.signedIn) {
+      return const {};
+    }
+    // Do not impose the bearer expiry on an independently admitted native
+    // period. The batch controller applies its own clock and online gates.
+    final activeBatch = batch?.owner == owner ? batch : null;
+    final displayOwner = _localDisplayOwner;
+    final localCopy = _localOwner == owner;
+    final localPeriods = _localPeriodOwner == displayOwner;
+    return {
+      for (final entry in workspace.data.entries)
+        if (entry.totp)
+          entry.id: _readGeneratedTile(
+            entry,
+            activeBatch,
+            localPeriods,
+            localCopy,
+          ),
+    };
+  }
+
+  GeneratedCodeTileView _readGeneratedTile(
+    ManagedEntry entry,
+    MainPageBatchController? activeBatch,
+    bool localPeriods,
+    bool localCopy,
+  ) {
+    final local = _localTile(entry)?.code;
+    final server = localPeriods && _localPeriods[entry.id]?.present() == true
+        ? null
+        : activeBatch?.tileCurrent(entry.id, serverOnly: _serverOnlyBatchTiles);
+    final expectedDigits = entry.expectedDigits;
+    final validShape =
+        server == null ||
+        expectedDigits == null ||
+        server.value.length == expectedDigits;
+    return GeneratedCodeTileView(
+      local: local,
+      batch: validShape ? server : null,
+      localCopyAvailable: localCopy,
+      awaitingBoundary: activeBatch?.awaitingBoundary(entry.id) ?? false,
+      expectedDigits: expectedDigits ?? activeBatch?.expectedDigits(entry.id),
+    );
+  }
 
   Future<LocalDisplayResult?> _readWorkspaceLocal(
     LocalCodesDisplay read,
@@ -523,7 +581,9 @@ class _ProductShellState extends State<ProductShell>
 
   void _localDisplayChanged() {
     queueBatchSelection();
-    setState(() {});
+    // A native completion or copy-mask must invalidate the rendered frame
+    // before the next paint. The pulse carries no data or authority.
+    _codesProviders.read(codesGeneratedDisplayPulse.notifier).changed();
   }
 
   bool _copyWaitingForLocal = false;
@@ -617,33 +677,29 @@ class _ProductShellState extends State<ProductShell>
       widget.controller.bridge is TotpManagementBridge &&
       (widget.controller.bridge is! TotpCreationCapability ||
           (widget.controller.bridge as TotpCreationCapability).canAddTotp);
-  _Phase get phase => !widget.controller.signedIn
-      ? _Phase.signedOut
-      : widget.controller.hasLoaded
-      ? _Phase.loaded
-      : widget.controller.loading
-      ? _Phase.loading
-      : widget.controller.message.isNotEmpty
-      ? (widget.controller.rateLimited ? _Phase.rateLimited : _Phase.failed)
-      : _Phase.cleared;
-  String? localDetailRoute;
-  String? detailOwner;
-  String? scheduledUnavailableRoute;
+  CodesDetails get _details => _codesProviders.read(codesDetails.notifier);
+  void _syncDetails() {
+    final c = widget.controller;
+    _details.sync(
+      widget.navigation,
+      c,
+      c.signedIn && c.hasLoaded ? c.store.ownerId : null,
+    );
+  }
+
   void openDetails(String route) {
     // One side panel at a time: opening details replaces an open panel.
     AdaptivePanelScope.maybeOf(context, listen: false)?.close();
-    detailOwner = widget.controller.store.ownerId;
-    if (widget.onNavigate != null) {
-      widget.onNavigate!(route);
-    } else {
-      setState(() => localDetailRoute = route);
-    }
+    final c = widget.controller;
+    final navigate = widget.onNavigate;
+    _details.open(route, c, c.store.ownerId, controlled: navigate != null);
+    navigate?.call(route);
   }
 
   /// One side panel at a time: a docking flow replaces the open details.
   void closeDetailsForPanel() {
     if (!mounted) return;
-    if ((widget.navigation ?? localDetailRoute) != null) {
+    if (_codesProviders.read(codesDetails).route != null) {
       closeDetails(refresh: false);
     }
   }
@@ -651,24 +707,41 @@ class _ProductShellState extends State<ProductShell>
   void closeDetails({bool refresh = true}) {
     if (refresh) widget.controller.refreshAfterMutation();
     if (widget.onNavigate != null) {
+      _details.cancelPendingOpen();
       widget.onNavigate!('codes');
     } else {
-      setState(() => localDetailRoute = null);
+      _details.closeLocal(widget.navigation);
     }
   }
 
-  String query = '';
-  AccountSort accountSort = AccountSort.frequentlyUsed;
-  Set<String> filters = {}, selectedAccounts = {};
-  final Map<String, int> localLastUsed = {};
-  String? selectionOwner;
+  final _codesProviders = ProviderContainer();
+
+  /// Freeze what the user was shown when a confirmation or picker opened.
+  /// The command still revalidates against live controller state after it closes.
+  List<ManagedEntry> _dialogEntries(ReadWorkspaceController controller) =>
+      _codesProviders.read(codesWorkspace(controller)).data.entries;
+  CodesInteraction get _interaction =>
+      _codesProviders.read(codesInteraction.notifier);
+  CodesInteractionView get _interactionView =>
+      _codesProviders.read(codesInteraction);
+  String get query => _interactionView.query;
+  AccountSort get accountSort => _interactionView.sort;
+  Set<String> get filters => _interactionView.filters;
+  Set<String> get selectedAccounts => _interactionView.selectedAccounts;
   final searchController = TextEditingController();
+
+  void _bindInteraction() {
+    final controller = widget.controller;
+    if (_interaction.bind(controller, controller.store.ownerId)) {
+      searchController.clear();
+    }
+  }
 
   /// Search only filters Codes and Entries.
   bool get searchable => true;
 
   void clearSearch() {
-    query = '';
+    _interaction.search('');
     searchController.clear();
   }
 
@@ -676,10 +749,7 @@ class _ProductShellState extends State<ProductShell>
   static const freshForMs = 120000;
   Timer? freshTimer;
   late CopyHintStore _copyHintStore;
-  bool _copyHint = false;
   bool _showCopyButton = false;
-  bool _copiedThisRun = false;
-  Timer? _copiedTimer;
   Timer? _boundaryTimer;
   void scheduleBoundaryRepaint() {
     _boundaryTimer?.cancel();
@@ -691,29 +761,32 @@ class _ProductShellState extends State<ProductShell>
     }
   }
 
-  String? _copiedTile;
+  bool _showsCopied(String? id) =>
+      id != null && _interactionView.copy.copiedTile == id;
 
   void dismissCopyTutorial() {
-    setState(() {
-      _copyHint = false;
-      _copiedThisRun = true;
-    });
+    _interaction.dismissCopyTutorial();
     unawaited(_copyHintStore.markCopied().catchError((Object _) {}));
   }
 
-  bool get hasCopyableCard {
-    final now = widget.clock();
+  bool hasCopyableCard(
+    CodeStoreView view,
+    GeneratedTilesView generatedTiles,
+    int now,
+  ) {
     final c = widget.controller;
-    final private = c.store.visibleUnassigned(now).any(c.canCopyPrivate);
+    final private = view.visibleUnassigned(now).any(c.canCopyPrivate);
     final q = query.trim().toLowerCase();
     if (q.isEmpty && private) return true;
     final codes = {
-      for (final code in c.store.visibleCodes(now)) code.entryId: code,
+      for (final code in view.visibleCodes(now)) code.entryId: code,
     };
-    return c.store.entries.any((e) {
+    return view.entries.any((e) {
       if (!'${e.service} ${e.account}'.toLowerCase().contains(q)) return false;
       if (e.totp) {
-        return _localTile(e) != null || (_batchTile(e.id)?.copyable ?? false);
+        final tile = generatedTiles[e.id];
+        return (tile?.local?.active(now) ?? false) ||
+            (tile?.batch?.copyable ?? false);
       }
       final code = codes[e.id];
       return code != null && c.canCopyAssigned(code);
@@ -782,15 +855,22 @@ class _ProductShellState extends State<ProductShell>
   );
 
   Future<void> copyTile(String id, Future<bool> Function() copy) async {
+    final controller = widget.controller;
+    final scope = _interaction.capture();
     try {
-      if (!await copy() || !mounted) return;
+      if (!await copy() ||
+          !mounted ||
+          !identical(controller, widget.controller) ||
+          !scope()) {
+        return;
+      }
       final parts = id.split('/');
       final entryId =
           parts.length > 1 && (parts.first == 'entry' || parts.first == 'totp')
           ? parts[1]
           : null;
       if (entryId != null) {
-        localLastUsed[entryId] = widget.clock();
+        _interaction.used(entryId, widget.clock());
         final bridge = widget.controller.bridge;
         {
           unawaited(
@@ -801,20 +881,12 @@ class _ProductShellState extends State<ProductShell>
           );
         }
       }
-      _copiedTimer?.cancel();
-      setState(() {
-        _copiedTile = id;
-        _copyHint = false;
-        _copiedThisRun = true;
-      });
+      _interaction.copied(id);
       unawaited(
         _copyHintStore.markCopied().catchError((Object _) {
           /* Session dismissal still holds if storage is unavailable. */
         }),
       );
-      _copiedTimer = Timer(const Duration(milliseconds: 1400), () {
-        if (mounted) setState(() => _copiedTile = null);
-      });
     } catch (_) {
       if (mounted) {
         OtpNotices.of(context)
@@ -907,12 +979,13 @@ class _ProductShellState extends State<ProductShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    selectionOwner = widget.controller.store.ownerId;
+    _bindInteraction();
+    _syncDetails();
     _copyHintStore = widget.copyHintStore ?? createCopyHintStore();
     _copyHintStore
         .copiedBefore()
         .then((seen) {
-          if (mounted && !_copiedThisRun) setState(() => _copyHint = !seen);
+          if (mounted) _interaction.copyPreferenceLoaded(seen: seen);
         })
         .catchError((Object _) {
           /* Preference unavailable: no repeated hint. */
@@ -952,7 +1025,7 @@ class _ProductShellState extends State<ProductShell>
       batch?.tick();
       unawaited(_refreshWorkspaceLocal());
       if (mounted && (hadFresh || batch != null || _localPeriods.isNotEmpty)) {
-        setState(() {});
+        _codesProviders.read(codesDisplayPulse.notifier).tick();
       }
     });
   }
@@ -960,7 +1033,16 @@ class _ProductShellState extends State<ProductShell>
   @override
   void didUpdateWidget(covariant ProductShell oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.controller, oldWidget.controller) ||
+    _generatedBinding = Object();
+    final changedController = !identical(
+      widget.controller,
+      oldWidget.controller,
+    );
+    if (changedController) {
+      oldWidget.controller.removeListener(changed);
+      widget.controller.addListener(changed);
+    }
+    if (changedController ||
         (_localPeriodOwner != null &&
             _localPeriodOwner != _localDisplayOwner)) {
       _clearLocalPeriods();
@@ -968,25 +1050,13 @@ class _ProductShellState extends State<ProductShell>
       _discardKnownInvalidLocalPeriods();
     }
     _takeColdRenewalDisplay();
-    if (widget.navigation != oldWidget.navigation) {
-      scheduledUnavailableRoute = null;
-      if (widget.navigation == 'codes') detailOwner = null;
-    }
-    if (selectionOwner != widget.controller.store.ownerId) {
-      selectionOwner = widget.controller.store.ownerId;
-      selectedAccounts.clear();
-      filters.clear();
-      localLastUsed.clear();
-    }
+    _bindInteraction();
+    _syncDetails();
   }
 
   void changed() {
-    if (selectionOwner != widget.controller.store.ownerId) {
-      selectionOwner = widget.controller.store.ownerId;
-      selectedAccounts.clear();
-      filters.clear();
-      localLastUsed.clear();
-    }
+    _bindInteraction();
+    _syncDetails();
     if (_localDisplayOwner == null ||
         (_localPeriodOwner != null &&
             _localPeriodOwner != _localDisplayOwner)) {
@@ -996,20 +1066,21 @@ class _ProductShellState extends State<ProductShell>
     }
     scheduleBoundaryRepaint();
     queueBatchSelection();
-    if (mounted) setState(() {});
+    _generatedTiles.changed();
   }
 
   @override
   void dispose() {
     freshTimer?.cancel();
     _localPeriodTimer?.cancel();
-    _copiedTimer?.cancel();
     _boundaryTimer?.cancel();
     _batchScroll.dispose();
     batch?.removeListener(changed);
     if (widget.batchSlot == null) batch?.dispose();
     widget.controller.removeListener(changed);
     searchController.dispose();
+    _codesProviders.dispose();
+    _generatedTiles.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -1145,8 +1216,7 @@ class _ProductShellState extends State<ProductShell>
                               alignment: Alignment.center,
                               children: [
                                 Opacity(
-                                  opacity:
-                                      _copiedTile == copyId && copyId != null
+                                  opacity: _showsCopied(copyId)
                                       ? 0
                                       : (expired ? 0.45 : 1),
                                   child: Text(
@@ -1180,7 +1250,7 @@ class _ProductShellState extends State<ProductShell>
                                       ),
                                     ),
                                   ),
-                                if (_copiedTile == copyId && copyId != null)
+                                if (_showsCopied(copyId))
                                   Semantics(
                                     liveRegion: true,
                                     child: Row(
@@ -1276,7 +1346,7 @@ class _ProductShellState extends State<ProductShell>
         !review.retained(widget.clock())) {
       return;
     }
-    final owned = widget.controller.store.entries
+    final owned = _dialogEntries(widget.controller)
         .where((e) => e.manage)
         .toList();
     final entry = await showDialog<ManagedEntry>(
@@ -1374,20 +1444,14 @@ class _ProductShellState extends State<ProductShell>
     List<ManagedEntry> input,
     Map<String, ReceivedCode> codes,
     int now,
+    CodesWorkspaceView workspace,
+    OrganizationView? org,
+    GeneratedTilesView generatedTiles,
+    bool showTileTags,
   ) {
-    final org = widget.organization;
-    bool known(String id) {
-      try {
-        org?.preferencesFor(id);
-        return org != null;
-      } catch (_) {
-        return false;
-      }
-    }
-
-    bool pinned(String id) => known(id) && org!.preferencesFor(id).pinned;
-    Set<String> tags(String id) =>
-        known(id) ? org!.preferencesFor(id).tagIds : {};
+    bool known(String id) => org?.preferencesFor(id) != null;
+    bool pinned(String id) => org?.preferencesFor(id)?.pinned ?? false;
+    Set<String> tags(String id) => org?.preferencesFor(id)?.tagIds ?? const {};
     bool matches(ManagedEntry e) {
       final ownership = filters.intersection({'mine', 'shared'});
       final selectedTags = filters
@@ -1412,12 +1476,13 @@ class _ProductShellState extends State<ProductShell>
               ? org?.scoreFor(e.id) ?? 0
               : widget.frequencyScores![e.id] ?? 0,
           createdAt: e.createdAt,
-          lastUsedAt: localLastUsed[e.id] ?? org?.lastUsedDayFor(e.id),
+          lastUsedAt:
+              _interactionView.localLastUsed[e.id] ?? org?.lastUsedDayFor(e.id),
         ),
       ),
       accountSort,
     ).map((id) => byId[id]!).toList();
-    final private = widget.controller.store.visibleUnassigned(now);
+    final private = workspace.data.visibleUnassigned(now);
     final fresh =
         entries
             .where(
@@ -1480,10 +1545,12 @@ class _ProductShellState extends State<ProductShell>
             ),
           );
     Widget account(ManagedEntry e, {bool arrival = false}) {
-      final received = !e.totp || arrival ? codes[e.id] : null,
-          generated = e.totp && !arrival ? _batchTile(e.id) : null;
-      final displayedLocal = e.totp && !arrival ? _localTile(e) : null;
-      final local = displayedLocal?.code;
+      final received = !e.totp || arrival ? codes[e.id] : null;
+      final tileView = e.totp && !arrival ? generatedTiles[e.id] : null;
+      final generated = tileView?.batch;
+      final local = tileView?.local?.active(now) == true
+          ? tileView!.local
+          : null;
       final value = received?.value ?? local?.value ?? generated?.value;
       final copyId = received != null
           ? 'entry/${e.id}/${received.receivedAt}'
@@ -1494,11 +1561,16 @@ class _ProductShellState extends State<ProductShell>
           : 'totp/${e.id}/${generated.periodStartMs}';
       Future<bool> copy() async {
         if (local != null) {
+          final displayedLocal = _localTile(e);
+          if (displayedLocal == null ||
+              !identical(displayedLocal.code, local)) {
+            return false;
+          }
           final copyOwner = _localOwner;
           final copyGeneration = _localReadGeneration;
           final copyController = widget.controller;
           final copyStore = copyController.store;
-          final copied = await _copyWorkspaceLocal(e, displayedLocal!);
+          final copied = await _copyWorkspaceLocal(e, displayedLocal);
           if (!copied &&
               mounted &&
               copyOwner != null &&
@@ -1530,7 +1602,7 @@ class _ProductShellState extends State<ProductShell>
         for (final t in org?.tags ?? <PersonalTag>[])
           if (tags(e.id).contains(t.id)) t.label,
       ];
-      final tagRow = widget.showTileTags && !arrival
+      final tagRow = showTileTags && !arrival
           ? Container(
               height: 34,
               width: double.infinity,
@@ -1579,18 +1651,14 @@ class _ProductShellState extends State<ProductShell>
       final selection = !touchPrimary
           ? Checkbox(
               value: selectedAccounts.contains(e.id),
-              onChanged: (_) => setState(
-                () => selectedAccounts.contains(e.id)
-                    ? selectedAccounts.remove(e.id)
-                    : selectedAccounts.add(e.id),
-              ),
+              onChanged: (_) => _interaction.toggle(e.id),
             )
           : null;
       final tile = codeTile(
         e.service,
         e.account,
         value,
-        (local != null && _localOwner == null) ||
+        (local != null && tileView?.localCopyAvailable != true) ||
                 (local == null && generated != null && !generated.copyable)
             ? null
             : copy,
@@ -1613,29 +1681,17 @@ class _ProductShellState extends State<ProductShell>
         local == null &&
             e.totp &&
             !arrival &&
-            (batch?.awaitingBoundary(e.id) ?? false),
+            (tileView?.awaitingBoundary ?? false),
         copyId,
         local == null && generated != null && !generated.copyable,
         local == null && (generated?.early ?? false),
-        batch?.expectedDigits(e.id) ?? e.expectedDigits,
+        tileView?.expectedDigits ?? e.expectedDigits,
         tagRow,
         selection,
         pinned(e.id),
         // Hold-to-select exists only on touch-primary devices (#432).
-        touchPrimary
-            ? () => setState(
-                () => selectedAccounts.contains(e.id)
-                    ? selectedAccounts.remove(e.id)
-                    : selectedAccounts.add(e.id),
-              )
-            : null,
-        selectedAccounts.isNotEmpty
-            ? () => setState(
-                () => selectedAccounts.contains(e.id)
-                    ? selectedAccounts.remove(e.id)
-                    : selectedAccounts.add(e.id),
-              )
-            : null,
+        touchPrimary ? () => _interaction.toggle(e.id) : null,
+        selectedAccounts.isNotEmpty ? () => _interaction.toggle(e.id) : null,
         selectedAccounts.contains(e.id),
         e.totp && !arrival,
       );
@@ -1686,14 +1742,14 @@ class _ProductShellState extends State<ProductShell>
         section('New arrivals', [
           for (final e in fresh) account(e, arrival: true),
           for (final c in freshPrivate)
-            widget.controller.contexts.any(
+            workspace.contexts.any(
                   (r) =>
                       r.sourceId == c.sourceId &&
                       r.eventId == c.eventId &&
                       r.retained(now),
                 )
                 ? reviewTile(
-                    widget.controller.contexts.firstWhere(
+                    workspace.contexts.firstWhere(
                       (r) =>
                           r.sourceId == c.sourceId &&
                           r.eventId == c.eventId &&
@@ -1720,7 +1776,7 @@ class _ProductShellState extends State<ProductShell>
         ]),
         if (filters.isEmpty && query.trim().isEmpty)
           section('Needs assignment', [
-            for (final review in widget.controller.contexts.where(
+            for (final review in workspace.contexts.where(
               (r) =>
                   r.retained(now) &&
                   !freshPrivate.any(
@@ -1731,7 +1787,7 @@ class _ProductShellState extends State<ProductShell>
             for (final c in private.where(
               (c) =>
                   !freshPrivate.contains(c) &&
-                  !widget.controller.contexts.any(
+                  !workspace.contexts.any(
                     (r) =>
                         r.sourceId == c.sourceId &&
                         r.eventId == c.eventId &&
@@ -1745,18 +1801,18 @@ class _ProductShellState extends State<ProductShell>
             filters.isNotEmpty &&
             (input.isNotEmpty ||
                 private.isNotEmpty ||
-                widget.controller.contexts.isNotEmpty))
+                workspace.contexts.isNotEmpty))
           empty(
             'No codes match your filters',
             'Your filters are hiding the codes. Change or clear the filters to see them.',
             action: TextButton(
-              onPressed: () => setState(() => filters = {}),
+              onPressed: () => _interaction.filter({}),
               child: const Text('Clear all filters'),
             ),
           )
         else if (entries.isEmpty &&
             private.isEmpty &&
-            widget.controller.contexts.isEmpty)
+            workspace.contexts.isEmpty)
           empty('No codes yet', 'Add an authenticator or connect a source.'),
       ],
     );
@@ -1791,8 +1847,6 @@ class _ProductShellState extends State<ProductShell>
         (staged != null || identical(widget.organization, org));
     if (!current()) return;
 
-    bool hasTag(String id, String tagId) =>
-        org.preferencesFor(id).tagIds.contains(tagId);
     Future<TagSaveResult> commitAndSave(
       bool Function() canRetry,
       void Function(OrganizationStore d) change,
@@ -1851,36 +1905,29 @@ class _ProductShellState extends State<ProductShell>
       }
     }
 
+    final openingWorkspace = _codesProviders.read(codesWorkspace(controller));
     final selectedEntry = ids.length == 1
-        ? widget.controller.store.entries
+        ? openingWorkspace.data.entries
               .where((entry) => entry.id == ids.single)
               .firstOrNull
         : null;
     final tagTitle = selectedEntry == null
         ? 'Manage tags for ${ids.length} ${ids.length == 1 ? 'account' : 'accounts'}'
         : 'Manage tags for ${selectedEntry.service}';
-    var newTag = '';
-    var tagInputRevision = 0;
-    String? tagError;
-    var saving = false, unconfirmed = false;
-    String? failure, failureDetail;
-    String? queuedMessage;
-    // Runs one tag action: saves at once, shows a plain failure in the dialog.
+    // Runs one tag action: saves at once, with feedback scoped to this dialog.
     Future<void> run(
       BuildContext dialogContext,
-      StateSetter update,
+      CodesTagDialog dialog,
       String what,
       void Function(OrganizationStore d) change, {
-      VoidCallback? onSaved,
+      bool clearOnSuccess = false,
     }) async {
-      if (saving || unconfirmed || !dialogContext.mounted || !current()) return;
-      saving = true;
-      update(() {
-        failure = null;
-        failureDetail = null;
-        tagError = null;
-        queuedMessage = null;
-      });
+      if (!dialogContext.mounted ||
+          !current() ||
+          !controller.signedIn ||
+          !dialog.begin()) {
+        return;
+      }
       TagSaveResult? result;
       var invalid = false;
       try {
@@ -1893,35 +1940,38 @@ class _ProductShellState extends State<ProductShell>
       } on ArgumentError {
         invalid = true;
       }
-      saving = false;
-      if (!dialogContext.mounted || !sameScope()) return;
-      update(() {
-        if (result?.state == TagSaveState.queued) {
-          queuedMessage = 'Saved on this device for sync. The server has not confirmed the change.';
-          onSaved?.call();
-        } else if (invalid) {
-          tagError = 'Use a unique tag name';
-        } else if (result != null && result.state != TagSaveState.saved) {
-          unconfirmed = result.state == TagSaveState.unconfirmed;
-          failure = unconfirmed
-              ? "Couldn't confirm the tag change. Close this dialog and check your tags before trying again."
-              : current()
-              ? "Couldn't $what. Try again."
-              : "Couldn't $what. Close this dialog and reload your tags before trying again.";
-          failureDetail = result.detail;
-        } else {
-          onSaved?.call();
-        }
-      });
+      if (!dialogContext.mounted || !sameScope()) {
+        dialog.retireSaving();
+        return;
+      }
+      dialog.finish(
+        result: result,
+        valid: !invalid,
+        current: current(),
+        action: what,
+        clearOnSuccess: clearOnSuccess,
+      );
     }
 
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => ListenableBuilder(
-        listenable: Listenable.merge([epoch, controller]),
-        builder: (_, _) => StatefulBuilder(
-          builder: (context, update) {
-            if (!sameScope() || !stableSelection()) {
+      builder: (dialogContext) => ProviderScope(
+        overrides: [
+          codesTagDialog.overrideWith(CodesTagDialog.new),
+          _tagDialogEligibility.overrideWith(
+            (ref) => watchProjection(
+              ref,
+              Listenable.merge([epoch, controller]),
+              () => current() && controller.signedIn,
+            ),
+          ),
+        ],
+        child: Consumer(
+          builder: (context, ref, _) {
+            final view = ref.watch(codesOrganization(org))!;
+            final state = ref.watch(codesTagDialog);
+            final dialog = ref.read(codesTagDialog.notifier);
+            if (!ref.watch(_tagDialogEligibility)) {
               return AlertDialog(
                 title: const Text('Tags'),
                 content: const Text(
@@ -1935,12 +1985,13 @@ class _ProductShellState extends State<ProductShell>
                 ],
               );
             }
-            final blocked = saving || unconfirmed || !current();
-            final shown = selected;
+            final blocked = state.saving || state.unconfirmed;
+            bool hasTag(String id, String tagId) =>
+                view.preferencesFor(id)?.tagIds.contains(tagId) ?? false;
             bool? stateOf(String tagId) =>
-                shown.every((id) => hasTag(id, tagId))
+                selected.every((id) => hasTag(id, tagId))
                 ? true
-                : shown.every((id) => !hasTag(id, tagId))
+                : selected.every((id) => !hasTag(id, tagId))
                 ? false
                 : null;
             return AlertDialog(
@@ -1954,26 +2005,26 @@ class _ProductShellState extends State<ProductShell>
                       children: [
                         Expanded(
                           child: TextField(
-                            key: ValueKey('new-tag-$tagInputRevision'),
+                            key: ValueKey('new-tag-${state.inputRevision}'),
                             enabled: !blocked,
                             decoration: InputDecoration(
                               labelText: 'New tag',
-                              errorText: tagError,
+                              errorText: state.feedback.nameError,
                             ),
-                            onChanged: (value) => update(() => newTag = value),
+                            onChanged: dialog.edit,
                           ),
                         ),
                         IconButton(
                           tooltip: 'Create tag',
-                          onPressed: blocked || newTag.trim().isEmpty
+                          onPressed: blocked || state.name.trim().isEmpty
                               ? null
                               : () {
                                   final id =
                                       'personal-${DateTime.now().microsecondsSinceEpoch}';
-                                  final label = newTag.trim();
+                                  final label = state.name.trim();
                                   run(
                                     context,
-                                    update,
+                                    dialog,
                                     'create the tag $label',
                                     (d) {
                                       d.createTag(id, label);
@@ -1984,36 +2035,30 @@ class _ProductShellState extends State<ProductShell>
                                         });
                                       }
                                     },
-                                    onSaved: () {
-                                      newTag = '';
-                                      tagInputRevision++;
-                                    },
+                                    clearOnSuccess: true,
                                   );
                                 },
                           icon: const Icon(Icons.add),
                         ),
                       ],
                     ),
-                    if (failure != null)
+                    if (state.feedback.failure != null)
                       Padding(
                         key: const Key('tags-failure'),
                         padding: const EdgeInsets.only(top: 8, bottom: 4),
                         child: OtpNotice(
-                          message: failure!,
-                          detail: failureDetail,
+                          message: state.feedback.failure!,
+                          detail: state.feedback.detail,
                           dismiss: OtpNoticeDismiss.manual,
-                          onDismiss: () => update(() {
-                            failure = null;
-                            failureDetail = null;
-                          }),
+                          onDismiss: dialog.dismissFailure,
                         ),
                       ),
-                    if (queuedMessage != null)
+                    if (state.feedback.queued != null)
                       OtpNotice(
-                        message: queuedMessage!,
+                        message: state.feedback.queued!,
                         severity: OtpNoticeSeverity.info,
                       ),
-                    for (final tag in org.tags)
+                    for (final tag in view.tags)
                       CheckboxListTile(
                         tristate: true,
                         title: Row(
@@ -2053,7 +2098,7 @@ class _ProductShellState extends State<ProductShell>
                                       if (next != null && context.mounted) {
                                         run(
                                           context,
-                                          update,
+                                          dialog,
                                           'rename the tag ${tag.label}',
                                           (d) => d.renameTag(tag.id, next),
                                         );
@@ -2093,7 +2138,7 @@ class _ProductShellState extends State<ProductShell>
                                       if (yes == true && context.mounted) {
                                         run(
                                           context,
-                                          update,
+                                          dialog,
                                           'delete the tag ${tag.label}',
                                           (d) => d.deleteTag(tag.id),
                                         );
@@ -2107,7 +2152,7 @@ class _ProductShellState extends State<ProductShell>
                             ? null
                             : (_) {
                                 final on = stateOf(tag.id) != true;
-                                run(context, update, 'update the tags', (d) {
+                                run(context, dialog, 'update the tags', (d) {
                                   for (final t in selected) {
                                     final tags = {
                                       ...d.preferencesFor(t).tagIds,
@@ -2119,7 +2164,7 @@ class _ProductShellState extends State<ProductShell>
                               },
                       ),
                     if (ids.length > 1 &&
-                        org.tags.any((tag) => stateOf(tag.id) == null))
+                        view.tags.any((tag) => stateOf(tag.id) == null))
                       Container(
                         key: const Key('mixed-tags-info'),
                         margin: const EdgeInsets.only(top: 12),
@@ -2149,7 +2194,9 @@ class _ProductShellState extends State<ProductShell>
               ),
               actions: [
                 FilledButton(
-                  onPressed: saving ? null : () => Navigator.pop(dialogContext),
+                  onPressed: state.saving
+                      ? null
+                      : () => Navigator.pop(dialogContext),
                   child: const Text('Done'),
                 ),
               ],
@@ -2158,7 +2205,6 @@ class _ProductShellState extends State<ProductShell>
         ),
       ),
     );
-    if (mounted) setState(() {});
   }
 
   Widget empty(String title, String body, {Widget? action}) => Card(
@@ -2179,8 +2225,14 @@ class _ProductShellState extends State<ProductShell>
     ),
   );
 
-  Widget body() {
-    if (widget.controller.mutationUpdating) {
+  Widget body(
+    CodesWorkspaceView workspace,
+    OrganizationView? org,
+    GeneratedTilesView generatedTiles,
+    int now,
+    bool showTileTags,
+  ) {
+    if (workspace.mutationUpdating) {
       final feedback = const Padding(
         padding: EdgeInsets.all(24),
         child: Card(
@@ -2201,21 +2253,29 @@ class _ProductShellState extends State<ProductShell>
           ),
         ),
       );
-      if (widget.controller.store.entries.isEmpty) return feedback;
-      return _bodyContent();
+      if (workspace.data.entries.isEmpty) return feedback;
+      return _bodyContent(workspace, org, generatedTiles, now, showTileTags);
     }
-    return _bodyContent();
+    return _bodyContent(workspace, org, generatedTiles, now, showTileTags);
   }
 
-  Widget _bodyContent() {
-    if (phase == _Phase.loading) {
+  Widget _bodyContent(
+    CodesWorkspaceView workspace,
+    OrganizationView? org,
+    GeneratedTilesView generatedTiles,
+    int now,
+    bool showTileTags,
+  ) {
+    if (workspace.phase == CodesWorkspacePhase.loading) {
       return const Padding(
         padding: EdgeInsets.all(40),
         child: Center(child: CircularProgressIndicator()),
       );
     }
-    if (phase == _Phase.signedOut) return const SizedBox.shrink();
-    if (phase == _Phase.cleared) {
+    if (workspace.phase == CodesWorkspacePhase.signedOut) {
+      return const SizedBox.shrink();
+    }
+    if (workspace.phase == CodesWorkspacePhase.cleared) {
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(22),
@@ -2237,7 +2297,7 @@ class _ProductShellState extends State<ProductShell>
       );
     }
 
-    if (phase != _Phase.loaded) {
+    if (workspace.phase != CodesWorkspacePhase.loaded) {
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(22),
@@ -2245,7 +2305,7 @@ class _ProductShellState extends State<ProductShell>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                phase == _Phase.rateLimited
+                workspace.phase == CodesWorkspacePhase.rateLimited
                     ? 'Too many requests'
                     : 'Could not load your codes',
                 style: const TextStyle(
@@ -2255,7 +2315,7 @@ class _ProductShellState extends State<ProductShell>
               ),
               const SizedBox(height: 6),
               Text(
-                phase == _Phase.rateLimited
+                workspace.phase == CodesWorkspacePhase.rateLimited
                     ? 'Updates will retry automatically in a moment.'
                     : 'Waiting for your connection. Updates will retry automatically.',
               ),
@@ -2265,14 +2325,21 @@ class _ProductShellState extends State<ProductShell>
         ),
       );
     }
-    final now = widget.clock();
-    final store = widget.controller.store;
+    final store = workspace.data;
     final q = query.trim().toLowerCase();
     bool match(ManagedEntry e) =>
         '${e.service} ${e.account}'.toLowerCase().contains(q);
     final entries = store.entries.where(match).toList();
     final codes = {for (final c in store.visibleCodes(now)) c.entryId: c};
-    return unifiedCodes(entries, codes, now);
+    return unifiedCodes(
+      entries,
+      codes,
+      now,
+      workspace,
+      org,
+      generatedTiles,
+      showTileTags,
+    );
   }
 
   /// Pick one owned entry, then hand the irreversible confirmation (with its
@@ -2301,7 +2368,9 @@ class _ProductShellState extends State<ProductShell>
       }
       return;
     }
-    final owned = store.entries.where((e) => e.manage).toList();
+    final owned = _dialogEntries(widget.controller)
+        .where((e) => e.manage)
+        .toList();
     final target = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -2363,24 +2432,34 @@ class _ProductShellState extends State<ProductShell>
 
   void editEntry(ManagedEntry e) => openDetails(accountDetailRoute(e.id));
 
-  Widget? routedDetails() {
-    final route = widget.navigation ?? localDetailRoute;
-    final detail = parseDetailRoute(route);
-    if (detail == null || phase != _Phase.loaded) return null;
-    final owner = widget.controller.store.ownerId;
-    detailOwner ??= owner;
+  Widget? routedDetails(
+    CodesWorkspaceView workspace,
+    OrganizationView? organizationView,
+    CodesDetailView navigation,
+    int now,
+  ) {
+    final detail = parseDetailRoute(navigation.route);
+    if (detail == null || workspace.phase != CodesWorkspacePhase.loaded) {
+      return null;
+    }
+    final owner = workspace.data.ownerId;
+    final controller = widget.controller;
     bool current() =>
         mounted &&
-        widget.controller.signedIn &&
-        widget.controller.store.ownerId == owner &&
-        detailOwner == owner;
+        identical(widget.controller, controller) &&
+        identical(navigation.workspace, controller) &&
+        controller.signedIn &&
+        controller.hasLoaded &&
+        controller.store.ownerId == owner &&
+        navigation.owner == owner &&
+        _details.isCurrent(navigation.ticket);
     void unavailable() {
-      if (widget.controller.loading || scheduledUnavailableRoute == route) {
-        return;
-      }
-      scheduledUnavailableRoute = route;
+      if (controller.loading) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || (widget.navigation ?? localDetailRoute) != route) {
+        if (!mounted ||
+            !identical(widget.controller, controller) ||
+            controller.loading ||
+            !_details.claimUnavailable(navigation.ticket)) {
           return;
         }
         closeDetails(refresh: false);
@@ -2392,7 +2471,7 @@ class _ProductShellState extends State<ProductShell>
       return const SizedBox.shrink();
     }
     if (detail.accountId != null) {
-      final matches = widget.controller.store.entries.where(
+      final matches = workspace.data.entries.where(
         (e) => e.id == detail.accountId,
       );
       if (matches.isEmpty) {
@@ -2401,10 +2480,8 @@ class _ProductShellState extends State<ProductShell>
       }
       final e = matches.first;
       final org = widget.organization;
-      Set<String> ids = {};
-      try {
-        ids = org?.preferencesFor(e.id).tagIds ?? {};
-      } catch (_) {}
+      final ids =
+          organizationView?.preferencesFor(e.id)?.tagIds ?? const <String>{};
       return AccountDetailsPage(
         key: ValueKey('details/$owner/${e.id}'),
         entry: e,
@@ -2419,7 +2496,7 @@ class _ProductShellState extends State<ProductShell>
         onOrganizationSaved: widget.saveOrganization,
         onClose: closeDetails,
         tags: [
-          for (final t in org?.tags ?? <PersonalTag>[])
+          for (final t in organizationView?.tags ?? const <PersonalTag>[])
             if (ids.contains(t.id)) t.label,
         ],
         onTags: org == null || widget.organizationBusy
@@ -2438,7 +2515,7 @@ class _ProductShellState extends State<ProductShell>
     }
     if (detail.sharing) {
       final builder = widget.sharePanelBuilder;
-      final ids = widget.controller.store.entries
+      final ids = workspace.data.entries
           .where((e) => selectedAccounts.contains(e.id) && e.manage)
           .map((e) => e.id)
           .toSet();
@@ -2448,14 +2525,13 @@ class _ProductShellState extends State<ProductShell>
       }
       return builder(Set.unmodifiable(ids), closeDetails);
     }
-    final now = widget.clock();
-    final reviews = widget.controller.contexts.where(
+    final reviews = workspace.contexts.where(
       (r) =>
           r.sourceId == detail.sourceId &&
           r.eventId == detail.eventId &&
           r.retained(now),
     );
-    final codes = widget.controller.store
+    final codes = workspace.data
         .visibleUnassigned(now)
         .where(
           (c) => c.sourceId == detail.sourceId && c.eventId == detail.eventId,
@@ -2466,7 +2542,7 @@ class _ProductShellState extends State<ProductShell>
     }
     final review = reviews.isEmpty ? null : reviews.first;
     final code = codes.isEmpty ? null : codes.first;
-    final sources = widget.controller.store.sources.where(
+    final sources = workspace.data.sources.where(
       (s) => s.id == detail.sourceId,
     );
     return Scaffold(
@@ -2548,111 +2624,143 @@ class _ProductShellState extends State<ProductShell>
   }
 
   Future<void> addAuthenticator() async {
+    final controller = widget.controller;
+    final interaction = _interaction;
+    final scope = interaction.capture();
+    bool active() =>
+        mounted && identical(widget.controller, controller) && scope();
     final id = await addTotpDialog(
       context,
-      widget.controller.bridge as TotpManagementBridge,
+      controller.bridge as TotpManagementBridge,
       importSaver: widget.importSaver,
-      importSaverNow: () => mounted ? widget.importSaver : null,
-      identityAlive: () => mounted,
-      existingImports: widget.controller.importDuplicateKeys,
+      importSaverNow: () => active() ? widget.importSaver : null,
+      identityAlive: active,
+      existingImports: controller.importDuplicateKeys,
     );
-    if (id != null && id.isEmpty && mounted) {
-      widget.controller.resume();
-      await widget.controller.refresh();
-      return;
-    }
-    if (id != null && mounted) {
+    if (id == null || !active() || !mounted) return;
+    if (id.isNotEmpty) {
       await showDialog<void>(
         context: context,
-        builder: (_) =>
-            TotpEntryDialog(bridge: widget.controller.bridge, entryId: id),
+        builder: (_) => TotpEntryDialog(
+          bridge: controller.bridge,
+          entryId: id,
+          identityAlive: active,
+          observeRetirement: (callback) =>
+              active() ? interaction.onRetired(callback) : () {},
+        ),
       );
-      widget.controller.resume();
-      await widget.controller.refresh();
+    }
+    if (active()) {
+      controller.resume();
+      await controller.refresh();
     }
   }
 
-  bool removalBusy = false;
   Future<void> removeSelection() async {
-    final bridge = widget.controller.bridge;
-    if (removalBusy ||
-        bridge is! EntryDeleteBridge ||
-        bridge is! EntryRemovalBridge) {
-      return;
-    }
-    final owner = widget.controller.store.ownerId;
-    final rows = widget.controller.store.entries
-        .where((e) => selectedAccounts.contains(e.id))
+    final controller = widget.controller;
+    final bridge = controller.bridge;
+    if (bridge is! EntryDeleteBridge || bridge is! EntryRemovalBridge) return;
+    final owner = controller.store.ownerId;
+    final scope = _interaction.capture();
+    final selection = selectedAccounts;
+    bool current() =>
+        mounted &&
+        scope() &&
+        identical(widget.controller, controller) &&
+        controller.signedIn &&
+        controller.store.ownerId == owner;
+    bool stillSame(ManagedEntry saved) => controller.store.entries.any(
+      (entry) =>
+          entry.id == saved.id &&
+          entry.manage == saved.manage &&
+          entry.service == saved.service &&
+          entry.account == saved.account,
+    );
+    final rows = _dialogEntries(controller)
+        .where((e) => selection.contains(e.id))
         .toList();
-    if (rows.isEmpty) return;
+    if (!current() || rows.isEmpty || !_interaction.beginRemoval()) return;
     final owned = rows.where((e) => e.manage).length;
     final shared = rows.length - owned;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete selected accounts?'),
-        content: SingleChildScrollView(
-          child: Text(
-            [
-              ...rows.map(
-                (e) =>
-                    '${e.service}${e.account.isEmpty ? '' : ' (${e.account})'}: ${e.manage ? 'delete owned account' : 'remove shared access'}',
-              ),
-              if (owned > 0)
-                'Delete $owned owned ${owned == 1 ? 'account' : 'accounts'}, including ${owned == 1 ? 'its TOTP key' : 'their TOTP keys'}, saved codes and email/SMS rules. There is no Undo for this online deletion. Source connections will stay connected.',
-              if (shared > 0)
-                'Remove $shared shared ${shared == 1 ? 'account' : 'accounts'} only from your account. ${shared == 1 ? 'Its owner' : 'Their owners'} and other recipients keep ${shared == 1 ? 'it' : 'them'}. Opening a new invite can add ${shared == 1 ? 'it' : 'them'} again.',
-            ].join('\n\n'),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            key: const Key('selection-delete-confirm'),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted || owner != widget.controller.store.ownerId) {
-      return;
-    }
-    setState(() => removalBusy = true);
     var completed = 0;
+    var sent = false;
     try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Delete selected accounts?'),
+          content: SingleChildScrollView(
+            child: Text(
+              [
+                ...rows.map(
+                  (e) =>
+                      '${e.service}${e.account.isEmpty ? '' : ' (${e.account})'}: ${e.manage ? 'delete owned account' : 'remove shared access'}',
+                ),
+                if (owned > 0)
+                  'Delete $owned owned ${owned == 1 ? 'account' : 'accounts'}, including ${owned == 1 ? 'its TOTP key' : 'their TOTP keys'}, saved codes and email/SMS rules. There is no Undo for this online deletion. Source connections will stay connected.',
+                if (shared > 0)
+                  'Remove $shared shared ${shared == 1 ? 'account' : 'accounts'} only from your account. ${shared == 1 ? 'Its owner' : 'Their owners'} and other recipients keep ${shared == 1 ? 'it' : 'them'}. Opening a new invite can add ${shared == 1 ? 'it' : 'them'} again.',
+              ].join('\n\n'),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('selection-delete-confirm'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted || !current()) return;
+      if (!setEquals(selection, selectedAccounts) || !rows.every(stillSame)) {
+        OtpNotices.of(context).show(
+          'The selected accounts changed. Review the selection before trying again.',
+          severity: OtpNoticeSeverity.error,
+        );
+        return;
+      }
       for (final row in rows) {
-        if (!mounted || owner != widget.controller.store.ownerId) return;
+        if (!mounted || !current()) return;
+        if (!stillSame(row)) {
+          OtpNotices.of(context).show(
+            '$completed confirmed. The remaining selection changed. Review it before trying again.',
+            severity: OtpNoticeSeverity.error,
+          );
+          return;
+        }
+        sent = true;
         if (row.manage) {
           await (bridge as EntryDeleteBridge).deleteEntry(row.id);
         } else {
           await (bridge as EntryRemovalBridge).removeSharedEntry(row.id);
         }
         completed++;
-        if (mounted && owner == widget.controller.store.ownerId) {
-          widget.controller.applyEntryRemoval(row.id);
-          setState(() => selectedAccounts.remove(row.id));
+        if (current()) {
+          controller.applyEntryRemoval(row.id);
+          _interaction.remove(row.id);
         }
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && current()) {
         OtpNotices.of(context).show(
           '$completed confirmed. The next change was not confirmed. Refresh before trying again.',
           severity: OtpNoticeSeverity.error,
         );
       }
     } finally {
-      if (mounted && owner == widget.controller.store.ownerId) {
-        widget.controller.refreshAfterMutation();
-        if (mounted) setState(() => removalBusy = false);
+      if (mounted && identical(widget.controller, controller) && scope()) {
+        if (sent && current()) controller.refreshAfterMutation();
+        _interaction.finishRemoval();
       }
     }
   }
 
-  Widget searchField(bool compact) => Semantics(
+  Widget searchField(bool compact, bool offlineView) => Semantics(
     label: 'Search services or accounts',
     child: TextField(
       key: const ValueKey('search-codes'),
@@ -2662,7 +2770,7 @@ class _ProductShellState extends State<ProductShell>
         hintText: 'Search accounts',
         prefixIcon: const Icon(Icons.search, size: 20),
         suffixIcon: query.isEmpty
-            ? (widget.controller.offlineView
+            ? (offlineView
                   ? Tooltip(
                       message:
                           'Offline. Showing the copy saved on this device.',
@@ -2678,7 +2786,7 @@ class _ProductShellState extends State<ProductShell>
                 key: const Key('search-clear'),
                 tooltip: 'Clear search',
                 icon: const Icon(Icons.close, size: 18),
-                onPressed: () => setState(clearSearch),
+                onPressed: clearSearch,
               ),
         filled: true,
         fillColor: context.pal.field,
@@ -2693,58 +2801,63 @@ class _ProductShellState extends State<ProductShell>
           borderSide: BorderSide(color: context.pal.accent, width: 1.5),
         ),
       ),
-      onChanged: (v) => setState(() => query = v),
+      onChanged: _interaction.search,
     ),
   );
 
   /// Selection actions. Mobile replaces the top bar with icon buttons;
   /// desktop floats a labeled toolbar at the bottom centre and leaves the
   /// header, search and filters in place.
-  Widget selectionToolbar({bool floating = false, double maxWidth = 600}) {
+  Widget selectionToolbar(
+    CodeStoreView projection,
+    OrganizationView? organizationView, {
+    bool floating = false,
+    double maxWidth = 600,
+  }) {
     final org = widget.organization;
-    bool known(String id) {
-      try {
-        org?.preferencesFor(id);
-        return org != null;
-      } catch (_) {
-        return false;
-      }
-    }
-
+    bool known(String id) => organizationView?.preferencesFor(id) != null;
     final allPinned = selectedAccounts.every(
-      (id) => known(id) && org!.preferencesFor(id).pinned,
+      (id) => organizationView?.preferencesFor(id)?.pinned ?? false,
     );
-    final input = widget.controller.store.entries;
+    final input = projection.entries;
     void pin() {
       final store = org;
-      if (store == null) return;
+      final controller = widget.controller;
+      final owner = controller.store.ownerId;
+      final epoch = widget.organizationEpoch;
+      bool current() =>
+          mounted &&
+          identical(widget.controller, controller) &&
+          identical(widget.organization, store) &&
+          (widget.readOrganizationEpoch?.call() ?? widget.organizationEpoch) ==
+              epoch &&
+          controller.store.ownerId == owner;
+      if (store == null || widget.organizationBusy || !current()) return;
       final before = store.document();
-      final intent = (
-        entryIds: Set<String>.unmodifiable(selectedAccounts.where(known)),
-        pinned: !allPinned,
+      final live = store.view();
+      final ids = Set<String>.unmodifiable(
+        selectedAccounts.where((id) => live.preferencesFor(id) != null),
       );
-      for (final id in intent.entryIds) {
-        store.setPinned(id, intent.pinned);
-      }
-      setState(() {});
+      if (ids.isEmpty) return;
+      final intent = (
+        entryIds: ids,
+        pinned: !selectedAccounts.every(
+          (id) => live.preferencesFor(id)?.pinned ?? false,
+        ),
+      );
+      store.setPinnedFor(intent.entryIds, intent.pinned);
       final save = widget.saveOrganization;
       final savePin = widget.savePinOrganization;
       if (save == null && savePin == null) {
         widget.onOrganizationChanged?.call();
         return;
       }
-      final owner = widget.controller.store.ownerId;
       final undo = store.rollbackIfUnchanged(before);
       unawaited(() async {
         final saved =
             await (savePin == null ? save!(store) : savePin(store, intent))
                 .catchError((Object _) => false);
-        if (!saved &&
-            mounted &&
-            widget.controller.store.ownerId == owner &&
-            undo()) {
-          setState(() {});
-        }
+        if (!saved && current()) undo();
       }());
     }
 
@@ -2754,7 +2867,7 @@ class _ProductShellState extends State<ProductShell>
     );
     final canEdit = org != null && !widget.organizationBusy;
     final canRemove =
-        !removalBusy &&
+        !_interactionView.removalBusy &&
         widget.controller.bridge is EntryDeleteBridge &&
         widget.controller.bridge is EntryRemovalBridge;
     final shareIds = input
@@ -2834,7 +2947,7 @@ class _ProductShellState extends State<ProductShell>
                   children: [
                     IconButton(
                       tooltip: 'Clear selection',
-                      onPressed: () => setState(() => selectedAccounts.clear()),
+                      onPressed: () => _interaction.clearSelection(),
                       icon: const Icon(Icons.close),
                     ),
                     count,
@@ -2901,7 +3014,7 @@ class _ProductShellState extends State<ProductShell>
           mobileAction(
             'Clear selection',
             const Icon(Icons.close),
-            () => setState(() => selectedAccounts.clear()),
+            () => _interaction.clearSelection(),
           ),
           count,
           const Spacer(),
@@ -2949,12 +3062,58 @@ class _ProductShellState extends State<ProductShell>
   );
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _codesProviders,
+    child: Consumer(
+      builder: (context, ref, child) {
+        ref.watch(codesInteraction);
+        final workspace = ref.watch(codesWorkspace(widget.controller));
+        final preference = widget.tileDisplayPreference;
+        final panelHost = AdaptivePanelScope.maybeOf(context);
+        panelHost?.onPanelOpened = closeDetailsForPanel;
+        final dockedPanel = ref.watch(adaptivePanelPresentation(panelHost));
+        return _buildCodes(
+          workspace,
+          workspace.phase == CodesWorkspacePhase.signedOut
+              ? null
+              : ref.watch(codesOrganization(widget.organization)),
+          ref.watch(
+            codesGeneratedTiles((
+              controller: widget.controller,
+              source: _generatedTiles,
+              screenBinding: _generatedBinding,
+            )),
+          ),
+          ref.watch(codesDetails),
+          ref.watch(codesDisplayTime(widget.clock)).sample,
+          preference == null
+              ? widget.showTileTags
+              : ref.watch(tileTagsPresentation(preference)),
+          dockedPanel?.widget,
+          dockedPanel?.dismissible == true ? panelHost?.close : null,
+        );
+      },
+    ),
+  );
+
+  Widget _buildCodes(
+    CodesWorkspaceView workspace,
+    OrganizationView? organization,
+    GeneratedTilesView generatedTiles,
+    CodesDetailView navigation,
+    int Function() sampleTime,
+    bool showTileTags,
+    Widget? panel,
+    VoidCallback? onPanelDismiss,
+  ) => LayoutBuilder(
     builder: (context, size) {
-      final panelHost = AdaptivePanelScope.maybeOf(context);
-      panelHost?.onPanelOpened = closeDetailsForPanel;
-      final detailPage = routedDetails();
-      final panel = panelHost?.panelWidget;
+      final now = sampleTime();
+      final detailPage = routedDetails(
+        workspace,
+        organization,
+        navigation,
+        now,
+      );
       final slot = panel ?? detailPage;
       if (slot != null &&
           adaptivePanelModeFor(size.maxWidth) == AdaptivePanelMode.fullScreen) {
@@ -2977,9 +3136,9 @@ class _ProductShellState extends State<ProductShell>
         padding: EdgeInsets.fromLTRB(12, desktop ? 20 : 14, 12, 30),
         children: [
           if (!desktop &&
-              _copyHint &&
-              phase == _Phase.loaded &&
-              hasCopyableCard)
+              _interactionView.copy.showTutorial &&
+              workspace.phase == CodesWorkspacePhase.loaded &&
+              hasCopyableCard(workspace.data, generatedTiles, now))
             copyTutorial(),
           if (widget.tagCheckNeeded) tagRecoveryNotice(),
           if (widget.organizationMessage.isNotEmpty)
@@ -2992,9 +3151,9 @@ class _ProductShellState extends State<ProductShell>
                 onDismiss: widget.onOrganizationMessageDismissed,
               ),
             ),
-          body(),
+          body(workspace, organization, generatedTiles, now, showTileTags),
           const SizedBox(height: 20),
-          if (widget.controller.connectionLost) ...[
+          if (workspace.connectionLost) ...[
             const OtpNotice(
               key: Key('connection-lost'),
               message: 'Connection to the server was lost. Reload the page.',
@@ -3014,15 +3173,14 @@ class _ProductShellState extends State<ProductShell>
             const SizedBox(height: 72),
         ],
       );
-      final org = widget.organization;
-      final tags = [...?org?.tags];
-      int tagCount(String id) => widget.controller.store.entries.where((e) {
-        try {
-          return org!.preferencesFor(e.id).tagIds.contains(id);
-        } catch (_) {
-          return false;
-        }
-      }).length;
+      final tags = [...?organization?.tags];
+      int tagCount(String id) => workspace.data.entries
+          .where(
+            (e) =>
+                organization?.preferencesFor(e.id)?.tagIds.contains(id) ??
+                false,
+          )
+          .length;
       tags.sort((a, b) {
         final n = tagCount(b.id).compareTo(tagCount(a.id));
         return n != 0
@@ -3043,13 +3201,12 @@ class _ProductShellState extends State<ProductShell>
               Expanded(
                 child: CodeFilterRow(
                   choices: filterChoices,
-                  selected: filters,
-                  onChanged: (value) => setState(() => filters = value),
+                  selection: _codesProviders,
                 ),
               ),
               AccountSortButton(
                 value: accountSort,
-                onChanged: (value) => setState(() => accountSort = value),
+                onChanged: _interaction.sort,
               ),
             ],
           ),
@@ -3103,7 +3260,7 @@ class _ProductShellState extends State<ProductShell>
             bindings: {
               const SingleActivator(LogicalKeyboardKey.escape): () {
                 if (selectedAccounts.isNotEmpty) {
-                  setState(() => selectedAccounts.clear());
+                  _interaction.clearSelection();
                 }
               },
             },
@@ -3132,7 +3289,7 @@ class _ProductShellState extends State<ProductShell>
                         // column, and the account button ends at the content column's
                         // right edge.
                         child: selectedAccounts.isNotEmpty && !desktop
-                            ? selectionToolbar()
+                            ? selectionToolbar(workspace.data, organization)
                             : desktop
                             ? Center(
                                 child: ConstrainedBox(
@@ -3184,8 +3341,14 @@ class _ProductShellState extends State<ProductShell>
                                         const SizedBox(width: 24),
                                       Expanded(
                                         child:
-                                            phase == _Phase.loaded && searchable
-                                            ? searchField(false)
+                                            workspace.phase ==
+                                                    CodesWorkspacePhase
+                                                        .loaded &&
+                                                searchable
+                                            ? searchField(
+                                                false,
+                                                workspace.offlineView,
+                                              )
                                             : const SizedBox.shrink(),
                                       ),
                                       const SizedBox(width: 8),
@@ -3207,8 +3370,14 @@ class _ProductShellState extends State<ProductShell>
                                     const SizedBox(width: 10),
                                   ],
                                   Expanded(
-                                    child: phase == _Phase.loaded && searchable
-                                        ? searchField(true)
+                                    child:
+                                        workspace.phase ==
+                                                CodesWorkspacePhase.loaded &&
+                                            searchable
+                                        ? searchField(
+                                            true,
+                                            workspace.offlineView,
+                                          )
                                         : const SizedBox.shrink(),
                                   ),
                                   const SizedBox(width: 6),
@@ -3233,6 +3402,8 @@ class _ProductShellState extends State<ProductShell>
                       bottom: 16,
                       child: Center(
                         child: selectionToolbar(
+                          workspace.data,
+                          organization,
                           floating: true,
                           maxWidth: size.maxWidth - 32,
                         ),
@@ -3251,9 +3422,7 @@ class _ProductShellState extends State<ProductShell>
         panel: slot,
         rowKey: const Key('details-right-panel'),
         dividerColor: context.pal.line,
-        onBarrierDismiss: panel == null || panelHost == null
-            ? closeDetails
-            : (panelHost.panelDismissible ? panelHost.close : null),
+        onBarrierDismiss: panel == null ? closeDetails : onPanelDismiss,
       );
     },
   );

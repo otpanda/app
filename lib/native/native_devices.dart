@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../account_security/listenable_projection.dart';
 import '../app_theme.dart';
 
 import 'native_add_device.dart';
@@ -482,146 +485,259 @@ class NativeDevicesPage extends StatefulWidget {
   State<NativeDevicesPage> createState() => _NativeDevicesPageState();
 }
 
+typedef _DeviceListFrame = ({
+  int generation,
+  bool loading,
+  bool busy,
+  bool enroll,
+  bool link,
+  bool request,
+  bool check,
+  String status,
+  String? message,
+  String? fingerprint,
+  String? email,
+  ApprovalStatus? approvals,
+});
+
+_DeviceListFrame _readDeviceList(NativeDevicesService source) => (
+  generation: source._epoch,
+  loading: source.loading,
+  busy: source.busy,
+  enroll: source.notEnrolled && source.hasGrant,
+  link: source.canLink,
+  request: source.notEnrolled && !source.hasGrant,
+  check: source.addPending && !source.checkFailed,
+  status: _deviceListStatus(source, source.startup.current?.result.outcome),
+  message: source.message,
+  fingerprint: source.addFingerprint,
+  email: source.email,
+  approvals: source.canLink || source.checkFailed ? null : source.approvals,
+);
+
+final _deviceListFrame = Provider.autoDispose
+    .family<_DeviceListFrame, NativeDevicesService>(
+      (ref, source) => watchProjection(
+        ref,
+        Listenable.merge([source, source.startup]),
+        () => _readDeviceList(source),
+      ),
+    );
+
 class _NativeDevicesPageState extends State<NativeDevicesPage> {
+  final _providers = ProviderContainer();
+
   @override
   void initState() {
     super.initState();
-    widget.service.refresh();
+    unawaited(widget.service.refresh());
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Phone sign-in')),
-    body: ListenableBuilder(
-      listenable: Listenable.merge([widget.service, widget.service.startup]),
-      builder: (context, _) {
-        final v = widget.service;
-        final rec = v.startup.current?.result.outcome;
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            if (v.loading) const LinearProgressIndicator(),
-            if (v.message != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  v.message!,
-                  key: const ValueKey('message'),
-                  style: TextStyle(color: context.pal.ink),
-                ),
-              ),
-            _Section(
-              title: 'This phone',
-              children: [
-                Text(
-                  _status(v, rec),
-                  style: TextStyle(color: context.pal.muted),
-                ),
-                const SizedBox(height: 10),
-                if (v.notEnrolled && v.hasGrant)
-                  FilledButton(
-                    onPressed: v.busy ? null : v.enroll,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: context.pal.brand,
-                    ),
-                    child: const Text('Set up this phone'),
-                  ),
-                if (v.canLink)
-                  FilledButton(
-                    onPressed: v.busy ? null : v.adopt,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: context.pal.brand,
-                    ),
-                    child: const Text('Link this phone'),
-                  ),
-                if (v.notEnrolled && !v.hasGrant) ...[
-                  OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    onPressed: v.busy ? null : v.requestAdd,
-                    child: const Text('Ask another phone to approve this one'),
-                  ),
-                ],
-                if (v.addPending && !v.checkFailed) ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    onPressed: v.busy ? null : v.checkAdd,
-                    child: const Text('Check approval'),
-                  ),
-                ],
-                if (v.addFingerprint != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Text(
-                      v.addFingerprint!,
-                      key: const ValueKey('add-fingerprint'),
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: context.pal.ink,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            if (v.approvals != null && !v.canLink && !v.checkFailed)
-              _Section(
-                title: 'Waiting for you',
-                children: [
-                  SizedBox(
-                    height: 420,
-                    child: ApprovalListView(
-                      status: v.approvals!,
-                      accountEmail: v.email ?? '',
-                      clock: v.now,
-                      busyChangeId: v.busy ? '*' : null,
-                      onApprove: v.approve,
-                      onDismiss: (_) {},
-                    ),
-                  ),
-                ],
-              ),
-            TextButton(
-              onPressed: v.loading ? null : v.refresh,
-              child: const Text('Refresh'),
-            ),
-          ],
-        );
+  void didUpdateWidget(NativeDevicesPage old) {
+    super.didUpdateWidget(old);
+    if (!identical(widget.service, old.service)) {
+      final source = widget.service;
+      // The rest of the tree may still be building. Retire the old adapter
+      // immediately, then let the new one begin its own normal refresh.
+      scheduleMicrotask(() {
+        if (mounted && identical(source, widget.service)) {
+          unawaited(source.refresh());
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  void _act(
+    NativeDevicesService source,
+    _DeviceListFrame shown,
+    bool Function(_DeviceListFrame) allowed,
+    Future<void> Function() command,
+  ) {
+    if (!mounted || !identical(source, widget.service)) return;
+    final now = _readDeviceList(source);
+    if (now.generation != shown.generation || !allowed(now)) return;
+    unawaited(command());
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final source = widget.service;
+        return _build(context, source, ref.watch(_deviceListFrame(source)));
       },
     ),
   );
 
-  String _status(NativeDevicesService v, RecoveryOutcome? rec) {
-    if (v.checkFailed) {
-      return 'Could not check this phone. Use Refresh to try again.';
-    }
-    if (v.serverStatus == ServerKeyStatus.enrolled && !v.canLink) {
-      return 'This phone can approve sign-in changes.';
-    }
-    if (v.canLink) {
-      return 'The server already knows this phone. Link it to use it again.';
-    }
-    if (rec == RecoveryOutcome.revokedNeedsMethod ||
-        v.serverStatus == ServerKeyStatus.revoked) {
-      return 'This phone key was revoked. Sign in with another method to add it again.';
-    }
-    if (rec == RecoveryOutcome.waiting) {
-      return 'Checking an earlier attempt. Try again in a minute.';
-    }
-    return 'This phone is not set up for approvals yet.';
+  Widget _build(
+    BuildContext context,
+    NativeDevicesService source,
+    _DeviceListFrame v,
+  ) => Scaffold(
+    appBar: AppBar(title: const Text('Phone sign-in')),
+    body: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (v.loading) const LinearProgressIndicator(),
+        if (v.message != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              v.message!,
+              key: const ValueKey('message'),
+              style: TextStyle(color: context.pal.ink),
+            ),
+          ),
+        _Section(
+          title: 'This phone',
+          children: [
+            Text(v.status, style: TextStyle(color: context.pal.muted)),
+            const SizedBox(height: 10),
+            if (v.enroll)
+              FilledButton(
+                onPressed: v.busy
+                    ? null
+                    : () => _act(
+                        source,
+                        v,
+                        (now) => !now.busy && now.enroll,
+                        source.enroll,
+                      ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: context.pal.brand,
+                ),
+                child: const Text('Set up this phone'),
+              ),
+            if (v.link)
+              FilledButton(
+                onPressed: v.busy
+                    ? null
+                    : () => _act(
+                        source,
+                        v,
+                        (now) => !now.busy && now.link,
+                        source.adopt,
+                      ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: context.pal.brand,
+                ),
+                child: const Text('Link this phone'),
+              ),
+            if (v.request) ...[
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                ),
+                onPressed: v.busy
+                    ? null
+                    : () => _act(
+                        source,
+                        v,
+                        (now) => !now.busy && now.request,
+                        source.requestAdd,
+                      ),
+                child: const Text('Ask another phone to approve this one'),
+              ),
+            ],
+            if (v.check) ...[
+              const SizedBox(height: 8),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                ),
+                onPressed: v.busy
+                    ? null
+                    : () => _act(
+                        source,
+                        v,
+                        (now) => !now.busy && now.check,
+                        source.checkAdd,
+                      ),
+                child: const Text('Check approval'),
+              ),
+            ],
+            if (v.fingerprint != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  v.fingerprint!,
+                  key: const ValueKey('add-fingerprint'),
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: context.pal.ink,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (v.approvals != null)
+          _Section(
+            title: 'Waiting for you',
+            children: [
+              SizedBox(
+                height: 420,
+                child: ApprovalListView(
+                  status: v.approvals!,
+                  accountEmail: v.email ?? '',
+                  clock: source.now,
+                  busyChangeId: v.busy ? '*' : null,
+                  onApprove: (row) => _act(
+                    source,
+                    v,
+                    (now) => !now.busy && identical(now.approvals, v.approvals),
+                    () => source.approve(row),
+                  ),
+                  onDismiss: (_) {},
+                ),
+              ),
+            ],
+          ),
+        TextButton(
+          onPressed: v.loading
+              ? null
+              : () => _act(source, v, (now) => !now.loading, source.refresh),
+          child: const Text('Refresh'),
+        ),
+      ],
+    ),
+  );
+}
+
+String _deviceListStatus(NativeDevicesService v, RecoveryOutcome? rec) {
+  if (v.checkFailed) {
+    return 'Could not check this phone. Use Refresh to try again.';
   }
+  if (v.serverStatus == ServerKeyStatus.enrolled && !v.canLink) {
+    return 'This phone can approve sign-in changes.';
+  }
+  if (v.canLink) {
+    return 'The server already knows this phone. Link it to use it again.';
+  }
+  if (rec == RecoveryOutcome.revokedNeedsMethod ||
+      v.serverStatus == ServerKeyStatus.revoked) {
+    return 'This phone key was revoked. Sign in with another method to add it again.';
+  }
+  if (rec == RecoveryOutcome.waiting) {
+    return 'Checking an earlier attempt. Try again in a minute.';
+  }
+  return 'This phone is not set up for approvals yet.';
 }
 
 class _Section extends StatelessWidget {

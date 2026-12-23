@@ -295,6 +295,42 @@ void main() {
       }
     },
   );
+  testWidgets('duplicate queued save gesture submits one captured draft', (
+    t,
+  ) async {
+    final bridge = SlowEdit();
+    final confirmed = <String>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: AccountDetailsPage(
+          bridge: bridge,
+          entry: const ManagedEntry('a', 'Old', 'old', true),
+          isCurrent: () => true,
+          onClose: () {},
+          onConfirmed: ({service, account}) =>
+              confirmed.add(service ?? account!),
+        ),
+      ),
+    );
+    await t.tap(find.byKey(const Key('entry-edit')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('entry-name')), 'New name');
+    await t.enterText(find.byKey(const Key('entry-account')), 'New login');
+    await t.pump();
+    final save = find.byKey(const Key('entry-save'));
+    final tap = t.widget<FilledButton>(save).onPressed!;
+    tap();
+    tap();
+    await t.pump();
+    expect(bridge.calls2, ['rename']);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(t.widget<FilledButton>(save).onPressed, isNull);
+    bridge.gate.complete();
+    await t.pumpAndSettle();
+    expect(bridge.calls2, ['rename', 'account a New login']);
+    expect(confirmed, ['New name', 'New login']);
+  });
+
   testWidgets('owner change during rename cannot send remaining account edit', (
     t,
   ) async {

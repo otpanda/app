@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/google_link.dart';
 
 import 'browser_account_test.dart' show Bridge;
 
@@ -88,6 +89,41 @@ class ActionSecurityBridge extends SecurityBridge {
   }
 }
 
+class SignInMethodsBridge extends ActionSecurityBridge
+    implements GoogleConnectBridge, GoogleLinkBridge {
+  int passkeyCount = 0;
+  bool linked = true;
+
+  @override
+  Future<SessionResponse> read(String path) async {
+    if (path == '/v1/manage/account') {
+      overviewReads++;
+      return SessionResponse(
+        200,
+        jsonEncode({
+          'email': 'fixture@example.test',
+          'passkeys': passkeyCount,
+          'google': linked,
+          'recoveryDevices': 0,
+        }),
+      );
+    }
+    return super.read(path);
+  }
+
+  @override
+  bool get googleConnectAvailable => true;
+  @override
+  bool get googleDisconnectAvailable => true;
+  @override
+  String takeGoogleLinkResult() => '';
+  @override
+  Future<String> connectGoogle() async => throw StateError('Read-only fixture');
+  @override
+  Future<void> disconnectGoogle() async =>
+      throw StateError('Read-only fixture');
+}
+
 class HeldOverviewBridge extends ActionSecurityBridge {
   Completer<SessionResponse>? heldOverview;
   @override
@@ -120,6 +156,43 @@ Future<void> open(
 }
 
 void main() {
+  testWidgets('quiet read updates mounted Google and passkey presentation', (
+    t,
+  ) async {
+    final b = SignInMethodsBridge()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    await open(t, b);
+    expect(find.text('0 registered'), findsOneWidget);
+    expect(
+      find.text('Sign in with Google again to add a passkey'),
+      findsOneWidget,
+    );
+    OutlinedButton action(String label) =>
+        t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, label));
+    expect(action('Disconnect').onPressed, isNull);
+
+    b.passkeyCount = 1;
+    b.hint();
+    await t.pumpAndSettle();
+    expect(find.text('1 registered'), findsOneWidget);
+    expect(find.text('Connected'), findsOneWidget);
+    expect(
+      find.text('Sign in with Google again to add a passkey'),
+      findsNothing,
+    );
+    expect(action('Disconnect').onPressed, isNotNull);
+
+    b.linked = false;
+    await t.pump(const Duration(seconds: 1));
+    b.hint();
+    await t.pumpAndSettle();
+    expect(find.text('Not connected'), findsOneWidget);
+    expect(find.text('Disconnect'), findsNothing);
+    expect(action('Connect').onPressed, isNotNull);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'a paused session shows one offline status card and a static, disabled extra verification row',
     (t) async {

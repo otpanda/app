@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -114,6 +115,71 @@ void main() {
       );
     },
   );
+  testWidgets('the same frame cannot start a second decision before readback', (
+    t,
+  ) async {
+    final result = Completer<String>();
+    var scans = 0, decisions = 0;
+    late void Function(String) feed;
+    await t.pumpWidget(
+      MaterialApp(
+        home: PhoneSigninScanner(
+          cameraBuilder: (onText, _) {
+            feed = onText;
+            return const SizedBox();
+          },
+          onScan: (_) async {
+            scans++;
+            return ['123456', '654321', '345678'];
+          },
+          onDecide: (_, number) {
+            decisions++;
+            expect(number, '123456');
+            return result.future;
+          },
+        ),
+      ),
+    );
+    final qr = jsonEncode([
+      'otpanda-phone-signin',
+      1,
+      'abcdefghijkl',
+      'otpda_${'A' * 55}',
+    ]);
+    feed(qr);
+    feed(qr);
+    await t.pumpAndSettle();
+    expect(scans, 1);
+    final accept = t
+        .widget<FilledButton>(
+          find.ancestor(
+            of: find.text('123456'),
+            matching: find.byType(FilledButton),
+          ),
+        )
+        .onPressed!;
+    final deny = t
+        .widget<OutlinedButton>(
+          find.ancestor(
+            of: find.text('Deny request'),
+            matching: find.byType(OutlinedButton),
+          ),
+        )
+        .onPressed!;
+    accept();
+    deny();
+    expect(decisions, 1);
+    await t.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    result.complete('approved');
+    await t.pumpAndSettle();
+    deny();
+    feed(qr);
+    expect(scans, 1);
+    expect(decisions, 1);
+    expect(find.byKey(const Key('signin-result-approved')), findsOneWidget);
+  });
+
   for (final deny in [false, true]) {
     testWidgets(
       deny ? 'explicit deny is distinct' : 'wrong number stays denied',

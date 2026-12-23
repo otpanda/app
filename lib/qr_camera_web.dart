@@ -80,6 +80,7 @@ class _QrCameraViewState extends State<QrCameraView> {
         (_) => unawaited(_scan()),
       );
     } catch (e) {
+      if (_disposed) return;
       final denied = e.toString().contains('NotAllowedError');
       widget.onError(
         denied ? QrCameraProblem.permissionDenied : QrCameraProblem.unavailable,
@@ -129,8 +130,9 @@ class _QrCameraViewState extends State<QrCameraView> {
       text = null;
     }
     _busy = false;
-    if (mounted) setState(() {});
-    if (text == null) return;
+    // The HTML element renders the stream itself. Decoding a frame does not
+    // change the Flutter view or deliver results after the camera is closed.
+    if (_disposed || text == null) return;
     // Outside the decode try: an error thrown by the page's own handler used
     // to be swallowed here as "no code in this frame", which looks exactly like
     // a scanner that never reacts. Now it reaches the console / error zone.
@@ -162,9 +164,7 @@ class _QrCameraViewState extends State<QrCameraView> {
   @override
   Widget build(BuildContext context) => Stack(
     fit: StackFit.expand,
-    children: [
-      HtmlElementView(viewType: _viewType),
-    ],
+    children: [HtmlElementView(viewType: _viewType)],
   );
 }
 

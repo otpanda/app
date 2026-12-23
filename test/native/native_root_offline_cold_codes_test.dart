@@ -1443,6 +1443,19 @@ void main() {
         }
         expect(session.phase, NativeSessionPhase.offline);
         expect(session.session != null, focus);
+        final offlinePage = t.widget<BrowserAccountPage>(
+          find.byType(BrowserAccountPage),
+        );
+        // A cold local-only shell must not offer server-scoped actions. A
+        // warm paused session retains identity but the browser host hides
+        // approvals and gates server-only Settings until transport returns.
+        expect(offlinePage.pendingSignIns != null, focus);
+        expect(offlinePage.sharingClient != null, focus);
+        expect(offlinePage.transferPageBuilder != null, focus);
+        expect(
+          t.widget<ProductShell>(find.byType(ProductShell)).pendingSignIns,
+          isNull,
+        );
         expect(digits, findsOneWidget);
         final missingFrames = <String>[];
         final events = <String>[];
@@ -1607,6 +1620,12 @@ void main() {
         sessionGate.complete();
         await checkFrames('snapshot refresh', 70);
         await refresh;
+        final restoredPage = t.widget<BrowserAccountPage>(
+          find.byType(BrowserAccountPage),
+        );
+        expect(restoredPage.pendingSignIns, isNotNull);
+        expect(restoredPage.sharingClient, isNotNull);
+        expect(restoredPage.transferPageBuilder, isNotNull);
         if (!autoReconnect) {
           expect(
             shell.controller.publishedRevision,

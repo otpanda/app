@@ -10,7 +10,7 @@ final settingsSecurity =
       SettingsSecurity.new,
     );
 
-typedef RecoveryIdentity = (int, String?, String?);
+typedef RecoveryIdentity = (int, int);
 typedef RecoveryDisplay = ({RecoveryIdentity identity, RecoveryStatus status});
 typedef VerificationDisplay = ({String? owner, bool enabled});
 

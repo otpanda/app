@@ -208,6 +208,58 @@ void main() {
   );
 
   testWidgets(
+    'replacing the service refreshes its own frame and retires old actions',
+    (t) async {
+      final requests = <String>[];
+      final old = _svc(
+        _Src(hasLocalKey: false),
+        _req((p, b) {
+          requests.add(p);
+          return p == '/v1/manage/session'
+              ? {'ownerId': 'old'}
+              : {'email': 'old@example.com'};
+        }),
+      );
+      var loaded = false;
+      final live = _svc(
+        _Src(hasLocalKey: false),
+        _req((p, b) {
+          if (p == '/v1/manage/session') {
+            loaded = true;
+            return {'ownerId': 'new'};
+          }
+          return {'email': 'fresh@example.com'};
+        }),
+        s: const NativeSession(
+          'DEV',
+          'tok',
+          99999999,
+          enrollGrant: 'otpda_grant',
+        ),
+      );
+      await t.pumpWidget(_app(old));
+      await t.pumpAndSettle();
+      final oldRequest = t
+          .widget<OutlinedButton>(
+            find.widgetWithText(
+              OutlinedButton,
+              'Ask another phone to approve this one',
+            ),
+          )
+          .onPressed!;
+      final count = requests.length;
+      await t.pumpWidget(_app(live));
+      await t.pumpAndSettle();
+      expect(loaded, isTrue);
+      expect(find.text('Set up this phone'), findsOneWidget);
+      oldRequest();
+      await t.pumpAndSettle();
+      expect(requests.length, count);
+      expect(find.text('Ask another phone to approve this one'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'no local key but a grant: only first set-up is offered; without a grant: ask-another-phone is offered',
     (t) async {
       final req = _req(

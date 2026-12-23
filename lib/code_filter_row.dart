@@ -1,4 +1,8 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'codes/filter_panel_presentation.dart';
+import 'codes/interaction_presentation.dart';
 
 /// Input order is deliberate: the caller owns product-specific sorting.
 /// This component only moves selected choices first, preserving that order.
@@ -12,22 +16,29 @@ class CodeFilterRow extends StatelessWidget {
   const CodeFilterRow({
     super.key,
     required this.choices,
-    required this.selected,
-    required this.onChanged,
+    required this.selection,
   });
   final List<CodeFilterChoice> choices;
-  final Set<String> selected;
-  final ValueChanged<Set<String>> onChanged;
+  final ProviderContainer selection;
 
-  List<CodeFilterChoice> get ordered => [
+  List<CodeFilterChoice> ordered(Set<String> selected) => [
     ...choices.where((c) => selected.contains(c.id)),
     ...choices.where((c) => !selected.contains(c.id)),
   ];
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: selection,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _layout(ref.watch(codesInteraction.select((view) => view.filters))),
+    ),
+  );
+
+  Widget _layout(Set<String> selected) => LayoutBuilder(
     builder: (context, constraints) {
-      final items = ordered;
+      final session = CodesFilterSession(selection);
+      final items = ordered(selected);
       const gap = 8.0;
       final style =
           Theme.of(context).textTheme.labelLarge ??
@@ -96,7 +107,7 @@ class CodeFilterRow extends StatelessWidget {
               padding: EdgeInsets.only(
                 right: item != visible.last || hidden.isNotEmpty ? gap : 0,
               ),
-              child: _chip(item, style),
+              child: _chip(item, style, selected, session),
             ),
           if (hidden.isNotEmpty)
             // Sized by its label, up to the space left in the row, so the
@@ -113,7 +124,7 @@ class CodeFilterRow extends StatelessWidget {
                 labelStyle: style,
                 padding: const EdgeInsets.all(4),
                 labelPadding: const EdgeInsets.symmetric(horizontal: 8),
-                onPressed: () => _more(context),
+                onPressed: () => _more(context, selected, session),
               ),
             ),
         ],
@@ -121,85 +132,92 @@ class CodeFilterRow extends StatelessWidget {
     },
   );
 
-  Widget _chip(CodeFilterChoice c, TextStyle style) => FilterChip(
+  Widget _chip(
+    CodeFilterChoice c,
+    TextStyle style,
+    Set<String> selected,
+    CodesFilterSession session,
+  ) => FilterChip(
     key: ValueKey('filter-${c.id}'),
     label: Text(c.label),
     labelStyle: style,
     padding: const EdgeInsets.all(4),
     labelPadding: const EdgeInsets.symmetric(horizontal: 8),
     selected: selected.contains(c.id),
-    onSelected: (enabled) {
-      final next = {...selected};
-      if (enabled) {
-        next.add(c.id);
-      } else {
-        next.remove(c.id);
-      }
-      onChanged(Set.unmodifiable(next));
-    },
+    onSelected: (enabled) => session.choose(c.id, enabled),
   );
 
-  Future<void> _more(BuildContext context) async {
-    // The dialog owns no independent selection. A local view of the same set
-    // lets taps update immediately even when the parent row is offstage.
-    var current = {...selected};
-    final frozenOrder = ordered;
+  Future<void> _more(
+    BuildContext context,
+    Set<String> selected,
+    CodesFilterSession session,
+  ) async {
+    if (session.selection == null) return;
+    final frozenOrder = ordered(selected);
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, refresh) => AlertDialog(
-          constraints: const BoxConstraints(maxWidth: 520),
-          title: const Text('Filters'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final c in frozenOrder)
-                        FilterChip(
-                          key: ValueKey('dialog-filter-${c.id}'),
-                          label: Text(c.label),
-
-                          padding: const EdgeInsets.all(4),
-                          labelPadding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                          ),
-                          selected: current.contains(c.id),
-                          onSelected: (enabled) {
-                            refresh(() {
-                              if (enabled) {
-                                current.add(c.id);
-                              } else {
-                                current.remove(c.id);
-                              }
-                            });
-                            onChanged(Set.unmodifiable(current));
-                          },
-                        ),
-                    ],
+      builder: (dialogContext) => ProviderScope(
+        child: Consumer(
+          builder: (context, ref, _) {
+            final current = ref.watch(overflowFilterSelection(session));
+            if (current == null) {
+              return AlertDialog(
+                title: const Text('Filters'),
+                content: const Text(
+                  'The Codes workspace changed. Reopen Filters for the current workspace.',
+                ),
+                actions: [
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('Done'),
                   ),
                 ],
+              );
+            }
+            return AlertDialog(
+              constraints: const BoxConstraints(maxWidth: 520),
+              title: const Text('Filters'),
+              content: SizedBox(
+                width: 460,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final c in frozenOrder)
+                            FilterChip(
+                              key: ValueKey('dialog-filter-${c.id}'),
+                              label: Text(c.label),
+
+                              padding: const EdgeInsets.all(4),
+                              labelPadding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              selected: current.contains(c.id),
+                              onSelected: (enabled) =>
+                                  session.choose(c.id, enabled),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                refresh(() => current.clear());
-                onChanged(const {});
-              },
-              child: const Text('Clear all'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Done'),
-            ),
-          ],
+              actions: [
+                TextButton(
+                  onPressed: session.clear,
+                  child: const Text('Clear all'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Done'),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

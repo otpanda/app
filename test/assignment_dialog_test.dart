@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,12 +11,14 @@ class Bridge implements AssignmentBridge {
   bool private = false;
   Map<String, dynamic>? rule;
   int prompts = 0, checks = 0, prepares = 0;
+  Completer<void>? prepareGate, confirmGate;
   String outcome = 'assigned';
   @override
   String assignmentState = 'confirm';
   @override
   Future<String> assignmentPrepare(String target) async {
     prepares++;
+    await prepareGate?.future;
     return jsonEncode({
       if (rule != null) 'rule': rule,
       'entryId': 'entry',
@@ -31,6 +34,7 @@ class Bridge implements AssignmentBridge {
   @override
   Future<String> assignmentConfirm() async {
     prompts++;
+    await confirmGate?.future;
     return outcome;
   }
 
@@ -275,6 +279,68 @@ void main() {
     expect(b.prompts, 1);
     expect(find.text('Assignment confirmed.'), findsOneWidget);
   });
+  testWidgets('stale prepare cannot arm a replacement assignment dialog', (
+    t,
+  ) async {
+    final old = Bridge()..prepareGate = Completer<void>();
+    final replacement = Bridge();
+    Future<void> mount(Bridge bridge, String event) => t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AssignmentDialog(
+            bridge: bridge,
+            sourceId: 'source',
+            eventId: event,
+            entryId: 'entry',
+          ),
+        ),
+      ),
+    );
+    await mount(old, 'event');
+    expect(old.prepares, 1);
+    expect(find.text('Checking the selected entry…'), findsOneWidget);
+    await mount(replacement, 'another-event');
+    old.prepareGate!.complete();
+    await t.pumpAndSettle();
+    expect(replacement.prepares, 0);
+    expect(old.prompts, 0);
+    expect(replacement.prompts, 0);
+    expect(find.text('Confirm with passkey'), findsNothing);
+    expect(find.text('Northstar work'), findsNothing);
+    expect(find.textContaining('Session changed'), findsOneWidget);
+  });
+
+  testWidgets(
+    'duplicate queued confirmation gesture cannot restart a pending command',
+    (t) async {
+      final b = Bridge()..confirmGate = Completer<void>();
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AssignmentDialog(
+              bridge: b,
+              sourceId: 'source',
+              eventId: 'event',
+              entryId: 'entry',
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final action = t
+          .widget<FilledButton>(find.byType(FilledButton))
+          .onPressed!;
+      action();
+      action();
+      await t.pump();
+      expect(b.prompts, 1);
+      expect(find.textContaining('Do not submit again'), findsOneWidget);
+      b.confirmGate!.complete();
+      await t.pumpAndSettle();
+      expect(find.text('Assignment confirmed.'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'will_save rule without verified connector and address scope cannot be confirmed and never claims broad scope',
     (t) async {
@@ -298,6 +364,7 @@ void main() {
           MaterialApp(
             home: Scaffold(
               body: AssignmentDialog(
+                key: ObjectKey(b),
                 bridge: b,
                 sourceId: 'source',
                 eventId: 'event',
@@ -312,6 +379,7 @@ void main() {
         expect(find.textContaining('connector null'), findsNothing);
         final button = t.widget<FilledButton>(find.byType(FilledButton).first);
         expect(button.onPressed, isNull);
+        expect(b.prepares, 1);
         expect(b.prompts, 0);
       }
     },

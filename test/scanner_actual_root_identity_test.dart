@@ -13,6 +13,7 @@ import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/offline_totp/google_migration.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
+import 'package:otpanda_client/qr_camera.dart';
 
 import 'browser_import_root_test.dart' show Host;
 import 'transfer/batch_import_saver_test.dart' show Journal;
@@ -107,6 +108,20 @@ void main() {
         addTearDown(t.view.resetPhysicalSize);
         addTearDown(t.view.resetDevicePixelRatio);
         final h = RootHost()..holdBegin = inFlight;
+        // No physical camera in widget tests. Hold enumeration so the actual
+        // camera widget remains mounted and its public QR callback is usable.
+        final cameras = Completer<List<Object?>>();
+        const channel = MethodChannel('plugins.flutter.io/camera');
+        final messenger = t.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          return call.method == 'availableCameras'
+              ? await cameras.future
+              : null;
+        });
+        addTearDown(() {
+          if (!cameras.isCompleted) cameras.complete(const []);
+          messenger.setMockMethodCallHandler(channel, null);
+        });
         await t.pumpWidget(
           MaterialApp(
             theme: otpandaTheme(),
@@ -128,16 +143,22 @@ void main() {
           (w) => w.runtimeType.toString() == '_AddTotp',
         );
         expect(dialog, findsOneWidget);
-        final dynamic s = t.state(dialog);
-        s.onScan(
-          encodeMigrationUris([
-            OtpAccount(
-              issuer: null,
-              accountName: 'synthetic',
-              secret: Uint8List.fromList(List.filled(20, 42)),
-            ),
-          ], batchId: 91).single,
+        final camera = find.descendant(
+          of: dialog,
+          matching: find.byType(QrCameraView),
         );
+        expect(camera, findsOneWidget);
+        t
+            .widget<QrCameraView>(camera)
+            .onText(
+              encodeMigrationUris([
+                OtpAccount(
+                  issuer: null,
+                  accountName: 'synthetic',
+                  secret: Uint8List.fromList(List.filled(20, 42)),
+                ),
+              ], batchId: 91).single,
+            );
         for (var i = 0; i < 10; i++) {
           await t.pump(const Duration(milliseconds: 100));
         }
@@ -183,6 +204,7 @@ void main() {
         expect(h.adds, 0);
         expect(t.takeException(), isNull);
         await t.pumpWidget(const SizedBox());
+        cameras.complete(const []);
         for (var i = 0; i < 10; i++) {
           await t.pump(const Duration(milliseconds: 100));
         }

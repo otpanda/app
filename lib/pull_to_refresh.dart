@@ -1,4 +1,7 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'pull_reload_presentation.dart';
 
 /// Sent by a page that wants the current drag to be its own (for example the
 /// account list revealing its filters first). The host then ignores that drag.
@@ -45,53 +48,55 @@ class PullReloadHost extends StatefulWidget {
 }
 
 class _PullReloadHostState extends State<PullReloadHost> {
-  double pulled = 0;
-  bool armedStart = false, vetoed = false, reloading = false;
+  final _providers = ProviderContainer();
+  late final ProviderSubscription<PullReloadView> _view;
+  PullReloadPresentation get _gesture =>
+      _providers.read(pullReloadPresentation.notifier);
 
-  void setPulled(double v) {
-    if (v != pulled) setState(() => pulled = v);
+  @override
+  void initState() {
+    super.initState();
+    // This host sits above the navigator. Observe only this overlay without
+    // changing the Riverpod scope used when descendant screens initialize.
+    _view = _providers.listen(pullReloadPresentation, (_, _) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _view.close();
+    _providers.dispose();
+    super.dispose();
   }
 
   bool onNotification(ScrollNotification n) {
-    if (reloading ||
+    final reload = widget.onReload;
+    if (reload == null ||
+        _view.read().run != null ||
         n.depth != 0 ||
         n.metrics.axis != Axis.vertical ||
         (n.context != null && ModalRoute.of(n.context!) is! PageRoute)) {
       return false;
     }
+    const distance = PullReloadHost.distance;
     if (n is ScrollStartNotification) {
-      armedStart = n.metrics.pixels <= n.metrics.minScrollExtent;
-      // A veto is sent by the page while this same start bubbles up, before
-      // it reaches us, so it is cleared when the gesture ends, not here.
-      pulled = 0;
-    } else if (armedStart && !vetoed) {
-      if (n is OverscrollNotification && n.dragDetails != null) {
-        setPulled(
-          (pulled - n.overscroll).clamp(0, PullReloadHost.distance * 2),
-        );
-      } else if (n is ScrollUpdateNotification &&
-          n.dragDetails != null &&
-          n.metrics.pixels < n.metrics.minScrollExtent) {
-        setPulled(
-          (n.metrics.minScrollExtent - n.metrics.pixels).clamp(
-            0,
-            PullReloadHost.distance * 2,
-          ),
-        );
-      }
-    }
-    if (n is ScrollEndNotification) {
-      final fire = armedStart && !vetoed && pulled >= PullReloadHost.distance;
-      armedStart = false;
-      vetoed = false;
-      if (fire) {
-        setState(() => reloading = true);
-        widget.onReload!.call().whenComplete(() {
-          if (mounted) setState(() => reloading = false);
+      _gesture.start(atTop: n.metrics.pixels <= n.metrics.minScrollExtent);
+    } else if (n is OverscrollNotification && n.dragDetails != null) {
+      _gesture.pull(_view.read().pulled - n.overscroll, threshold: distance);
+    } else if (n is ScrollUpdateNotification &&
+        n.dragDetails != null &&
+        n.metrics.pixels < n.metrics.minScrollExtent) {
+      _gesture.pull(
+        n.metrics.minScrollExtent - n.metrics.pixels,
+        threshold: distance,
+      );
+    } else if (n is ScrollEndNotification) {
+      final run = _gesture.end(threshold: distance);
+      if (run != null) {
+        Future<void>.sync(reload).whenComplete(() {
+          if (mounted) _gesture.finished(run);
         });
-        setState(() => pulled = 0);
-      } else {
-        setPulled(0);
       }
     }
     return false;
@@ -102,13 +107,14 @@ class _PullReloadHostState extends State<PullReloadHost> {
     if (widget.onReload == null || !PullReloadHost.isMobile(context)) {
       return widget.child;
     }
-    final progress = (pulled / PullReloadHost.distance).clamp(0.0, 1.0);
-    final visible = reloading || pulled > 0;
+    final view = _view.read();
+    final reloading = view.run != null;
+    final progress = (view.pulled / PullReloadHost.distance).clamp(0.0, 1.0);
+    final visible = reloading || view.pulled > 0;
     final top = MediaQuery.paddingOf(context).top;
     return NotificationListener<PullReloadVeto>(
       onNotification: (_) {
-        vetoed = true;
-        if (pulled != 0) setPulled(0);
+        _gesture.veto();
         return true;
       },
       child: NotificationListener<ScrollNotification>(
@@ -118,7 +124,10 @@ class _PullReloadHostState extends State<PullReloadHost> {
             Positioned.fill(child: widget.child),
             if (visible)
               Positioned(
-                top: top - 44 + PullReloadHost.travel * (reloading ? 1 : progress),
+                top:
+                    top -
+                    44 +
+                    PullReloadHost.travel * (reloading ? 1 : progress),
                 left: 0,
                 right: 0,
                 child: IgnorePointer(

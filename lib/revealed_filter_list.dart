@@ -1,5 +1,7 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'codes/filter_panel_presentation.dart';
 import 'pull_to_refresh.dart';
 
 /// Observes real list scrolls without consuming a gesture or overscroll.
@@ -20,12 +22,27 @@ class RevealedFilterList extends StatefulWidget {
 }
 
 class _RevealedFilterListState extends State<RevealedFilterList> {
-  bool shown = false;
+  final _providers = ProviderContainer();
   double travel = 0;
+
   @override
-  Widget build(BuildContext context) => Column(
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildList(context, ref.watch(filterPanelRevealed)),
+    ),
+  );
+
+  Widget _buildList(BuildContext context, bool revealed) => Column(
     children: [
-      if (!widget.mobile || shown) widget.filters,
+      if (!widget.mobile || revealed) widget.filters,
       Expanded(
         child: NotificationListener<ScrollNotification>(
           onNotification: (n) {
@@ -34,6 +51,8 @@ class _RevealedFilterListState extends State<RevealedFilterList> {
                 n.metrics.axis != Axis.vertical) {
               return false;
             }
+            // Multiple drag notifications can arrive before the next build.
+            final shown = _providers.read(filterPanelRevealed);
             if (n is ScrollStartNotification) {
               travel = 0;
               // A pull with the filters hidden only reveals them.
@@ -48,10 +67,10 @@ class _RevealedFilterListState extends State<RevealedFilterList> {
                 if (travel.sign != delta.sign) travel = 0;
                 travel += delta;
                 if (!shown && travel <= -16) {
-                  setState(() => shown = true);
+                  _providers.read(filterPanelRevealed.notifier).show(true);
                   travel = 0;
                 } else if (shown && travel >= 16) {
-                  setState(() => shown = false);
+                  _providers.read(filterPanelRevealed.notifier).show(false);
                   travel = 0;
                 }
               }
