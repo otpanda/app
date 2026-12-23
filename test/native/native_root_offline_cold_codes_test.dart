@@ -102,6 +102,11 @@ void main() {
     'warm-readiness-mismatch',
     'frequency-cached',
     'focus-inactive',
+    'focus-refocus-connected',
+    'focus-refocus-held-rollover',
+    'focus-refocus-held-rollover-late',
+    'focus-refocus-held-rollover-repeated',
+    'focus-refocus-held-rollover-revoked',
     'binding-after-enrollment',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
@@ -211,6 +216,14 @@ void main() {
       final networkFixture = focus || reconnectCodes;
       Completer<void>? reconnectRenewal, reconnectSessionCheck;
       var reconnectRenewals = 0, reconnectSessionChecks = 0;
+      final onlineRefocus = action == 'focus-refocus-connected';
+      final refocusRollover = action.startsWith('focus-refocus-held-rollover');
+      final repeatRefocus = action.endsWith('held-rollover-repeated');
+      final revokeRefocus = action.endsWith('held-rollover-revoked');
+      final lateRefocusRollover =
+          repeatRefocus || action.endsWith('held-rollover-late');
+      Completer<void>? refocusSessionCheck;
+      var refocusSessionChecks = 0;
       final loseTagReply = action.endsWith('-lost-reply');
       var bindingCalls = 0;
       var checkedBinding = false;
@@ -223,6 +236,9 @@ void main() {
         // Start outside the precompute window. The late-catalog case expects
         // its first new period to be generated offline, not precomputed online.
         steadyClock = steadyClock ~/ 30000 * 30000 + 5000;
+      }
+      if (onlineRefocus || refocusRollover) {
+        steadyClock = steadyClock ~/ 30000 * 30000 + 2000;
       }
       final generatedSeconds = <int>[];
       var rolloverFloor = 9007199254740991;
@@ -267,7 +283,7 @@ void main() {
           const ManagedEntry(entry, 'Synthetic service', '', true, true),
           if (cachedOrder)
             const ManagedEntry('ranked', 'Frequent service', '', true, true),
-          if (focus && !lateCatalog && !staleLocalProof)
+          if (focus && !lateCatalog && !staleLocalProof && !refocusRollover)
             const ManagedEntry(second, 'Alphabetical other', '', true, true),
         ],
         codes: const [],
@@ -829,7 +845,7 @@ void main() {
             return freshCold || coldMismatch ? '654321' : '123456';
           case 'generate':
             nativeGenerations++;
-            if (lockedRollover) {
+            if (lockedRollover || refocusRollover) {
               generatedSeconds.add(
                 (call.arguments as Map)['unixSeconds'] as int,
               );
@@ -838,12 +854,14 @@ void main() {
             if (held != null) {
               heldGeneration = null;
               await held.future;
+              if (refocusRollover) return '111111';
             }
             if (automatic && simulateLoss) {
               cleared = true;
               throw PlatformException(code: 'MISSING_KEY');
             }
-            return (lockedRollover && generatedSeconds.last >= rolloverFloor) ||
+            return ((lockedRollover || refocusRollover) &&
+                        generatedSeconds.last >= rolloverFloor) ||
                     (lateCatalog && !online) ||
                     (freshCold && coldBindingReads >= 2)
                 ? '654321'
@@ -916,6 +934,10 @@ void main() {
 
             if (reconnectSessionCheck case final gate?) {
               reconnectSessionChecks++;
+              await gate.future;
+            }
+            if (refocusSessionCheck case final gate?) {
+              refocusSessionChecks++;
               await gate.future;
             }
             return SessionResponse(
@@ -1033,6 +1055,7 @@ void main() {
                     'capabilities': {'manage': true},
                   },
                   if (focus &&
+                      !refocusRollover &&
                       !lateCatalog &&
                       !staleLocalProof &&
                       !reenableReadyCatalog)
@@ -1654,6 +1677,157 @@ void main() {
         expect(session.phase, NativeSessionPhase.signInRequired);
         expect(digits, findsNothing, reason: 'confirmed revocation clears');
         await t.pumpWidget(const SizedBox.shrink());
+        return;
+      }
+      if (refocusRollover) {
+        final digits = find.text('123 456');
+        final confirmedNext = find.text('654 321');
+        final abandoned = find.text('111 111');
+        expect(session.phase, NativeSessionPhase.signedIn);
+        expect(digits, findsOneWidget);
+        expect(find.byKey(const Key('offline-not-ready')), findsNothing);
+        final nextPeriod = (steadyClock ~/ 30000 + 1) * 30000;
+        rolloverFloor = nextPeriod ~/ 1000;
+        final staleNext = heldGeneration = Completer<void>();
+        // Advance wall time and the scheduler together. Stop as soon as the
+        // adapter holds the precompute, before the ordinary read deadline.
+        while (heldGeneration != null && steadyClock < nextPeriod - 1000) {
+          steadyClock += 100;
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(generatedSeconds.where((s) => s == rolloverFloor), hasLength(1));
+        expect(
+          heldGeneration,
+          isNull,
+          reason: 'native next period read is in flight',
+        );
+        expect(digits, findsOneWidget);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+        expect(
+          digits,
+          findsOneWidget,
+          reason: 'the unexpired period survives blur',
+        );
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pump();
+        expect(digits, findsOneWidget);
+        if (repeatRefocus) {
+          for (var i = 0; i < 3; i++) {
+            t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            await t.pump();
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            await t.pump();
+            expect(digits, findsOneWidget);
+            expect(
+              generatedSeconds.where((s) => s == rolloverFloor),
+              hasLength(1),
+            );
+          }
+        }
+        if (revokeRefocus) {
+          retiredBindingSession = true;
+          await session.forceRenew();
+          await t.pump();
+          expect(session.phase, NativeSessionPhase.signInRequired);
+          expect(digits, findsNothing);
+          staleNext.complete();
+          final remaining = nextPeriod - steadyClock;
+          steadyClock = nextPeriod;
+          await t.pump(Duration(milliseconds: remaining));
+          for (var i = 0; i < 20; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+            expect(abandoned, findsNothing);
+            expect(confirmedNext, findsNothing);
+          }
+          expect(generatedSeconds.where((s) => s == rolloverFloor), hasLength(1));
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        if (!lateRefocusRollover) {
+          staleNext.complete();
+          await t.pump();
+        }
+        final remaining = nextPeriod - steadyClock;
+        steadyClock = nextPeriod;
+        await t.pump(Duration(milliseconds: remaining));
+        if (lateRefocusRollover) {
+          expect(digits, findsNothing, reason: 'the old period has expired');
+          expect(
+            confirmedNext,
+            findsNothing,
+            reason: 'no overlap with the held read',
+          );
+          expect(
+            generatedSeconds.where((s) => s == rolloverFloor),
+            hasLength(1),
+          );
+          staleNext.complete();
+        }
+        for (var i = 0; i < 20; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+          expect(
+            abandoned,
+            findsNothing,
+            reason: 'pre-shade result is not admitted',
+          );
+          expect(digits, findsNothing, reason: 'expired digits are not reused');
+        }
+        expect(session.phase, NativeSessionPhase.signedIn);
+        expect(find.byKey(const Key('offline-not-ready')), findsNothing);
+        expect(
+          confirmedNext,
+          findsOneWidget,
+          reason: 'reacquire the current period after resume',
+        );
+        expect(generatedSeconds.where((s) => s == rolloverFloor), hasLength(2));
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
+      }
+      if (onlineRefocus) {
+        final digits = find.text('123 456');
+        expect(session.phase, NativeSessionPhase.signedIn);
+        expect(digits, findsOneWidget);
+        final controller = t
+            .widget<ProductShell>(find.byType(ProductShell))
+            .controller;
+        final misses = <String>[];
+        Future<void> sample(String stage, int n) async {
+          for (var i = 0; i < n; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+            if (digits.evaluate().isEmpty) misses.add('$stage:$i');
+          }
+        }
+
+        final initial = controller.publishedRevision;
+        // A repeat inside the refresh gate should neither reset this period
+        // nor issue a new authoritative projection.
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await sample('first shade', 2);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await sample('first resume, no refresh', 7);
+        expect(controller.publishedRevision, initial);
+        steadyClock += 16000;
+        final gate = refocusSessionCheck = Completer<void>();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await sample('second shade', 2);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await sample('second resume, read pending', 8);
+        expect(refocusSessionChecks, greaterThan(0));
+        refocusSessionCheck = null;
+        gate.complete();
+        await sample('authorized snapshot published', 70);
+        expect(controller.publishedRevision, greaterThan(initial));
+        if (digits.evaluate().isEmpty) misses.add('after publication');
+        expect(session.phase, NativeSessionPhase.signedIn);
+        await t.pumpWidget(const SizedBox.shrink());
+        expect(
+          misses,
+          isEmpty,
+          reason: 'an unexpired code survives ordinary shade visits',
+        );
         return;
       }
       if (focus) {
