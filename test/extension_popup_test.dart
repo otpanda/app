@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_popup.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -75,7 +76,49 @@ class _Bridge
       const SessionResponse(503, '{}');
 }
 
+// The Dart web wrapper advertises the interface, but the extension host JS
+// intentionally has no website sharing functions on its session object.
+class _PopupWithoutWebsiteSharing extends _Bridge
+    implements SharingManagementBridge {
+  _PopupWithoutWebsiteSharing(super.now);
+  @override
+  bool get sharingAvailable =>
+      throw StateError('Website sharing is absent in the popup');
+  @override
+  int get sharingEpoch =>
+      throw StateError('Website share identity is absent in the popup');
+  @override
+  Future<SessionResponse> sharingPost(
+    String path,
+    Map<String, Object?> body,
+    int epoch,
+  ) => throw StateError('Website sharing is absent in the popup');
+}
+
 void main() {
+  testWidgets(
+    'the mounted extension route never samples website-only sharing',
+    (t) async {
+      final b = _PopupWithoutWebsiteSharing(1800000000000);
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: b,
+            navigation: 'codes',
+            loginEnabled: true,
+            workspaceEnabled: true,
+            accountOnly: true,
+            clock: () => b.now,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byType(ExtensionPopupView), findsOneWidget);
+      expect(find.text('Svc'), findsOneWidget);
+    },
+  );
+
   testWidgets('unresolved entry ids cost no extra entries reads per hint', (
     tester,
   ) async {

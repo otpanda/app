@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File, Platform;
 import 'dart:ui' as ui;
@@ -6,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/native/desktop_platform.dart';
 import 'package:otpanda_client/native/native_navigation.dart';
 import 'package:otpanda_client/native/native_auth.dart';
@@ -225,6 +227,43 @@ void main() {
 
   final now = DateTime.now().millisecondsSinceEpoch;
 
+  testWidgets('desktop boot waits for custody and ignores a retired open', (
+    t,
+  ) async {
+    desktopView(t);
+    final old = Completer<DesktopPlatform>(),
+        next = Completer<DesktopPlatform>();
+    final started = <DesktopOs>[];
+    final pixels = GlobalKey();
+    Future<DesktopPlatform> open(DesktopOs os) {
+      started.add(os);
+      return os == DesktopOs.linux ? old.future : next.future;
+    }
+
+    final transport = DesktopTransport(
+      post: (p, b) async => boom('post $p'),
+      bearer: (m, p, {body, query, required bearer}) async => boom('bearer $p'),
+      header: (m, p, {body, required bearer, required headers}) async =>
+          boom('header $p'),
+    );
+    Widget host(DesktopOs os) => RepaintBoundary(
+      key: pixels,
+      child: buildDesktopRoot(os: os, openPlatform: open, transport: transport),
+    );
+    await t.pumpWidget(host(DesktopOs.linux));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await t.pumpWidget(host(DesktopOs.windows));
+    old.complete(UnsupportedDesktopPlatform(DesktopOs.linux));
+    await t.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byKey(const Key('desktop-unavailable')), findsNothing);
+    next.complete(UnsupportedDesktopPlatform(DesktopOs.windows));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('desktop-unavailable')), findsOneWidget);
+    expect(started, [DesktopOs.linux, DesktopOs.windows]);
+    await shot(t, pixels, 'desktop-boot-unsupported');
+  });
+
   testWidgets(
     'production default: shared sign-in shell, honest unavailable, no network and no Android client kind',
     (t) async {
@@ -322,6 +361,7 @@ void main() {
         );
         await t.pumpAndSettle();
         expect(find.byKey(const Key('desktop-unavailable')), findsNothing);
+        expect(find.byType(BrowserAccountPage), findsNothing);
         await t.tap(find.text('Sign in with a passkey'));
         await t.pumpAndSettle();
         // The same PKCE handoff Android uses, through the injected adapters.
@@ -336,6 +376,14 @@ void main() {
         expect(platform.store.id, 'DEV');
         expect(find.textContaining('Example Mail'), findsWidgets);
         expect(find.textContaining('112 233'), findsWidgets);
+        final page = t.widget<BrowserAccountPage>(
+          find.byType(BrowserAccountPage),
+        );
+        expect(page.pendingSignIns, isNotNull);
+        expect(page.sharingClient, isNotNull);
+        expect(page.transferPageBuilder, isNotNull);
+        final binding = page.sharingIdentity as (int, int);
+        expect(binding.$2, 0);
         for (
           var i = 0;
           i < 8 && !calls.any((c) => c.$2.endsWith('/describe'));

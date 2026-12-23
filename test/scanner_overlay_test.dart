@@ -10,6 +10,7 @@ import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/offline_totp/google_migration.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/scanner_overlay.dart';
+import 'package:otpanda_client/qr_camera.dart';
 import 'package:otpanda_client/transfer/universal_scanner.dart';
 
 List<String> twoPartExport() => encodeMigrationUris(
@@ -54,6 +55,7 @@ Future<void> loadFonts() async {
 
 void main() {
   late void Function(String) feed;
+  late void Function(QrCameraProblem) fail;
   final key = GlobalKey();
 
   Future<void> open(WidgetTester t, Size size) async {
@@ -65,9 +67,11 @@ void main() {
         key: key,
         child: MaterialApp(
           theme: otpandaTheme(),
+          debugShowCheckedModeBanner: false,
           home: UniversalScannerPage(
             camera: (onText, onError) {
               feed = onText;
+              fail = onError;
               return const ColoredBox(color: Color(0xFF3A4A44));
             },
           ),
@@ -154,5 +158,26 @@ void main() {
       findsOneWidget,
     );
     await shot(t, 'desktop-error');
+  });
+
+  testWidgets('a removed or failed camera cannot change scanner progress', (
+    t,
+  ) async {
+    await open(t, const Size(390, 844));
+    final oldFeed = feed, oldFail = fail;
+    final parts = twoPartExport();
+    oldFeed(parts[0]);
+    await t.pump();
+    oldFail(QrCameraProblem.permissionDenied);
+    oldFeed(parts[1]);
+    await t.pump();
+    expect(find.textContaining('Camera permission is off'), findsOneWidget);
+    expect(find.textContaining('Scanned 1 of 3'), findsOneWidget);
+    expect(find.textContaining('Scanned 2 of 3'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    oldFeed(parts[2]);
+    oldFail(QrCameraProblem.unavailable);
+    await t.pump();
+    expect(t.takeException(), isNull);
   });
 }

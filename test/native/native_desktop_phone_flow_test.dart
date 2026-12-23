@@ -467,6 +467,7 @@ void main() {
         find.textContaining('OS-encrypted storage. memory (synthetic)'),
         findsOneWidget,
       );
+      await shot(t, 'desktop-settings-protection');
       await t.tap(find.byKey(const Key('browser-sign-out')));
       await settle();
       expect(api.posts, contains('/auth/desktop/logout'));

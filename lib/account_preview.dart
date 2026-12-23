@@ -1,5 +1,6 @@
 import 'browser_account_page.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -12,11 +13,49 @@ class AccountSecurityPreview extends StatefulWidget {
   State<AccountSecurityPreview> createState() => _AccountSecurityPreviewState();
 }
 
+typedef _PreviewOptions = ({bool passkey, bool android, bool confirming});
+
+final _previewOptions = NotifierProvider<_SampleRecovery, _PreviewOptions>(
+  _SampleRecovery.new,
+);
+
+final class _SampleRecovery extends Notifier<_PreviewOptions> {
+  @override
+  _PreviewOptions build() =>
+      (passkey: false, android: false, confirming: false);
+
+  void confirm(bool value) => state = (
+    passkey: state.passkey,
+    android: state.android,
+    confirming: value,
+  );
+  void set(bool isPasskey, bool enabled) => state = (
+    passkey: isPasskey ? enabled : state.passkey,
+    android: isPasskey ? state.android : enabled,
+    confirming: false,
+  );
+}
+
 class _AccountSecurityPreviewState extends State<AccountSecurityPreview> {
-  bool passkey = false, android = false;
+  final _providers = ProviderContainer();
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
   Future<void> change(bool isPasskey, bool enabled) async {
-    final remaining = (isPasskey ? android : passkey);
+    if (!mounted) return;
+    final current = _providers.read(_previewOptions);
+    if (current.confirming ||
+        enabled == (isPasskey ? current.passkey : current.android)) {
+      return;
+    }
+    final actions = _providers.read(_previewOptions.notifier);
+    final remaining = isPasskey ? current.android : current.passkey;
     if (!enabled && !remaining) {
+      actions.confirm(true);
       final remove = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -37,15 +76,13 @@ class _AccountSecurityPreviewState extends State<AccountSecurityPreview> {
           ],
         ),
       );
-      if (remove != true || !mounted) return;
-    }
-    setState(() {
-      if (isPasskey) {
-        passkey = enabled;
-      } else {
-        android = enabled;
+      if (!mounted) return;
+      if (remove != true) {
+        actions.confirm(false);
+        return;
       }
-    });
+    }
+    actions.set(isPasskey, enabled);
   }
 
   Widget panel({
@@ -84,8 +121,15 @@ class _AccountSecurityPreviewState extends State<AccountSecurityPreview> {
   );
 
   @override
-  Widget build(BuildContext context) {
-    final options = (passkey ? 1 : 0) + (android ? 1 : 0);
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) => _build(context, ref.watch(_previewOptions)),
+    ),
+  );
+
+  Widget _build(BuildContext context, _PreviewOptions preview) {
+    final options = (preview.passkey ? 1 : 0) + (preview.android ? 1 : 0);
     return Scaffold(
       appBar: AppBar(title: const Text('Account & security')),
       body: Center(
@@ -159,8 +203,10 @@ class _AccountSecurityPreviewState extends State<AccountSecurityPreview> {
                 trailing: SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Include a sample passkey'),
-                  value: passkey,
-                  onChanged: (value) => change(true, value),
+                  value: preview.passkey,
+                  onChanged: preview.confirming
+                      ? null
+                      : (value) => change(true, value),
                 ),
               ),
               panel(
@@ -170,8 +216,10 @@ class _AccountSecurityPreviewState extends State<AccountSecurityPreview> {
                 trailing: SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Include a sample Android device'),
-                  value: android,
-                  onChanged: (value) => change(false, value),
+                  value: preview.android,
+                  onChanged: preview.confirming
+                      ? null
+                      : (value) => change(false, value),
                 ),
               ),
               panel(

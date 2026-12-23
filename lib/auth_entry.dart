@@ -2,16 +2,18 @@ import 'otp_notice.dart';
 import 'branding.dart';
 import 'google_button.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
+import 'auth_entry_presentation.dart';
 
 import 'browser_session_contract.dart';
 import 'lost_access_page.dart';
 import 'recovery_contract.dart';
 
 /// Intended account entry, never a technical session/debug panel.
-class AuthEntry extends StatefulWidget {
+class AuthEntry extends StatelessWidget {
   final BrowserSessionBridge bridge;
   final String status, message;
   final bool busy;
@@ -38,18 +40,30 @@ class AuthEntry extends StatefulWidget {
     required this.run,
   });
   @override
-  State<AuthEntry> createState() => _AuthEntryState();
+  Widget build(BuildContext context) =>
+      _AuthEntryFlow(key: ObjectKey(bridge), config: this);
 }
 
-class _AuthEntryState extends State<AuthEntry> {
+class _AuthEntryFlow extends StatefulWidget {
+  const _AuthEntryFlow({super.key, required this.config});
+  final AuthEntry config;
+  @override
+  State<_AuthEntryFlow> createState() => _AuthEntryState();
+}
+
+class _AuthEntryState extends State<_AuthEntryFlow> {
+  AuthEntry get config => widget.config;
+  // The in-progress credential text stays in the local field controller; it
+  // is never copied into the independently watched presentation state.
   final email = TextEditingController(), proof = TextEditingController();
-  bool emailOpen = false, remember = true, googleCodeSent = false;
-  String? error;
-  OtpNoticeSeverity errorSeverity = OtpNoticeSeverity.error;
-  String? pendingAction;
-  String? get activeAction {
-    if (pendingAction != null) return pendingAction;
-    final Object bridge = widget.bridge;
+  final _providers = ProviderContainer();
+  AuthEntryView get _current => _providers.read(authEntryPresentation);
+  AuthEntryPresentation get _view =>
+      _providers.read(authEntryPresentation.notifier);
+
+  String? _activeAction(AuthEntryView view) {
+    if (view.action != null) return view.action;
+    final Object bridge = config.bridge;
     return bridge is AuthProgressBridge && bridge.authPendingAction == 'google'
         ? 'google'
         : null;
@@ -59,16 +73,20 @@ class _AuthEntryState extends State<AuthEntry> {
     String action,
     Future<void> Function() operation,
   ) async {
-    if (activeAction != null || widget.busy) return;
-    setState(() => pendingAction = action);
+    if (!mounted ||
+        config.busy ||
+        _activeAction(_current) != null ||
+        !_view.start(action)) {
+      return;
+    }
     try {
-      await widget.run(operation);
+      await config.run(operation);
     } finally {
-      if (mounted) setState(() => pendingAction = null);
+      if (mounted) _view.finish();
     }
   }
 
-  Widget pendingIcon(String action, IconData icon) => activeAction == action
+  Widget pendingIcon(bool active, IconData icon) => active
       ? SizedBox(
           width: 20,
           height: 20,
@@ -82,11 +100,12 @@ class _AuthEntryState extends State<AuthEntry> {
   @override
   void initState() {
     super.initState();
-    if (widget.bridge case AuthEntryBridge b) email.text = b.email;
+    if (config.bridge case AuthEntryBridge b) email.text = b.email;
   }
 
   @override
   void dispose() {
+    _providers.dispose();
     email.dispose();
     proof.dispose();
     super.dispose();
@@ -96,43 +115,35 @@ class _AuthEntryState extends State<AuthEntry> {
   // exactly one more status read for when the widget is idle again.
   bool recheck = false;
   void nudge(String reason) {
-    if (!mounted) return;
-    if (widget.busy) {
+    if (!mounted || config.status != 'extra-verification') return;
+    if (config.busy) {
       recheck = true;
       return;
     }
     recheck = false;
-    widget.run(() async {
+    config.run(() async {
       // Same status read and completion as the manual button. 'waiting' and
       // 'retry' (a transient failure) change nothing; a definitive refusal or
       // expiry throws and is shown by run.
-      await (widget.bridge as AuthEntryBridge).protectionContinue('check');
+      await (config.bridge as AuthEntryBridge).protectionContinue('check');
     });
   }
 
   @override
-  void didUpdateWidget(AuthEntry old) {
+  void didUpdateWidget(_AuthEntryFlow old) {
     super.didUpdateWidget(old);
-    if (old.busy && !widget.busy && recheck) {
+    if (old.config.busy && !config.busy && recheck) {
       recheck = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => nudge('queued'));
     }
   }
 
-  bool get protectionPasskeyAvailable => switch (widget.bridge) {
-    ProtectionPasskeyCapability capability =>
-      capability.protectionPasskeyAvailable,
-    _ => true,
-  };
-
-  bool get code => ['email-code', 'code-invalid'].contains(widget.status);
+  bool get code => ['email-code', 'code-invalid'].contains(config.status);
   Future<void> submit() async {
+    if (!mounted || config.busy) return;
     final address = email.text.trim();
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(address)) {
-      setState(() {
-        error = 'Enter your email address.';
-        errorSeverity = OtpNoticeSeverity.error;
-      });
+      _view.say('Enter your email address.');
       return;
     }
     if (code &&
@@ -140,23 +151,46 @@ class _AuthEntryState extends State<AuthEntry> {
           r'^[A-HJ-NP-Z2-9]{8}$',
           caseSensitive: false,
         ).hasMatch(proof.text.replaceAll(' ', '').replaceAll('-', '').trim())) {
-      setState(() {
-        error = 'Enter the 8-character code from your email.';
-        errorSeverity = OtpNoticeSeverity.error;
-      });
+      _view.say('Enter the 8-character code from your email.');
       return;
     }
-    if (widget.bridge case AuthEntryBridge b) {
-      setState(() => error = null);
+    if (config.bridge case AuthEntryBridge b) {
+      _view.clearNotice();
       final value = proof.text.trim();
       proof.clear();
-      await widget.run(() => b.signupEmail(address, code ? value : ''));
+      await config.run(() => b.signupEmail(address, code ? value : ''));
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final status = widget.status;
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final view = ref.watch(authEntryPresentation);
+        final bridgeView = ref.watch(
+          authBridgePresentation((
+            bridge: config.bridge,
+            frame: (config, view),
+            status: config.status,
+          )),
+        );
+        return _buildEntry(context, view, bridgeView);
+      },
+    ),
+  );
+
+  Widget _buildEntry(
+    BuildContext context,
+    AuthEntryView view,
+    AuthBridgeView bridgeView,
+  ) {
+    final status = config.status;
+    final activeAction =
+        view.action ?? (bridgeView.googlePending ? 'google' : null);
+    final protectionPasskeyAvailable = bridgeView.protectionPasskeyAvailable;
+    final approvalLabel = bridgeView.readApprovalLabel?.call() ?? '';
+    final notice = view.notice;
     final google = [
       'google-email',
       'google-link',
@@ -166,7 +200,7 @@ class _AuthEntryState extends State<AuthEntry> {
     final authenticating = status == 'authenticating';
     final passkey = ['passkey-ready', 'signup-ready'].contains(status);
     final signup = status == 'signup-ready';
-    final form = emailOpen || code || status == 'email-invalid';
+    final form = view.emailOpen || code || status == 'email-invalid';
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
@@ -182,14 +216,14 @@ class _AuthEntryState extends State<AuthEntry> {
                 semanticLabel: 'OTPanda',
               ),
             ),
-            if (widget.message.isNotEmpty)
+            if (config.message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: OtpNotice(
                   key: const ValueKey('auth-message'),
-                  message: widget.message,
+                  message: config.message,
                   dismiss: OtpNoticeDismiss.manual,
-                  resetToken: widget.messageResetToken,
+                  resetToken: config.messageResetToken,
                 ),
               ),
             const SizedBox(height: 24),
@@ -242,27 +276,24 @@ class _AuthEntryState extends State<AuthEntry> {
               ),
             ),
             const SizedBox(height: 28),
-            if (authenticating && pendingAction == null)
+            if (authenticating && view.action == null)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Text('Complete the passkey prompt on your device.'),
               ),
             if (passkey)
               FilledButton(
-                onPressed: widget.busy || activeAction != null
+                onPressed: config.busy || activeAction != null
                     ? null
                     : () => runAction(
                         signup ? 'signup' : 'passkey',
-                        widget.bridge.passkey,
+                        config.bridge.passkey,
                       ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (pendingAction == (signup ? 'signup' : 'passkey')) ...[
-                      pendingIcon(
-                        signup ? 'signup' : 'passkey',
-                        Icons.key_outlined,
-                      ),
+                    if (view.action == (signup ? 'signup' : 'passkey')) ...[
+                      pendingIcon(true, Icons.key_outlined),
                       const SizedBox(width: 10),
                     ],
                     Text(
@@ -279,15 +310,15 @@ class _AuthEntryState extends State<AuthEntry> {
               if (!form) ...[
                 GoogleSignInButton(
                   loading: activeAction == 'google',
-                  onPressed: widget.busy || activeAction != null
+                  onPressed: config.busy || activeAction != null
                       ? null
                       : () => runAction(
                           'google',
-                          () => widget.bridge is AuthEntryBridge
-                              ? (widget.bridge as AuthEntryBridge).googleStart(
-                                  remember,
+                          () => config.bridge is AuthEntryBridge
+                              ? (config.bridge as AuthEntryBridge).googleStart(
+                                  _current.remember,
                                 )
-                              : widget.bridge.start('google'),
+                              : config.bridge.start('google'),
                         ),
                 ),
                 const SizedBox(height: 12),
@@ -297,13 +328,13 @@ class _AuthEntryState extends State<AuthEntry> {
                     Icons.key_outlined,
                     () => runAction(
                       'passkey',
-                      () => widget.bridge.start('login'),
+                      () => config.bridge.start('login'),
                     ),
                   ),
                   (
                     'Create account with a passkey',
                     Icons.person_add_alt_1_outlined,
-                    () => setState(() => emailOpen = true),
+                    () => _view.emailForm(true),
                   ),
                 ]) ...[
                   OutlinedButton.icon(
@@ -312,26 +343,26 @@ class _AuthEntryState extends State<AuthEntry> {
                       shape: const StadiumBorder(),
                       side: const BorderSide(color: Color(0xff747775)),
                     ),
-                    onPressed: widget.busy || activeAction != null
+                    onPressed: config.busy || activeAction != null
                         ? null
                         : onTap,
                     icon: label == 'Sign in with a passkey'
-                        ? pendingIcon('passkey', icon)
+                        ? pendingIcon(activeAction == 'passkey', icon)
                         : Icon(icon, size: 20),
                     label: Text(label),
                   ),
                   const SizedBox(height: 12),
                 ],
-                if (widget.onPhoneSignIn != null) ...[
+                if (config.onPhoneSignIn != null) ...[
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
                       shape: const StadiumBorder(),
                       side: const BorderSide(color: Color(0xff747775)),
                     ),
-                    onPressed: widget.busy || activeAction != null
+                    onPressed: config.busy || activeAction != null
                         ? null
-                        : () => widget.onPhoneSignIn!(remember),
+                        : () => config.onPhoneSignIn!(_current.remember),
                     icon: const Icon(Icons.phonelink_lock, size: 20),
                     label: const Text('Sign in with your phone'),
                   ),
@@ -340,7 +371,7 @@ class _AuthEntryState extends State<AuthEntry> {
               ] else ...[
                 TextField(
                   controller: email,
-                  enabled: !widget.busy && !code,
+                  enabled: !config.busy && !code,
                   keyboardType: TextInputType.emailAddress,
                   autofillHints: const [AutofillHints.email],
                   decoration: const InputDecoration(
@@ -352,7 +383,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   const SizedBox(height: 16),
                   TextField(
                     controller: proof,
-                    enabled: !widget.busy,
+                    enabled: !config.busy,
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: const InputDecoration(
@@ -364,7 +395,7 @@ class _AuthEntryState extends State<AuthEntry> {
                 ],
                 const SizedBox(height: 16),
                 FilledButton(
-                  onPressed: widget.busy ? null : submit,
+                  onPressed: config.busy ? null : submit,
                   child: Text(
                     code
                         ? 'Verify email and continue'
@@ -373,18 +404,19 @@ class _AuthEntryState extends State<AuthEntry> {
                 ),
                 const SizedBox(height: 10),
                 TextButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : () => setState(() {
-                          emailOpen = false;
+                      : () {
+                          _view.emailForm(false);
                           proof.clear();
-                          widget.bridge.clear();
-                        }),
+                          config.bridge.clear();
+                          _view.bridgeChanged();
+                        },
                   child: const Text('Other ways to continue'),
                 ),
               ],
             ],
-            if (widget.showRemember &&
+            if (config.showRemember &&
                 !form &&
                 !passkey &&
                 !google &&
@@ -392,28 +424,28 @@ class _AuthEntryState extends State<AuthEntry> {
                 status != 'unsupported' &&
                 !authenticating)
               CheckboxListTile(
-                value: remember,
-                onChanged: widget.busy
+                value: view.remember,
+                onChanged: config.busy
                     ? null
-                    : (value) => setState(() => remember = value ?? true),
+                    : (value) => _view.remember(value ?? true),
                 title: const Text('Remember this device'),
                 controlAffinity: ListTileControlAffinity.leading,
                 contentPadding: EdgeInsets.zero,
               ),
-            if (google && widget.bridge is AuthEntryBridge) ...[
+            if (google && config.bridge is AuthEntryBridge) ...[
               if (status == 'google-email') ...[
-                if (googleCodeSent) ...[
+                if (view.googleCodeSent) ...[
                   TextField(
                     controller: proof,
-                    onSubmitted: (submitted) => widget.run(() async {
+                    onSubmitted: (submitted) => config.run(() async {
                       final value = submitted.trim();
                       proof.clear();
-                      await (widget.bridge as AuthEntryBridge).googleContinue(
+                      await (config.bridge as AuthEntryBridge).googleContinue(
                         'verify-email',
                         value,
                       );
                     }),
-                    enabled: !widget.busy,
+                    enabled: !config.busy,
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: const InputDecoration(
@@ -423,35 +455,42 @@ class _AuthEntryState extends State<AuthEntry> {
                   ),
                   const SizedBox(height: 16),
                   FilledButton(
-                    onPressed: widget.busy
+                    onPressed: config.busy
                         ? null
-                        : () => widget.run(() async {
+                        : () => config.run(() async {
                             final value = proof.text.trim();
                             proof.clear();
-                            await (widget.bridge as AuthEntryBridge)
+                            await (config.bridge as AuthEntryBridge)
                                 .googleContinue('verify-email', value);
                           }),
                     child: const Text('Verify and continue'),
                   ),
                 ],
                 TextButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : () => widget.run(() async {
-                          await (widget.bridge as AuthEntryBridge)
+                      : () => config.run(() async {
+                          final revision = _current.bridgeRevision;
+                          await (config.bridge as AuthEntryBridge)
                               .googleContinue('email');
-                          if (mounted) setState(() => googleCodeSent = true);
+                          if (mounted &&
+                              config.status == 'google-email' &&
+                              revision == _current.bridgeRevision) {
+                            _view.googleCodeSent();
+                          }
                         }),
                   child: Text(
-                    googleCodeSent ? 'Send another code' : 'Email me a code',
+                    view.googleCodeSent
+                        ? 'Send another code'
+                        : 'Email me a code',
                   ),
                 ),
               ] else if (status == 'google-link-only') ...[
                 FilledButton.icon(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : () => widget.run(
-                          () => (widget.bridge as AuthEntryBridge)
+                      : () => config.run(
+                          () => (config.bridge as AuthEntryBridge)
                               .googleContinue('link-only'),
                         ),
                   icon: const Icon(Icons.key),
@@ -459,20 +498,20 @@ class _AuthEntryState extends State<AuthEntry> {
                 ),
                 const SizedBox(height: 12),
                 TextButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : () => widget.run(
-                          () => (widget.bridge as AuthEntryBridge)
+                      : () => config.run(
+                          () => (config.bridge as AuthEntryBridge)
                               .googleContinue('link-cancel'),
                         ),
                   child: const Text('Cancel'),
                 ),
               ] else
                 FilledButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : () => widget.run(
-                          () => (widget.bridge as AuthEntryBridge)
+                      : () => config.run(
+                          () => (config.bridge as AuthEntryBridge)
                               .googleContinue('link'),
                         ),
                   child: const Text(
@@ -481,17 +520,17 @@ class _AuthEntryState extends State<AuthEntry> {
                 ),
               if (status != 'google-link-only')
                 TextButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
                       : () {
-                          widget.bridge.clear();
-                          setState(() {});
+                          config.bridge.clear();
+                          _view.bridgeChanged();
                         },
                   child: const Text('Use another sign-in method'),
                 ),
             ],
-            if (protected && widget.bridge is AuthEntryBridge) ...[
-              if ((widget.bridge as AuthEntryBridge).pendingLabel.isEmpty)
+            if (protected && config.bridge is AuthEntryBridge) ...[
+              if (approvalLabel.isEmpty)
                 const Text('Getting your code...')
               else ...[
                 const Text(
@@ -504,7 +543,7 @@ class _AuthEntryState extends State<AuthEntry> {
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
-                      (widget.bridge as AuthEntryBridge).pendingLabel,
+                      approvalLabel,
                       key: const ValueKey('pending-number'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(
@@ -518,19 +557,19 @@ class _AuthEntryState extends State<AuthEntry> {
                   ),
                 ),
               ],
-              if (widget.bridge is ProtectionWatchBridge)
+              if (config.bridge is ProtectionWatchBridge)
                 _ProtectionWatcher(
                   key: const ValueKey('pending-protection-watch'),
-                  bridge: widget.bridge as ProtectionWatchBridge,
+                  bridge: config.bridge as ProtectionWatchBridge,
                   onNudge: nudge,
                 ),
               const SizedBox(height: 12),
               if (protectionPasskeyAvailable) ...[
                 FilledButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : () => widget.run(() async {
-                          await (widget.bridge as AuthEntryBridge)
+                      : () => config.run(() async {
+                          await (config.bridge as AuthEntryBridge)
                               .protectionContinue('passkey');
                         }),
                   child: const Text('Verify with passkey'),
@@ -538,32 +577,37 @@ class _AuthEntryState extends State<AuthEntry> {
                 const SizedBox(height: 12),
               ],
               OutlinedButton(
-                onPressed: widget.busy
+                onPressed: config.busy
                     ? null
-                    : () => widget.run(() async {
-                        final result = await (widget.bridge as AuthEntryBridge)
+                    : () => config.run(() async {
+                        final revision = _current.bridgeRevision;
+                        final result = await (config.bridge as AuthEntryBridge)
                             .protectionContinue('check');
-                        if (result == 'retry' && mounted) {
-                          setState(() {
-                            error = 'Could not check just now. Try again in a moment.';
-                            errorSeverity = OtpNoticeSeverity.error;
-                          });
+                        if (!mounted ||
+                            config.status != 'extra-verification' ||
+                            revision != _current.bridgeRevision) {
+                          return;
                         }
-                        if (result == 'waiting' && mounted) {
-                          setState(() {
-                            error = 'Waiting for approval. Open OTPanda on a device you are already signed in on and pick the number shown here.';
-                            errorSeverity = OtpNoticeSeverity.info;
-                          });
+                        if (result == 'retry') {
+                          _view.say(
+                            'Could not check just now. Try again in a moment.',
+                          );
+                        }
+                        if (result == 'waiting') {
+                          _view.say(
+                            'Waiting for approval. Open OTPanda on a device you are already signed in on and pick the number shown here.',
+                            severity: OtpNoticeSeverity.info,
+                          );
                         }
                       }),
                 child: const Text('I approved on another device'),
               ),
               TextButton(
-                onPressed: widget.busy
+                onPressed: config.busy
                     ? null
                     : () {
-                        widget.bridge.clear();
-                        setState(() {});
+                        config.bridge.clear();
+                        _view.bridgeChanged();
                       },
                 child: const Text('Cancel sign-in'),
               ),
@@ -599,11 +643,11 @@ class _AuthEntryState extends State<AuthEntry> {
                 ),
               ),
               TextButton(
-                onPressed: widget.busy ? null : widget.bridge.logout,
+                onPressed: config.busy ? null : config.bridge.logout,
                 child: const Text('Try signing out again'),
               ),
             ],
-            if (widget.bridge case final RecoveryBridge r
+            if (config.bridge case final RecoveryBridge r
                 when r.recoveryAvailable &&
                     !authenticating &&
                     !passkey &&
@@ -611,9 +655,9 @@ class _AuthEntryState extends State<AuthEntry> {
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton(
-                  onPressed: widget.busy
+                  onPressed: config.busy
                       ? null
-                      : widget.onLostAccess ??
+                      : config.onLostAccess ??
                             () => Navigator.of(context).push(
                               MaterialPageRoute<void>(
                                 builder: (_) => LostAccessPage(bridge: r),
@@ -651,13 +695,13 @@ class _AuthEntryState extends State<AuthEntry> {
                       : 'Sign-in did not finish. You can try again below.',
                 ),
               ),
-            if (error != null)
+            if (notice != null)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
                 child: OtpNotice(
                   key: const ValueKey('auth-error'),
-                  severity: errorSeverity,
-                  message: error!,
+                  severity: notice.severity,
+                  message: notice.message,
                   dismiss: OtpNoticeDismiss.manual,
                 ),
               ),

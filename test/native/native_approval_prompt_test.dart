@@ -130,6 +130,43 @@ void main() {
     },
   );
 
+  testWidgets(
+    'expired or replaced cards cannot act; dismissal is account-local',
+    (t) async {
+      var now = _now;
+      final first = _status([_row('C1', 'passkey-add', ago: 599000)]);
+      final later = _status([_row('C2', 'passkey-add')]);
+      final another = ApprovalStatus('O2', 1, later.pending);
+      final approved = <String>[], dismissed = <String>[];
+      Widget host(ApprovalStatus status) => _app(
+        status,
+        clock: () => now,
+        ok: (r) => approved.add(r.changeId),
+        no: (r) => dismissed.add(r.changeId),
+      );
+      await t.pumpWidget(host(first));
+      final expiredTap = t
+          .widget<FilledButton>(find.byType(FilledButton))
+          .onPressed!;
+      now += 1001;
+      expiredTap();
+      expect(approved, isEmpty);
+      await t.pumpWidget(host(later));
+      final oldTap = t
+          .widget<FilledButton>(find.byType(FilledButton))
+          .onPressed!;
+      await t.tap(find.text('Dismiss'));
+      await t.pump();
+      expect(find.text('Nothing is waiting for approval.'), findsOneWidget);
+      await t.pumpWidget(host(another));
+      oldTap();
+      expect(approved, isEmpty);
+      await t.tap(find.text('Approve'));
+      expect(approved, ['C2']);
+      expect(dismissed, ['C2']);
+    },
+  );
+
   testWidgets('real-font render (widget-test render, not device pixels)', (
     t,
   ) async {

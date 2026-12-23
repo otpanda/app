@@ -15,6 +15,35 @@ void main() {
     expect(h.atRoot, isTrue);
   });
   testWidgets(
+    'a replaced native history never receives a stale navigation callback',
+    (t) async {
+      final old = NativeNavigationHistory()..navigate('settings');
+      final next = NativeNavigationHistory()..navigate('about');
+      Widget host(NativeNavigationHistory h) => MaterialApp(
+        home: NativeNavigation(
+          history: h,
+          builder: (_, route, navigate) => Scaffold(
+            body: TextButton(
+              onPressed: () => navigate('codes'),
+              child: Text(route),
+            ),
+          ),
+        ),
+      );
+      await t.pumpWidget(host(old));
+      final tap = t.widget<TextButton>(find.byType(TextButton)).onPressed!;
+      await t.pumpWidget(host(next));
+      expect(find.text('about'), findsOneWidget);
+      tap();
+      await t.pump();
+      expect(old.route, 'settings');
+      expect(next.route, 'about');
+      await t.pumpWidget(const SizedBox());
+      old.dispose();
+      next.dispose();
+    },
+  );
+  testWidgets(
     'native Back walks account history, duplicates do not add steps, root may exit',
     (t) async {
       await t.pumpWidget(

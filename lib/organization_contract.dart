@@ -37,11 +37,44 @@ final class EntryOrganization {
   String toString() => 'EntryOrganization(redacted)';
 }
 
+/// Immutable viewer-scoped organization data for rendered pins, tags and sort.
+final class OrganizationView {
+  OrganizationView._(this.tags, this._entries, this._scores, this._lastUsed);
+  final List<PersonalTag> tags;
+  final Map<String, EntryOrganization> _entries;
+  final Map<String, double> _scores;
+  final Map<String, int> _lastUsed;
+
+  EntryOrganization? preferencesFor(String entryId) => _entries[entryId];
+  double scoreFor(String entryId) => _scores[entryId] ?? 0;
+  int? lastUsedDayFor(String entryId) => _lastUsed[entryId];
+}
+
 final class OrganizationStore {
   static const maxTags = 100;
   static const maxEntries = 1000;
   final Map<String, PersonalTag> _tags = {};
   final Map<String, _Preferences> _entries = {};
+  final Set<void Function()> _presentationListeners = {};
+
+  void Function() listenToPresentation(void Function() listener) {
+    _presentationListeners.add(listener);
+    return () => _presentationListeners.remove(listener);
+  }
+
+  void _present() {
+    if (_presentationListeners.isEmpty) return;
+    for (final listener in _presentationListeners.toList()) {
+      if (_presentationListeners.contains(listener)) listener();
+    }
+  }
+
+  OrganizationView view() => OrganizationView._(
+    tags,
+    Map.unmodifiable({for (final id in _entries.keys) id: preferencesFor(id)}),
+    Map.unmodifiable(_scores),
+    Map.unmodifiable(_lastUsedDays),
+  );
 
   List<PersonalTag> get tags => List.unmodifiable(_tags.values);
 
@@ -57,14 +90,15 @@ final class OrganizationStore {
       _identifier(id);
     }
     final known = ids.toSet();
-    if (_entries.length != known.length ||
-        _entries.keys.any((id) => !known.contains(id))) {
-      _mutationVersion++;
-    }
+    final changed =
+        _entries.length != known.length ||
+        _entries.keys.any((id) => !known.contains(id));
+    if (changed) _mutationVersion++;
     _entries.removeWhere((id, _) => !known.contains(id));
     for (final id in ids) {
       _entries.putIfAbsent(id, _Preferences.new);
     }
+    if (changed) _present();
   }
 
   void createTag(String tagId, String label) {
@@ -76,6 +110,7 @@ final class OrganizationStore {
     _uniqueLabel(clean);
     _tags[tagId] = PersonalTag._(tagId, clean);
     _mutationVersion++;
+    _present();
   }
 
   void renameTag(String tagId, String label) {
@@ -85,6 +120,7 @@ final class OrganizationStore {
     if (_tags[tagId]!.label == clean) return;
     _tags[tagId] = PersonalTag._(tagId, clean);
     _mutationVersion++;
+    _present();
   }
 
   void deleteTag(String tagId) {
@@ -94,6 +130,7 @@ final class OrganizationStore {
     for (final entry in _entries.values) {
       entry.tags.remove(tagId);
     }
+    _present();
   }
 
   void setTags(String entryId, Iterable<String> tagIds) {
@@ -109,13 +146,22 @@ final class OrganizationStore {
     }
     entry.tags = ids;
     _mutationVersion++;
+    _present();
   }
 
-  void setPinned(String entryId, bool pinned) {
-    final entry = _entry(entryId);
-    if (entry.pinned == pinned) return;
-    entry.pinned = pinned;
-    _mutationVersion++;
+  void setPinned(String entryId, bool pinned) =>
+      setPinnedFor([entryId], pinned);
+
+  /// Publish a single complete state for a bulk toolbar change.
+  void setPinnedFor(Iterable<String> entryIds, bool pinned) {
+    final entries = entryIds.map(_entry).toList();
+    final generation = _mutationVersion;
+    for (final entry in entries) {
+      if (entry.pinned == pinned) continue;
+      entry.pinned = pinned;
+      _mutationVersion++;
+    }
+    if (_mutationVersion != generation) _present();
   }
 
   EntryOrganization preferencesFor(String entryId) {
@@ -245,12 +291,13 @@ final class OrganizationStore {
         }
       }
     }
-    clear();
+    _clear();
     _tags.addAll(next._tags);
     _entries.addAll(next._entries);
     _scores.addAll(next._scores);
     _lastUsedDays.addAll(next._lastUsedDays);
     revision = r;
+    _present();
   }
 
   /// Orders only entries already accessible to the viewer, not code records.
@@ -298,6 +345,11 @@ final class OrganizationStore {
 
   /// Clear before publishing another viewer's catalog.
   void clear() {
+    _clear();
+    _present();
+  }
+
+  void _clear() {
     _mutationVersion++;
     _tags.clear();
     _entries.clear();

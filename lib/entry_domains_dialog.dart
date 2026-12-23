@@ -1,19 +1,20 @@
 import 'adaptive_panel.dart';
 import 'otp_notice.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
 
 import 'browser_session_contract.dart';
-import 'entry_domains.dart';
+import 'entry_domains_presentation.dart';
 import 'session_contract.dart';
 
 /// The viewer's own extra websites for one entry (owned or shared with them).
 /// Reads the current list first and offers editing only once it is loaded, so
 /// a failed read can never be followed by a replace that wipes the list.
 /// Pops true when a replace may have been applied, so the caller can reload.
-class EntryDomainsDialog extends StatefulWidget {
+class EntryDomainsDialog extends StatelessWidget {
   final EntryDomainsBridge bridge;
   final ManagedEntry entry;
   const EntryDomainsDialog({
@@ -22,207 +23,203 @@ class EntryDomainsDialog extends StatefulWidget {
     required this.entry,
   });
   @override
-  State<EntryDomainsDialog> createState() => _EntryDomainsDialogState();
+  Widget build(BuildContext context) => _EntryDomainsEditor(
+    key: ValueKey((bridge, entry.id)),
+    bridge: bridge,
+    entry: entry,
+  );
 }
 
-class _EntryDomainsDialogState extends State<EntryDomainsDialog> {
+class _EntryDomainsEditor extends StatefulWidget {
+  const _EntryDomainsEditor({
+    super.key,
+    required this.bridge,
+    required this.entry,
+  });
+  final EntryDomainsBridge bridge;
+  final ManagedEntry entry;
+  @override
+  State<_EntryDomainsEditor> createState() => _EntryDomainsDialogState();
+}
+
+class _EntryDomainsDialogState extends State<_EntryDomainsEditor> {
   final input = TextEditingController();
-  List<String>? saved; // null until read
-  List<String> current = [];
-  bool loading = true, busy = false, changed = false;
-  String error = '', loadError = '';
+  final _providers = ProviderContainer();
+  EntryDomainsPresentation get _view =>
+      _providers.read(entryDomainsPresentation.notifier);
 
   @override
   void initState() {
     super.initState();
-    load();
+    // Give the route a first loading frame even if the bridge fails immediately.
+    Future<void>.microtask(() {
+      if (mounted) return load();
+    });
   }
 
   @override
   void dispose() {
+    _providers.dispose();
     input.dispose();
     super.dispose();
   }
 
   Future<void> load() async {
-    setState(() {
-      loading = true;
-      loadError = '';
-    });
     try {
       final all = await widget.bridge.readEntryDomains();
-      if (!mounted) return;
-      setState(() {
-        saved = List.of(all[widget.entry.id] ?? const <String>[]);
-        current = List.of(saved!);
-      });
+      if (mounted) _view.loaded(all[widget.entry.id] ?? const []);
     } catch (_) {
-      if (mounted) setState(() => loadError = 'Could not load websites.');
-    } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) _view.failedRead();
     }
   }
 
-  bool get dirty =>
-      saved != null &&
-      (saved!.length != current.length ||
-          [for (var i = 0; i < current.length; i++) saved![i] != current[i]]
-              .any((x) => x));
+  void retry() {
+    if (mounted && _view.retry()) load();
+  }
 
   void add() {
-    final h = normalizeEntryDomain(input.text);
-    if (h == null) {
-      setState(() => error = 'Enter one exact website such as example.com.');
-      return;
-    }
-    if (current.contains(h)) {
-      setState(() => error = '$h is already listed.');
-      return;
-    }
-    if (current.length >= entryDomainsMax) {
-      setState(() => error = 'You can add up to $entryDomainsMax websites.');
-      return;
-    }
-    setState(() {
-      current = [...current, h];
-      input.clear();
-      error = '';
-    });
+    if (mounted && _view.add(input.text)) input.clear();
+  }
+
+  void close() {
+    if (!mounted) return;
+    final view = _providers.read(entryDomainsPresentation);
+    if (!view.busy) Navigator.pop(context, view.changed);
   }
 
   Future<void> save() async {
-    setState(() {
-      busy = true;
-      error = '';
-    });
+    if (!mounted) return;
+    final list = _view.startSave();
+    if (list == null) return;
     try {
-      await widget.bridge.replaceEntryDomains(widget.entry.id, current);
-      changed = true;
-      if (mounted) Navigator.pop(context, true);
+      await widget.bridge.replaceEntryDomains(widget.entry.id, list);
     } catch (_) {
-      // The server may or may not have applied it. Do not guess: ask to reload.
-      changed = true;
-      if (mounted) {
-        setState(
-          () => error =
-              'Could not confirm the change. Reload the list, then try again.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
+      // The server may or may not have applied it. Preserve this on exit.
+      if (mounted) _view.settleSave(confirmed: false);
+      return;
+    }
+    if (mounted) {
+      _view.settleSave(confirmed: true);
+      Navigator.pop(context, true);
     }
   }
 
   @override
-  Widget build(BuildContext context) => AdaptivePanel(
-    key: const Key('entry-domains'),
-    title: 'Websites for ${widget.entry.service}',
-    onClose: busy ? null : () => Navigator.pop(context, changed),
-    actions: [
-      TextButton(
-        onPressed: busy ? null : () => Navigator.pop(context, changed),
-        child: const Text('Cancel'),
-      ),
-      FilledButton.icon(
-        key: const Key('domains-save'),
-        onPressed: busy || !dirty ? null : save,
-        icon: const Icon(Icons.check),
-        label: const Text('Save'),
-      ),
-    ],
-    child: loading
-        ? const Padding(
-            padding: EdgeInsets.all(24),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        : saved == null
-        ? Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              OtpNotice(
-                message: loadError,
-                key: const Key('domains-load-error'),
-                dismiss: OtpNoticeDismiss.manual,
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                key: const Key('domains-retry'),
-                onPressed: load,
-                child: const Text('Try again'),
-              ),
-            ],
-          )
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Codes for this entry fill only on exactly these websites. '
-                'A subdomain or parent domain is not included unless you '
-                'add it. Only you see this list.',
-                style: TextStyle(fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              if (current.isEmpty)
-                const Text('No websites yet.', key: Key('domains-empty')),
-              for (final d in current)
-                Row(
-                  children: [
-                    Expanded(child: Text(d)),
-                    IconButton(
-                      key: Key('domain-remove-$d'),
-                      tooltip: 'Remove $d',
-                      onPressed: busy
-                          ? null
-                          : () => setState(
-                              () => current = [
-                                for (final x in current)
-                                  if (x != d) x,
-                              ],
-                            ),
-                      icon: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
-                ),
-              Row(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildPanel(context, ref.watch(entryDomainsPresentation)),
+    ),
+  );
+
+  Widget _buildPanel(BuildContext context, EntryDomainsView view) =>
+      AdaptivePanel(
+        key: const Key('entry-domains'),
+        title: 'Websites for ${widget.entry.service}',
+        onClose: view.busy ? null : close,
+        actions: [
+          TextButton(
+            onPressed: view.busy ? null : close,
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            key: const Key('domains-save'),
+            onPressed: view.busy || !view.dirty ? null : save,
+            icon: const Icon(Icons.check),
+            label: const Text('Save'),
+          ),
+        ],
+        child: view.loading
+            ? const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : view.saved == null
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('domain-input'),
-                      controller: input,
-                      enabled: !busy,
-                      keyboardType: TextInputType.url,
-                      autocorrect: false,
-                      onSubmitted: (_) => add(),
-                      decoration: const InputDecoration(
-                        labelText: 'Website',
-                        hintText: 'example.com',
-                      ),
-                    ),
+                  OtpNotice(
+                    message: view.loadError,
+                    key: const Key('domains-load-error'),
+                    dismiss: OtpNoticeDismiss.manual,
                   ),
-                  IconButton(
-                    key: const Key('domain-add'),
-                    tooltip: 'Add website',
-                    onPressed: busy ? null : add,
-                    icon: const Icon(Icons.add),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    key: const Key('domains-retry'),
+                    onPressed: retry,
+                    child: const Text('Try again'),
+                  ),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Codes for this entry fill only on exactly these websites. '
+                    'A subdomain or parent domain is not included unless you '
+                    'add it. Only you see this list.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  if (view.current.isEmpty)
+                    const Text('No websites yet.', key: Key('domains-empty')),
+                  for (final d in view.current)
+                    Row(
+                      children: [
+                        Expanded(child: Text(d)),
+                        IconButton(
+                          key: Key('domain-remove-$d'),
+                          tooltip: 'Remove $d',
+                          onPressed: view.busy
+                              ? null
+                              : () {
+                                  if (mounted) _view.remove(d);
+                                },
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                      ],
+                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('domain-input'),
+                          controller: input,
+                          enabled: !view.busy,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          onSubmitted: (_) => add(),
+                          decoration: const InputDecoration(
+                            labelText: 'Website',
+                            hintText: 'example.com',
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('domain-add'),
+                        tooltip: 'Add website',
+                        onPressed: view.busy ? null : add,
+                        icon: const Icon(Icons.add),
+                      ),
+                    ],
+                  ),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 40),
+                    child: view.error.isEmpty
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Text(
+                              view.error,
+                              key: const Key('domains-error'),
+                              style: TextStyle(color: context.pal.danger),
+                            ),
+                          ),
                   ),
                 ],
               ),
-              SizedBox(
-                height: 40,
-                child: error.isEmpty
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(
-                          error,
-                          key: const Key('domains-error'),
-                          style: TextStyle(color: context.pal.danger),
-                        ),
-                      ),
-              ),
-            ],
-          ),
-  );
+      );
 }

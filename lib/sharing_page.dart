@@ -4,6 +4,7 @@ import 'otp_notice.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +16,8 @@ import 'sensitive_clipboard.dart';
 import 'session_contract.dart';
 import 'native/native_contacts.dart';
 import 'sharing_contract.dart';
+import 'sharing_dialog_presentation.dart';
+import 'sharing_page_presentation.dart';
 import 'settings_hub.dart' show settingsCard;
 
 /// Static Settings content when the session cannot reach sharing services.
@@ -154,56 +157,52 @@ String grantSummary(ContactGrant g) =>
     '${modeLabel(g.mode)}${g.canDelegate ? ', can share with their machines' : ''}';
 
 class _SharingPageState extends State<SharingPage> {
-  List<SharingContact>? contacts;
-  List<PendingInvite> invites = const [];
-  String loadError = '', notice = '';
-  bool busy = false;
-  List<MachineProfileInfo>? machineProfiles;
-  List<MachineEntry> machineEntries = const [];
-  String machineError = '';
+  final _providers = ProviderContainer();
+  SharingPagePresentation get _view =>
+      _providers.read(sharingPagePresentation.notifier);
+  List<MachineEntry> get machineEntries =>
+      _providers.read(sharingPagePresentation).machineEntries;
 
   @override
   void initState() {
     super.initState();
-    load();
-    loadMachine();
+    unawaited(load());
+    unawaited(loadMachine());
+  }
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
   }
 
   Future<void> loadMachine() async {
-    setState(() => machineError = '');
+    if (!mounted) return;
+    const section = SharingRead.machines;
+    final run = _view.startRead(section);
+    final client = widget.client;
     try {
-      final profiles = await widget.client.listProfiles();
-      if (!mounted) return;
-      final entries = await widget.client.listMachineEntries();
-      if (mounted) {
-        setState(() {
-          // Revoked rows may remain server-side for denial/replay checks.
-          // They are not useful in the management UI.
-          machineProfiles = profiles.where((p) => p.revokedAt == null).toList();
-          machineEntries = entries;
-        });
-      }
+      final profiles = await client.listProfiles();
+      if (!mounted || !_view.current(section, run)) return;
+      final entries = await client.listMachineEntries();
+      if (mounted) _view.machines(run, profiles, entries);
     } catch (e) {
-      if (mounted) {
-        setState(() => machineError = _loadFailure('machine access', e));
-      }
+      if (mounted) _view.fail(section, run, _loadFailure('machine access', e));
     }
   }
 
   Future<void> load() async {
-    setState(() => loadError = '');
+    if (!mounted) return;
+    const section = SharingRead.people;
+    final run = _view.startRead(section);
+    final client = widget.client;
     try {
-      final list = await widget.client.listContacts();
-      if (!mounted) return;
-      final pending = await widget.client.listInvites();
-      if (mounted) {
-        setState(() {
-          contacts = list;
-          invites = pending;
-        });
-      }
+      final list = await client.listContacts();
+      if (!mounted || !_view.current(section, run)) return;
+      final pending = await client.listInvites();
+      if (mounted) _view.people(run, list, pending);
     } catch (e) {
-      if (mounted) setState(() => loadError = _loadFailure('people', e));
+      if (mounted) _view.fail(section, run, _loadFailure('people', e));
     }
   }
 
@@ -251,15 +250,12 @@ class _SharingPageState extends State<SharingPage> {
     Future<T> Function() change, {
     String? failureTitle,
   }) async {
-    setState(() {
-      busy = true;
-      notice = '';
-    });
+    if (!mounted || !_view.startChange()) return null;
     try {
       return await change();
     } catch (e) {
       if (mounted) {
-        setState(() => notice = _failure(e));
+        _view.say(_failure(e));
         if (failureTitle != null) {
           await showDialog<void>(
             context: context,
@@ -279,9 +275,11 @@ class _SharingPageState extends State<SharingPage> {
       }
       return null;
     } finally {
-      if (mounted) setState(() => busy = false);
-      await load();
-      await loadMachine();
+      if (mounted) {
+        _view.finishChange();
+        await load();
+        await loadMachine();
+      }
     }
   }
 
@@ -591,11 +589,10 @@ class _SharingPageState extends State<SharingPage> {
     return '${d.year}-${two(d.month)}-${two(d.day)}';
   }
 
-  String _tokenLine(MachineTokenInfo t) {
-    final nowMs = widget.now().millisecondsSinceEpoch;
+  String _tokenLine(MachineTokenInfo t, bool active) {
     final status = t.revokedAt != null
         ? 'Revoked'
-        : t.activeAt(nowMs)
+        : active
         ? 'Active'
         : 'Expired';
     final ends = t.expiresAt == null
@@ -604,7 +601,12 @@ class _SharingPageState extends State<SharingPage> {
     return '$status, created ${_date(t.createdAt)}, $ends';
   }
 
-  Widget _profile(BuildContext context, MachineProfileInfo p) {
+  Widget _profile(
+    BuildContext context,
+    MachineProfileInfo p,
+    bool busy,
+    Map<MachineTokenInfo, bool> activity,
+  ) {
     final tokens = p.tokens.where((t) => t.revokedAt == null).toList();
     return Card(
       key: Key('profile-${p.profileId}'),
@@ -638,7 +640,7 @@ class _SharingPageState extends State<SharingPage> {
                     key: Key('token-${t.tokenId}'),
                     contentPadding: EdgeInsets.zero,
                     title: Text(
-                      _tokenLine(t),
+                      _tokenLine(t, activity[t] ?? false),
                       style: const TextStyle(fontSize: 12),
                     ),
                     trailing: p.revokedAt == null && t.revokedAt == null
@@ -684,8 +686,29 @@ class _SharingPageState extends State<SharingPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final list = contacts;
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) => _buildSharing(
+        context,
+        ref.watch(sharingPagePresentation),
+        ref.watch(sharingTokenActivity(widget.now().millisecondsSinceEpoch)),
+      ),
+    ),
+  );
+
+  Widget _buildSharing(
+    BuildContext context,
+    SharingPageView view,
+    Map<MachineTokenInfo, bool> activity,
+  ) {
+    final list = view.contacts;
+    final invites = view.invites;
+    final busy = view.busy;
+    final loadError = view.loadError;
+    final notice = view.notice;
+    final machineProfiles = view.machineProfiles;
+    final machineError = view.machineError;
     final selection = _initialTerms.entryIds;
     return ListView(
       key: const Key('sharing-page'),
@@ -844,7 +867,7 @@ class _SharingPageState extends State<SharingPage> {
             style: TextStyle(color: context.pal.muted),
           )
         else
-          for (final c in list) _contact(context, c),
+          for (final c in list) _contact(context, c, busy),
         if (notice.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -852,7 +875,7 @@ class _SharingPageState extends State<SharingPage> {
               message: notice,
               key: const Key('sharing-notice'),
               dismiss: OtpNoticeDismiss.manual,
-              onDismiss: () => setState(() => notice = ''),
+              onDismiss: () => _view.say(''),
             ),
           ),
         const SizedBox(height: 28),
@@ -900,12 +923,12 @@ class _SharingPageState extends State<SharingPage> {
             child: Center(child: CircularProgressIndicator()),
           )
         else
-          for (final p in machineProfiles!) _profile(context, p),
+          for (final p in machineProfiles) _profile(context, p, busy, activity),
       ],
     );
   }
 
-  Widget _contact(BuildContext context, SharingContact c) {
+  Widget _contact(BuildContext context, SharingContact c, bool busy) {
     final who = _who(c);
     return Card(
       key: Key('contact-${c.contactRef}'),
@@ -1004,10 +1027,10 @@ class _EmailShareDialog extends StatefulWidget {
 
 class _EmailShareDialogState extends State<_EmailShareDialog> {
   final controller = TextEditingController();
-  List<ContactEmailSuggestion> suggestions = const [];
-  bool offer = false;
+  final _providers = ProviderContainer();
+  SharingContactPresentation get _view =>
+      _providers.read(sharingContactPresentation.notifier);
   Timer? debounce;
-  int request = 0;
 
   @override
   void initState() {
@@ -1018,6 +1041,7 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
   @override
   void dispose() {
     debounce?.cancel();
+    _providers.dispose();
     controller.dispose();
     super.dispose();
   }
@@ -1032,36 +1056,44 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
     }
     if (!mounted) return;
     if (needed) {
-      setState(() => offer = true);
+      _view.offer();
     } else {
-      unawaited(_suggest(''));
+      final revision = _view.next();
+      unawaited(_suggest(controller.text, revision));
     }
   }
 
   void _queryChanged(String value) {
-    if (offer) return;
+    if (_providers.read(sharingContactPresentation).offer) return;
     debounce?.cancel();
-    debounce = Timer(const Duration(milliseconds: 250), () => _suggest(value));
+    final revision = _view.next();
+    debounce = Timer(
+      const Duration(milliseconds: 250),
+      () => _suggest(value, revision),
+    );
   }
 
-  Future<void> _suggest(String query) async {
-    final seq = ++request;
+  Future<void> _suggest(String query, int revision) async {
+    if (!mounted || !_view.isCurrent(revision)) return;
     List<ContactEmailSuggestion> r;
     try {
       r = await widget.source.suggest(query);
     } catch (_) {
       r = const [];
     }
-    if (mounted && seq == request) {
-      setState(() {
-        suggestions = r;
-        offer = false;
-      });
-    }
+    if (mounted) _view.show(revision, r);
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(sharingContactPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, SharingContactView view) => AlertDialog(
     key: const Key('share-email-dialog'),
     title: const Text('Share by email'),
     content: SizedBox(
@@ -1080,25 +1112,26 @@ class _EmailShareDialogState extends State<_EmailShareDialog> {
             ),
             onChanged: _queryChanged,
           ),
-          if (offer)
+          if (view.offer)
             TextButton.icon(
               key: const Key('share-email-suggest'),
-              onPressed: () => _suggest(controller.text),
+              onPressed: () => _suggest(controller.text, _view.next()),
               icon: const Icon(Icons.contacts_outlined),
               label: const Text('Suggest from my contacts'),
             ),
           // Scrolls inside the space the dialog has left, so a short screen or
           // an open keyboard never overflows the dialog.
-          if (suggestions.isNotEmpty)
+          if (view.suggestions.isNotEmpty)
             Flexible(
               child: ListView(
                 key: const Key('suggestion-list'),
                 shrinkWrap: true,
                 children: [
-                  for (final s in suggestions.take(maxContactSuggestions))
+                  for (final s in view.suggestions.take(maxContactSuggestions))
                     _suggestionTile(s, () {
                       controller.text = s.email;
-                      setState(() => suggestions = const []);
+                      debounce?.cancel();
+                      _view.picked();
                     }),
                 ],
               ),
@@ -1182,30 +1215,45 @@ class _CreationFlow extends StatefulWidget {
 }
 
 class _CreationFlowState extends State<_CreationFlow> {
-  bool loading = false;
-  Widget? result;
-  String? error;
+  final _providers = ProviderContainer();
+  SharingCreationPresentation get _view =>
+      _providers.read(sharingCreationPresentation.notifier);
+  // The result can hold a one-time secret. Never copy it to the provider.
+  Widget? _result;
+
+  @override
+  void dispose() {
+    _result = null;
+    _providers.dispose();
+    super.dispose();
+  }
+
   Future<void> submit(Future<Widget> Function() create) async {
-    if (loading) return;
-    setState(() {
-      loading = true;
-      error = null;
-      result = null;
-    });
+    if (!mounted || !_view.begin()) return;
+    _result = null;
     try {
       final next = await create();
-      if (mounted) setState(() => result = next);
+      if (mounted) {
+        _result = next;
+        _view.complete();
+      }
     } catch (e) {
-      if (mounted) setState(() => error = widget.failure(e));
-    } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) _view.fail(widget.failure(e));
     }
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !loading,
-    child: loading
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(sharingCreationPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, SharingCreationView view) => PopScope(
+    canPop: view.phase != SharingCreationPhase.creating,
+    child: view.phase == SharingCreationPhase.creating
         ? const AdaptivePanel(
             key: Key('creation-loading'),
             title: 'Creating...',
@@ -1224,21 +1272,22 @@ class _CreationFlowState extends State<_CreationFlow> {
               ),
             ),
           )
-        : result ??
-              (error != null
-                  ? AdaptivePanel(
-                      key: const Key('sharing-change-failure'),
-                      title: widget.failureTitle,
-                      onClose: () => Navigator.pop(context),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Close'),
-                        ),
-                      ],
-                      child: Text(error!),
-                    )
-                  : widget.input(submit)),
+        : view.phase == SharingCreationPhase.completed
+        ? _result!
+        : (view.error != null
+              ? AdaptivePanel(
+                  key: const Key('sharing-change-failure'),
+                  title: widget.failureTitle,
+                  onClose: () => Navigator.pop(context),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                  child: Text(view.error!),
+                )
+              : widget.input(submit)),
   );
 }
 
@@ -1263,38 +1312,51 @@ class _TermsDialog extends StatefulWidget {
 }
 
 class _TermsDialogState extends State<_TermsDialog> {
-  late AccessMode mode = widget.initial?.mode ?? AccessMode.all;
-  late bool delegate = widget.initial?.canDelegate ?? false;
-  late final picked = <String>{...?widget.initial?.entryIds};
-  bool onlySelected = false;
+  late final _providers = ProviderContainer(
+    overrides: [
+      sharingTermsPresentation.overrideWith(
+        () => SharingTermsPresentation(
+          SharingTermsView(
+            mode: widget.initial?.mode ?? AccessMode.all,
+            delegate: widget.initial?.canDelegate ?? false,
+            picked: widget.initial?.entryIds ?? const [],
+          ),
+        ),
+      ),
+    ],
+  );
+  SharingTermsPresentation get _view =>
+      _providers.read(sharingTermsPresentation.notifier);
   final name = TextEditingController();
-  String error = '';
 
   @override
   void dispose() {
+    _providers.dispose();
     name.dispose();
     super.dispose();
   }
 
   void submit() {
+    final view = _providers.read(sharingTermsPresentation);
+    final mode = view.mode, picked = view.picked;
     if (mode == AccessMode.deny) {
-      setState(
-        () => error = 'Choose all accounts or only selected accounts. Existing access stays unchanged until you save.',
+      _view.setError(
+        'Choose all accounts or only selected accounts. Existing access stays unchanged until you save.',
       );
       return;
     }
     if (widget.askName && name.text.trim().isEmpty) {
-      setState(() => error = 'Give the profile a name.');
+      _view.setError('Give the profile a name.');
       return;
     }
     if (mode == AccessMode.allow && picked.isEmpty) {
-      setState(() => error = 'Choose at least one account.');
+      _view.setError('Choose at least one account.');
       return;
     }
     final terms = _Terms(
       mode,
       mode == AccessMode.all ? const [] : picked.toList(),
-      widget.delegation && delegate,
+      widget.delegation && view.delegate,
       widget.askName ? name.text.trim() : null,
     );
     if (widget.onSubmit != null) {
@@ -1305,150 +1367,156 @@ class _TermsDialogState extends State<_TermsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AdaptivePanel(
-    key: const Key('terms-dialog'),
-    title: widget.title,
-    onClose: () => Navigator.pop(context),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        key: const Key('terms-confirm'),
-        onPressed: mode == AccessMode.allow && picked.isEmpty ? null : submit,
-        child: Text(widget.confirm),
-      ),
-    ],
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (widget.askName)
-          TextField(
-            key: const Key('profile-name'),
-            controller: name,
-            maxLength: 120,
-            decoration: const InputDecoration(labelText: 'Name'),
-          ),
-        if (mode == AccessMode.deny)
-          const Text(
-            'This share uses legacy exclusions. Choose a new access option explicitly. Nothing changes until you save.',
-          ),
-        RadioGroup<AccessMode>(
-          groupValue: mode,
-          onChanged: (value) {
-            if (value != null) {
-              setState(() {
-                mode = value;
-                error = '';
-              });
-            }
-          },
-          child: Column(
-            children: [
-              for (final m in [AccessMode.all, AccessMode.allow])
-                RadioListTile<AccessMode>(
-                  key: Key('mode-${m.name}'),
-                  value: m,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(modeLabel(m)),
-                  subtitle: m == AccessMode.all
-                      ? const Text('New accounts you add later are shared too.')
-                      : null,
-                ),
-            ],
-          ),
-        ),
-        if (mode == AccessMode.allow)
-          const Text(
-            'Checked accounts are shared. Future accounts are not included.',
-          ),
-        if (mode == AccessMode.allow)
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                '${picked.length} of ${widget.entries.length} accounts selected',
-                key: const Key('picked-count'),
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              FilterChip(
-                key: const Key('only-selected'),
-                label: const Text('Show only selected'),
-                selected: onlySelected,
-                onSelected: (v) => setState(() => onlySelected = v),
-              ),
-            ],
-          ),
-        if (mode == AccessMode.allow)
-          for (final e in widget.entries.where(
-            (e) => !onlySelected || picked.contains(e.id),
-          ))
-            // The selected fill is primaryContainer, and ListTile's selected
-            // tint paints the label in primary - nearly the same green as the
-            // fill in the dark theme, which hid the account name (#332). Pin
-            // the on-container color instead of taking the selected tint.
-            CheckboxListTile(
-              key: Key('pick-${e.id}'),
-              dense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              tileColor: picked.contains(e.id)
-                  ? Theme.of(context).colorScheme.primaryContainer
-                  : null,
-              title: DefaultTextStyle.merge(
-                style: picked.contains(e.id)
-                    ? TextStyle(
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
-                      )
-                    : null,
-                child: Text(e.service),
-              ),
-              subtitle: e.account.isEmpty
-                  ? null
-                  : DefaultTextStyle.merge(
-                      style: picked.contains(e.id)
-                          ? TextStyle(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onPrimaryContainer,
-                            )
-                          : null,
-                      child: Text(e.account),
-                    ),
-              value: picked.contains(e.id),
-              onChanged: (v) => setState(() {
-                if (v == true) {
-                  picked.add(e.id);
-                } else {
-                  picked.remove(e.id);
-                }
-                error = '';
-              }),
-            ),
-        if (widget.delegation)
-          SwitchListTile(
-            key: const Key('delegate-switch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('They can share it with their machines'),
-            subtitle: const Text(
-              'Their machine profiles can never reach more than you give '
-              'them, and stop when you stop sharing.',
-            ),
-            value: delegate,
-            onChanged: (v) => setState(() => delegate = v),
-          ),
-        if (error.isNotEmpty)
-          OtpNotice(
-            message: error,
-            key: const Key('terms-error'),
-            dismiss: OtpNoticeDismiss.manual,
-          ),
-      ],
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(sharingTermsPresentation)),
     ),
   );
+
+  Widget _build(BuildContext context, SharingTermsView view) {
+    final mode = view.mode,
+        picked = view.picked,
+        onlySelected = view.onlySelected;
+    final error = view.error;
+    return AdaptivePanel(
+      key: const Key('terms-dialog'),
+      title: widget.title,
+      onClose: () => Navigator.pop(context),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('terms-confirm'),
+          onPressed: mode == AccessMode.allow && picked.isEmpty ? null : submit,
+          child: Text(widget.confirm),
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.askName)
+            TextField(
+              key: const Key('profile-name'),
+              controller: name,
+              maxLength: 120,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+          if (mode == AccessMode.deny)
+            const Text(
+              'This share uses legacy exclusions. Choose a new access option explicitly. Nothing changes until you save.',
+            ),
+          RadioGroup<AccessMode>(
+            groupValue: mode,
+            onChanged: (value) {
+              if (value != null) _view.setMode(value);
+            },
+            child: Column(
+              children: [
+                for (final m in [AccessMode.all, AccessMode.allow])
+                  RadioListTile<AccessMode>(
+                    key: Key('mode-${m.name}'),
+                    value: m,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(modeLabel(m)),
+                    subtitle: m == AccessMode.all
+                        ? const Text(
+                            'New accounts you add later are shared too.',
+                          )
+                        : null,
+                  ),
+              ],
+            ),
+          ),
+          if (mode == AccessMode.allow)
+            const Text(
+              'Checked accounts are shared. Future accounts are not included.',
+            ),
+          if (mode == AccessMode.allow)
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${picked.length} of ${widget.entries.length} accounts selected',
+                  key: const Key('picked-count'),
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                FilterChip(
+                  key: const Key('only-selected'),
+                  label: const Text('Show only selected'),
+                  selected: onlySelected,
+                  onSelected: _view.setOnlySelected,
+                ),
+              ],
+            ),
+          if (mode == AccessMode.allow)
+            for (final e in widget.entries.where(
+              (e) => !onlySelected || picked.contains(e.id),
+            ))
+              // The selected fill is primaryContainer, and ListTile's selected
+              // tint paints the label in primary - nearly the same green as the
+              // fill in the dark theme, which hid the account name (#332). Pin
+              // the on-container color instead of taking the selected tint.
+              CheckboxListTile(
+                key: Key('pick-${e.id}'),
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                tileColor: picked.contains(e.id)
+                    ? Theme.of(context).colorScheme.primaryContainer
+                    : null,
+                title: DefaultTextStyle.merge(
+                  style: picked.contains(e.id)
+                      ? TextStyle(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onPrimaryContainer,
+                        )
+                      : null,
+                  child: Text(e.service),
+                ),
+                subtitle: e.account.isEmpty
+                    ? null
+                    : DefaultTextStyle.merge(
+                        style: picked.contains(e.id)
+                            ? TextStyle(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onPrimaryContainer,
+                              )
+                            : null,
+                        child: Text(e.account),
+                      ),
+                value: picked.contains(e.id),
+                onChanged: (v) => _view.setPicked(e.id, v == true),
+              ),
+          if (widget.delegation)
+            SwitchListTile(
+              key: const Key('delegate-switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('They can share it with their machines'),
+              subtitle: const Text(
+                'Their machine profiles can never reach more than you give '
+                'them, and stop when you stop sharing.',
+              ),
+              value: view.delegate,
+              onChanged: _view.setDelegate,
+            ),
+          if (error.isNotEmpty)
+            OtpNotice(
+              message: error,
+              key: const Key('terms-error'),
+              dismiss: OtpNoticeDismiss.manual,
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ExpiryDialog extends StatelessWidget {
@@ -1498,11 +1566,42 @@ class _SecretDialog extends StatefulWidget {
 }
 
 class _SecretDialogState extends State<_SecretDialog> {
-  bool copied = false, sharing = false;
-  String? shareNotice;
-  OtpNoticeSeverity shareSeverity = OtpNoticeSeverity.error;
+  final _providers = ProviderContainer();
+  SharingSecretPresentation get _view =>
+      _providers.read(sharingSecretPresentation.notifier);
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  Future<void> _share() async {
+    if (!mounted || !_view.startSharing()) return;
+    try {
+      await widget.share!(widget.secret);
+    } catch (_) {
+      try {
+        await widget.copy(widget.secret);
+        if (mounted) _view.fallback(SharingSecretNotice.copiedInstead);
+      } catch (_) {
+        if (mounted) _view.fallback(SharingSecretNotice.manualCopy);
+      }
+    } finally {
+      if (mounted) _view.finishSharing();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(sharingSecretPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, SharingSecretView view) => AlertDialog(
     title: Text(widget.title),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
@@ -1518,12 +1617,16 @@ class _SecretDialogState extends State<_SecretDialog> {
               const SizedBox(height: 12),
             ],
             SelectableText(widget.secret, key: const Key('secret-text')),
-            if (shareNotice != null) ...[
+            if (view.notice != null) ...[
               const SizedBox(height: 8),
               OtpNotice(
                 key: const Key('share-notice'),
-                severity: shareSeverity,
-                message: shareNotice!,
+                severity: view.notice == SharingSecretNotice.copiedInstead
+                    ? OtpNoticeSeverity.warning
+                    : OtpNoticeSeverity.error,
+                message: view.notice == SharingSecretNotice.copiedInstead
+                    ? 'Sharing could not open, so the ${widget.valueLabel} was copied instead.'
+                    : 'Sharing and copying failed. Select the ${widget.valueLabel} to copy it manually.',
                 dismiss: OtpNoticeDismiss.manual,
               ),
             ],
@@ -1535,48 +1638,16 @@ class _SecretDialogState extends State<_SecretDialog> {
       if (widget.share != null)
         TextButton(
           key: const Key('secret-share'),
-          onPressed: sharing
-              ? null
-              : () async {
-                  setState(() {
-                    sharing = true;
-                    shareNotice = null;
-                  });
-                  try {
-                    await widget.share!(widget.secret);
-                  } catch (_) {
-                    try {
-                      await widget.copy(widget.secret);
-                      if (mounted) {
-                        setState(() {
-                          copied = true;
-                          shareSeverity = OtpNoticeSeverity.warning;
-                          shareNotice =
-                              'Sharing could not open, so the ${widget.valueLabel} was copied instead.';
-                        });
-                      }
-                    } catch (_) {
-                      if (mounted) {
-                        setState(() {
-                          shareSeverity = OtpNoticeSeverity.error;
-                          shareNotice =
-                              'Sharing and copying failed. Select the ${widget.valueLabel} to copy it manually.';
-                        });
-                      }
-                    }
-                  } finally {
-                    if (mounted) setState(() => sharing = false);
-                  }
-                },
+          onPressed: view.sharing ? null : _share,
           child: const Text('Share'),
         ),
       TextButton(
         key: const Key('secret-copy'),
         onPressed: () async {
           await widget.copy(widget.secret);
-          if (mounted) setState(() => copied = true);
+          if (mounted) _view.copied();
         },
-        child: Text(copied ? 'Copied' : 'Copy'),
+        child: Text(view.copied ? 'Copied' : 'Copy'),
       ),
       FilledButton(
         key: const Key('secret-done'),

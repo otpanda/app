@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../organization_contract.dart';
 import '../settings_hub.dart';
 
 /// The host publishes its visible phase and operation feedback once. Settings
@@ -63,6 +64,12 @@ final class AccountRoute extends Notifier<AccountRouteView> {
   @override
   AccountRouteView build() => (open: false, category: null, passkeys: false);
 
+  void show({
+    required bool open,
+    SettingsCategory? category,
+    bool passkeys = false,
+  }) => state = (open: open, category: category, passkeys: passkeys);
+
   void open(bool open) =>
       state = (open: open, category: state.category, passkeys: state.passkeys);
 
@@ -88,4 +95,78 @@ final class AccountOfflineReadiness
   void clear() => state = (ready: null, owner: null);
   void update(String owner, bool? ready) =>
       state = (ready: ready, owner: owner);
+}
+
+/// The current render binding for identity-scoped children. Session and
+/// transport commands continue to validate the original live host identity.
+/// The binding is a local generation, not a session identifier.
+typedef AccountIdentityView = ({int epoch, String? owner, int binding});
+
+final accountIdentityPresentation = Provider<AccountIdentityView>(
+  (ref) => throw StateError('Missing account identity source'),
+);
+
+/// Read/write availability at the browser host. Organization documents and
+/// authoritative owner/admission checks remain in their existing adapters.
+typedef AccountOrganizationView = ({
+  bool ready,
+  bool busy,
+  bool tagWrite,
+  bool tagCheck,
+});
+
+final accountOrganization = Provider<AccountOrganizationView>(
+  (ref) => throw StateError('Missing account organization source'),
+);
+
+/// The Codes shell borrows the chosen store for its existing read-only
+/// projection. The host samples admission live; an eligible visual state is
+/// never a grant to issue a command against the borrowed store.
+typedef AccountCodesOrganizationInput = ({
+  AccountOrganizationView activity,
+  String phase,
+  bool usesDevice,
+  OrganizationStore online,
+  OrganizationStore? cachedDisplay,
+  bool cachedEditingAvailable,
+});
+typedef AccountCodesOrganizationView = ({
+  OrganizationStore? displayed,
+  bool editingDisabled,
+  bool checkNeeded,
+  bool canCheck,
+});
+
+final accountCodesOrganization = Provider.autoDispose
+    .family<AccountCodesOrganizationView, AccountCodesOrganizationInput>((
+      ref,
+      input,
+    ) {
+      final activity = input.activity;
+      final useOnline = activity.ready && !input.usesDevice;
+      return (
+        displayed: useOnline ? input.online : input.cachedDisplay,
+        editingDisabled:
+            activity.busy ||
+            activity.tagWrite ||
+            (!useOnline && !input.cachedEditingAvailable),
+        checkNeeded: activity.tagCheck,
+        canCheck:
+            input.phase == 'restored' && !activity.busy && !activity.tagWrite,
+      );
+    });
+
+final accountShareSelection =
+    NotifierProvider<
+      AccountShareSelection,
+      ({Object scope, Set<String> entries})?
+    >(AccountShareSelection.new);
+
+final class AccountShareSelection
+    extends Notifier<({Object scope, Set<String> entries})?> {
+  @override
+  ({Object scope, Set<String> entries})? build() => null;
+
+  void select(Object scope, Set<String> ids) =>
+      state = (scope: scope, entries: Set.unmodifiable(ids));
 }

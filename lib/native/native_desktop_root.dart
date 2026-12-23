@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -51,9 +52,11 @@ Widget buildDesktopRoot({
   required DesktopOs os,
   DesktopTransport? transport,
   ThemeController? themeController,
+  Future<DesktopPlatform> Function(DesktopOs)? openPlatform,
 }) => platform == null
     ? _DesktopPlatformLoader(
         os: os,
+        openPlatform: openPlatform ?? CustodyDesktopPlatform.open,
         transport: transport ?? DesktopTransport.live(),
         themeController: themeController,
       )
@@ -66,33 +69,84 @@ Widget buildDesktopRoot({
 class _DesktopPlatformLoader extends StatefulWidget {
   const _DesktopPlatformLoader({
     required this.os,
+    required this.openPlatform,
     required this.transport,
     this.themeController,
   });
   final DesktopOs os;
+  final Future<DesktopPlatform> Function(DesktopOs) openPlatform;
   final DesktopTransport transport;
   final ThemeController? themeController;
   @override
   State<_DesktopPlatformLoader> createState() => _DesktopPlatformLoaderState();
 }
 
+final _desktopBoot = FutureProvider.autoDispose
+    .family<void, Future<void> Function()>(
+      (ref, load) => load(),
+      retry: (_, _) => null,
+    );
+
 class _DesktopPlatformLoaderState extends State<_DesktopPlatformLoader> {
-  late final Future<DesktopPlatform> platform = CustodyDesktopPlatform.open(
-    widget.os,
-  );
+  final _providers = ProviderContainer();
+  late ProviderSubscription<AsyncValue<void>> _boot;
+  DesktopPlatform? _platform;
+  int _scope = 0;
+
   @override
-  Widget build(BuildContext context) => FutureBuilder<DesktopPlatform>(
-    future: platform,
-    builder: (context, snapshot) => snapshot.hasData
+  void initState() {
+    super.initState();
+    _watchPlatform();
+  }
+
+  @override
+  void didUpdateWidget(_DesktopPlatformLoader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.os != widget.os ||
+        !identical(oldWidget.openPlatform, widget.openPlatform)) {
+      _boot.close();
+      _platform = null;
+      _watchPlatform();
+    }
+  }
+
+  void _watchPlatform() {
+    final epoch = ++_scope, os = widget.os, openPlatform = widget.openPlatform;
+    _boot = _providers.listen(
+      _desktopBoot(() async {
+        final opened = await openPlatform(os);
+        // The OS adapter and its custody stay outside of provider values.
+        if (mounted && epoch == _scope) _platform = opened;
+      }),
+      (_, _) {
+        if (mounted && epoch == _scope) setState(() {});
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    ++_scope;
+    _boot.close();
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = _boot.read().hasValue;
+    final platform = ready ? _platform : null;
+    return platform != null
         ? _DesktopBoot(
-            platform: snapshot.data!,
+            key: ObjectKey(platform),
+            platform: platform,
             transport: widget.transport,
             themeController: widget.themeController,
           )
         : const MaterialApp(
             home: Scaffold(body: Center(child: CircularProgressIndicator())),
-          ),
-  );
+          );
+  }
 }
 
 /// The network seams of the root. [live] is the real HTTPS and WebSocket
@@ -122,6 +176,7 @@ class DesktopTransport {
 
 class _DesktopBoot extends StatefulWidget {
   const _DesktopBoot({
+    super.key,
     required this.platform,
     required this.transport,
     this.themeController,
@@ -133,6 +188,19 @@ class _DesktopBoot extends StatefulWidget {
   State<_DesktopBoot> createState() => _DesktopBootState();
 }
 
+/// Desktop workspace chrome uses only the presence and local generation of
+/// the current identity. The bearer session remains in command closures.
+typedef _DesktopWorkspaceChrome = ({bool hasSessionIdentity, (int, int) binding});
+
+final _desktopWorkspaceChrome = Provider.autoDispose
+    .family<_DesktopWorkspaceChrome, NativeSessionController>(
+      (ref, controller) => (
+        hasSessionIdentity: controller.session != null,
+        // No local lock on desktop yet: its generation is constant.
+        binding: (controller.identityEpoch, 0),
+      ),
+    );
+
 class _DesktopBootState extends State<_DesktopBoot>
     with WidgetsBindingObserver {
   late final NativeSessionController controller;
@@ -140,6 +208,7 @@ class _DesktopBootState extends State<_DesktopBoot>
   late final BearerRequest _bearer;
   NativePhoneRequester? phoneRequester;
   final navigationHistory = NativeNavigationHistory();
+  final _workspacePresentation = ProviderContainer();
 
   @override
   void initState() {
@@ -274,6 +343,7 @@ class _DesktopBootState extends State<_DesktopBoot>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_phase);
+    _workspacePresentation.dispose();
     controller.dispose();
     bridge.disposeRealtime();
     navigationHistory.dispose();
@@ -296,6 +366,12 @@ class _DesktopBootState extends State<_DesktopBoot>
       builder: (context, route, navigate) {
         final session = controller.session;
         final epoch = controller.identityEpoch;
+        final transferDevice = session?.deviceId;
+        final projection = _desktopWorkspaceChrome(controller);
+        // NativeApp schedules this route build on controller changes. Sample
+        // the same frame so a new view cannot borrow an earlier binding.
+        _workspacePresentation.invalidate(projection);
+        final chrome = _workspacePresentation.read(projection);
         Future<bool> current() async =>
             mounted &&
             controller.identityEpoch == epoch &&
@@ -317,10 +393,10 @@ class _DesktopBootState extends State<_DesktopBoot>
         }
         return BrowserAccountPage(
           bridge: bridge,
-          pendingSignIns: session == null
+          pendingSignIns: !chrome.hasSessionIdentity
               ? null
               : ClientSecondFactorPending(
-                  key: ValueKey(lockless),
+                  key: ValueKey(chrome.binding),
                   approver: bridge,
                   realtime: bridge,
                 ),
@@ -329,12 +405,13 @@ class _DesktopBootState extends State<_DesktopBoot>
                   custody: widget.platform as DesktopPhoneCustody,
                 )
               : null,
-          importSaver: session == null ? null : _coordinator,
-          transferPageBuilder: session == null
+          importSaver: !chrome.hasSessionIdentity ? null : _coordinator,
+          transferPageBuilder:
+              !chrome.hasSessionIdentity || transferDevice == null
               ? null
               : (existing, refresh) => VerifiedImportFlow(
-                  key: ValueKey(lockless),
-                  deviceId: session.deviceId,
+                  key: ValueKey(chrome.binding),
+                  deviceId: transferDevice,
                   coordinator: _coordinator,
                   existing: existing,
                   onSaved: refresh,
@@ -351,7 +428,7 @@ class _DesktopBootState extends State<_DesktopBoot>
                   post: bridge.transferPost,
                   journal: widget.platform.importJournal,
                   exportPage: NativeExportFlow(
-                    deviceId: session.deviceId,
+                    deviceId: transferDevice,
                     current: current,
                     readSession: () async {
                       final r = await bridge.read('/v1/manage/session');
@@ -365,9 +442,8 @@ class _DesktopBootState extends State<_DesktopBoot>
                     passkeys: widget.platform.passkeys,
                   ),
                 ),
-          // No local lock on desktop yet: generation is constant.
-          sharingIdentity: (epoch, 0),
-          sharingClient: session == null
+          sharingIdentity: chrome.binding,
+          sharingClient: !chrome.hasSessionIdentity
               ? null
               : SharingClient(
                   BoundSharingTransport(
@@ -437,30 +513,62 @@ class _DesktopProtection extends StatefulWidget {
   State<_DesktopProtection> createState() => _DesktopProtectionState();
 }
 
+final _desktopProtection = FutureProvider.autoDispose
+    .family<DesktopKeyProtection, DesktopPhoneCustody>(
+      (ref, custody) => custody.protection(),
+      retry: (_, _) => null,
+    );
+
 class _DesktopProtectionState extends State<_DesktopProtection> {
-  late final Future<DesktopKeyProtection> protection = widget.custody
-      .protection();
+  final _providers = ProviderContainer();
+  late ProviderSubscription<AsyncValue<DesktopKeyProtection>> _protection;
+
   @override
-  Widget build(BuildContext context) => FutureBuilder<DesktopKeyProtection>(
-    future: protection,
-    builder: (context, snapshot) {
-      final p = snapshot.data;
-      return ListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Sign-in key protection'),
-        subtitle: Text(
-          p == null
-              ? 'Protection level unavailable.'
-              : '${switch (p.tier) {
-                  DesktopProtectionTier.hardware => 'Hardware protected',
-                  DesktopProtectionTier.osProtected => 'OS protected',
-                  DesktopProtectionTier.osEncrypted => 'OS-encrypted storage',
-                }}. ${p.facility}',
-        ),
-        leading: const Icon(Icons.key),
-      );
-    },
-  );
+  void initState() {
+    super.initState();
+    _watchCustody();
+  }
+
+  @override
+  void didUpdateWidget(_DesktopProtection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.custody, widget.custody)) {
+      _protection.close();
+      _watchCustody();
+    }
+  }
+
+  void _watchCustody() {
+    _protection = _providers.listen(_desktopProtection(widget.custody), (_, _) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _protection.close();
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _protection.read().value;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Sign-in key protection'),
+      subtitle: Text(
+        p == null
+            ? 'Protection level unavailable.'
+            : '${switch (p.tier) {
+                DesktopProtectionTier.hardware => 'Hardware protected',
+                DesktopProtectionTier.osProtected => 'OS protected',
+                DesktopProtectionTier.osEncrypted => 'OS-encrypted storage',
+              }}. ${p.facility}',
+      ),
+      leading: const Icon(Icons.key),
+    );
+  }
 }
 
 class _NoGoogle implements GoogleIdTokenSource {

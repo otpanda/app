@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
+import 'package:otpanda_client/codes/workspace_presentation.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/session_contract.dart';
 
@@ -64,6 +66,97 @@ class Bridge implements BrowserSessionBridge {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('mounted Codes readers agree on the immutable frame and neither owns the controller', () async {
+    var now = 100;
+    final bridge = Bridge();
+    final controller = ReadWorkspaceController(
+      bridge: bridge,
+      clock: () => now,
+    );
+    addTearDown(controller.dispose);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final view = codesWorkspace(controller);
+    final first = <CodesWorkspaceView>[], second = <CodesWorkspaceView>[];
+    final a = container.listen(
+      view,
+      (_, next) => first.add(next),
+      fireImmediately: true,
+    );
+    final b = container.listen(
+      view,
+      (_, next) => second.add(next),
+      fireImmediately: true,
+    );
+    expect(container.read(view).phase, CodesWorkspacePhase.cleared);
+    await controller.refresh();
+    await container.pump();
+    final loaded = container.read(view);
+    expect(loaded.phase, CodesWorkspacePhase.loaded);
+    expect(loaded.data.ownerId, 'owner');
+    expect(loaded.data.entries.single.service, 'Fictional');
+    expect(() => loaded.data.entries.clear(), throwsUnsupportedError);
+    controller.applyEntryEdit('entry', service: 'Updated');
+    await container.pump();
+    expect(container.read(view).data.entries.single.service, 'Updated');
+    expect(loaded.data.entries.single.service, 'Fictional');
+    bridge.state = 'idle';
+    controller.tick();
+    await container.pump();
+    expect(container.read(view).phase, CodesWorkspacePhase.signedOut);
+    expect(container.read(view).data.ownerId, isNull);
+    expect(container.read(view).data.entries, isEmpty);
+    expect(first, second);
+    a.close();
+    b.close();
+    await container.pump();
+    bridge.state = 'restored';
+    now += 15001;
+    await controller.refresh();
+    expect(controller.store.entries.single.id, 'entry');
+  });
+
+  test(
+    'a borrowed rendering frame never extends a code or session lifetime',
+    () async {
+      final bridge = Bridge();
+      bridge.handler = (path) async => switch (path) {
+        '/v1/manage/session' => const SessionResponse(
+          200,
+          '{"ownerId":"owner","expiresAt":250}',
+        ),
+        '/v1/manage/entries' => const SessionResponse(
+          200,
+          '{"entries":[{"entry_id":"entry","label":"Fixture","capabilities":{"manage":true}}]}',
+        ),
+        '/v1/manage/active-codes' => const SessionResponse(
+          200,
+          '{"records":[{"entryId":"entry","code":"123456","receivedAt":90,"expiresAt":500}]}',
+        ),
+        '/v1/manage/sources' => const SessionResponse(200, '{"sources":[]}'),
+        '/v1/manage/unassigned-context' => const SessionResponse(
+          200,
+          '{"contexts":[]}',
+        ),
+        '/v1/manage/unassigned' => const SessionResponse(200, '{"records":[]}'),
+        _ => throw StateError('Unexpected fixture read'),
+      };
+      final controller = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => 100,
+      );
+      addTearDown(controller.dispose);
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      await controller.refresh();
+      final frame = container.read(codesWorkspace(controller)).data;
+      expect(frame.visibleCodes(89), isEmpty);
+      expect(frame.visibleCodes(249).single.entryId, 'entry');
+      expect(frame.visibleCodes(250), isEmpty);
+      expect(frame.visibleCodes(501), isEmpty);
+    },
+  );
+
   test('one refresh uses six read endpoints including optional review context and gates rapid retries', () async {
     var now = 100;
     final bridge = Bridge();

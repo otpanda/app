@@ -1,4 +1,7 @@
+import 'connect_dialog_presentation.dart';
 import 'otp_notice.dart';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Confirmation side of the browser-extension sign-in. The web bridge keeps a
@@ -47,36 +50,46 @@ class _ExtensionConnectDialog extends StatefulWidget {
 }
 
 class _ExtensionConnectDialogState extends State<_ExtensionConnectDialog> {
-  bool busy = false;
-  String message = '';
+  final _providers = ProviderContainer();
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
 
   Future<void> connect() async {
-    setState(() {
-      busy = true;
-      message = '';
-    });
+    if (!mounted) return;
+    final view = _providers.read(connectDialogPresentation.notifier);
+    if (!view.begin()) return;
     String reason;
     try {
       reason = await widget.bridge.connectExtension();
     } catch (_) {
       reason = 'unavailable';
     }
-    if (!mounted) return;
     // Empty means the page is already leaving for the extension.
-    if (reason.isEmpty) return;
-    setState(() {
-      busy = false;
-      message = extensionConnectMessage(reason);
-    });
+    if (mounted && reason.isNotEmpty) {
+      view.fail(extensionConnectMessage(reason));
+    }
   }
 
   void cancel() {
+    if (!mounted || _providers.read(connectDialogPresentation).busy) return;
     widget.bridge.cancelExtension();
     Navigator.pop(context);
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(ref.watch(connectDialogPresentation)),
+    ),
+  );
+
+  Widget _build(ConnectDialogView view) => AlertDialog(
     constraints: const BoxConstraints(maxWidth: 400),
     title: const Text('Connect browser extension?'),
     content: Column(
@@ -86,21 +99,25 @@ class _ExtensionConnectDialogState extends State<_ExtensionConnectDialog> {
         const Text(
           'The OTPanda extension in your browser asked to sign in to this account. It gets its own sign-in that works only for the extension. Continue only if you just opened it from the extension.',
         ),
-        if (message.isNotEmpty) ...[
+        if (view.message.isNotEmpty) ...[
           const SizedBox(height: 12),
-          OtpNotice(message: message, key: const Key('extension-connect-message'), dismiss: OtpNoticeDismiss.manual),
+          OtpNotice(
+            message: view.message,
+            key: const Key('extension-connect-message'),
+            dismiss: OtpNoticeDismiss.manual,
+          ),
         ],
       ],
     ),
     actions: [
       TextButton(
         key: const Key('extension-connect-cancel'),
-        onPressed: busy ? null : cancel,
+        onPressed: view.busy ? null : cancel,
         child: const Text('Cancel'),
       ),
       FilledButton(
         key: const Key('extension-connect-confirm'),
-        onPressed: busy ? null : connect,
+        onPressed: view.busy ? null : connect,
         child: const Text('Connect'),
       ),
     ],

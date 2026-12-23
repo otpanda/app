@@ -5,9 +5,14 @@ import 'package:otpanda_client/transfer/import_review.dart';
 import 'package:otpanda_client/offline_totp/google_migration.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 
-import 'dart:typed_data';
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:otpanda_client/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
@@ -616,6 +621,176 @@ void main() {
     expect(bridge.reads, 2);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('an old read cannot return a code after background or retirement', (
+    t,
+  ) async {
+    final bridge = _DeferredCodeBridge();
+    final capture = GlobalKey();
+    final dir = Platform.environment['SCREENSHOT_DIR'];
+    if (dir != null) {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 720);
+      addTearDown(t.view.reset);
+      await t.runAsync(() async {
+        for (final (family, weights) in [
+          ('Figtree', ['400', '500', '600', '700']),
+          ('BricolageGrotesque', ['700', '800']),
+        ]) {
+          final font = FontLoader(family);
+          for (final weight in weights) {
+            font.addFont(
+              Future.value(
+                ByteData.sublistView(
+                  File('assets/fonts/$family-$weight.ttf').readAsBytesSync(),
+                ),
+              ),
+            );
+          }
+          await font.load();
+        }
+        final root = Platform.environment['FLUTTER_ROOT'];
+        final icons = File(
+          '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+        );
+        if (icons.existsSync()) {
+          await (FontLoader('MaterialIcons')..addFont(
+                Future.value(ByteData.sublistView(icons.readAsBytesSync())),
+              ))
+              .load();
+        }
+      });
+    }
+    var active = true;
+    void Function()? retire;
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.light),
+        home: RepaintBoundary(
+          key: capture,
+          child: ColoredBox(
+            color: const Color(0xFFDFE5E0),
+            child: TotpEntryDialog(
+              bridge: bridge,
+              entryId: 'entry',
+              identityAlive: () => active,
+              observeRetirement: (callback) {
+                retire = callback;
+                return () => retire = null;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(bridge.pending, hasLength(1));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    bridge.answer(0, '112 233');
+    await t.pump();
+    await t.pump();
+    expect(find.text('112 233'), findsNothing);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(bridge.pending, hasLength(2));
+    bridge.answer(1, '654 321');
+    await t.pump();
+    await t.pump();
+    expect(find.text('654 321'), findsOneWidget);
+    if (dir != null) {
+      await t.runAsync(() async {
+        final render =
+            capture.currentContext!.findRenderObject() as RenderRepaintBoundary;
+        final image = await render.toImage();
+        final bytes = await image.toByteData(format: ImageByteFormat.png);
+        File('$dir/otp669-generated-dialog.png').writeAsBytesSync(
+          bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+        );
+        image.dispose();
+      });
+    }
+    final copy = t
+        .widget<IconButton>(
+          find.byWidgetPredicate(
+            (w) => w is IconButton && w.tooltip == 'Copy code',
+          ),
+        )
+        .onPressed!;
+    var writes = 0;
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') writes++;
+      return null;
+    });
+    try {
+      active = false;
+      retire!();
+      // Even a rendered button closure from before the frame checks live scope.
+      copy();
+      await t.pump();
+      expect(writes, 0);
+      expect(find.text('654 321'), findsNothing);
+      await t.pump(const Duration(seconds: 6));
+      expect(bridge.pending, hasLength(2));
+      await t.pumpWidget(const SizedBox());
+      expect(retire, isNull);
+    } finally {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    }
+  });
+
+  testWidgets('a replacement bridge clears the former dialog while loading', (
+    t,
+  ) async {
+    final old = _DeferredCodeBridge(), next = _DeferredCodeBridge();
+    Widget app(Bridge bridge) => MaterialApp(
+      home: TotpEntryDialog(bridge: bridge, entryId: 'entry'),
+    );
+    await t.pumpWidget(app(old));
+    await t.pump();
+    old.answer(0, '112 233');
+    await t.pump();
+    await t.pump();
+    expect(find.text('112 233'), findsOneWidget);
+    await t.pumpWidget(app(next));
+    await t.pump();
+    expect(find.text('112 233'), findsNothing);
+    expect(next.pending, hasLength(1));
+    next.answer(0, '654 321');
+    await t.pump();
+    await t.pump();
+    expect(find.text('654 321'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+}
+
+class _DeferredCodeBridge extends Bridge {
+  final pending = <(String, Completer<SessionResponse>)>[];
+  @override
+  Future<SessionResponse> totpCode(String entryId) {
+    final result = Completer<SessionResponse>();
+    pending.add((entryId, result));
+    return result.future;
+  }
+
+  void answer(int index, String code) {
+    final (entryId, response) = pending[index];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final start = now ~/ 60000 * 60;
+    response.complete(
+      SessionResponse(
+        200,
+        jsonEncode({
+          'entryId': entryId,
+          'code': code,
+          'period': 60,
+          'validFrom': start,
+          'validUntil': start + 60,
+          'serverNow': now,
+        }),
+      ),
+    );
+  }
 }
 
 class MissingPasskeyBridge extends Bridge {

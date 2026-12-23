@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
@@ -10,6 +12,7 @@ import 'package:otpanda_client/otpauth.dart';
 import 'package:otpanda_client/qr_camera.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/adaptive_panel.dart';
+import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/totp_enrollment.dart';
 
 class _Bridge implements TotpManagementBridge {
@@ -44,6 +47,7 @@ const _uri =
 
 // Pixel captures need local fonts and are only taken on request:
 // GOLDENS=1 flutter test --update-goldens test/add_authenticator_flow_test.dart
+final _captureDirectory = Platform.environment['SCREENSHOT_DIR'];
 final _shots = Platform.environment['GOLDENS'] == '1';
 Future<void> _shot(String name) async {
   if (!_shots) return;
@@ -53,8 +57,22 @@ Future<void> _shot(String name) async {
   );
 }
 
+Future<void> _capture(WidgetTester t, GlobalKey boundary, String name) async {
+  if (_captureDirectory == null) return;
+  await t.runAsync(() async {
+    final render =
+        boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final image = await render.toImage();
+    final data = await image.toByteData(format: ImageByteFormat.png);
+    File('$_captureDirectory/$name.png').writeAsBytesSync(
+      data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
+    image.dispose();
+  });
+}
+
 Future<void> _fonts() async {
-  if (!_shots) return;
+  if (!_shots && _captureDirectory == null) return;
   Future<void> load(String family, List<String> paths) async {
     final l = FontLoader(family);
     for (final p in paths) {
@@ -66,9 +84,14 @@ Future<void> _fonts() async {
   await load('Figtree', [
     'assets/fonts/Figtree-400.ttf',
     'assets/fonts/Figtree-600.ttf',
+    'assets/fonts/Figtree-700.ttf',
+  ]);
+  await load('BricolageGrotesque', [
+    'assets/fonts/BricolageGrotesque-700.ttf',
+    'assets/fonts/BricolageGrotesque-800.ttf',
   ]);
   await load('MaterialIcons', [
-    '/tmp/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+    '${Platform.environment['FLUTTER_ROOT'] ?? '/tmp/flutter'}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
   ]);
 }
 
@@ -84,13 +107,18 @@ void main() {
     return _Fake(onInit: () => cameras++, onDispose: () => disposed++);
   }
 
-  Future<void> open(WidgetTester t) async {
+  Future<void> open(WidgetTester t, {GlobalKey? capture}) async {
     t.view.physicalSize = const Size(390, 844);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(
       MaterialApp(
-        theme: ThemeData(fontFamily: 'Figtree'),
+        theme: capture == null
+            ? ThemeData(fontFamily: 'Figtree')
+            : buildOtpandaTheme(Brightness.light),
+        builder: capture == null
+            ? null
+            : (_, child) => RepaintBoundary(key: capture, child: child!),
         home: Builder(
           builder: (c) => Scaffold(
             body: Center(
@@ -247,6 +275,39 @@ void main() {
     },
   );
 
+  testWidgets('a discarded camera cannot advance or alter the manual form', (
+    t,
+  ) async {
+    final capture = GlobalKey();
+    await open(t, capture: capture);
+    final staleScan = scan, staleProblem = problem;
+    await t.tap(find.text('Enter key manually'));
+    await t.pumpAndSettle();
+    staleScan(_uri);
+    staleProblem(QrCameraProblem.permissionDenied);
+    await t.pumpAndSettle();
+    expect(find.text('Add'), findsNothing);
+    expect(find.byKey(const Key('camera-problem')), findsNothing);
+    final input = find.byType(TextField);
+    expect(t.widget<TextField>(input).obscureText, isTrue);
+    await t.tap(find.byTooltip('Show key'));
+    await t.pump();
+    expect(t.widget<TextField>(input).obscureText, isFalse);
+    await t.tap(find.byTooltip('Hide key'));
+    await t.pump();
+    expect(t.widget<TextField>(input).obscureText, isTrue);
+    await _capture(t, capture, 'otp669-add-authenticator-manual');
+    await t.tap(find.text('Scan QR code'));
+    await t.pumpAndSettle();
+    staleScan(_uri);
+    await t.pump();
+    expect(find.text('Add'), findsNothing);
+    scan(_uri);
+    await t.pumpAndSettle();
+    expect(find.text('Add'), findsOneWidget);
+    expect(bridge.adds, isEmpty);
+  });
+
   testWidgets('camera permission or hardware problem points to manual entry', (
     t,
   ) async {
@@ -262,11 +323,14 @@ void main() {
     (t) async {
       final gate = bridge.gate = Completer<void>();
       String? result;
+      final capture = GlobalKey();
       t.view.physicalSize = const Size(390, 844);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
         MaterialApp(
+          theme: buildOtpandaTheme(Brightness.light),
+          builder: (_, child) => RepaintBoundary(key: capture, child: child!),
           home: Builder(
             builder: (c) => TextButton(
               onPressed: () async =>
@@ -280,8 +344,14 @@ void main() {
       await t.pumpAndSettle();
       scan(_uri);
       await t.pumpAndSettle();
-      await t.tap(find.text('Add'));
+      final save = t
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Add'))
+          .onPressed!;
+      save();
+      save();
       await t.pump();
+      await t.pump(const Duration(milliseconds: 240));
+      await _capture(t, capture, 'otp669-add-authenticator-saving');
       expect(bridge.adds, hasLength(1));
       // Outside tap (barrier) and back/route pop are both refused while busy.
       await t.tapAt(const Offset(5, 5));
@@ -303,6 +373,46 @@ void main() {
       expect(result, 'entry');
     },
   );
+
+  testWidgets('late enrollment success cannot reopen a retired owner', (
+    t,
+  ) async {
+    final gate = bridge.gate = Completer<void>();
+    var active = true, returned = false;
+    String? result;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () async {
+              result = await addTotpDialog(
+                c,
+                bridge,
+                camera: fakeCamera,
+                identityAlive: () => active,
+              );
+              returned = true;
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    scan(_uri);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Add'));
+    await t.pump();
+    expect(bridge.adds, hasLength(1));
+    active = false;
+    gate.complete();
+    await t.pumpAndSettle();
+    expect(returned, isTrue);
+    expect(result, isNull);
+    expect(find.byType(AdaptivePanel), findsNothing);
+    expect(find.text('open'), findsOneWidget);
+  });
 
   testWidgets('after a failed save the dialog can be dismissed again', (
     t,

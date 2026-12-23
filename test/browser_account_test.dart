@@ -3,6 +3,7 @@ import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'dart:io';
 
 import 'package:otpanda_client/sharing_contract.dart';
+import 'package:otpanda_client/sharing_page.dart';
 import 'package:otpanda_client/management_contract.dart';
 
 import 'dart:convert';
@@ -20,6 +21,8 @@ import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/product_shell.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
+
+import 'theme_screens_test.dart' show fonts, shot;
 
 class Bridge
     implements
@@ -186,15 +189,27 @@ class _OrganizationContinuityFixture extends Bridge
   int get accessExpiresAt => accessExpiry;
 }
 
+class _GatedOrganizationReads extends Bridge {
+  final requests = <Completer<SessionResponse>>[];
+  @override
+  Future<SessionResponse> organize(String method, String body) {
+    if (method != 'GET') return super.organize(method, body);
+    final next = Completer<SessionResponse>();
+    requests.add(next);
+    return next.future;
+  }
+}
+
 class ExtensionBridge extends Bridge implements ExtensionConnectBridge {
   @override
   String extensionIntent = 'chrome';
   int connects = 0, cancels = 0;
   String reason = '';
+  Completer<String>? reply;
   @override
   Future<String> connectExtension() async {
     connects++;
-    return reason;
+    return reply == null ? reason : await reply!.future;
   }
 
   @override
@@ -397,6 +412,12 @@ class TagDialogBridge extends Bridge {
   }
 }
 
+class _DeferredReadyBrowser extends Bridge {
+  final pendingReady = Completer<void>();
+  @override
+  Future<void> get ready => pendingReady.future;
+}
+
 void main() {
   setUpAll(() async {
     for (final f in ['Figtree', 'BricolageGrotesque']) {
@@ -423,7 +444,158 @@ void main() {
         ),
       );
     await icons.load();
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      final google = FontLoader('GoogleSans')
+        ..addFont(Future.value(ByteData.sublistView(
+          File('assets/fonts/GoogleSans.ttf').readAsBytesSync(),
+        )));
+      await google.load();
+    }
   });
+  testWidgets('an old organization read cannot clear the replacement scope progress', (t) async {
+    t.view.physicalSize = const Size(390, 820);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final b = _GatedOrganizationReads()..status = 'restored'..clockNow = 100000;
+    Widget host(int scope, String route) => RepaintBoundary(key: const Key('shot-root'), child: MaterialApp(debugShowCheckedModeBanner: false, theme: otpandaTheme(), home: BrowserAccountPage(
+      bridge: b, sharingIdentity: scope, navigation: route,
+      clock: () => 100000, accountOnly: true, workspaceEnabled: true,
+    )));
+    await t.pumpWidget(host(1, 'codes'));
+    await t.pumpAndSettle();
+    expect(b.requests, hasLength(1));
+    await t.pumpWidget(host(1, 'settings'));
+    await t.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await t.pumpWidget(host(2, 'settings'));
+    await t.pump();
+    expect(b.requests, hasLength(2));
+    b.requests.first.complete(const SessionResponse(503, '{}'));
+    await t.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    final visual = Platform.environment['THEME_SHOTS'];
+    if (visual != null) {
+      await t.pump(const Duration(milliseconds: 600));
+      await shot(t, 'browser-org-scope-progress');
+    }
+    b.requests.last.complete(const SessionResponse(200, '{"revision":0,"tags":[],"entries":[],"ranking":[]}'));
+    await t.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  testWidgets('a retired Codes selection does not carry into another Sharing scope', (t) async {
+    final b = OwnerHostBridge()..status = 'restored'..clockNow = 100000;
+    String? next;
+    Widget host(int scope, String? route) => MaterialApp(theme: otpandaTheme(), home: BrowserAccountPage(
+      bridge: b, sharingIdentity: scope, navigation: route,
+      onNavigate: (id) => next = id,
+      clock: () => 100000, accountOnly: true, workspaceEnabled: true,
+    ));
+    ProductShell shell() => t.widget<ProductShell>(find.byType(ProductShell));
+    await t.pumpWidget(host(1, 'codes'));
+    await t.pumpAndSettle();
+    final retired = shell().onShareEntries!;
+    retired({'e1'});
+    expect(next, 'settings/sharing');
+    await t.pumpWidget(host(1, next));
+    await t.pumpAndSettle();
+    expect(t.widget<SharingPage>(find.byType(SharingPage)).initialEntryIds, {'e1'});
+    next = null;
+    await t.pumpWidget(host(2, 'codes'));
+    await t.pumpAndSettle();
+    retired({'wrong'});
+    expect(next, isNull);
+    await t.pumpWidget(host(2, 'settings/sharing'));
+    await t.pumpAndSettle();
+    expect(t.widget<SharingPage>(find.byType(SharingPage)).initialEntryIds, isNull);
+  });
+
+  testWidgets('both Sharing surfaces follow confirmed owned workspace rows', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(1200, 820);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final bridge = OwnerHostBridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        {
+          'entry_id': 'a',
+          'service_name': 'Alpha',
+          'capabilities': {'manage': true},
+        },
+        {
+          'entry_id': 'b',
+          'service_name': 'Beta',
+          'capabilities': {'manage': true},
+        },
+        {
+          'entry_id': 'other',
+          'service_name': 'Shared to me',
+          'capabilities': {'manage': false},
+        },
+      ];
+    late ReadWorkspaceController controller;
+    Widget host(String? navigation) => RepaintBoundary(
+      key: const Key('shot-root'),
+      child: MaterialApp(
+        theme: otpandaTheme(),
+        debugShowCheckedModeBanner: false,
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          navigation: navigation,
+          onWorkspaceReady: (value) => controller = value,
+        ),
+      ),
+    );
+    List<String> rows() => t
+        .widget<SharingPage>(find.byType(SharingPage))
+        .entries
+        .map((e) => '${e.id}:${e.service}')
+        .toList();
+
+    await t.pumpWidget(host(null));
+    await t.pumpAndSettle();
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('selection-share')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
+    expect(rows(), ['a:Alpha', 'b:Beta']);
+    final reads = bridge.transport.paths.length;
+    controller.applyEntryEdit('b', service: 'Renamed');
+    await t.pumpAndSettle();
+    expect(rows(), ['a:Alpha', 'b:Renamed']);
+    expect(bridge.transport.paths, hasLength(reads));
+    await t.tap(find.byKey(const Key('invite-button')));
+    await t.pumpAndSettle();
+    final dialog = find.byKey(const Key('terms-dialog'));
+    expect(dialog, findsOneWidget);
+    Finder option(String label) => find.descendant(
+      of: dialog,
+      matching: find.text(label),
+    );
+    expect(option('Renamed'), findsOneWidget);
+    expect(option('Shared to me'), findsNothing);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'browser-sharing-workspace-projection');
+    }
+    await t.tap(option('Cancel'));
+    await t.pumpAndSettle();
+
+    await t.pumpWidget(host('settings/sharing'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('sharing-panel')), findsNothing);
+    expect(rows(), ['a:Alpha', 'b:Renamed']);
+    controller.applyEntryRemoval('a');
+    await t.pumpAndSettle();
+    expect(rows(), ['b:Renamed']);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('verified shell mounts owner sharing only with capability', (
     t,
   ) async {
@@ -986,6 +1158,49 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
     expect(t.takeException(), isNull);
   });
+  testWidgets(
+    'extension confirmation serializes presses and renders scoped failure',
+    (t) async {
+      final capture = Platform.environment['THEME_SHOTS'] != null;
+      if (capture) await fonts(t);
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final b = ExtensionBridge()
+        ..status = 'restored'
+        ..reply = Completer<String>();
+      await t.pumpWidget(
+        RepaintBoundary(
+          key: const Key('shot-root'),
+          child: MaterialApp(
+            theme: otpandaTheme(),
+            home: BrowserAccountPage(
+              bridge: b,
+              accountOnly: true,
+              workspaceEnabled: true,
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(b.connects, 0);
+      final confirm = find.byKey(const Key('extension-connect-confirm'));
+      final click = t.widget<FilledButton>(confirm).onPressed!;
+      click();
+      click();
+      await t.pump();
+      expect(b.connects, 1);
+      expect(t.widget<FilledButton>(confirm).onPressed, isNull);
+      b.reply!.complete('expired');
+      await t.pumpAndSettle();
+      expect(find.textContaining('This request expired.'), findsOneWidget);
+      expect(t.widget<FilledButton>(confirm).onPressed, isNotNull);
+      if (capture) await shot(t, 'extension-connect-expired-390');
+      await t.pumpWidget(const SizedBox.shrink());
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('no extension intent shows no dialog', (t) async {
     final b = ExtensionBridge()
       ..status = 'restored'
@@ -1003,6 +1218,50 @@ void main() {
     expect(find.text('Connect browser extension?'), findsNothing);
     expect(b.connects, 0);
   });
+  testWidgets('browser ready failure appears on the first completed frame', (t) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final b = _DeferredReadyBrowser();
+    await t.pumpWidget(RepaintBoundary(
+      key: const Key('shot-root'),
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: otpandaTheme(),
+        home: BrowserAccountPage(bridge: b, accountOnly: true, loginEnabled: true),
+      ),
+    ));
+    const notice = 'Could not check this browser session.';
+    expect(find.text(notice), findsNothing);
+    b.pendingReady.completeError(StateError('fixture failure'));
+    await t.pump();
+    expect(find.text(notice), findsOneWidget);
+    expect(b.reads, 0);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      final context = t.element(find.byType(BrowserAccountPage));
+      await t.runAsync(() async {
+        for (final image in t.widgetList<Image>(find.byType(Image))) {
+          await precacheImage(image.image, context);
+        }
+      });
+      await t.pumpAndSettle();
+      await shot(t, 'browser-account-ready-failure');
+    }
+  });
+
+  testWidgets('disposed browser wait discards a late ready error', (t) async {
+    final b = _DeferredReadyBrowser();
+    await t.pumpWidget(MaterialApp(
+      home: BrowserAccountPage(bridge: b, accountOnly: true, loginEnabled: true),
+    ));
+    await t.pumpWidget(const MaterialApp(home: Text('Replacement')));
+    b.pendingReady.completeError(StateError('fixture failure'));
+    await t.pumpAndSettle();
+    expect(find.text('Replacement'), findsOneWidget);
+    expect(find.text('Could not check this browser session.'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('account restore opens account without storing account content', (
     t,
   ) async {
@@ -1720,6 +1979,9 @@ void main() {
   testWidgets('native cache denial withdraws held and late organization', (
     t,
   ) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
     final b = Bridge()..status = 'session-paused';
     final changes = ValueNotifier<int>(0);
     final admissions = ValueNotifier<int>(0);
@@ -1736,45 +1998,53 @@ void main() {
       ],
     });
     await t.pumpWidget(
-      MaterialApp(
-        home: BrowserAccountPage(
-          bridge: b,
-          workspaceEnabled: true,
-          clock: () => 100000,
-          cachedOrganizationChanges: changes,
-          organizationAdmissionChanges: admissions,
-          cachedOrganizationPresentationAllowed: (owner) =>
-              mayPresent && owner == 'synthetic',
-          cachedOrganizationAllowed: (owner) =>
-              admitted && owner == 'synthetic',
-          cachedOrganizationRead: (_) async {
-            final resolved = await (held?.future ?? Future.value(body));
-            return resolved == null ? null : CachedOrganizationView(resolved);
-          },
-          onWorkspaceReady: (c) {
-            Future<void>.microtask(
-              () => c.hydrateUnlocked(
-                NativeWorkspaceSnapshot(
-                  ownerId: 'synthetic',
-                  installId: 'install',
+      RepaintBoundary(
+        key: const Key('shot-root'),
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: otpandaTheme(),
+          home: BrowserAccountPage(
+            bridge: b,
+            workspaceEnabled: true,
+            clock: () => 100000,
+            cachedOrganizationChanges: changes,
+            organizationAdmissionChanges: admissions,
+            cachedOrganizationPresentationAllowed: (owner) =>
+                mayPresent && owner == 'synthetic',
+            cachedOrganizationAllowed: (owner) =>
+                admitted && owner == 'synthetic',
+            cachedOrganizationRead: (_) async {
+              final resolved = await (held?.future ?? Future.value(body));
+              return resolved == null ? null : CachedOrganizationView(resolved);
+            },
+            onWorkspaceReady: (c) {
+              Future<void>.microtask(
+                () => c.hydrateUnlocked(
+                  NativeWorkspaceSnapshot(
+                    ownerId: 'synthetic',
+                    installId: 'install',
+                    epoch: 2,
+                    savedAtMs: 100000,
+                    entries: const [ManagedEntry('z', 'Zulu', 'one', true)],
+                    codes: const [],
+                    sources: const [],
+                    unassigned: const [],
+                  ),
+                  owner: 'synthetic',
+                  install: 'install',
                   epoch: 2,
-                  savedAtMs: 100000,
-                  entries: const [ManagedEntry('z', 'Zulu', 'one', true)],
-                  codes: const [],
-                  sources: const [],
-                  unassigned: const [],
                 ),
-                owner: 'synthetic',
-                install: 'install',
-                epoch: 2,
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    bool editingDisabled() =>
+        t.widget<ProductShell>(find.byType(ProductShell)).organizationBusy;
+    expect(editingDisabled(), isFalse);
     final interrupted = held = Completer<String?>();
     changes.value++;
     await t.pump();
@@ -1785,10 +2055,13 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
     expect(
-      t.widget<ProductShell>(find.byType(ProductShell)).organizationBusy,
+      editingDisabled(),
       isTrue,
       reason: 'presentation cannot authorize an edit',
     );
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'browser-organization-read-only');
+    }
     admitted = true;
     final late = held = Completer<String?>();
     changes.value++;
@@ -1798,6 +2071,7 @@ void main() {
     changes.value++;
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsNothing);
+    expect(editingDisabled(), isTrue);
     late.complete(body);
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsNothing);
@@ -1809,6 +2083,7 @@ void main() {
     admissions.value++;
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(editingDisabled(), isFalse);
     await t.pumpWidget(const SizedBox());
   });
   for (final canEnqueue in [false, true]) {
@@ -3668,6 +3943,55 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(approval), findsNothing);
     expect(find.byKey(const Key('product-top-bar')), findsOneWidget);
+  });
+
+  testWidgets('workspace transport loss hides approvals without losing Codes', (
+    t,
+  ) async {
+    const approval = Key('test-pending-sign-ins');
+    final bridge = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        {
+          'entry_id': 'a',
+          'service_name': 'Alpha',
+          'capabilities': {'manage': true},
+        },
+      ];
+    late ReadWorkspaceController controller;
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          accountOnly: true,
+          clock: () => bridge.clockNow!,
+          pendingSignIns: const SizedBox(key: approval),
+          onWorkspaceReady: (value) => controller = value,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byKey(approval), findsOneWidget);
+    final refused = Completer<SessionResponse>()
+      ..complete(const SessionResponse(503, '{}'));
+    bridge.pendingSession = refused;
+    bridge.clockNow = 116000;
+    expect(controller.canRefresh, isTrue);
+    await controller.refresh();
+    await t.pumpAndSettle();
+    expect(bridge.status, 'restored');
+    expect(find.text('Alpha'), findsOneWidget);
+    expect(find.byKey(approval), findsNothing);
+
+    bridge.pendingSession = null;
+    bridge.clockNow = 132000;
+    expect(controller.canRefresh, isTrue);
+    await controller.refresh();
+    await t.pumpAndSettle();
+    expect(find.byKey(approval), findsOneWidget);
+    expect(find.text('Alpha'), findsOneWidget);
   });
 
   testWidgets(

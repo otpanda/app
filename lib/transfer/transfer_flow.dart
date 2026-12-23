@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../content_width.dart';
 import '../otp_notice.dart';
 
@@ -10,12 +14,13 @@ import 'android_import_picker.dart'
     show ImportPickerError, ImportPickerException;
 import 'import_formats.dart';
 import 'import_review.dart';
+import 'transfer_flow_presentation.dart';
 import 'transfer_pages.dart';
 import 'universal_scanner.dart';
 
 /// Import-only shell-owned composition. The shell supplies owner-bound saver/source and retires this
 /// widget when its verified session or local-unlock generation changes.
-class TransferFlow extends StatefulWidget {
+class TransferFlow extends StatelessWidget {
   const TransferFlow({
     super.key,
     required this.saver,
@@ -34,106 +39,151 @@ class TransferFlow extends StatefulWidget {
   final Future<void> Function()? onSaved;
   final Future<void> Function()? onReviewClosed;
   @override
-  State<TransferFlow> createState() => _TransferFlowState();
+  Widget build(BuildContext context) =>
+      _TransferFlowPanel(key: ObjectKey(saver), flow: this);
 }
 
-class _TransferFlowState extends State<TransferFlow> {
+class _TransferFlowPanel extends StatefulWidget {
+  const _TransferFlowPanel({super.key, required this.flow});
+  final TransferFlow flow;
+  @override
+  State<_TransferFlowPanel> createState() => _TransferFlowState();
+}
+
+class _TransferFlowState extends State<_TransferFlowPanel> {
   static const inviteHint = 'Open this sharing link in OTPanda to accept it.';
-  String message = '';
-  bool busy = false;
+  TransferFlow get flow => widget.flow;
+  final _providers = ProviderContainer();
+  TransferFlowPresentation get _view =>
+      _providers.read(transferFlowPresentation.notifier);
+  Route<dynamic>? _activeImportRoute;
+
+  @override
+  void dispose() {
+    final route = _activeImportRoute;
+    _activeImportRoute = null;
+    if (route != null) {
+      scheduleMicrotask(() {
+        final navigator = route.navigator;
+        if (route.isActive && navigator != null && navigator.mounted) {
+          navigator.removeRoute(route);
+        }
+      });
+    }
+    _providers.dispose();
+    super.dispose();
+  }
+
+  Future<T?> _openImport<T>(WidgetBuilder builder) async {
+    if (!mounted) return null;
+    final route = MaterialPageRoute<T>(builder: builder);
+    _activeImportRoute = route;
+    try {
+      return await Navigator.of(context).push<T>(route);
+    } finally {
+      if (identical(_activeImportRoute, route)) _activeImportRoute = null;
+    }
+  }
+
   Future<void> review(ImportOutcome outcome) async {
     if (!mounted) return;
-    final saved = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => ImportReviewPage(
-          model: ImportReviewModel.fromOutcome(
-            outcome,
-            existing: widget.existing,
-          ),
-          saver: widget.saver,
-        ),
-      ),
+    final current = flow;
+    final model = ImportReviewModel.fromOutcome(
+      outcome,
+      existing: current.existing,
     );
+    final saved = await _openImport<bool>(
+      (_) => ImportReviewPage(model: model, saver: current.saver),
+    );
+    if (!mounted) return;
     try {
-      if (saved == true) await widget.onSaved?.call();
+      if (saved == true) await current.onSaved?.call();
     } catch (_) {
       if (mounted) {
-        setState(
-          () => message =
-              'Import saved, but the accounts list could not refresh.',
-        );
+        _view.notice('Import saved, but the accounts list could not refresh.');
       }
     } finally {
-      await widget.onReviewClosed?.call();
+      if (mounted) await current.onReviewClosed?.call();
     }
   }
 
   Future<void> scan() async {
-    final result = await Navigator.of(context).push<ScanOutcome>(
-      MaterialPageRoute(builder: (_) => const UniversalScannerPage()),
-    );
-    if (!mounted || result == null) return;
-    switch (result) {
-      case ScannedSharingInvite(:final token):
-        if (widget.onInvite != null) {
-          await widget.onInvite!(token);
-        } else if (mounted) {
-          setState(() => message = inviteHint);
-        }
-      case ScannedMigration(:final outcome):
-        await review(outcome);
-      case ScannedSingle(:final value):
-        try {
-          await review(ImportOutcome([parseOtpauthUri(value.uri)], const []));
-        } on OtpFormatException {
-          if (mounted) {
-            setState(() => message = 'That setup code could not be imported.');
+    if (!mounted || !_view.begin()) return;
+    try {
+      final result = await _openImport<ScanOutcome>(
+        (_) => const UniversalScannerPage(),
+      );
+      if (!mounted || result == null) return;
+      switch (result) {
+        case ScannedSharingInvite(:final token):
+          final onInvite = flow.onInvite;
+          if (onInvite != null) {
+            await onInvite(token);
+          } else {
+            _view.notice(inviteHint);
           }
-        }
+        case ScannedMigration(:final outcome):
+          await review(outcome);
+        case ScannedSingle(:final value):
+          try {
+            await review(ImportOutcome([parseOtpauthUri(value.uri)], const []));
+          } on OtpFormatException {
+            if (mounted) _view.notice('That setup code could not be imported.');
+          }
+      }
+    } finally {
+      if (mounted) _view.finish();
     }
   }
 
   Future<void> file() async {
-    if (busy || widget.readFile == null) return;
-    setState(() => busy = true);
+    if (!mounted) return;
+    final read = flow.readFile;
+    if (read == null || !_view.begin()) return;
     try {
-      final text = await widget.readFile!();
+      final text = await read();
       if (text != null && mounted) await review(parseImportFile(text));
     } on OtpFormatException catch (e) {
       if (mounted) {
-        setState(
-          () => message = e.error == OtpFormatError.encrypted
+        _view.notice(
+          e.error == OtpFormatError.encrypted
               ? 'Password-protected files are not supported yet.'
               : 'That file could not be imported. Nothing was saved.',
         );
       }
     } on ImportPickerException catch (e) {
-      if (mounted && e.error == ImportPickerError.unavailable) {
-        setState(
-          () => message = 'Opening files is not available in this app yet. Nothing was saved.',
+      if (mounted) {
+        _view.notice(
+          e.error == ImportPickerError.unavailable
+              ? 'Opening files is not available in this app yet. Nothing was saved.'
+              : 'Could not open the file. Nothing was saved.',
         );
-      } else if (mounted) {
-        setState(() => message = 'Could not open the file. Nothing was saved.');
       }
     } catch (_) {
-      if (mounted) {
-        setState(() => message = 'Could not open the file. Nothing was saved.');
-      }
+      if (mounted) _view.notice('Could not open the file. Nothing was saved.');
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) _view.finish();
     }
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildTransfer(context, ref.watch(transferFlowPresentation)),
+    ),
+  );
+
+  Widget _buildTransfer(BuildContext context, TransferFlowView view) => Column(
     children: [
-      if (message.isNotEmpty)
+      if (view.message.isNotEmpty)
         ContentWidth(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: OtpNotice(
-              message: message,
-              severity: message == inviteHint
+              message: view.message,
+              severity: view.message == inviteHint
                   ? OtpNoticeSeverity.info
                   : OtpNoticeSeverity.error,
               dismiss: OtpNoticeDismiss.manual,
@@ -143,12 +193,13 @@ class _TransferFlowState extends State<TransferFlow> {
       Expanded(
         child: TransferCodesPage(
           onScanImport: scan,
-          onExport: widget.exportPage == null
+          importBusy: view.busy,
+          onExport: flow.exportPage == null
               ? null
               : () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => widget.exportPage!),
+                  MaterialPageRoute<void>(builder: (_) => flow.exportPage!),
                 ),
-          onImportFile: widget.readFile == null ? null : file,
+          onImportFile: flow.readFile == null ? null : file,
         ),
       ),
     ],

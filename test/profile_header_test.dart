@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -199,6 +200,48 @@ void main() {
     expect(find.byType(Image), findsNothing);
     expect(find.text('PE'), findsOneWidget);
   });
+
+  testWidgets(
+    'a late old profile photo cannot cover the replacement initials or write its cache',
+    (t) async {
+      final gate = Completer<Uint8List?>(), store = MemAvatarStore();
+      const g = 'https://lh3.googleusercontent.com/a/example=s96-c';
+      final requests = <String>[];
+      Future<Uint8List?> load(String url) {
+        requests.add(url);
+        return gate.future;
+      }
+
+      await t.pumpWidget(
+        host(
+          ProfileAvatar(
+            email: 'old.example@test.invalid',
+            googlePicture: g,
+            store: store,
+            loader: load,
+            allowGravatar: false,
+          ),
+        ),
+      );
+      await t.pump();
+      expect(requests, [g]);
+      await t.pumpWidget(
+        host(
+          ProfileAvatar(
+            email: 'new.account@test.invalid',
+            store: store,
+            loader: load,
+            allowGravatar: false,
+          ),
+        ),
+      );
+      gate.complete(avatarPng);
+      await t.pumpAndSettle();
+      expect(find.text('NA'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      expect(store.entries, isEmpty);
+    },
+  );
 
   testWidgets('a cached photo shows offline without any request', (t) async {
     const g = 'https://lh3.googleusercontent.com/a/example=s96-c';

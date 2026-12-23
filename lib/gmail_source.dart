@@ -1,10 +1,13 @@
 import 'otp_notice.dart';
+
 import 'dart:convert';
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'browser_session_contract.dart' show RealtimeBridge, RuleBridge;
+import 'gmail_source_presentation.dart';
 import 'rules_capability.dart';
 import 'rule_action_dialog.dart';
 import 'session_contract.dart';
@@ -61,12 +64,17 @@ class GmailSourceConnect extends StatefulWidget {
   /// The owning Sources view has a current confirmed snapshot. Status alone
   /// does not establish which mailboxes are already connected.
   final bool sourceStateKnown;
+
+  /// Live owner check for confirmation callbacks. A rendered snapshot cannot
+  /// authorize connecting if a new source read is already pending.
+  final bool Function()? sourceStateCurrent;
   const GmailSourceConnect({
     super.key,
     required this.bridge,
     this.onOpenAccount,
     this.hasGmailSource = false,
     this.sourceStateKnown = true,
+    this.sourceStateCurrent,
   });
   @override
   State<GmailSourceConnect> createState() => _GmailSourceConnectState();
@@ -74,20 +82,13 @@ class GmailSourceConnect extends StatefulWidget {
 
 class _GmailSourceConnectState extends State<GmailSourceConnect>
     with WidgetsBindingObserver {
-  bool checking = true, ready = false, busy = false, passkey = false;
-  bool blocked = false;
+  final _providers = ProviderContainer();
+  GmailConnectPresentation get _view =>
+      _providers.read(gmailConnectPresentation.notifier);
   bool inFlight = false;
   void Function()? unsubscribe;
   Timer? spacing;
   bool again = false;
-  String error = '';
-
-  /// The return marker is only a hint from the URL. It is shown as success only once status says ready AND the
-  /// account's own sources hold a Gmail source.
-  bool claim = false;
-  int unproven = 0;
-  int pending = 0, skipped = 0, leftoverLabels = 0, leftoverFilters = 0;
-  bool delayed = false;
   @override
   void initState() {
     super.initState();
@@ -124,6 +125,7 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
     unsubscribe?.call();
     spacing?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    _providers.dispose();
     super.dispose();
   }
 
@@ -140,11 +142,9 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
     } catch (_) {}
     if (!mounted) return;
     if (r == 'refused') {
-      setState(
-        () => error = 'Gmail was not connected. Try again when you are ready.',
-      );
+      _view.say('Gmail was not connected. Try again when you are ready.');
     } else if (r == 'connected') {
-      claim = true;
+      _view.markClaim(true);
     }
     await check();
     if (r == 'connected' && mounted && widget.bridge is RuleBridge) {
@@ -201,12 +201,20 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
   void didUpdateWidget(GmailSourceConnect old) {
     super.didUpdateWidget(old);
     // A source that disappears (disconnect) contradicts any earlier success claim.
-    if (old.hasGmailSource && !widget.hasGmailSource) claim = false;
+    if (old.hasGmailSource && !widget.hasGmailSource) {
+      // The current source input hides the success line synchronously. Clear
+      // its latent claim after build, outside the provider's subscribers.
+      scheduleMicrotask(() {
+        if (mounted) _view.markClaim(false);
+      });
+    }
   }
 
   Future<void> check() async {
     if (inFlight || !mounted) return;
     inFlight = true;
+    GmailStatusView? status;
+    var failed = false;
     try {
       final r = await widget.bridge.gmailSourceStatus();
       final v = jsonDecode(r.body);
@@ -215,33 +223,38 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
           v is Map &&
           v['ready'] is bool &&
           v['passkeyRequired'] is bool) {
-        ready = v['ready'];
-        passkey = v['passkeyRequired'];
-        pending = v['pending'] is int ? v['pending'] : 0;
-        delayed = v['full'] == true;
-        blocked = v['lifecycleBlocked'] == true;
-        leftoverLabels = v['leftoverLabels'] is int ? v['leftoverLabels'] : 0;
-        leftoverFilters = v['leftoverFilters'] is int
-            ? v['leftoverFilters']
-            : 0;
-        skipped = v['skipped'] is Map
-            ? (v['skipped'] as Map).values.whereType<int>().fold(
-                0,
-                (a, b) => a + b,
-              )
-            : 0;
-        if (!ready) claim = false;
+        status = (
+          ready: v['ready'] as bool,
+          passkey: v['passkeyRequired'] as bool,
+          pending: v['pending'] is int ? v['pending'] as int : 0,
+          delayed: v['full'] == true,
+          blocked: v['lifecycleBlocked'] == true,
+          leftoverLabels: v['leftoverLabels'] is int
+              ? v['leftoverLabels'] as int
+              : 0,
+          leftoverFilters: v['leftoverFilters'] is int
+              ? v['leftoverFilters'] as int
+              : 0,
+          skipped: v['skipped'] is Map
+              ? (v['skipped'] as Map).values.whereType<int>().fold(
+                  0,
+                  (a, b) => a + b,
+                )
+              : 0,
+        );
       }
     } catch (_) {
-      error = '';
+      failed = true;
     } finally {
       inFlight = false;
     }
-    if (claim && !widget.hasGmailSource) {
-      // Status was read but no Gmail source is listed: after a second completed check the claim is dropped.
-      if (++unproven >= 2) claim = false;
+    if (mounted) {
+      _view.checked(
+        status: status,
+        hasGmailSource: widget.hasGmailSource,
+        failed: failed,
+      );
     }
-    if (mounted) setState(() => checking = false);
     // A hint that arrived while this read was in flight gets exactly one
     // trailing read, never an overlapping one.
     if (again && spacing == null && mounted) {
@@ -250,8 +263,11 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
     }
   }
 
+  bool get _sourceCurrent =>
+      widget.sourceStateKnown && (widget.sourceStateCurrent?.call() ?? true);
+
   Future<void> connect() async {
-    if (!widget.sourceStateKnown) return;
+    if (!mounted || !_sourceCurrent) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -274,108 +290,129 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
         ],
       ),
     );
-    if (confirmed != true || !mounted || !widget.sourceStateKnown) return;
-    setState(() {
-      busy = true;
-      error = '';
-      claim = false;
-    });
+    if (confirmed != true || !mounted || !_sourceCurrent || !_view.begin()) {
+      return;
+    }
     try {
       await widget.bridge.connectGmail();
     } catch (_) {
       if (mounted) {
-        setState(
-          () =>
-              error = 'Gmail was not connected. Try again when you are ready.',
-        );
+        _view.say('Gmail was not connected. Try again when you are ready.');
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) _view.finish();
     }
   }
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Gmail',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            checking
-                ? 'Checking email collection...'
-                : !ready
-                ? 'Email collection is not available yet.'
-                : blocked
-                ? 'Connecting Gmail is paused.'
-                : passkey
-                ? 'Add a passkey in Account & security before connecting Gmail.'
-                : 'Read verification codes from a mailbox you choose. Google sign-in and mailbox collection are separate.',
-          ),
-          if (!checking && ready && blocked)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text(
-                'An earlier Gmail connect, disconnect or renewal step did not finish cleanly, so OTPanda cannot tell what is left in the mailbox. This does not clear by itself and OTPanda will not retry it for you. You can still disconnect a connected Gmail source here.',
-              ),
-            ),
-          if (leftoverLabels > 0 || leftoverFilters > 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                '${leftoverLabels == 1 ? '1 OTPanda label' : '$leftoverLabels OTPanda labels'} and ${leftoverFilters == 1 ? '1 filter' : '$leftoverFilters filters'} may remain in Gmail after disconnecting. Remove the OTPanda label and its filter in Gmail settings if you no longer want them. The Google grant may also remain until you remove it in your Google Account.',
-              ),
-            ),
-          if (pending > 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                delayed
-                    ? 'Collection is delayed while ${pending == 1 ? '1 message waits' : '$pending messages wait'} to be fetched from Gmail. OTPanda retries automatically.'
-                    : '${pending == 1 ? '1 message is' : '$pending messages are'} waiting to be fetched from Gmail. OTPanda retries automatically.',
-              ),
-            ),
-          if (skipped > 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                '${skipped == 1 ? '1 message in the last 8 days was' : '$skipped messages in the last 8 days were'} not collected because ${skipped == 1 ? 'it was too large or invalid' : 'they were too large or invalid'}.',
-              ),
-            ),
-          if (claim && !checking && ready && widget.hasGmailSource)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('Gmail connected.'),
-            ),
-          if (error.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 8), child: OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual)),
-          if (!checking && ready)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: FilledButton(
-                onPressed: busy || blocked || !widget.sourceStateKnown
-                    ? null
-                    : passkey
-                    ? widget.onOpenAccount
-                    : connect,
-                child: Text(
-                  busy
-                      ? 'Verifying...'
-                      : passkey
-                      ? 'Account & security'
-                      : 'Connect Gmail',
-                ),
-              ),
-            ),
-        ],
-      ),
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(gmailConnectPresentation)),
     ),
   );
+
+  Widget _build(BuildContext context, GmailConnectView view) {
+    final (:checking, :claim, :busy, :error, :status) = view;
+    final (
+      :ready,
+      :blocked,
+      :passkey,
+      :leftoverLabels,
+      :leftoverFilters,
+      :pending,
+      :delayed,
+      :skipped,
+    ) = status;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Gmail',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              checking
+                  ? 'Checking email collection...'
+                  : !ready
+                  ? 'Email collection is not available yet.'
+                  : blocked
+                  ? 'Connecting Gmail is paused.'
+                  : passkey
+                  ? 'Add a passkey in Account & security before connecting Gmail.'
+                  : 'Read verification codes from a mailbox you choose. Google sign-in and mailbox collection are separate.',
+            ),
+            if (!checking && ready && blocked)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'An earlier Gmail connect, disconnect or renewal step did not finish cleanly, so OTPanda cannot tell what is left in the mailbox. This does not clear by itself and OTPanda will not retry it for you. You can still disconnect a connected Gmail source here.',
+                ),
+              ),
+            if (leftoverLabels > 0 || leftoverFilters > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${leftoverLabels == 1 ? '1 OTPanda label' : '$leftoverLabels OTPanda labels'} and ${leftoverFilters == 1 ? '1 filter' : '$leftoverFilters filters'} may remain in Gmail after disconnecting. Remove the OTPanda label and its filter in Gmail settings if you no longer want them. The Google grant may also remain until you remove it in your Google Account.',
+                ),
+              ),
+            if (pending > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  delayed
+                      ? 'Collection is delayed while ${pending == 1 ? '1 message waits' : '$pending messages wait'} to be fetched from Gmail. OTPanda retries automatically.'
+                      : '${pending == 1 ? '1 message is' : '$pending messages are'} waiting to be fetched from Gmail. OTPanda retries automatically.',
+                ),
+              ),
+            if (skipped > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${skipped == 1 ? '1 message in the last 8 days was' : '$skipped messages in the last 8 days were'} not collected because ${skipped == 1 ? 'it was too large or invalid' : 'they were too large or invalid'}.',
+                ),
+              ),
+            if (claim && !checking && ready && widget.hasGmailSource)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Gmail connected.'),
+              ),
+            if (error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: OtpNotice(
+                  message: error,
+                  dismiss: OtpNoticeDismiss.manual,
+                ),
+              ),
+            if (!checking && ready)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: FilledButton(
+                  onPressed: busy || blocked || !widget.sourceStateKnown
+                      ? null
+                      : passkey
+                      ? widget.onOpenAccount
+                      : connect,
+                  child: Text(
+                    busy
+                        ? 'Verifying...'
+                        : passkey
+                        ? 'Account & security'
+                        : 'Connect Gmail',
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class GmailSourceDisconnect extends StatefulWidget {
@@ -394,8 +431,16 @@ class GmailSourceDisconnect extends StatefulWidget {
 }
 
 class _GmailSourceDisconnectState extends State<GmailSourceDisconnect> {
-  bool busy = false;
-  String error = '';
+  final _providers = ProviderContainer();
+  GmailDisconnectPresentation get _view =>
+      _providers.read(gmailDisconnectPresentation.notifier);
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
   Future<void> disconnect() async {
     final yes = await showDialog<bool>(
       context: context,
@@ -427,8 +472,8 @@ class _GmailSourceDisconnectState extends State<GmailSourceDisconnect> {
         : null;
     if (!mounted) return;
     if (cap == null || !cap.disconnectPolicy) {
-      setState(
-        () => error = 'Could not check how saved matching rules are handled. Gmail is still connected. Try again.',
+      _view.say(
+        'Could not check how saved matching rules are handled. Gmail is still connected. Try again.',
       );
       return;
     }
@@ -455,18 +500,14 @@ class _GmailSourceDisconnectState extends State<GmailSourceDisconnect> {
         ],
       ),
     );
-    if (choice == null || !mounted) return;
-    setState(() {
-      busy = true;
-      error = '';
-    });
+    if (choice == null || !mounted || !_view.begin()) return;
     try {
       final result = await widget.bridge.disconnectGmail(
         widget.sourceId,
         rules: choice,
       );
       if (!mounted) return;
-      setState(() => busy = false);
+      _view.finish();
       await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
@@ -486,24 +527,33 @@ class _GmailSourceDisconnectState extends State<GmailSourceDisconnect> {
       if (result.disconnected) widget.onChanged();
     } catch (_) {
       if (mounted) {
-        setState(() => error = 'Could not disconnect Gmail. Try again.');
+        _view.say('Could not disconnect Gmail. Try again.');
       }
     } finally {
       if (mounted) {
-        setState(() => busy = false);
+        _view.finish();
       }
     }
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(gmailDisconnectPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, GmailDisconnectView view) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       TextButton(
-        onPressed: busy ? null : disconnect,
-        child: Text(busy ? 'Verifying...' : 'Disconnect Gmail'),
+        onPressed: view.busy ? null : disconnect,
+        child: Text(view.busy ? 'Verifying...' : 'Disconnect Gmail'),
       ),
-      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
+      if (view.error.isNotEmpty)
+        OtpNotice(message: view.error, dismiss: OtpNoticeDismiss.manual),
     ],
   );
 }

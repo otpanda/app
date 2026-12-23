@@ -50,6 +50,24 @@ class Recording implements ManagementTransport {
   }
 }
 
+class GatedContacts extends Recording {
+  final reply = Completer<SessionResponse>();
+  GatedContacts() : super({});
+
+  @override
+  Future<SessionResponse> request(
+    String path,
+    String method,
+    Map<String, Object?>? body,
+  ) {
+    if (path.endsWith('contacts/list')) {
+      calls.add((path, body));
+      return reply.future;
+    }
+    return super.request(path, method, body);
+  }
+}
+
 class RevokeFails extends Recording {
   RevokeFails(super.replies);
   @override
@@ -157,6 +175,51 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  testWidgets(
+    'a retired owner cannot paint contacts or start the old invite read',
+    (t) async {
+      final old = GatedContacts();
+      final fresh = Recording({
+        '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      });
+      final key = ValueNotifier(1);
+      addTearDown(key.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: key,
+              builder: (_, epoch, _) => SharingPage(
+                key: ValueKey(epoch),
+                client: SharingClient(epoch == 1 ? old : fresh),
+                entries: entries,
+                copy: (_) async {},
+                share: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(
+        old.calls.where((c) => c.$1.endsWith('contacts/list')),
+        hasLength(1),
+      );
+      key.value = 2;
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('no-contacts')), findsOneWidget);
+      old.reply.complete(SessionResponse(200, contactsJson()));
+      await t.pumpAndSettle();
+      expect(find.text('Dana Levi'), findsNothing);
+      expect(old.calls.where((c) => c.$1.endsWith('invite/list')), isEmpty);
+      expect(
+        fresh.calls.where((c) => c.$1.endsWith('invite/list')),
+        hasLength(1),
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
   test('invitation times use viewer local fields without timezone label', () {
     final utc = DateTime.utc(2026, 11, 29, 23, 48, 55);
     final local = utc.toLocal();
@@ -1365,6 +1428,15 @@ class FakeContacts implements ContactEmailSource {
   }
 }
 
+class _DelayedContacts implements ContactEmailSource {
+  final requests = <String, Completer<List<ContactEmailSuggestion>>>{};
+  @override
+  Future<bool> needsPermission() async => false;
+  @override
+  Future<List<ContactEmailSuggestion>> suggest(String query) =>
+      (requests[query] = Completer<List<ContactEmailSuggestion>>()).future;
+}
+
 class _ThrowingContacts implements ContactEmailSource {
   @override
   Future<bool> needsPermission() => throw MissingPluginException('no host');
@@ -1428,6 +1500,37 @@ void shareByEmailTests() {
       expect(find.byKey(const Key('share-email-sent')), findsOneWidget);
       expect(find.textContaining('single-use invite'), findsOneWidget);
     });
+
+    testWidgets(
+      'late suggestions cannot replace the current query or picked address',
+      (t) async {
+        final source = _DelayedContacts();
+        final (rec, _) = await openEmail(t, source);
+        await t.tap(find.byKey(const Key('share-email-button')));
+        await t.pumpAndSettle();
+        final field = find.byKey(const Key('share-email-field'));
+        expect(source.requests.keys, ['']);
+        await t.enterText(field, 'new');
+        source.requests['']!.complete(const [
+          ContactEmailSuggestion('old@example.test', 'Old'),
+        ]);
+        await t.pump();
+        expect(find.text('Old'), findsNothing);
+        await t.pump(const Duration(milliseconds: 251));
+        source.requests['new']!.complete(const [
+          ContactEmailSuggestion('new@example.test', 'New'),
+        ]);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('suggestion-new@example.test')));
+        await t.pumpAndSettle();
+        expect(t.widget<TextField>(field).controller!.text, 'new@example.test');
+        expect(find.byKey(const Key('suggestion-list')), findsNothing);
+        expect(
+          rec.calls.where((c) => c.$1.endsWith('share-by-email')),
+          isEmpty,
+        );
+      },
+    );
 
     testWidgets('contact suggestions fill the field', (t) async {
       final source = FakeContacts(

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,6 +66,11 @@ void main() {
         t.view.physicalSize = Size(width, 900);
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.reset);
+        // Selection follows the input platform, not the test viewport.
+        debugDefaultTargetPlatformOverride = width > 700
+            ? TargetPlatform.linux
+            : TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
         await fonts(t);
         final bridge = FakeTransport(
           routes(
@@ -77,7 +83,7 @@ void main() {
                     'Amazon Web Services',
                     'Cloudflare',
                   ][i % 3],
-                  'account_name': 'abrahammurciano',
+                  'account_name': 'demo-account',
                   'capabilities': {'manage': i != 5},
                   'createdAt': 100 + i,
                 },
@@ -106,6 +112,9 @@ void main() {
           ..setPinned('e0', true);
         final theme = ThemeController(MemTheme());
         await theme.set(choice);
+        final tiles = TileDisplayPreference(MemTiles()..v = true);
+        addTearDown(tiles.dispose);
+        await tiles.load();
         await t.pumpWidget(
           RepaintBoundary(
             key: const Key('shot-root'),
@@ -118,7 +127,7 @@ void main() {
                 home: ProductShell(
                   controller: controller,
                   organization: org,
-                  showTileTags: true,
+                  tileDisplayPreference: tiles,
                   onCopyAssigned: (_) async {},
                   onCopyPrivate: (_) async {},
                   clock: () => 1000000,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -178,7 +179,7 @@ Future<Uint8List?> defaultAvatarLoader(String url) async {
 /// has loaded: the Google picture first, then Gravatar. Any failure leaves
 /// the initials. Loaded bytes are cached on disk and served from there when
 /// the network is unavailable or slow, so the photo survives offline.
-class ProfileAvatar extends StatefulWidget {
+class ProfileAvatar extends StatelessWidget {
   final String email;
   final String? googlePicture;
   final double size;
@@ -198,15 +199,59 @@ class ProfileAvatar extends StatefulWidget {
   /// Test seams: widget tests replace the network fetch and the disk cache.
   static Future<Uint8List?> Function(String url)? debugLoader;
   static AvatarStore? debugStore;
-  @override
-  State<ProfileAvatar> createState() => _ProfileAvatarState();
-}
-
-class _ProfileAvatarState extends State<ProfileAvatar> {
   static final AvatarStore? _sharedStore = createAvatarStore();
 
-  int failed = 0;
-  Uint8List? _bytes;
+  @override
+  Widget build(BuildContext context) {
+    final cache = store ?? debugStore ?? _sharedStore;
+    final fetch = loader ?? debugLoader ?? defaultAvatarLoader;
+    return _ProfileAvatarScope(
+      key: ValueKey((email, googlePicture, allowGravatar, cache, fetch)),
+      email: email,
+      googlePicture: googlePicture,
+      size: size,
+      allowGravatar: allowGravatar,
+      store: cache,
+      loader: fetch,
+    );
+  }
+}
+
+final _profilePhoto = NotifierProvider<_ProfilePhoto, Uint8List?>(
+  _ProfilePhoto.new,
+);
+
+final class _ProfilePhoto extends Notifier<Uint8List?> {
+  @override
+  Uint8List? build() => null;
+
+  void show(Uint8List? bytes) => state = bytes;
+}
+
+class _ProfileAvatarScope extends StatefulWidget {
+  const _ProfileAvatarScope({
+    super.key,
+    required this.email,
+    required this.googlePicture,
+    required this.size,
+    required this.allowGravatar,
+    required this.store,
+    required this.loader,
+  });
+  final String email;
+  final String? googlePicture;
+  final double size;
+  final bool allowGravatar;
+  final AvatarStore? store;
+  final Future<Uint8List?> Function(String) loader;
+
+  @override
+  State<_ProfileAvatarScope> createState() => _ProfileAvatarState();
+}
+
+class _ProfileAvatarState extends State<_ProfileAvatarScope> {
+  final _providers = ProviderContainer();
+  int _attempt = 0;
   int _loadEpoch = 0;
 
   List<String> get sources => [
@@ -220,27 +265,23 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
     _load();
   }
 
-  @override
-  void didUpdateWidget(ProfileAvatar old) {
-    super.didUpdateWidget(old);
-    if (old.email != widget.email ||
-        old.googlePicture != widget.googlePicture ||
-        old.allowGravatar != widget.allowGravatar) {
-      failed = 0;
-      _bytes = null;
-      _load();
-    }
-  }
-
   void _load() {
     final epoch = ++_loadEpoch;
     final list = sources;
-    if (failed >= list.length) return;
-    final url = list[failed];
+    if (_attempt >= list.length) return;
+    final url = list[_attempt];
     final key = sha256Hex(url);
-    final store = widget.store ?? ProfileAvatar.debugStore ?? _sharedStore;
+    final store = widget.store;
+    final loader = widget.loader;
+    bool current() => mounted && epoch == _loadEpoch;
     unawaited(() async {
-      final cached = await store?.read(key);
+      CachedAvatar? cached;
+      try {
+        cached = await store?.read(key);
+      } catch (_) {
+        // A cache failure should not prevent the existing network fallback.
+      }
+      if (!current()) return;
       Uint8List? bytes;
       final fresh =
           cached != null &&
@@ -250,34 +291,43 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
         bytes = cached.bytes;
       } else {
         try {
-          bytes =
-              await (widget.loader ??
-                  ProfileAvatar.debugLoader ??
-                  defaultAvatarLoader)(url);
-          if (bytes != null) {
-            unawaited(store?.write(key, bytes) ?? Future<void>.value());
-          }
+          bytes = await loader(url);
         } catch (_) {
           bytes = null;
+        }
+        if (!current()) return;
+        if (bytes != null && store != null) {
+          unawaited(store.write(key, bytes).catchError((Object _) {}));
         }
         // A stale copy still beats initials when the network cannot answer.
         bytes ??= cached?.bytes;
       }
-      if (!mounted || epoch != _loadEpoch) return;
+      if (!current()) return;
       if (bytes != null) {
-        setState(() => _bytes = bytes);
+        _providers.read(_profilePhoto.notifier).show(bytes);
       } else {
-        setState(() {
-          failed++;
-          _load();
-        });
+        ++_attempt;
+        _load();
       }
     }());
   }
 
   @override
-  Widget build(BuildContext context) {
-    final bytes = _bytes;
+  void dispose() {
+    ++_loadEpoch;
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) => _build(context, ref.watch(_profilePhoto)),
+    ),
+  );
+
+  Widget _build(BuildContext context, Uint8List? bytes) {
     return ExcludeSemantics(
       child: SizedBox(
         width: widget.size,
@@ -312,14 +362,16 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
                         child: child,
                       ),
                   errorBuilder: (context, error, stack) {
+                    final epoch = _loadEpoch;
                     WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) {
-                        setState(() {
-                          _bytes = null;
-                          failed++;
-                          _load();
-                        });
+                      if (!mounted ||
+                          epoch != _loadEpoch ||
+                          !identical(bytes, _providers.read(_profilePhoto))) {
+                        return;
                       }
+                      _providers.read(_profilePhoto.notifier).show(null);
+                      ++_attempt;
+                      _load();
                     });
                     return const SizedBox.shrink();
                   },

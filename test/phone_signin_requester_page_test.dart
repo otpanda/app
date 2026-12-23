@@ -100,6 +100,84 @@ void main() {
     },
   );
 
+  testWidgets('a start finishing in the background cannot watch or claim', (
+    t,
+  ) async {
+    final start = Completer<NativePhoneRequest>();
+    final callbacks = <void Function(String, NativePhoneRequest?)>[];
+    var stops = 0, claims = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: PhoneSigninRequesterPage(
+          start: () => start.future,
+          restart: () async {},
+          watch: (callback) {
+            callbacks.add(callback);
+            return () => stops++;
+          },
+          claim: () async {
+            claims++;
+            expect(stops, 2);
+          },
+        ),
+      ),
+    );
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    start.complete(
+      NativePhoneRequest('abcdefghijkl', 'otpda_${'A' * 55}', null, 999999999),
+    );
+    await t.pumpAndSettle();
+    expect(callbacks, isEmpty);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(callbacks, hasLength(1));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    callbacks.first('approved', null);
+    await t.pump();
+    expect(claims, 0);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    callbacks.first('approved', null);
+    await t.pump();
+    expect(claims, 0);
+    callbacks.last('approved', null);
+    await t.pumpAndSettle();
+    expect(claims, 1);
+    expect(find.text('You are signed in.'), findsOneWidget);
+  });
+
+  testWidgets(
+    'a synchronous first approval still stops its watch before claiming',
+    (t) async {
+      var stopped = false, claims = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: PhoneSigninRequesterPage(
+            start: () async => NativePhoneRequest(
+              'abcdefghijkl',
+              'otpda_${'A' * 55}',
+              null,
+              999999999,
+            ),
+            restart: () async {},
+            watch: (callback) {
+              callback('approved', null);
+              return () {
+                stopped = true;
+              };
+            },
+            claim: () async {
+              expect(stopped, isTrue);
+              claims++;
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(claims, 1);
+      expect(find.text('You are signed in.'), findsOneWidget);
+    },
+  );
+
   for (final kind in [
     'phone_update_required',
     'phone_server_update_required',

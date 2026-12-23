@@ -1,8 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'account_security/listenable_projection.dart';
 import 'service_directory.dart';
 import 'service_logo.dart';
 
@@ -139,26 +141,108 @@ class PublicServicePicker extends StatefulWidget {
   State<PublicServicePicker> createState() => _PublicServicePickerState();
 }
 
-class _PublicServicePickerState extends State<PublicServicePicker> {
-  late final Future<void> ready =
-      (widget.directory ?? ServiceDirectory.instance).ensureReady();
-  List<DirectoryService>? _rowsFor;
-  PublicServiceCatalog? _built;
+final _publicCatalogReady = FutureProvider.autoDispose
+    .family<void, ServiceDirectory>(
+      (ref, directory) => directory.ensureReady(),
+      retry: (_, _) => null,
+    );
 
-  /// The runtime directory (cache, then network, with the bundled snapshot
-  /// as its fallback). The picker never waits on the network: it opens from
-  /// the cache or snapshot and updates when a refresh lands.
-  PublicServiceCatalog catalogFor(ServiceDirectory d) {
-    if (!identical(_rowsFor, d.services) || _built == null) {
-      _rowsFor = d.services;
-      _built = PublicServiceCatalog.fromDirectory(d.services, d.fetchedAtMs);
-    }
-    return _built!;
+final _publicDirectoryRows = Provider.autoDispose
+    .family<({List<DirectoryService> rows, int fetchedAt}), ServiceDirectory>(
+      (ref, directory) => watchProjection(
+        ref,
+        directory,
+        () => (rows: directory.services, fetchedAt: directory.fetchedAtMs),
+      ),
+    );
+
+final _publicDirectoryCatalog = Provider.autoDispose
+    .family<PublicServiceCatalog, ServiceDirectory>((ref, directory) {
+      final rows = ref.watch(_publicDirectoryRows(directory));
+      return PublicServiceCatalog.fromDirectory(rows.rows, rows.fetchedAt);
+    });
+
+final _publicDirectoryQuery = NotifierProvider<_PublicDirectoryQuery, String>(
+  _PublicDirectoryQuery.new,
+);
+
+final class _PublicDirectoryQuery extends Notifier<String> {
+  @override
+  String build() => '';
+  void update(String value) => state = value;
+}
+
+typedef _PickerFrame = ({
+  DateTime checked,
+  bool loading,
+  bool available,
+  bool emptyQuery,
+  List<PublicService> results,
+});
+
+final _publicPickerFrame = Provider.autoDispose
+    .family<_PickerFrame, ServiceDirectory>((ref, directory) {
+      final ready = ref.watch(_publicCatalogReady(directory));
+      final catalog = ref.watch(_publicDirectoryCatalog(directory));
+      final query = ref.watch(_publicDirectoryQuery);
+      return (
+        checked: DateTime.fromMillisecondsSinceEpoch(
+          catalog.fetchedAt,
+          isUtc: true,
+        ),
+        loading: ready.isLoading,
+        available: catalog.services.isNotEmpty,
+        emptyQuery: query.trim().isEmpty,
+        results: catalog.search(query),
+      );
+    });
+
+class _PublicServicePickerState extends State<PublicServicePicker> {
+  final _providers = ProviderContainer();
+  ServiceDirectory get _directory =>
+      widget.directory ?? ServiceDirectory.instance;
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
   }
 
-  String query = '';
+  void _choose(ServiceDirectory directory, PublicService service) {
+    if (!mounted ||
+        !identical(directory, _directory) ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    final view = _providers.read(_publicPickerFrame(directory));
+    if (!view.loading &&
+        view.results.any(
+          (row) => row.id == service.id && row.name == service.name,
+        )) {
+      Navigator.pop(context, service);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final directory = _directory;
+        return _build(
+          context,
+          directory,
+          ref.watch(_publicPickerFrame(directory)),
+        );
+      },
+    ),
+  );
+
+  Widget _build(
+    BuildContext context,
+    ServiceDirectory directory,
+    _PickerFrame view,
+  ) => AlertDialog(
     constraints: const BoxConstraints(maxWidth: 520),
     title: Row(
       children: [
@@ -186,63 +270,49 @@ class _PublicServicePickerState extends State<PublicServicePicker> {
             decoration: const InputDecoration(
               labelText: 'Service name or website',
             ),
-            onChanged: (value) => setState(() => query = value),
+            onChanged: _providers.read(_publicDirectoryQuery.notifier).update,
           ),
           Expanded(
-            child: FutureBuilder<void>(
-              future: ready,
-              builder: (context, snapshot) {
-                final dir = widget.directory ?? ServiceDirectory.instance;
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final data = catalogFor(dir);
-                if (data.services.isEmpty) {
-                  return const Text(
+            child: view.loading
+                ? const Center(child: CircularProgressIndicator())
+                : !view.available
+                ? const Text(
                     'Catalog unavailable. Close this picker and enter a custom label.',
-                  );
-                }
-                return ListenableBuilder(
-                  listenable: dir,
-                  builder: (context, _) {
-                    final results = catalogFor(dir).search(query);
-                    return ListView(
-                      children: [
-                        if (query.trim().isEmpty)
-                          const Text(
-                            'Type to search. You can always use a custom label instead.',
-                          ),
-                        if (query.trim().isNotEmpty && results.isEmpty)
-                          const Text(
-                            'No matching service. Close this picker to use a custom label.',
-                          ),
-                        for (final service in results)
-                          ListTile(
-                            leading: ServiceAvatar(
-                              service: service.name,
-                              serviceId: service.id,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainer,
-                              ink: Theme.of(context).colorScheme.onSurface,
-                            ),
-                            title: Text(service.name),
-                            subtitle: Text(service.host),
-                            onTap: () => Navigator.pop(context, service),
-                          ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Snapshot checked ${DateTime.fromMillisecondsSinceEpoch(catalogFor(dir).fetchedAt, isUtc: true).toIso8601String().substring(0, 10)} UTC. Not proof of current service support.',
-                        ),
+                  )
+                : ListView(
+                    children: [
+                      if (view.emptyQuery)
                         const Text(
-                          'Data sourced from 2FA Directory by 2factorauth. MIT license. https://2fa.directory',
+                          'Type to search. You can always use a custom label instead.',
                         ),
-                      ],
-                    );
-                  },
-                );
-              },
-            ),
+                      if (!view.emptyQuery && view.results.isEmpty)
+                        const Text(
+                          'No matching service. Close this picker to use a custom label.',
+                        ),
+                      for (final service in view.results)
+                        ListTile(
+                          leading: ServiceAvatar(
+                            directory: directory,
+                            service: service.name,
+                            serviceId: service.id,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainer,
+                            ink: Theme.of(context).colorScheme.onSurface,
+                          ),
+                          title: Text(service.name),
+                          subtitle: Text(service.host),
+                          onTap: () => _choose(directory, service),
+                        ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Snapshot checked ${view.checked.toIso8601String().substring(0, 10)} UTC. Not proof of current service support.',
+                      ),
+                      const Text(
+                        'Data sourced from 2FA Directory by 2factorauth. MIT license. https://2fa.directory',
+                      ),
+                    ],
+                  ),
           ),
         ],
       ),

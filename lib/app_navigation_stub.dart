@@ -1,13 +1,12 @@
-/// Native navigation keeps the same allowlisted page identifiers.
-class AppNavigation {
-  String current = 'codes';
-  void Function()? onChange;
-  void go(String route) {
-    current = route;
-    onChange?.call();
-  }
+import 'package:flutter/foundation.dart';
 
-  void dispose() {
-    onChange = null;
+/// Native navigation keeps the same allowlisted page identifiers.
+class AppNavigation extends ChangeNotifier {
+  String _current = 'codes';
+  String get current => _current;
+  void go(String route) {
+    if (route == _current) return;
+    _current = route;
+    notifyListeners();
   }
 }

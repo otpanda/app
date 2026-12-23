@@ -295,6 +295,60 @@ void main() {
       expect(p.checks, 5);
     },
   );
+  testWidgets('the first frame after session change hides the unlocked child', (
+    t,
+  ) async {
+    final p = Fake()..saved = true;
+    final c = LocalLockController(p);
+    await t.pumpWidget(
+      MaterialApp(
+        builder: (_, child) =>
+            NativeAppLock(controller: c, autoUnlock: false, child: child!),
+        home: const Scaffold(body: Text('bound-private-code')),
+      ),
+    );
+    await t.pump();
+    expect(find.text('bound-private-code'), findsNothing);
+    await c.unlock();
+    await t.pump();
+    expect(find.text('bound-private-code'), findsOneWidget);
+    c.sessionChanged();
+    await t.pump();
+    expect(find.text('bound-private-code'), findsNothing);
+    expect(find.text('OTPanda is locked'), findsOneWidget);
+    expect(p.checks, 1);
+    await t.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
+  testWidgets(
+    'controller replacement keeps content offstage and only prompts the new owner',
+    (t) async {
+      final old = Fake(),
+          next = Fake()
+            ..saved = true
+            ..allow = false;
+      final a = LocalLockController(old), b = LocalLockController(next);
+      Widget host(LocalLockController c) => MaterialApp(
+        builder: (_, child) => NativeAppLock(controller: c, child: child!),
+        home: const Scaffold(body: Text('private-on-replace')),
+      );
+      await t.pumpWidget(host(a));
+      await t.pumpAndSettle();
+      expect(find.text('private-on-replace'), findsOneWidget);
+      await t.pumpWidget(host(b));
+      expect(find.text('private-on-replace'), findsNothing);
+      await t.pumpAndSettle();
+      expect(find.text('private-on-replace'), findsNothing);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(old.checks, 0);
+      expect(next.checks, 1);
+      await t.pumpWidget(const SizedBox());
+      a.dispose();
+      b.dispose();
+    },
+  );
+
   test(
     'cold enabled starts locked; failed settings read fails closed',
     () async {

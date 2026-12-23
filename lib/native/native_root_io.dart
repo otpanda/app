@@ -18,6 +18,7 @@ import '../offline_totp/seed_install_id.dart';
 import '../offline_totp/seed_install_id_channel.dart';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 
 import '../offline_totp/android_wrapping_key_store.dart';
@@ -230,6 +231,34 @@ typedef _OfflineSettingScope = ({
   String namespace,
   String path,
 });
+
+final _androidBootReady = NotifierProvider<_AndroidBootReady, bool>(
+  _AndroidBootReady.new,
+);
+
+final class _AndroidBootReady extends Notifier<bool> {
+  @override
+  bool build() => false;
+  void reveal() => state = true;
+}
+
+typedef _AndroidWorkspaceChrome = ({
+  bool canSetUpOffline,
+  bool canDisableOffline,
+  bool hasSessionIdentity,
+  (int, String) routeBinding,
+  (int, String, String?) offlineSettingBinding,
+});
+
+final _androidReadWorkspaceChrome =
+    Provider<_AndroidWorkspaceChrome Function()>(
+      (ref) => throw StateError('Android root scope required'),
+      dependencies: const [],
+    );
+final _androidWorkspaceChrome = Provider<_AndroidWorkspaceChrome>(
+  (ref) => ref.watch(_androidReadWorkspaceChrome)(),
+  dependencies: [_androidReadWorkspaceChrome],
+);
 
 class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeSessionController controller;
@@ -1319,7 +1348,32 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   final passkeys = AndroidPasskeySource();
-  bool ready = false;
+  late final _rootPresentation = ProviderContainer(
+    overrides: [
+      _androidReadWorkspaceChrome.overrideWithValue(_readWorkspaceChrome),
+    ],
+  );
+
+  _AndroidWorkspaceChrome _readWorkspaceChrome() => (
+    canSetUpOffline:
+        controller.phase == NativeSessionPhase.signedIn &&
+        _onlineOwner != null &&
+        !workspace.offlineView &&
+        (offlineEnrollment.enabled ||
+            (_eligibleLogoutSuccessor?.identity == controller.identityEpoch &&
+                _eligibleLogoutSuccessor?.owner == _onlineOwner) ||
+            (workspace.uploadOnly && offlineRuntime.snapshot != null)) &&
+        !_signingOut,
+    canDisableOffline: _boundOffScope != null,
+    hasSessionIdentity: controller.session != null,
+    routeBinding: (controller.identityEpoch, localLock.lockGeneration),
+    offlineSettingBinding: (
+      controller.identityEpoch,
+      localLock.lockGeneration,
+      offlineEnrollment.owner,
+    ),
+  );
+
   bool _importForeground = true;
   int _foregroundGeneration = 0;
 
@@ -1777,7 +1831,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           unawaited(statusNative.retryPending().catchError((Object _) {}));
           _lockChanged();
         }
-        setState(() => ready = true);
+        _rootPresentation.read(_androidBootReady.notifier).reveal();
+        setState(() {});
       }
     });
   }
@@ -1878,6 +1933,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _rootPresentation.dispose();
     _qualificationHttp?.close();
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_maybeRecover);
@@ -1910,7 +1966,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => ready
+  Widget build(BuildContext context) =>
+      _rootPresentation.read(_androidBootReady)
       ? NativeApp(
           navigatorObservers: [lockNavigation],
           appWrapper: (context, child) =>
@@ -2038,20 +2095,26 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   },
                 );
               }
+              // Workspace proof can change without replacing this native
+              // route. Re-read the display projection in the current frame;
+              // mutations below still validate against live native authority.
+              _rootPresentation.invalidate(_androidWorkspaceChrome);
+              final chrome = _rootPresentation.read(_androidWorkspaceChrome);
+              final transferDevice = session?.deviceId;
               final page = BrowserAccountPage(
                 clock: widget.workspaceClock,
                 // Android retries automatically; its bridge has no manual restore.
                 showManualSettingsRestore: !Platform.isAndroid,
-                pendingSignIns: session == null
+                pendingSignIns: !chrome.hasSessionIdentity
                     ? null
                     : ClientSecondFactorPending(
-                        key: ValueKey((identityEpoch, lockGeneration)),
+                        key: ValueKey(chrome.routeBinding),
                         approver: bridge,
                         realtime: bridge,
                       ),
                 bridge: bridge,
-                sharingIdentity: (identityEpoch, lockGeneration),
-                sharingClient: session == null
+                sharingIdentity: chrome.routeBinding,
+                sharingClient: !chrome.hasSessionIdentity
                     ? null
                     : SharingClient(
                         BoundSharingTransport(
@@ -2060,11 +2123,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         ),
                       ),
                 importSaver: _importCoordinator,
-                transferPageBuilder: session == null
+                transferPageBuilder:
+                    !chrome.hasSessionIdentity || transferDevice == null
                     ? null
                     : (existing, refresh) => VerifiedImportFlow(
-                        key: ValueKey((identityEpoch, lockGeneration)),
-                        deviceId: session.deviceId,
+                        key: ValueKey(chrome.routeBinding),
+                        deviceId: transferDevice,
                         coordinator: _importCoordinator,
                         existing: existing,
                         onSaved: refresh,
@@ -2081,7 +2145,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                         post: bridge.transferPost,
                         journal: ChannelImportJournal(),
                         exportPage: NativeExportFlow(
-                          deviceId: session.deviceId,
+                          deviceId: transferDevice,
                           current: exportCurrent,
                           readSession: () async {
                             final r = await bridge.read('/v1/manage/session');
@@ -2224,26 +2288,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   controller: localLock,
                 ),
                 localSecuritySetting: NativeOfflineSetting(
-                  key: ValueKey((
-                    controller.identityEpoch,
-                    localLock.lockGeneration,
-                    offlineEnrollment.owner,
-                  )),
+                  key: ValueKey(chrome.offlineSettingBinding),
                   readinessIdentity: _offlineSettingScope,
                   enrollment: offlineEnrollment,
-                  canSetUp:
-                      controller.phase == NativeSessionPhase.signedIn &&
-                      _onlineOwner != null &&
-                      !workspace.offlineView &&
-                      (offlineEnrollment.enabled ||
-                          (_eligibleLogoutSuccessor?.identity ==
-                                  controller.identityEpoch &&
-                              _eligibleLogoutSuccessor?.owner ==
-                                  _onlineOwner) ||
-                          (workspace.uploadOnly &&
-                              offlineRuntime.snapshot != null)) &&
-                      !_signingOut,
-                  canDisable: _boundOffScope != null,
+                  canSetUp: chrome.canSetUpOffline,
+                  canDisable: chrome.canDisableOffline,
                   captureDisable: _captureOfflineDisable,
                   readiness: _readOfflineSetting,
                   readinessChanges: _offlineSettingChanges,

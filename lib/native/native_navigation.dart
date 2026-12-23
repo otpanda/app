@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 class NativeNavigationHistory extends ChangeNotifier {
@@ -35,24 +36,64 @@ class NativeNavigation extends StatefulWidget {
   State<NativeNavigation> createState() => _NativeNavigationState();
 }
 
+final _nativeRoutePresentation =
+    Provider.family<({String route, bool atRoot}), NativeNavigationHistory>(
+      (ref, history) => (route: history.route, atRoot: history.atRoot),
+    );
+
 class _NativeNavigationState extends State<NativeNavigation> {
-  late final NativeNavigationHistory history =
-      widget.history ?? NativeNavigationHistory();
+  ProviderContainer _providers = ProviderContainer();
+  late NativeNavigationHistory history;
+
+  @override
+  void initState() {
+    super.initState();
+    _bindHistory();
+  }
+
+  void _bindHistory() {
+    history = widget.history ?? NativeNavigationHistory();
+    history.addListener(_changed);
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    _providers.invalidate(_nativeRoutePresentation(history));
+    setState(() {});
+  }
+
+  @override
+  void didUpdateWidget(NativeNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.history, widget.history)) return;
+    history.removeListener(_changed);
+    if (oldWidget.history == null) history.dispose();
+    _providers.dispose();
+    _providers = ProviderContainer();
+    _bindHistory();
+  }
+
   @override
   void dispose() {
+    history.removeListener(_changed);
     if (widget.history == null) history.dispose();
+    _providers.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: history,
-    builder: (context, _) => PopScope(
-      canPop: history.atRoot,
+  Widget build(BuildContext context) {
+    final source = history;
+    final view = _providers.read(_nativeRoutePresentation(source));
+    bool current() => mounted && identical(history, source);
+    return PopScope(
+      canPop: view.atRoot,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) history.back();
+        if (!didPop && current()) source.back();
       },
-      child: widget.builder(context, history.route, history.navigate),
-    ),
-  );
+      child: widget.builder(context, view.route, (route) {
+        if (current()) source.navigate(route);
+      }),
+    );
+  }
 }

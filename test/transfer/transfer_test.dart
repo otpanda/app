@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -320,6 +325,182 @@ void main() {
     });
   }
 
+  testWidgets(
+    'uncertain import can check the exact attempt but cannot send twice',
+    (t) async {
+      final saver = _DeferredRecoverySaver();
+      final model = ImportReviewModel(
+        [acct('one'), acct('two')],
+        existing: {('Example', 'one')},
+      );
+      await t.pumpWidget(app(ImportReviewPage(model: model, saver: saver)));
+      final button = find.widgetWithText(FilledButton, 'Import 1 account');
+      final submit = t.widget<FilledButton>(button).onPressed!;
+      final oldChoice = t
+          .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
+          .first
+          .onChanged!;
+      submit();
+      submit();
+      oldChoice(true);
+      await t.pump();
+      expect(saver.saved.single.map((a) => a.accountName), ['two']);
+      saver.response.complete(ImportSaveOutcome.unknown);
+      await t.pumpAndSettle();
+      expect(find.textContaining('could not confirm'), findsOneWidget);
+      expect(
+        t
+            .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
+            .every((w) => w.onChanged == null),
+        isTrue,
+      );
+      final check = t
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Check recovery'),
+          )
+          .onPressed!;
+      check();
+      check();
+      await t.pumpAndSettle();
+      expect(saver.checks, 1);
+      expect(saver.saved, hasLength(1));
+      expect(find.textContaining('Nothing was saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets('uncertain import without recovery never resubmits', (t) async {
+    final saver = FakeSaver(outcome: ImportSaveOutcome.unknown);
+    await t.pumpWidget(
+      app(
+        ImportReviewPage(model: ImportReviewModel([acct('one')]), saver: saver),
+      ),
+    );
+    final submit = t
+        .widget<FilledButton>(
+          find.widgetWithText(FilledButton, 'Import 1 account'),
+        )
+        .onPressed!;
+    submit();
+    await t.pumpAndSettle();
+    submit();
+    await t.pumpAndSettle();
+    expect(saver.saved, hasLength(1));
+    expect(
+      t
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Recovery unavailable'),
+          )
+          .onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'a former review cannot change a replacement while its save completes',
+    (t) async {
+      final prior = _DeferredRecoverySaver(), next = FakeSaver();
+      await t.pumpWidget(
+        app(
+          ImportReviewPage(
+            model: ImportReviewModel([acct('old')]),
+            saver: prior,
+          ),
+        ),
+      );
+      await t.tap(find.text('Import 1 account'));
+      await t.pump();
+      await t.pumpWidget(
+        app(
+          ImportReviewPage(
+            model: ImportReviewModel([acct('new')]),
+            saver: next,
+          ),
+        ),
+      );
+      await t.pump();
+      prior.response.complete(ImportSaveOutcome.saved);
+      await t.pumpAndSettle();
+      expect(find.textContaining('new'), findsOneWidget);
+      expect(find.text('Import 1 account'), findsOneWidget);
+      expect(next.saved, isEmpty);
+      expect(prior.acknowledgements, 0);
+    },
+  );
+
+  testWidgets(
+    'review screenshot shows a skipped duplicate and the safe selected count',
+    (t) async {
+      final dir = Platform.environment['SCREENSHOT_DIR'];
+      t.view.physicalSize = const Size(390, 740);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      if (dir != null) {
+        await t.runAsync(() async {
+          for (final (family, weights) in [
+            ('Figtree', ['400', '500', '600', '700']),
+            ('BricolageGrotesque', ['700', '800']),
+          ]) {
+            final font = FontLoader(family);
+            for (final weight in weights) {
+              font.addFont(
+                Future.value(
+                  ByteData.sublistView(
+                    File('assets/fonts/$family-$weight.ttf').readAsBytesSync(),
+                  ),
+                ),
+              );
+            }
+            await font.load();
+          }
+          final root = Platform.environment['FLUTTER_ROOT'];
+          final path = File(
+            '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+          );
+          if (path.existsSync()) {
+            await (FontLoader('MaterialIcons')..addFont(
+                  Future.value(ByteData.sublistView(path.readAsBytesSync())),
+                ))
+                .load();
+          }
+        });
+      }
+      final capture = GlobalKey();
+      await t.pumpWidget(
+        app(
+          RepaintBoundary(
+            key: capture,
+            child: ImportReviewPage(
+              model: ImportReviewModel(
+                [
+                  acct('demo@example.test'),
+                  acct('test@example.test', period: 60),
+                ],
+                existing: {('Example', 'demo@example.test')},
+              ),
+              saver: FakeSaver(),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Possible duplicate'), findsOneWidget);
+      expect(find.text('Import 1 account'), findsOneWidget);
+      if (dir != null) {
+        await t.runAsync(() async {
+          final render =
+              capture.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary;
+          final image = await render.toImage();
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          File('$dir/otp669-transfer-review.png').writeAsBytesSync(
+            bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+          );
+          image.dispose();
+        });
+      }
+    },
+  );
+
   testWidgets('review lists skipped entries and assumed parameters', (t) async {
     final o = ImportOutcome(
       [acct('one').withParameters()],
@@ -337,6 +518,33 @@ void main() {
     expect(find.textContaining('1 entry cannot be imported'), findsOneWidget);
     expect(find.textContaining('Bank (me): counter-based'), findsOneWidget);
   });
+}
+
+class _DeferredRecoverySaver extends FakeSaver
+    implements RecoverableImportSaver, ImportAcknowledgementSource {
+  final response = Completer<ImportSaveOutcome>();
+  int checks = 0, acknowledgements = 0;
+
+  @override
+  Future<ImportSaveOutcome> save(List<OtpAccount> accounts) {
+    saved.add(accounts);
+    return response.future;
+  }
+
+  @override
+  Future<ImportSaveOutcome> reconcile() async {
+    checks++;
+    return ImportSaveOutcome.notSaved;
+  }
+
+  @override
+  Future<bool> acknowledgeShown() async {
+    acknowledgements++;
+    return true;
+  }
+
+  @override
+  Future<bool> Function() captureShownAcknowledgement() => acknowledgeShown;
 }
 
 class ThrowingAckSaver extends FakeSaver

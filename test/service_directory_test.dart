@@ -787,6 +787,31 @@ void main() {
       expect(t.getSize(find.byType(ServiceAvatar)), const Size(36, 36));
     });
 
+    testWidgets('a late logo cannot replace a newly unmatched service', (
+      t,
+    ) async {
+      final gate = Completer<void>();
+      final d = ServiceDirectory(
+        client: () => MockClient((r) async {
+          if (r.url.toString() == directoryCatalogUrl) {
+            return http.Response(catalog, 200);
+          }
+          await gate.future;
+          return okSvg(svg);
+        }),
+        store: MemStore(),
+        bundledText: noBundle,
+      );
+      await t.runAsync(d.ensureLoaded);
+      await pump(t, d, 'Github');
+      expect(find.text('G'), findsOneWidget);
+      await pump(t, d, 'No match');
+      gate.complete();
+      await settle(t);
+      expect(find.text('N'), findsOneWidget);
+      expect(find.byType(SvgPicture), findsNothing);
+    });
+
     testWidgets('unknown, ambiguous and failing logos stay as the letter', (
       t,
     ) async {

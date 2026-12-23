@@ -25,6 +25,7 @@ import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/service_logo.dart';
 import 'package:otpanda_client/session_contract.dart';
+import 'package:otpanda_client/tile_display_preference.dart';
 
 class _NullAvatarStore implements AvatarStore {
   const _NullAvatarStore();
@@ -147,8 +148,10 @@ Future<void> pump(
   bool assignmentEnabled = false,
   bool entryEditEnabled = true,
   CopyHintStore? copyHintStore,
+  Future<void> Function(ReceivedCode)? onCopyAssigned,
   OrganizationStore? organization,
   bool showTags = false,
+  TileDisplayPreference? tileDisplayPreference,
   String? navigation,
   ValueChanged<String>? onNavigate,
   ValueChanged<Set<String>>? onShareEntries,
@@ -156,12 +159,13 @@ Future<void> pump(
   Future<TagSaveResult> Function()? saveQuietly,
   Future<bool> Function()? save,
   bool panelScope = false,
+  int Function()? clock,
 }) async {
   t.view.physicalSize = const Size(360, 800);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.resetPhysicalSize);
   addTearDown(t.view.resetDevicePixelRatio);
-  final controller = ReadWorkspaceController(bridge: tr, clock: () => now);
+  final controller = ReadWorkspaceController(bridge: tr, clock: clock ?? () => now);
   addTearDown(controller.dispose);
   await controller.refresh();
   await t.pumpWidget(
@@ -181,12 +185,13 @@ Future<void> pump(
         saveOrganizationQuietly: saveQuietly == null ? null : (_) => saveQuietly(),
           saveOrganization: save == null ? null : (_) => save(),
         showTileTags: showTags,
+        tileDisplayPreference: tileDisplayPreference,
         copyHintStore: copyHintStore,
         assignmentEnabled: assignmentEnabled,
         entryEditEnabled: entryEditEnabled,
-        onCopyAssigned: (_) async {},
+        onCopyAssigned: onCopyAssigned ?? (_) async {},
         onCopyPrivate: (_) async {},
-        clock: () => now,
+        clock: clock ?? () => now,
           onSignedOut: () {},
         ),
       ),
@@ -198,7 +203,51 @@ Future<void> pump(
 Widget maybeScope(bool panelScope, Widget child) =>
     panelScope ? AdaptivePanelScope(child: child) : child;
 
+class _DeviceTagsStore implements TileDisplayStore {
+  var saved = false;
+  var fail = false;
+  Completer<void>? saveGate;
+
+  @override
+  Future<bool> showTags() async => saved;
+
+  @override
+  Future<void> setShowTags(bool enabled) async {
+    await saveGate?.future;
+    if (fail) throw StateError('not saved');
+    saved = enabled;
+  }
+}
+
 void main() {
+  testWidgets('Codes tag rows follow only the committed device preference', (t) async {
+    final storage = _DeviceTagsStore();
+    final pref = TileDisplayPreference(storage);
+    addTearDown(pref.dispose);
+    final org = OrganizationStore();
+    final tr = FakeTransport(routes(entries: [
+      {'entry_id': 'alpha', 'service_name': 'Example', 'account_name': 'demo', 'capabilities': {'manage': true}},
+    ]));
+    await pump(t, tr, organization: org, tileDisplayPreference: pref);
+    expect(find.text('Add tags'), findsNothing);
+    storage.saveGate = Completer<void>();
+    final write = pref.setShowTags(true);
+    await t.pump();
+    expect(find.text('Add tags'), findsNothing);
+    storage.saveGate!.complete();
+    await write;
+    await t.pumpAndSettle();
+    expect(find.text('Add tags'), findsOneWidget);
+    storage.fail = true;
+    await expectLater(pref.setShowTags(false), throwsStateError);
+    await t.pumpAndSettle();
+    expect(find.text('Add tags'), findsOneWidget);
+    storage.fail = false;
+    await pref.setShowTags(false);
+    await t.pumpAndSettle();
+    expect(find.text('Add tags'), findsNothing);
+  });
+
   for (final width in [320.0, 360.0, 390.0, 391.0, 412.0, 430.0, 1100.0, 1920.0]) {
     testWidgets(
       'Share remains beside Delete at $width and preserves exact selection',
@@ -360,6 +409,20 @@ void main() {
       await t.tap(find.byTooltip('Details'));
       await t.pumpAndSettle();
       expect(find.byType(AccountDetailsPage), findsOneWidget);
+      final screenshotDir = Platform.environment['SCREENSHOT_DIR'];
+      if (screenshotDir != null) {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('$screenshotDir/codes-details-$width.png').writeAsBytes(
+            data!.buffer.asUint8List(),
+          );
+          image.dispose();
+        });
+      }
       if (adaptivePanelModeFor(width) == AdaptivePanelMode.docked) {
         // Very wide: docked, no overlay, main content stays interactive.
         expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
@@ -426,6 +489,72 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(AccountDetailsPage), findsOneWidget);
     expect(find.text('Docked body'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('docked panel keeps its draft and current barrier on resize', (
+    t,
+  ) async {
+    await pump(t, FakeTransport(routes()), panelScope: true);
+    t.view.physicalSize = const Size(1920, 800);
+    await t.pump();
+    final host = AdaptivePanelScope.maybeOf(
+      t.element(find.byType(ProductShell)),
+      listen: false,
+    )!;
+    Future<void> settle() async {
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+    }
+
+    const field = Key('dock-draft');
+    final first = host.open<String>(
+      (_) => const AdaptivePanel(
+        title: 'Keep this panel open',
+        child: TextField(key: field),
+      ),
+      dismissible: false,
+    );
+    await settle();
+    expect(find.byKey(const Key('details-right-panel')), findsOneWidget);
+    await t.enterText(find.byKey(field), 'Synthetic draft');
+    t.view.physicalSize = const Size(1100, 800);
+    await settle();
+    expect(find.byKey(const Key('adaptive-side-panel')), findsOneWidget);
+    await t.tapAt(const Offset(20, 400));
+    await settle();
+    expect(find.text('Synthetic draft'), findsOneWidget);
+    final dir = Platform.environment['SCREENSHOT_DIR'];
+    if (dir != null) {
+      final boundary = t.renderObject<RenderRepaintBoundary>(
+        find.byType(RepaintBoundary).first,
+      );
+      await t.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('$dir/riverpod-docked-panel-resized.png').writeAsBytes(
+            data!.buffer.asUint8List(),
+          );
+        } finally {
+          image.dispose();
+        }
+      });
+    }
+    final second = host.open<String>(
+      (_) => const AdaptivePanel(
+        title: 'Replacement panel',
+        child: Text('New panel body'),
+      ),
+    );
+    await settle();
+    expect(await first, isNull);
+    expect(find.text('Synthetic draft'), findsNothing);
+    expect(find.text('New panel body'), findsOneWidget);
+    await t.tapAt(const Offset(20, 400));
+    await settle();
+    expect(find.text('New panel body'), findsNothing);
+    expect(await second, isNull);
     expect(t.takeException(), isNull);
   });
 
@@ -537,6 +666,69 @@ void main() {
       expect(tr.calls2, isEmpty);
     },
   );
+  testWidgets(
+    'a controlled detail route never reuses a replacement workspace',
+    (t) async {
+      ReadWorkspaceController workspace(String service) =>
+          ReadWorkspaceController(
+            bridge: FakeTransport(
+              routes(
+                entries: [
+                  {
+                    'entry_id': 'a',
+                    'service_name': service,
+                    'account_name': 'me',
+                    'capabilities': {'manage': true},
+                  },
+                ],
+              ),
+            ),
+            clock: () => now,
+          );
+      final first = workspace('Original service');
+      final replacement = workspace('Replacement service');
+      addTearDown(first.dispose);
+      addTearDown(replacement.dispose);
+      await first.refresh();
+      await replacement.refresh();
+      final log = <String>[];
+      Future<void> mount(
+        ReadWorkspaceController controller,
+        String route,
+      ) async {
+        await t.pumpWidget(
+          MaterialApp(
+            home: ProductShell(
+              controller: controller,
+              navigation: route,
+              onNavigate: log.add,
+              onSignedOut: () {},
+              onCopyAssigned: (_) async {},
+              onCopyPrivate: (_) async {},
+              clock: () => now,
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      await mount(first, 'accounts/YQ');
+      final detail = find.byKey(const Key('account-details'));
+      expect(detail, findsOneWidget);
+      await mount(replacement, 'accounts/YQ');
+      expect(detail, findsNothing);
+      expect(log, ['codes']);
+      await mount(replacement, 'codes');
+      await mount(replacement, 'accounts/YQ');
+      expect(detail, findsOneWidget);
+      expect(
+        find.descendant(of: detail, matching: find.text('Replacement service')),
+        findsWidgets,
+      );
+      expect(log, ['codes']);
+    },
+  );
+
   testWidgets('missing routed account returns home once after completed load', (
     t,
   ) async {
@@ -625,8 +817,22 @@ void main() {
           ],
         ),
       );
-      await pump(t, tr, copyHintStore: pref);
+      var allowCopy = false;
+      await pump(
+        t,
+        tr,
+        copyHintStore: pref,
+        onCopyAssigned: (_) async {
+          if (!allowCopy) throw StateError('test clipboard unavailable');
+        },
+      );
       expect(find.text('Tap a card to copy'), findsOneWidget);
+      await t.tap(find.text('Acme'));
+      await t.pump();
+      expect(find.text('Copied'), findsNothing);
+      expect(find.text('Tap a card to copy'), findsOneWidget);
+      expect(pref.seen, isFalse);
+      allowCopy = true;
       await t.tap(find.text('Acme'));
       await t.pump();
       expect(find.text('Copied'), findsOneWidget);
@@ -638,6 +844,104 @@ void main() {
       expect(find.text('Tap a card to copy'), findsNothing);
     },
   );
+
+  testWidgets('rapid copies show only the latest tile for its full interval', (
+    t,
+  ) async {
+    final tr = FakeTransport(
+      routes(
+        entries: [
+          for (final id in ['Alpha', 'Beta'])
+            {
+              'entry_id': id,
+              'service_name': id,
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+        ],
+        codes: [
+          {
+            'entryId': 'Alpha',
+            'code': '123456',
+            'receivedAt': now - 1,
+            'expiresAt': now + 60000,
+          },
+          {
+            'entryId': 'Beta',
+            'code': '654321',
+            'receivedAt': now - 1,
+            'expiresAt': now + 60000,
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, copyHintStore: TestCopyHint());
+    Finder copiedOn(String service) => find.descendant(
+      of: find.ancestor(of: find.text(service), matching: find.byType(Card)),
+      matching: find.text('Copied'),
+    );
+    await t.tap(find.text('Alpha'));
+    await t.pump();
+    expect(copiedOn('Alpha'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 900));
+    await t.tap(find.text('Beta'));
+    await t.pump();
+    expect(copiedOn('Alpha'), findsNothing);
+    expect(copiedOn('Beta'), findsOneWidget);
+    final screenshotDir = Platform.environment['SCREENSHOT_DIR'];
+    if (screenshotDir != null) {
+      await t.runAsync(() async {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('$screenshotDir/codes-copy-feedback.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.pump(const Duration(milliseconds: 600));
+    expect(copiedOn('Beta'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 800));
+    expect(find.text('Copied'), findsNothing);
+  });
+
+  testWidgets('stale preference read cannot reopen tutorial after copy', (
+    t,
+  ) async {
+    final pref = _DelayedCopyHint();
+    final tr = FakeTransport(
+      routes(
+        entries: [
+          {
+            'entry_id': 'e',
+            'service_name': 'Acme',
+            'account_name': 'me',
+            'capabilities': {'manage': true},
+          },
+        ],
+        codes: [
+          {
+            'entryId': 'e',
+            'code': '123456',
+            'receivedAt': now - 1,
+            'expiresAt': now + 60000,
+          },
+        ],
+      ),
+    );
+    await pump(t, tr, copyHintStore: pref);
+    expect(find.byKey(const Key('copy-tutorial-banner')), findsNothing);
+    await t.tap(find.text('Acme'));
+    await t.pump();
+    expect(find.text('Copied'), findsOneWidget);
+    expect(pref.seen, isTrue);
+    pref.read.complete(false);
+    await t.pump(const Duration(milliseconds: 1400));
+    expect(find.text('Copied'), findsNothing);
+    expect(find.byKey(const Key('copy-tutorial-banner')), findsNothing);
+  });
 
   testWidgets('tutorial can be dismissed and stays dismissed on this device', (
     t,
@@ -1154,7 +1458,18 @@ void main() {
       await t.pump();
       await t.tap(find.byTooltip('Create tag'));
       await t.pumpAndSettle();
-      expect(find.text('Work'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Work'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Work'),
+        findsNWidgets(2),
+        reason: 'the tile also updates while the dialog is open',
+      );
       expect(org.preferencesFor('a').tagIds, isNotEmpty, reason: 'saved at once');
       expect(find.text('Apply'), findsNothing);
       expect(find.text('Cancel'), findsNothing);
@@ -1415,6 +1730,61 @@ void main() {
       lessThan(t.getTopLeft(find.text('111 111')).dy),
     );
   });
+
+  testWidgets(
+    'New arrivals fades at the display boundary without rereading',
+    (t) async {
+      var time = now;
+      final tr = FakeTransport(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Example',
+              'account_name': 'demo@example.test',
+              'capabilities': {'manage': true},
+            },
+          ],
+          codes: [
+            {
+              'entryId': 'a',
+              'code': '654321',
+              'receivedAt': now - 119500,
+              'expiresAt': now + 60000,
+            },
+          ],
+        ),
+      );
+      await pump(t, tr, clock: () => time);
+      final reads = tr.calls;
+      expect(find.text('New arrivals'), findsOneWidget);
+      time = now + 499;
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.byKey(const Key('fresh-Example-654321')), findsOneWidget);
+      time = now + 500;
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.text('New arrivals'), findsNothing);
+      expect(find.byKey(const Key('fresh-Example-654321')), findsNothing);
+      expect(find.text('654 321'), findsOneWidget);
+      expect(tr.calls, reads);
+      final dir = Platform.environment['SCREENSHOT_DIR'];
+      if (dir != null) {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byType(RepaintBoundary).first,
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          File('$dir/otp669-codes-after-recency.png').writeAsBytesSync(
+            bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+          );
+          image.dispose();
+        });
+      }
+    },
+  );
 
   testWidgets('only unassigned codes still show on the Codes tab', (t) async {
     final r = routes();
@@ -1705,6 +2075,75 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'bulk confirmation cannot delete through a replacement controller',
+    (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      RemovalFake bridge() => RemovalFake(
+        routes(
+          entries: [
+            {
+              'entry_id': 'a',
+              'service_name': 'Alpha',
+              'account_name': 'me',
+              'capabilities': {'manage': true},
+            },
+          ],
+        ),
+      );
+      final original = bridge(), replacement = bridge();
+      final first = ReadWorkspaceController(bridge: original, clock: () => now);
+      final second = ReadWorkspaceController(
+        bridge: replacement,
+        clock: () => now,
+      );
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      await first.refresh();
+      await second.refresh();
+      Future<void> mount(ReadWorkspaceController controller) async {
+        await t.pumpWidget(
+          MaterialApp(
+            home: ProductShell(
+              controller: controller,
+              onSignedOut: () {},
+              onCopyAssigned: (_) async {},
+              onCopyPrivate: (_) async {},
+              clock: () => now,
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      Future<void> review() async {
+        await t.longPress(find.text('Alpha'));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('selection-delete')));
+        await t.pumpAndSettle();
+        expect(find.text('Delete selected accounts?'), findsOneWidget);
+      }
+
+      Future<void> confirm() async {
+        await t.tap(find.byKey(const Key('selection-delete-confirm')));
+        await t.pumpAndSettle();
+      }
+
+      await mount(first);
+      await review();
+      await mount(second);
+      await confirm();
+      expect(original.calls2, isEmpty);
+      expect(replacement.calls2, isEmpty);
+      await review();
+      await confirm();
+      expect(original.calls2, isEmpty);
+      expect(replacement.calls2, ['delete a']);
+    },
+  );
 
   testWidgets('partial selection failure hides only confirmed removals', (
     t,
@@ -2599,4 +3038,11 @@ class TestCopyHint implements CopyHintStore {
   Future<void> markCopied() async {
     seen = true;
   }
+}
+
+
+class _DelayedCopyHint extends TestCopyHint {
+  final read = Completer<bool>();
+  @override
+  Future<bool> copiedBefore() => read.future;
 }

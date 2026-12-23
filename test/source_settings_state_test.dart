@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -35,11 +40,12 @@ class SourceBridge extends Bridge {
 class SourceGmailBridge extends SourceBridge
     implements GmailSourceBridge, RuleBridge {
   final gmailBridge = gmail.Bridge();
+  Completer<SessionResponse>? gmailGate;
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
   @override
   Future<SessionResponse> gmailSourceStatus() =>
-      gmailBridge.gmailSourceStatus();
+      gmailGate?.future ?? gmailBridge.gmailSourceStatus();
   @override
   Future<void> connectGmail() => gmailBridge.connectGmail();
   @override
@@ -83,6 +89,96 @@ Future<void> page(
 }
 
 void main() {
+  setUpAll(() async {
+    if (!Platform.isLinux || Platform.environment['SCREENSHOT_DIR'] == null) {
+      return;
+    }
+    for (final family in ['Figtree', 'BricolageGrotesque']) {
+      final loader = FontLoader(family);
+      final weights = family == 'Figtree' ? [400, 500, 600, 700] : [700, 800];
+      for (final weight in weights) {
+        loader.addFont(
+          Future.value(
+            ByteData.sublistView(
+              File('assets/fonts/$family-$weight.ttf').readAsBytesSync(),
+            ),
+          ),
+        );
+      }
+      await loader.load();
+    }
+  });
+
+  testWidgets(
+    'a retired source and Gmail status cannot paint the replacement',
+    (t) async {
+      final old = SourceGmailBridge()
+        ..gate = Completer<SessionResponse>()
+        ..gmailGate = Completer<SessionResponse>();
+      old.gmailBridge.returned = 'connected';
+      final fresh = SourceGmailBridge()
+        ..sources = [
+          {
+            'source_id': 'phone',
+            'kind': 'sms',
+            'label': 'Fictional replacement SMS',
+          },
+        ];
+      fresh.gmailBridge
+        ..ready = true
+        ..blocked = true;
+      final a = ReadWorkspaceController(bridge: old)..suspend(preserve: true);
+      final b = ReadWorkspaceController(bridge: fresh)..suspend(preserve: true);
+      await page(t, a);
+      expect(find.text('Checking email collection...'), findsOneWidget);
+      await page(t, b);
+      await t.pumpAndSettle();
+      old.gate!.complete(
+        const SessionResponse(
+          200,
+          '{"sources":[{"source_id":"old","kind":"gmail","label":"Old fictional mailbox"}]}',
+        ),
+      );
+      old.gmailGate!.complete(
+        const SessionResponse(
+          200,
+          '{"ready":true,"passkeyRequired":false,"pending":99}',
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Old fictional mailbox'), findsNothing);
+      expect(find.textContaining('99 messages'), findsNothing);
+      expect(find.text('Gmail connected.'), findsNothing);
+      expect(find.text('Connecting Gmail is paused.'), findsOneWidget);
+      expect(find.text('Fictional replacement SMS'), findsOneWidget);
+      expect(
+        t
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Connect Gmail'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(fresh.gmailBridge.connects, 0);
+      final dir = Platform.environment['SCREENSHOT_DIR'];
+      if (dir != null) {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byKey(const Key('source-proof')),
+        );
+        await t.runAsync(() async {
+          final image = await boundary.toImage();
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('$dir/source-gmail-paused-390.png')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      await t.pumpWidget(const SizedBox());
+      a.dispose();
+      b.dispose();
+    },
+  );
+
   testWidgets(
     'pending first read, failure, recovery, confirmed empty and retained error',
     (t) async {
@@ -108,10 +204,7 @@ void main() {
       await t.pump();
       expect(b.sourceReads, 2);
       expect(c.suspended, isTrue);
-      expect(
-        find.text('No sources connected.'),
-        findsOneWidget,
-      );
+      expect(find.text('No sources connected.'), findsOneWidget);
       await t.pump(const Duration(seconds: 60));
       expect(b.sourceReads, 2, reason: 'success starts no polling');
       b.response = 503;
@@ -319,8 +412,14 @@ void main() {
       expect(c.settingsSources, isEmpty);
       expect(c.sourcesLoaded, isTrue);
       expect(c.sourcesMessage, contains('Could not load sources'));
-      expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
-      expect(t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss, OtpNoticeDismiss.manual);
+      expect(
+        t.widget<OtpNotice>(find.byType(OtpNotice)).severity,
+        OtpNoticeSeverity.error,
+      );
+      expect(
+        t.widget<OtpNotice>(find.byType(OtpNotice)).dismiss,
+        OtpNoticeDismiss.manual,
+      );
       await t.pumpWidget(const SizedBox());
       c.dispose();
     },

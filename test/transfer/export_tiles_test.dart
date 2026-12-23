@@ -192,14 +192,29 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
-    final tr = _Throwing(ExportAuthException(ExportAuthOutcome.unavailable));
+    final gate = Completer<void>();
+    final tr = _Throwing(ExportAuthException(ExportAuthOutcome.unavailable), gate: gate);
     await t.pumpWidget(MaterialApp(
       theme: buildOtpandaTheme(Brightness.light),
       builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(2)), child: child!),
       home: ExportCodesPage(entries: SealedSeedExportSource(tr, newKey: key)),
     ));
-    await t.tap(find.text('Google Authenticator'));
+    final title = find.text('Google Authenticator');
+    final tile = find.byKey(const Key('export-format-qr'));
+    void expectWholeWords() {
+      final paragraph = t.renderObject<RenderParagraph>(title);
+      for (final (start, end) in [(0, 6), (7, 20)]) {
+        expect(paragraph.getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end)), hasLength(1));
+      }
+    }
+    expectWholeWords();
+    await t.tap(title);
+    await t.pump();
+    expect(find.descendant(of: tile, matching: find.byType(CircularProgressIndicator)), findsOneWidget);
+    expectWholeWords();
+    gate.complete();
     await t.pumpAndSettle();
+    expectWholeWords();
     expect(t.widget<OtpNotice>(find.byType(OtpNotice)).severity, OtpNoticeSeverity.error);
     expect(t.takeException(), isNull);
     await t.runAsync(() async {
@@ -629,13 +644,17 @@ void main() {
 }
 
 final class _Throwing implements ExportTransport {
-  _Throwing(this.e);
+  _Throwing(this.e, {this.gate});
   final Object e;
+  final Completer<void>? gate;
   @override
   Future<ExportBegin> begin({
     required String ephemeralKey,
     List<String>? entryIds,
-  }) async => throw e;
+  }) async {
+    await gate?.future;
+    throw e;
+  }
   @override
   Future<Map<String, Object?>> finish({
     required ExportBegin begin,

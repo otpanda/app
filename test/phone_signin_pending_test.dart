@@ -157,4 +157,35 @@ void main() {
     expect(a.calls, 2);
     expect(find.text('A device is waiting to sign in'), findsOneWidget);
   });
+  testWidgets(
+    'replaced pending source ignores old rows and saved tap handlers',
+    (t) async {
+      final old = Approver(), oldRealtime = Live();
+      final next = Approver()..barrier = Completer<List<String>>(),
+          nextRealtime = Live();
+      Widget app(Approver a, Live r) => MaterialApp(
+        home: Scaffold(
+          body: PhoneSigninPending(approver: a, realtime: r),
+        ),
+      );
+      await t.pumpWidget(app(old, oldRealtime));
+      await t.pumpAndSettle();
+      final tap = t.widget<ListTile>(find.byType(ListTile)).onTap!;
+      final hint = oldRealtime.listener!;
+      old.barrier = Completer<List<String>>();
+      hint('changed');
+      await t.pumpWidget(app(next, nextRealtime));
+      tap();
+      hint('changed');
+      old.barrier!.complete(['abcdefghijkl']);
+      await t.pumpAndSettle();
+      expect(old.presentations, 0);
+      expect(old.calls, 2);
+      expect(next.calls, 1);
+      expect(find.byType(ListTile), findsNothing);
+      next.barrier!.complete(['bcdefghijklm']);
+      await t.pumpAndSettle();
+      expect(find.byType(ListTile), findsOneWidget);
+    },
+  );
 }

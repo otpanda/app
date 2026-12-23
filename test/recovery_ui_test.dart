@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/lost_access_page.dart';
+import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/otp_error.dart';
 import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/recovery_contract.dart';
 import 'package:otpanda_client/recovery_panel.dart';
+
+import 'theme_screens_test.dart' show fonts, shot;
 
 class FakeRecovery implements RecoveryBridge {
   RecoveryStatus state;
@@ -49,6 +53,18 @@ class FakeRecovery implements RecoveryBridge {
     log.add('complete:$email:$code');
     if (failComplete) throw const RecoveryRefused();
     if (unknownComplete) throw const RecoveryOutcomeUnknown();
+  }
+}
+
+class _PendingRecoverySend extends FakeRecovery {
+  final reply = Completer<void>();
+  int sends = 0;
+  _PendingRecoverySend(super.state);
+
+  @override
+  Future<void> emailRecoveryStart(String email) {
+    sends++;
+    return reply.future;
   }
 }
 
@@ -501,8 +517,62 @@ void main() {
   );
 
   Future<void> lost(WidgetTester t, FakeRecovery f) async {
-    await t.pumpWidget(MaterialApp(home: LostAccessPage(bridge: f)));
+    if (Platform.environment['THEME_SHOTS'] == null) {
+      await t.pumpWidget(MaterialApp(home: LostAccessPage(bridge: f)));
+      return;
+    }
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await fonts(t);
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: const Key('shot-root'),
+        child: MaterialApp(
+          theme: otpandaTheme(),
+          home: LostAccessPage(bridge: f),
+        ),
+      ),
+    );
   }
+
+  testWidgets(
+    'a late send cannot advance another recovery bridge or reuse its email',
+    (t) async {
+      final old = _PendingRecoverySend(st());
+      final fresh = FakeRecovery(st());
+      Widget page(FakeRecovery bridge) => MaterialApp(
+        home: LostAccessPage(
+          bridge: bridge,
+          initialStage: LostAccessStage.startEmail,
+        ),
+      );
+      await t.pumpWidget(page(old));
+      await t.enterText(find.byType(TextField), 'previous@example.test');
+      final stalePress = t
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Send code'))
+          .onPressed!;
+      stalePress();
+      stalePress();
+      await t.pump();
+      expect(old.sends, 1);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await t.pumpWidget(page(fresh));
+      stalePress();
+      await t.pump();
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(fresh.log, isEmpty);
+      old.reply.complete();
+      await t.pumpAndSettle();
+      expect(find.text('Send code'), findsOneWidget);
+      expect(find.textContaining('code is on its way'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'start journey: generic code step, verify shows date, no session claim',
@@ -614,6 +684,9 @@ void main() {
     );
     expect(find.textContaining('Nothing was changed'), findsNothing);
     expect(find.byKey(const Key('lost-error')), findsNothing);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'lost-recovery-unconfirmed-390');
+    }
     await t.tap(find.text('Send a fresh code'));
     await t.pump();
     expect(find.text('Send code'), findsOneWidget);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
@@ -39,31 +40,98 @@ class ApprovalListView extends StatefulWidget {
   State<ApprovalListView> createState() => _ApprovalListViewState();
 }
 
-class _ApprovalListViewState extends State<ApprovalListView> {
-  Timer? _timer;
-  final _dismissed = <String>{};
+typedef _DismissScope = ({String owner, String email});
+typedef _ApprovalListInputs = ({
+  ApprovalStatus status,
+  String email,
+  int Function() clock,
+  Duration tick,
+  String? busy,
+});
+typedef _ApprovalListFrame = ({int now, List<ApprovalRow> rows, String? busy});
 
+final _locallyDismissed = NotifierProvider.autoDispose
+    .family<_DismissedApprovals, Set<String>, _DismissScope>(
+      _DismissedApprovals.new,
+    );
+
+final class _DismissedApprovals extends Notifier<Set<String>> {
+  _DismissedApprovals(this.scope);
+  final _DismissScope scope;
   @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(widget.tick, (_) {
-      if (mounted) setState(() {});
+  Set<String> build() => const {};
+  void hide(String id) => state = {...state, id};
+}
+
+final _approvalListFrame = Provider.autoDispose
+    .family<_ApprovalListFrame, _ApprovalListInputs>((ref, input) {
+      final dismissed = ref.watch(
+        _locallyDismissed((owner: input.status.ownerId, email: input.email)),
+      );
+      final now = input.clock();
+      final tick = Timer.periodic(input.tick, (_) => ref.invalidateSelf());
+      ref.onDispose(tick.cancel);
+      return (
+        now: now,
+        busy: input.busy,
+        rows: [
+          for (final row in input.status.pending)
+            if (row.expiresAt > now && !dismissed.contains(row.changeId)) row,
+        ],
+      );
     });
-  }
+
+class _ApprovalListViewState extends State<ApprovalListView> {
+  final _providers = ProviderContainer();
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _providers.dispose();
     super.dispose();
   }
 
+  _ApprovalListInputs get _inputs => (
+    status: widget.status,
+    email: widget.accountEmail,
+    clock: widget.clock,
+    tick: widget.tick,
+    busy: widget.busyChangeId,
+  );
+
+  void _choose(
+    _ApprovalListInputs shown,
+    ApprovalRow row, {
+    required bool dismiss,
+  }) {
+    if (!mounted || shown != _inputs || row.expiresAt <= widget.clock()) return;
+    final scope = (owner: shown.status.ownerId, email: shown.email);
+    if (_providers.read(_locallyDismissed(scope)).contains(row.changeId)) {
+      return;
+    }
+    if (dismiss) {
+      _providers.read(_locallyDismissed(scope).notifier).hide(row.changeId);
+      widget.onDismiss(row);
+    } else if (shown.busy != '*' && shown.busy != row.changeId) {
+      widget.onApprove(row);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final now = widget.clock();
-    final rows = [
-      for (final r in widget.status.pending)
-        if (r.expiresAt > now && !_dismissed.contains(r.changeId)) r,
-    ];
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final inputs = _inputs;
+        return _build(context, inputs, ref.watch(_approvalListFrame(inputs)));
+      },
+    ),
+  );
+
+  Widget _build(
+    BuildContext context,
+    _ApprovalListInputs shown,
+    _ApprovalListFrame view,
+  ) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -72,22 +140,19 @@ class _ApprovalListViewState extends State<ApprovalListView> {
           style: Theme.of(context).textTheme.titleLarge,
         ),
         const SizedBox(height: 12),
-        if (rows.isEmpty)
+        if (view.rows.isEmpty)
           const Text('Nothing is waiting for approval.')
         else
-          for (final r in rows)
+          for (final r in view.rows)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: ApprovalCard(
                 row: r,
-                accountEmail: widget.accountEmail,
-                nowMs: now,
-                busy: widget.busyChangeId == r.changeId,
-                onApprove: () => widget.onApprove(r),
-                onDismiss: () {
-                  setState(() => _dismissed.add(r.changeId));
-                  widget.onDismiss(r);
-                },
+                accountEmail: shown.email,
+                nowMs: view.now,
+                busy: view.busy == '*' || view.busy == r.changeId,
+                onApprove: () => _choose(shown, r, dismiss: false),
+                onDismiss: () => _choose(shown, r, dismiss: true),
               ),
             ),
       ],

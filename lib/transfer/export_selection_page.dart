@@ -1,21 +1,19 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../otp_notice.dart';
+
 import 'package:material_ui/material_ui.dart';
+
 import '../content_width.dart';
 
 import 'export_entry.dart';
 import 'export_pages.dart';
 import 'export_routes.dart';
+import 'export_selection_presentation.dart';
 
-/// Metadata only: no secret, no seed, no code. [entryId] is the stable server
-/// id the export asks for. [title] and [subtitle] are display text.
-final class ExportCandidate {
-  const ExportCandidate({
-    required this.entryId,
-    required this.title,
-    this.subtitle = '',
-  });
-  final String entryId, title, subtitle;
-}
+export 'export_selection_presentation.dart' show ExportCandidate;
 
 /// Builds the export source for exactly these ids (sorted or not, unique).
 typedef ExportSourceFactory = ExportEntrySource Function(List<String> ids);
@@ -48,131 +46,96 @@ class ExportSelectionPage extends StatefulWidget {
 }
 
 class _ExportSelectionState extends State<ExportSelectionPage> {
-  List<ExportCandidate>? all;
-  bool failed = false;
-  final selected = <String>{};
-  String query = '';
-  List<String>? exporting;
-  int run = 0;
+  final _providers = ProviderContainer();
+  final _search = TextEditingController();
+  ExportSelectionPresentation get _view =>
+      _providers.read(exportSelectionPresentation.notifier);
 
   @override
   void initState() {
     super.initState();
-    load();
-  }
-
-  Future<void> load() async {
-    setState(() => failed = false);
-    try {
-      final list = await widget.loadCandidates();
-      final seen = <String>{};
-      final unique = [
-        for (final c in list)
-          if (seen.add(c.entryId)) c,
-      ];
-      if (!mounted) return;
-      setState(() {
-        all = unique;
-        selected.clear();
-        if (exportSelectionCapacity(unique.map((c) => c.entryId)) ==
-            unique.length) {
-          selected.addAll(unique.map((c) => c.entryId));
-        }
-      });
-    } catch (_) {
-      if (mounted) setState(() => failed = true);
-    }
-  }
-
-  List<ExportCandidate> get shown {
-    final q = query.trim().toLowerCase();
-    return [
-      for (final c in all ?? const <ExportCandidate>[])
-        if (q.isEmpty ||
-            c.title.toLowerCase().contains(q) ||
-            c.subtitle.toLowerCase().contains(q))
-          c,
-    ];
-  }
-
-  int get limit => exportSelectionCapacity(selected);
-  bool get fits => selected.isNotEmpty && limit == selected.length;
-
-  void toggle(String id, bool on) {
-    setState(() {
-      if (on) {
-        selected.add(id);
-      } else {
-        selected.remove(id);
-      }
-    });
-  }
-
-  /// Selects the shown accounts, but never more than one export can carry.
-  void selectShown() {
-    setState(() {
-      final ids = shown.map((c) => c.entryId).toList();
-      final room =
-          exportSelectionCapacity([...selected, ...ids]) - selected.length;
-      var added = 0;
-      for (final id in ids) {
-        if (selected.contains(id)) continue;
-        if (added >= room) break;
-        selected.add(id);
-        added++;
-      }
-    });
+    scheduleMicrotask(load);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final ids = exporting;
-    if (ids != null) {
+  void dispose() {
+    _search.dispose();
+    _providers.dispose();
+    super.dispose();
+  }
+
+  Future<void> load() async {
+    if (!mounted || !_view.beginLoad()) return;
+    try {
+      final list = await widget.loadCandidates();
+      if (mounted) _view.load(list);
+    } catch (_) {
+      if (mounted) _view.fail();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildExport(context, ref.watch(exportSelectionPresentation)),
+    ),
+  );
+
+  Widget _buildExport(BuildContext context, ExportSelectionView view) {
+    final ids = view.exporting;
+    if (view.phase == ExportSelectionPhase.exporting) {
       // One back arrow, owned by the export page: it goes back one step, to
       // the format tiles' previous step, which is this account selection.
       return ExportCodesPage(
-        key: ValueKey(run),
+        key: ValueKey(view.run),
         entries: widget.makeSource(ids),
         saveFile: widget.saveFile,
         saveFileLive: widget.saveFileLive,
         newUuid: widget.newUuid,
         savedText: widget.savedText,
         saveFailureText: widget.saveFailureText,
-        onBack: () => setState(() {
-          exporting = null;
-          ++run;
-        }),
+        onBack: () {
+          if (mounted) _view.back(view.run);
+        },
       );
     }
     return Scaffold(
       appBar: AppBar(title: const Text('Choose accounts')),
-      body: ContentWidth(child: _selection(context)),
+      body: ContentWidth(child: _selection(context, view)),
     );
   }
 
-  Widget _selection(BuildContext context) {
-    final list = all;
-    if (failed) {
+  Widget _selection(BuildContext context, ExportSelectionView view) {
+    final list = view.catalogue;
+    if (view.phase == ExportSelectionPhase.failed) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Padding(
               padding: EdgeInsets.all(16),
-              child: OtpNotice(message: 'Could not load your accounts.', dismiss: OtpNoticeDismiss.manual),
+              child: OtpNotice(
+                message: 'Could not load your accounts.',
+                dismiss: OtpNoticeDismiss.manual,
+              ),
             ),
             TextButton(onPressed: load, child: const Text('Try again')),
           ],
         ),
       );
     }
-    if (list == null) return const Center(child: CircularProgressIndicator());
+    if (view.phase != ExportSelectionPhase.choosing) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (list.isEmpty) {
       return const Center(child: Text('There are no accounts to export.'));
     }
-    final cap = exportSelectionCapacity(list.map((c) => c.entryId));
+    final cap = view.capacity;
     final over = cap < list.length;
-    final rows = shown;
+    final rows = view.shown;
+    final selected = view.selected;
     return Column(
       children: [
         Padding(
@@ -188,11 +151,14 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
               const SizedBox(height: 8),
               TextField(
                 key: const Key('export-search'),
+                controller: _search,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search),
                   labelText: 'Search accounts',
                 ),
-                onChanged: (v) => setState(() => query = v),
+                onChanged: (v) {
+                  if (mounted) _view.search(v);
+                },
               ),
               Wrap(
                 spacing: 8,
@@ -200,16 +166,22 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
                 children: [
                   TextButton(
                     key: const Key('export-select-shown'),
-                    onPressed: rows.isEmpty ? null : selectShown,
+                    onPressed: rows.isEmpty
+                        ? null
+                        : () {
+                            if (mounted) _view.selectShown();
+                          },
                     child: Text(
-                      query.trim().isEmpty ? 'Select all' : 'Select shown',
+                      view.query.trim().isEmpty ? 'Select all' : 'Select shown',
                     ),
                   ),
                   TextButton(
                     key: const Key('export-clear'),
                     onPressed: selected.isEmpty
                         ? null
-                        : () => setState(selected.clear),
+                        : () {
+                            if (mounted) _view.clear();
+                          },
                     child: const Text('Clear'),
                   ),
                   Text(
@@ -227,11 +199,15 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
             itemBuilder: (context, i) {
               final c = rows[i];
               final on = selected.contains(c.entryId);
-              final blocked = !on && selected.length >= limit && !_canAdd(c);
+              final blocked = !on && !view.canAdd(c.entryId);
               return CheckboxListTile(
                 key: ValueKey('export-row-${c.entryId}'),
                 value: on,
-                onChanged: blocked ? null : (v) => toggle(c.entryId, v == true),
+                onChanged: blocked
+                    ? null
+                    : (v) {
+                        if (mounted) _view.toggle(c.entryId, v == true);
+                      },
                 title: Text(c.title),
                 subtitle: c.subtitle.isEmpty ? null : Text(c.subtitle),
               );
@@ -244,8 +220,10 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
             width: double.infinity,
             child: FilledButton(
               key: const Key('export-continue'),
-              onPressed: fits
-                  ? () => setState(() => exporting = selected.toList()..sort())
+              onPressed: view.fits
+                  ? () {
+                      if (mounted) _view.chooseExport();
+                    }
                   : null,
               child: Text(
                 selected.isEmpty
@@ -258,7 +236,4 @@ class _ExportSelectionState extends State<ExportSelectionPage> {
       ],
     );
   }
-
-  bool _canAdd(ExportCandidate c) =>
-      exportSelectionCapacity([...selected, c.entryId]) > selected.length;
 }

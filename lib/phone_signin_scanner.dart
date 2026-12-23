@@ -2,11 +2,14 @@ import 'otp_notice.dart';
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'content_width.dart';
 
 import 'phone_signin_qr.dart';
 import 'phone_signin_result.dart';
+import 'phone_signin_scanner_presentation.dart';
 import 'qr_camera.dart';
 
 /// Only opened by the Account & security phone sign-in entry. A captured QR
@@ -29,36 +32,32 @@ class PhoneSigninScanner extends StatefulWidget {
 }
 
 class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
-  PhoneSigninQr? request;
-  List<String>? choices;
-  bool busy = false, done = false;
-  String? error, result;
-  bool approved = false;
-  QrCameraProblem? cameraProblem;
+  final _providers = ProviderContainer();
+  PhoneScannerPresentation get _view =>
+      _providers.read(phoneScannerPresentation.notifier);
+  PhoneSigninQr? _request;
+
   @override
   void initState() {
     super.initState();
     final pending = widget.initialRequest;
-    if (pending != null) unawaited(scanRequest(pending));
+    if (pending != null) {
+      scheduleMicrotask(() => unawaited(scanRequest(pending)));
+    }
   }
 
   Future<void> scan(String text) async {
-    if (busy || request != null || done) return;
+    if (!mounted || !_view.canScan) return;
     final qr = PhoneSigninQr.parse(text);
     if (qr == null) {
-      setState(
-        () => error = 'This is not a supported OTPanda phone sign-in code.',
-      );
+      _view.showError('This is not a supported OTPanda phone sign-in code.');
       return;
     }
     await scanRequest(qr);
   }
 
   Future<void> scanRequest(PhoneSigninQr qr) async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    if (!mounted || !_view.begin(decision: false)) return;
     try {
       final values = await widget.onScan(qr);
       if (values.length != 3 ||
@@ -67,130 +66,151 @@ class _PhoneSigninScannerState extends State<PhoneSigninScanner> {
         throw const FormatException();
       }
       if (mounted) {
-        setState(() {
-          request = qr;
-          choices = List.unmodifiable(values);
-        });
+        _request = qr;
+        _view.finish(choices: values);
       }
     } catch (_) {
       if (mounted) {
-        setState(
-          () => error =
+        _view.finish(
+          error:
               'This sign-in request is no longer available. Scan a new code.',
         );
       }
-    } finally {
-      if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> decide(String? number) async {
-    if (busy || done || request == null) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    final qr = _request;
+    if (!mounted || qr == null || !_view.begin(decision: true)) return;
     try {
-      final status = await widget.onDecide(request!, number);
+      final status = await widget.onDecide(qr, number);
       if (status != 'approved' && status != 'denied') {
         throw const FormatException();
       }
       if (mounted) {
-        setState(() {
-          done = true;
-          approved = status == 'approved';
-          result = status == 'approved'
-              ? 'Sign-in approved. Continue on the other device.'
+        _view.finish(
+          result: status == 'approved'
+              ? PhoneScanResult.approved
               : number == null
-              ? 'Sign-in denied. The other device was not signed in.'
-              : 'The number did not match. Sign-in was denied.';
-        });
+              ? PhoneScanResult.denied
+              : PhoneScanResult.mismatch,
+        );
+        _request = null;
       }
     } catch (_) {
       if (mounted) {
-        setState(
-          () => error = 'Could not confirm the request. Check its status before trying again.',
+        _view.finish(
+          error: 'Could not confirm the request. Check its status before trying again.',
         );
       }
-    } finally {
-      if (mounted) setState(() => busy = false);
     }
   }
 
+  void _cameraUnavailable(QrCameraProblem problem) {
+    if (mounted) _view.cameraUnavailable(problem);
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final values = choices;
+  void dispose() {
+    _request = null;
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(phoneScannerPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, PhoneScannerView view) {
+    final (choices: values, :busy, :error, :result, :cameraProblem) = view;
     return Scaffold(
       appBar: AppBar(title: const Text('Sign in another device')),
       body: SafeArea(
-        child: done
-            ? PhoneSigninResult(message: result!, approved: approved)
+        child: result != null
+            ? PhoneSigninResult(
+                message: switch (result) {
+                  PhoneScanResult.approved =>
+                    'Sign-in approved. Continue on the other device.',
+                  PhoneScanResult.denied =>
+                    'Sign-in denied. The other device was not signed in.',
+                  PhoneScanResult.mismatch =>
+                    'The number did not match. Sign-in was denied.',
+                },
+                approved: result == PhoneScanResult.approved,
+              )
             : values != null
-            ? ContentWidth(child: ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  const Icon(Icons.phonelink_lock, size: 48),
-                  const SizedBox(height: 20),
-                  Text(
-                    'Match the number',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Choose the number shown on the device you are signing in. If you did not start this request, deny it.',
-                  ),
-                  const SizedBox(height: 24),
-                  for (final number in values)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: FilledButton.icon(
-                        onPressed: busy ? null : () => decide(number),
-                        icon: const Icon(Icons.check),
-                        label: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Text(
-                            number,
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onPrimary,
-                                ),
+            ? ContentWidth(
+                child: ListView(
+                  padding: const EdgeInsets.all(24),
+                  children: [
+                    const Icon(Icons.phonelink_lock, size: 48),
+                    const SizedBox(height: 20),
+                    Text(
+                      'Match the number',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Choose the number shown on the device you are signing in. If you did not start this request, deny it.',
+                    ),
+                    const SizedBox(height: 24),
+                    for (final number in values)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: FilledButton.icon(
+                          onPressed: busy ? null : () => decide(number),
+                          icon: const Icon(Icons.check),
+                          label: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Text(
+                              number,
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onPrimary,
+                                  ),
+                            ),
                           ),
                         ),
                       ),
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : () => decide(null),
+                      icon: const Icon(Icons.close),
+                      label: const Text('Deny request'),
                     ),
-                  OutlinedButton.icon(
-                    onPressed: busy ? null : () => decide(null),
-                    icon: const Icon(Icons.close),
-                    label: const Text('Deny request'),
-                  ),
-                  if (busy)
-                    const Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 16),
-                      child: OtpNotice(
-                        message: error!,
-                        dismiss: OtpNoticeDismiss.manual,
+                    if (busy)
+                      const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Center(child: CircularProgressIndicator()),
                       ),
-                    ),
-                ],
-              ))
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: OtpNotice(
+                          message: error,
+                          dismiss: OtpNoticeDismiss.manual,
+                        ),
+                      ),
+                  ],
+                ),
+              )
             : Stack(
                 fit: StackFit.expand,
                 children: [
                   if (cameraProblem == null)
                     widget.cameraBuilder?.call(
                           (s) => unawaited(scan(s)),
-                          (p) => setState(() => cameraProblem = p),
+                          _cameraUnavailable,
                         ) ??
                         QrCameraView(
                           onText: (s) => unawaited(scan(s)),
-                          onError: (p) => setState(() => cameraProblem = p),
+                          onError: _cameraUnavailable,
                         )
                   else
                     const Center(

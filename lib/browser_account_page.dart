@@ -57,6 +57,7 @@ import 'assignment_dialog.dart';
 
 import 'organization_contract.dart';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -254,8 +255,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
-  Set<String>? _shareSelection;
-  Object? get sharingIdentity =>
+  Object get sharingIdentity =>
       widget.sharingIdentity ??
       (
         sessionOwner,
@@ -415,6 +415,55 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   set passkeysOpen(bool value) => _accountRoute.passkeys(value);
   bool securityRequested = false;
   final _settingsProviders = ProviderContainer();
+  // Native owner or share scope can change during an ancestor's build. The
+  // host reads these snapshots synchronously and schedules repaint without
+  // making the Settings Consumer depend on a mid-build provider update.
+  late final _scopeProviders = ProviderContainer(
+    overrides: [
+      accountIdentityPresentation.overrideWith(
+        (ref) => (
+          epoch: organizationEpoch,
+          owner: sessionOwner,
+          binding: _sessionBinding,
+        ),
+      ),
+      accountOrganization.overrideWith(
+        (ref) => (
+          ready: organizationReady,
+          busy: organizationBusy,
+          tagWrite: tagWriteInFlight,
+          tagCheck: tagCheckNeeded,
+        ),
+      ),
+    ],
+  );
+  bool _hostFramePending = false;
+  void _scheduleAccountFrame<T>(T? previous, T next) {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      // A device readiness or session notification outside build must change
+      // the very next frame, even when there is no other repaint pending.
+      setState(() {});
+      return;
+    }
+    if (_hostFramePending) return;
+    _hostFramePending = true;
+    // Parent inputs may also change during build. Never mark an unrelated
+    // mounted view dirty inside that build; reads still see the latest state.
+    scheduleMicrotask(() {
+      _hostFramePending = false;
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _watchAccountFrame() {
+    _settingsProviders.listen(accountHost, _scheduleAccountFrame);
+    _settingsProviders.listen(accountRoute, _scheduleAccountFrame);
+    _settingsProviders.listen(settingsProfile, _scheduleAccountFrame);
+    _settingsProviders.listen(accountOfflineReadiness, _scheduleAccountFrame);
+  }
+
   SettingsSecurity get _settingsSecurity =>
       _settingsProviders.read(settingsSecurity.notifier);
   SettingsSecurityView get _securityView =>
@@ -434,7 +483,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// nothing. [direct] sets state only, for use before the first load.
   void applyRoute(String? id, {bool direct = false}) {
     if (id == null) return;
-    if (id != SettingsCategory.sharing.route) _shareSelection = null;
+    if (id != SettingsCategory.sharing.route) {
+      _scopeProviders.invalidate(accountShareSelection);
+    }
     if (settingsCategoryForRoute(id) != SettingsCategory.account ||
         id == settingsPasskeysRoute) {
       overviewPreparedRevision = null;
@@ -519,8 +570,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     if (old.sharingIdentity != widget.sharingIdentity) {
       retireOrganizationScope();
+      final epoch = organizationEpoch;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || epoch != organizationEpoch) return;
         _updateCachedOrganization();
         if (!organizationReady) unawaited(loadOrganizationSection());
       });
@@ -528,18 +580,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (widget.navigation != null &&
         widget.navigation != old.navigation &&
         status == 'restored') {
-      setState(() => applyRoute(widget.navigation));
+      applyRoute(widget.navigation);
     }
   }
 
   void navigated(String id) => widget.onNavigate?.call(id);
   void openSettings() {
     overviewPreparedRevision = null;
-    setState(() {
-      accountOpen = true;
-      settingsCategory = null;
-      passkeysOpen = false;
-    });
+    _accountRoute.show(open: true);
     workspace.suspend(preserve: true);
     navigated(settingsHubRoute);
   }
@@ -547,11 +595,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   void leaveSettings() {
     overviewPreparedRevision = null;
     workspace.resume();
-    setState(() {
-      accountOpen = false;
-      settingsCategory = null;
-      passkeysOpen = false;
-    });
+    _accountRoute.show(open: false);
     navigated('codes');
     workspace.refreshAfterReturn();
   }
@@ -595,6 +639,20 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   CachedProfile? get cachedProfile => _profileView.cached;
   set cachedProfile(CachedProfile? value) => _settingsProfile.cache(value);
   String? sessionOwner, sessionKey;
+  int _sessionBinding = 0;
+  AccountIdentityView get _identityView =>
+      _scopeProviders.read(accountIdentityPresentation);
+  void _setSessionIdentity(String? owner, String? key) {
+    if (owner == sessionOwner && key == sessionKey) return;
+    sessionOwner = owner;
+    sessionKey = key;
+    _sessionBinding++;
+    if (mounted && !disposingOrganization) {
+      _scopeProviders.invalidate(accountIdentityPresentation);
+      _scheduleAccountFrame(null, 0);
+    }
+  }
+
   bool overviewAttempted = false;
   bool get overviewLoading => _profileView.loading;
   set overviewLoading(bool value) => _settingsProfile.loading(value);
@@ -608,7 +666,30 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   int accountPagesShown = 0;
   int? overviewPreparedRevision;
   var organization = OrganizationStore();
-  bool organizationReady = false, organizationBusy = false;
+  AccountOrganizationView get _organizationView =>
+      _scopeProviders.read(accountOrganization);
+  bool _organizationReady = false, _organizationBusy = false;
+  bool get organizationReady => _organizationReady;
+  bool get organizationBusy => _organizationBusy;
+  void _updateOrganizationFrame({
+    bool? ready,
+    bool? busy,
+    bool changed = false,
+  }) {
+    if (!mounted || disposingOrganization) return;
+    changed =
+        changed ||
+        (ready != null && ready != _organizationReady) ||
+        (busy != null && busy != _organizationBusy);
+    _organizationReady = ready ?? _organizationReady;
+    _organizationBusy = busy ?? _organizationBusy;
+    if (!changed) return;
+    _scopeProviders.invalidate(accountOrganization);
+    _scheduleAccountFrame(null, 0);
+  }
+
+  set organizationReady(bool value) => _updateOrganizationFrame(ready: value);
+  set organizationBusy(bool value) => _updateOrganizationFrame(busy: value);
   OrganizationStore? _offlineOrganization;
 
   int _cachedOrganizationReadVersion = 0;
@@ -655,7 +736,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           workspace.signedIn &&
           !_canShowCachedOrganization(owner) &&
           _canPresentCachedOrganization(owner)) {
-        if (_offlineOrganization != null) setState(() {});
+        if (_offlineOrganization != null) {
+          _updateOrganizationFrame(changed: true);
+        }
         return;
       }
       final prior = _offlineOrganization;
@@ -732,7 +815,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           next != null && view?.preferWhenRestored == true;
       if (!identical(prior, next) ||
           wasPreferred != _preferCachedOrganization) {
-        setState(() {});
+        _updateOrganizationFrame(changed: true);
       }
     }
 
@@ -790,7 +873,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         return;
       }
       _restoreOrganization(document);
-      setState(() {});
     } catch (_) {
       // A malformed document must not replace the last usable copy.
     }
@@ -834,7 +916,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (!mounted) return;
     _offlineReadyEpoch++;
     if (_offlineReady == false) {
-      setState(_offlineReadinessState.clear);
+      _offlineReadinessState.clear();
     }
     _readOfflineReadiness();
   }
@@ -844,7 +926,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final owner = workspace.store.ownerId;
     if (read == null || owner == null || !_offlineReadinessForeground) {
       if (_offlineReady != null) {
-        setState(_offlineReadinessState.clear);
+        _offlineReadinessState.clear();
       }
       return;
     }
@@ -858,7 +940,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 epoch == _offlineReadyEpoch &&
                 workspace.store.ownerId == owner &&
                 (ready != _offlineReady || owner != _offlineReadyOwner)) {
-              setState(() => _offlineReadinessState.update(owner, ready));
+              _offlineReadinessState.update(owner, ready);
             }
           })
           .catchError((Object _) {})
@@ -928,6 +1010,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   void retireOrganizationScope() {
     organizationEpoch++;
     organizationRequest++;
+    if (!disposingOrganization) {
+      _scopeProviders.invalidate(accountIdentityPresentation);
+    }
     // Native identity can change while an ancestor is building. Dialogs live
     // in the overlay, so mark them dirty after that build, not inside it.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -941,8 +1026,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     _enqueueCachedOrganization = null;
     _preferCachedOrganization = false;
     _requestedOrganizationAdmission = null;
-    organizationReady = false;
-    organizationBusy = false;
+    _updateOrganizationFrame(ready: false, busy: false, changed: true);
+    if (!disposingOrganization) {
+      _scopeProviders.invalidate(accountShareSelection);
+    }
   }
 
   bool maintaining = false;
@@ -961,7 +1048,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         workspace.clear();
         store.clear();
         clearOrganization();
-        setState(() => status = 'sign-in-required');
+        status = 'sign-in-required';
         return;
       }
       final expiry = (bridge as SessionContinuityBridge).accessExpiresAt;
@@ -989,7 +1076,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return;
     }
     if (next == 'restored' && !workspace.hasLoaded) return;
-    setState(() => status = next);
+    status = next;
     if (next != 'restored') {
       // Drop the online display and pending page reply; only the admitted
       // cache remains visible while paused.
@@ -1008,11 +1095,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(
-      tileDisplay.load().then((_) {
-        if (mounted) setState(() {});
-      }),
-    );
+    _watchAccountFrame();
+    unawaited(tileDisplay.load());
     bridge = widget.bridge ?? createBrowserSession();
     store = CodeStore(_ReadTransport(bridge));
     workspace = ReadWorkspaceController(
@@ -1048,7 +1132,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           asyncCache.profileReadDeferred('', '').then((raw) {
             final seeded = parseCachedProfile(raw);
             if (seeded != null && mounted && cachedProfile == null) {
-              setState(() => cachedProfile = seeded);
+              cachedProfile = seeded;
             }
           }),
         );
@@ -1071,10 +1155,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     expiryTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && status == 'authenticating' && bridge.status != status) {
-        setState(() {
-          status = bridge.status;
-          message = authFailureMessage;
-        });
+        status = bridge.status;
+        message = authFailureMessage;
       }
       if (mounted) unawaited(maintainSession());
       if (mounted &&
@@ -1129,7 +1211,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           status = 'sign-in-required';
           message = 'Browser access expired. Sign in again.';
         }
-        setState(() {});
       }
     });
     initialize();
@@ -1159,10 +1240,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     try {
       await bridge.ready;
       if (!mounted) return;
-      setState(() {
-        status = bridge.status;
-        message = authFailureMessage;
-      });
+      status = bridge.status;
+      message = authFailureMessage;
       if (status == 'restored') {
         accountOpen = false;
         applyRoute(widget.navigation, direct: true);
@@ -1179,7 +1258,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           }
         }
         await refresh();
-        if (mounted) setState(showGoogleLinkResult);
+        if (mounted) showGoogleLinkResult();
         // A browser extension waiting for approval gets one explicit
         // confirmation. The bridge sends nothing until the user presses Connect.
         if (mounted && bridge is DesktopConnectBridge) {
@@ -1197,9 +1276,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         }
       }
     } catch (_) {
-      message = 'Could not check this browser session.';
+      if (mounted) message = 'Could not check this browser session.';
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) busy = false;
     }
   }
 
@@ -1211,6 +1290,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // Still react to scope, lifecycle, runtime and real workspace changes.
     if (!workspace.clockOnlyNotification) _offlineReadinessChanged();
     if (!mounted) return;
+    // Clear both snapshots before other host state reacts to this update.
+    // An already mounted sharing detail can rebuild before the host does.
+    _settingsProviders.invalidate(_workspaceCodesChrome);
+    _settingsProviders.invalidate(_workspaceShareEntries);
     final owner = workspace.store.ownerId;
     if (seenWorkspaceOwner != null && seenWorkspaceOwner != owner) {
       retireOrganizationScope();
@@ -1278,11 +1361,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     bool loadAfter = true,
   }) async {
     final attempt = ++revision;
-    setState(() {
-      busy = true;
-      message = '';
-      messageIsError = false;
-    });
+    busy = true;
+    message = '';
+    messageIsError = false;
     try {
       await action();
       if (!mounted || attempt != revision) return;
@@ -1314,7 +1395,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       // security page re-reads it so the tile recovers instead of sticking.
       if (status == 'restored' && accountPagesShown > 0) {
         if (keptOwner != null && keptPosition != null) {
-          sessionOwner = keptOwner;
+          _setSessionIdentity(keptOwner, null);
           _settingsSecurity.displayVerification(keptOwner, keptPosition);
         }
         securityRequested = true;
@@ -1322,7 +1403,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     } finally {
       if (mounted && attempt == revision) {
-        setState(() => busy = false);
+        busy = false;
         // A hint that landed while this action ran gets one catch-up read.
         if (overviewAgain) {
           overviewAgain = false;
@@ -1480,12 +1561,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return;
     }
     final attempt = revision;
-    setState(() => overviewLoading = true);
+    overviewLoading = true;
     try {
       await fetchOverview(attempt);
     } catch (_) {
     } finally {
-      if (mounted) setState(() => overviewLoading = false);
+      if (mounted) overviewLoading = false;
       drainOverviewAgain(attempt);
     }
   }
@@ -1549,7 +1630,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         return;
       }
       identityRetries = 0;
-      setState(() => sessionKey = sid);
+      _setSessionIdentity(owner, sid);
     });
   }
 
@@ -1619,8 +1700,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       overview = null;
       overviewAttempted = false;
     }
-    sessionOwner = owner;
-    sessionKey = sid;
+    _setSessionIdentity(owner, sid);
     if (sid != null) stopIdentityRetry();
     if (cache != null && sid == null) scheduleIdentityRetry(owner, attempt);
     if (cache != null && sessionKey != null && cachedProfile == null) {
@@ -1676,6 +1756,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// while a reload is about to replace it.
   Future<void> loadOrganizationSection([int? attempt]) async {
     final mine = attempt ?? revision;
+    final epoch = organizationEpoch;
     if (!mounted ||
         status != 'restored' ||
         bridge.status != 'restored' ||
@@ -1684,22 +1765,22 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     // No editable copy while the live one loads: edits made on a copy that
     // is about to be replaced would be lost.
-    setState(() {
-      organizationBusy = true;
-      organizationReady = false;
-    });
+    _updateOrganizationFrame(busy: true, ready: false);
     try {
       if (!widget.workspaceEnabled) {
         await store.load(now, includePrivateInbox: true);
       }
-      if (mounted && mine == revision && bridge.status == 'restored') {
+      if (mounted &&
+          mine == revision &&
+          epoch == organizationEpoch &&
+          bridge.status == 'restored') {
         await loadOrganization();
       }
     } catch (_) {
-      organizationReady = false;
+      if (mounted && epoch == organizationEpoch) organizationReady = false;
     } finally {
-      if (mounted) {
-        setState(() => organizationBusy = false);
+      if (mounted && epoch == organizationEpoch) {
+        organizationBusy = false;
         _organizationAdmissionChanged();
       }
     }
@@ -2062,8 +2143,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       overviewStale = false;
     }
     stopIdentityRetry();
-    sessionOwner = null;
-    sessionKey = null;
+    _setSessionIdentity(null, null);
     overviewAttempted = false;
     overviewFetchedAt = null;
     // The cached extra-verification position belongs to the old identity.
@@ -2143,6 +2223,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           needsCheck == tagChecksNeeded[owner] &&
           organization.revision > needsCheck.submittedRevision) {
         tagChecksNeeded.remove(owner);
+        _updateOrganizationFrame(changed: true);
       }
       return authoritative;
     } catch (_) {
@@ -2165,7 +2246,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       ...retained,
     });
     organizationSnapshot++;
-    organizationReady = true;
+    _updateOrganizationFrame(ready: true, changed: true);
     if (_preferCachedOrganization) _updateCachedOrganization();
   }
 
@@ -2177,14 +2258,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return;
     }
     final epoch = organizationEpoch;
-    setState(() => organizationBusy = true);
+    organizationBusy = true;
     try {
       await loadOrganization(checkOnly: true);
     } catch (_) {
       // Keep the advisory even if the server is still unavailable.
     } finally {
       if (mounted && epoch == organizationEpoch) {
-        setState(() => organizationBusy = false);
+        organizationBusy = false;
       }
     }
   }
@@ -2211,10 +2292,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final priorUnconfirmed = tagCheckNeeded;
     bool current() =>
         mounted && epoch == organizationEpoch && owner == tagOwner;
-    setState(() {
-      organizationBusy = true;
-      tagWritesInFlight.add(owner);
-    });
+    tagWritesInFlight.add(owner);
+    _updateOrganizationFrame(busy: true, changed: true);
     try {
       final body = jsonEncode({
         'revision': sentRevision,
@@ -2295,9 +2374,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     } finally {
       tagWritesInFlight.remove(owner);
       if (mounted) {
-        setState(() {
-          if (current()) organizationBusy = false;
-        });
+        _updateOrganizationFrame(busy: current() ? false : null, changed: true);
       }
     }
   }
@@ -2389,7 +2466,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
     final authenticatedDraft = identical(editing, organization);
     final enqueue = _enqueueCachedOrganization;
-    setState(() => organizationBusy = true);
+    organizationBusy = true;
     try {
       final body = jsonEncode({
         'revision': submittedRevision,
@@ -2425,7 +2502,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       rethrow;
     } finally {
       if (mounted && epoch == organizationEpoch) {
-        setState(() => organizationBusy = false);
+        organizationBusy = false;
       }
     }
   }
@@ -2474,6 +2551,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     disposingOrganization = true;
     clearOrganization();
     _settingsProviders.dispose();
+    _scopeProviders.dispose();
+    tileDisplay.dispose();
     tagDialogEpoch.dispose();
     store.clear();
     WidgetsBinding.instance.removeObserver(this);
@@ -2724,12 +2803,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       bridge is FirstPasskeyBridge &&
       (bridge as FirstPasskeyBridge).firstPasskeyAvailable;
 
-  bool get _canAddPasskey =>
-      overview != null &&
-      (_canFirstPasskey ||
-          ((overview!['passkeys'] as int) > 0 &&
-              bridge is AdditionalPasskeyBridge));
-
   Future<void> addPasskey() => run(() async {
     if (_canFirstPasskey) {
       await (bridge as FirstPasskeyBridge).firstPasskey();
@@ -2744,9 +2817,29 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     return n is int && n >= 1;
   }
 
-  bool get _canDisconnectGoogle =>
-      bridge is GoogleLinkBridge &&
-      (bridge as GoogleLinkBridge).googleDisconnectAvailable;
+  SignInMethodCapabilities _signInCapabilities(
+    BrowserSessionBridge host,
+    AccountProfileView profile,
+  ) {
+    final o = profile.overview;
+    final google = o?['google'] == true;
+    return (
+      firstPasskey:
+          o?['passkeys'] == 0 &&
+          host is FirstPasskeyBridge &&
+          (host as FirstPasskeyBridge).firstPasskeyAvailable,
+      additionalPasskey: host is AdditionalPasskeyBridge,
+      connectGoogle:
+          o != null &&
+          !google &&
+          host is GoogleConnectBridge &&
+          (host as GoogleConnectBridge).googleConnectAvailable,
+      disconnectGoogle:
+          google &&
+          host is GoogleLinkBridge &&
+          (host as GoogleLinkBridge).googleDisconnectAvailable,
+    );
+  }
 
   Future<void> disconnectGoogle() async {
     final passkeys = overview?['passkeys'];
@@ -2802,11 +2895,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     setState(() => message = result);
   }
 
-  Widget signInMethods() {
-    final o = overview;
-    final loading = o == null;
-    final google = o?['google'];
-    final passkeys = o?['passkeys'];
+  Widget signInMethods(SignInMethodsView methods) {
+    final loading = methods.loading;
+    final google = methods.googleConnected;
+    final passkeys = methods.passkeyCount;
     return stableSettingsCard('Sign-in methods', [
       if (widget.phoneSignIn != null) widget.phoneSignIn!,
       ListTile(
@@ -2884,12 +2976,12 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         ),
                       )
                     : Text(
-                        google != true
+                        !google
                             ? 'Not connected'
-                            : _hasPasskey
+                            : methods.hasPasskey
                             ? 'Connected'
                             : 'Connected. Add a passkey to disconnect.',
-                        maxLines: google != true || _hasPasskey ? 1 : null,
+                        maxLines: !google || methods.hasPasskey ? 1 : null,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(color: context.pal.muted),
                       ),
@@ -2904,18 +2996,17 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       child: button(Icons.link_off, 'Disconnect', null),
                     ),
                   )
-                : google == true
-                ? (_canDisconnectGoogle
+                : google
+                ? (methods.disconnectGoogle
                       ? button(
                           Icons.link_off,
                           'Disconnect',
-                          busy || !_hasPasskey ? null : disconnectGoogle,
+                          busy || !methods.hasPasskey ? null : disconnectGoogle,
                         )
                       // Stacked: the icon slot already gives the row a
                       // ListTile's height, so no spacer is needed below.
                       : (stack ? null : const SizedBox(height: 40)))
-                : (bridge is GoogleConnectBridge &&
-                      (bridge as GoogleConnectBridge).googleConnectAvailable)
+                : methods.connectGoogle
                 ? button(Icons.link, 'Connect', busy ? null : connectGoogle)
                 // A signed-in bridge without the signed-in connect never falls
                 // back to the signed-out Google sign-in, which would log out.
@@ -2954,11 +3045,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           },
         ),
       ),
-      if (!loading &&
-          passkeys == 0 &&
-          google == true &&
-          (bridge is! FirstPasskeyBridge ||
-              !(bridge as FirstPasskeyBridge).firstPasskeyAvailable))
+      if (methods.repeatGoogleSignIn)
         OutlinedButton.icon(
           onPressed: busy ? null : () => run(() => bridge.start('google')),
           icon: const Icon(Icons.login),
@@ -2967,7 +3054,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     ]);
   }
 
-  List<Widget> protectionItems() {
+  List<Widget> protectionItems(AccountIdentityView binding) {
     if (bridge is! AuthEntryBridge) return const [];
     return [
       if (securityInfo == null && settingsOffline)
@@ -2979,7 +3066,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           subtitle: const Text(_verificationCopy),
           trailing:
               lastExtraVerificationOwner != null &&
-                  lastExtraVerificationOwner == sessionOwner &&
+                  lastExtraVerificationOwner == binding.owner &&
                   lastExtraVerification != null
               ? Switch(
                   value: lastExtraVerification!,
@@ -3010,7 +3097,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           // authorization input.
           trailing:
               lastExtraVerificationOwner != null &&
-                  lastExtraVerificationOwner == sessionOwner &&
+                  lastExtraVerificationOwner == binding.owner &&
                   lastExtraVerification != null
               ? Switch(
                   value: lastExtraVerification!,
@@ -3112,19 +3199,43 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         watchProjection(ref, workspace, () => workspace.settingsOfflineView),
   );
 
+  // Project only the workspace metadata the browser host renders. These
+  // providers never hold digits, transport credentials or write authority.
+  late final _workspaceCodesChrome =
+      Provider<({bool offline, Map<String, double>? frequency})>((ref) {
+        ref.watch(accountHost.select((view) => view.phase));
+        return (
+          offline: workspace.offlineView,
+          frequency: workspace.signedIn ? workspace.codesFrequency : null,
+        );
+      });
+
+  late final _workspaceShareEntries = Provider<List<ManagedEntry>>((ref) {
+    ref.watch(accountHost.select((view) => view.phase));
+    return workspace.signedIn
+        ? List.unmodifiable(
+            workspace.store.entries.where((entry) => entry.manage),
+          )
+        : const [];
+  });
+
   bool get settingsOffline =>
       status == 'session-paused' ||
       _settingsProviders.read(_workspaceSettingsOffline);
 
-  Widget accountSecurityPage() {
+  Widget accountSecurityPage(
+    AccountIdentityView binding,
+    SignInMethodsView methods,
+  ) {
     final r = _recovery;
-    final identity = (organizationEpoch, sessionOwner, sessionKey);
+    final identity = (binding.epoch, binding.binding);
+    final liveIdentity = (organizationEpoch, sessionOwner, sessionKey);
     final items = [
       ?widget.localDeviceUnlockSetting,
       ?widget.localSecuritySetting,
       OfflineGate(
         offline: settingsOffline,
-        child: Column(children: protectionItems()),
+        child: Column(children: protectionItems(binding)),
       ),
     ];
     return Column(
@@ -3140,7 +3251,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               dismiss: OtpNoticeDismiss.manual,
             ),
           ),
-        OfflineGate(offline: settingsOffline, child: signInMethods()),
+        OfflineGate(offline: settingsOffline, child: signInMethods(methods)),
         if (r != null)
           RecoveryPanel(
             bridge: r,
@@ -3151,14 +3262,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
             currentDeviceOfflineNotReady:
-                sessionOwner != null &&
-                sessionOwner == _offlineReadyOwner &&
+                binding.owner != null &&
+                binding.owner == _offlineReadyOwner &&
                 _offlineCodesDefinitelyNotReady,
             // Returning to this page shows the last known state, disabled,
             // while the live read runs, never a spinner in place of a switch.
             identity: identity,
             cachedStatus:
-                sessionOwner != null &&
+                binding.owner != null &&
                     _securityView.recovery?.identity == identity
                 ? _securityView.recovery?.status
                 : null,
@@ -3167,7 +3278,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             onStatus: (v) {
               if (mounted &&
                   !disposingOrganization &&
-                  identity == (organizationEpoch, sessionOwner, sessionKey)) {
+                  liveIdentity ==
+                      (organizationEpoch, sessionOwner, sessionKey)) {
                 _settingsSecurity.displayRecovery(identity, v);
               }
             },
@@ -3192,7 +3304,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
-  Widget passkeysPage() {
+  Widget passkeysPage(AccountIdentityView binding) {
     final r = _recovery;
     return r == null
         ? settingsCard('Passkeys', const [
@@ -3205,7 +3317,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         : RecoveryPanel(
             bridge: r,
             extraVerificationEnabled: securityInfo?['enabled'] == true,
-            identity: (organizationEpoch, sessionOwner, sessionKey),
+            identity: (binding.epoch, binding.binding),
             offline: settingsOffline,
             sections: const {RecoverySection.passkeys},
             sectionCard: (title, children) => Padding(
@@ -3239,14 +3351,27 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     child: Consumer(
       builder: (context, ref, _) {
         ref.watch(settingsSecurity);
-        ref.watch(settingsProfile);
+        final profile = ref.watch(settingsProfile);
+        final methods = ref.watch(
+          settingsSignInMethods(_signInCapabilities(bridge, profile)),
+        );
         ref.watch(accountHost);
         ref.watch(accountRoute);
         ref.watch(accountOfflineReadiness);
         final workspaceOffline = ref.watch(_workspaceSettingsOffline);
+        final organization = _organizationView;
+        final selection = _scopeProviders.read(accountShareSelection);
         return _settingsScaffold(
           paused: paused,
           workspaceOffline: workspaceOffline,
+          organization: organization,
+          identity: _identityView,
+          profile: profile,
+          methods: methods,
+          selectedShares:
+              selection != null && selection.scope == sharingIdentity
+              ? selection.entries
+              : null,
         );
       },
     ),
@@ -3255,9 +3380,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   Widget _settingsScaffold({
     required bool paused,
     required bool workspaceOffline,
+    required AccountOrganizationView organization,
+    required AccountIdentityView identity,
+    required AccountProfileView profile,
+    required SignInMethodsView methods,
+    required Set<String>? selectedShares,
   }) {
     return LayoutBuilder(
       builder: (context, box) {
+        final overview = profile.overview;
+        final cachedProfile = profile.cached;
         final wide = box.maxWidth > settingsWideBreakpoint;
         final inCategory = !wide && settingsCategory != null;
         // One offline concept for the whole settings page: a paused session
@@ -3276,7 +3408,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     (host is SharingManagementBridge &&
                         (host as SharingManagementBridge).sharingAvailable)));
         return Scaffold(
-          floatingActionButton: passkeysOpen && _canAddPasskey && !offline
+          floatingActionButton: passkeysOpen && methods.addPasskey && !offline
               ? FloatingActionButton.extended(
                   key: const Key('add-passkey-fab'),
                   onPressed: busy ? null : addPasskey,
@@ -3290,7 +3422,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     tooltip: 'Back to account and security',
                     icon: const Icon(Icons.arrow_back),
                     onPressed: () {
-                      setState(() => passkeysOpen = false);
+                      passkeysOpen = false;
                       navigated(SettingsCategory.account.route);
                     },
                   )
@@ -3299,7 +3431,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     tooltip: 'Back to settings',
                     icon: const Icon(Icons.arrow_back),
                     onPressed: () {
-                      setState(() => settingsCategory = null);
+                      settingsCategory = null;
                       navigated(settingsHubRoute);
                     },
                   )
@@ -3347,7 +3479,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   child: OtpError(
                     message,
                     notice: !messageIsError,
-                    onDismiss: () => setState(() => message = ''),
+                    onDismiss: () => message = '',
                   ),
                 ),
               Expanded(
@@ -3362,18 +3494,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   emailLoading:
                       overview == null &&
                       cachedProfile == null &&
-                      (busy || overviewLoading),
+                      (busy || profile.loading),
                   googlePicture: overview != null
-                      ? (overview!['picture'] is String
-                            ? overview!['picture'] as String
+                      ? (overview['picture'] is String
+                            ? overview['picture'] as String
                             : null)
                       : cachedProfile?.picture,
                   selected: settingsCategory,
                   onSelect: (c) {
-                    setState(() {
-                      settingsCategory = c;
-                      passkeysOpen = false;
-                    });
+                    _accountRoute.show(open: accountOpen, category: c);
                     navigated(c.route);
                     if (c != SettingsCategory.account) {
                       overviewPreparedRevision = null;
@@ -3411,11 +3540,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         if (accountPagesShown <= 0) stopSecurityListening();
                       },
                       child: passkeysOpen
-                          ? OfflineGate(offline: offline, child: passkeysPage())
-                          : accountSecurityPage(),
+                          ? OfflineGate(
+                              offline: offline,
+                              child: passkeysPage(identity),
+                            )
+                          : accountSecurityPage(identity, methods),
                     ),
                     SettingsCategory.sources: SourceSettings(
-                      key: ValueKey((sessionOwner, sessionKey)),
+                      key: ValueKey(identity.binding),
                       controller: workspace,
                       offline: offline,
                       onOpenAccount: () =>
@@ -3431,19 +3563,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                           : SharingPage(
                               key: ValueKey((
                                 sharingIdentity,
-                                _shareSelection?.toList().join(','),
+                                selectedShares?.toList().join(','),
                               )),
                               client: settingsSharingClient!,
-                              initialEntryIds: _shareSelection,
+                              initialEntryIds: selectedShares,
                               contacts:
                                   !kIsWeb &&
                                       defaultTargetPlatform ==
                                           TargetPlatform.android
                                   ? ChannelContactEmails()
                                   : const UnavailableContactEmails(),
-                              entries: workspace.store.entries
-                                  .where((e) => e.manage)
-                                  .toList(),
+                              entries: _settingsProviders.read(
+                                _workspaceShareEntries,
+                              ),
                             ),
                     SettingsCategory.transfer:
                         widget.transferPageBuilder?.call(
@@ -3464,7 +3596,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                   },
                 ),
               ),
-              if (organizationBusy) const LinearProgressIndicator(),
+              if (organization.busy) const LinearProgressIndicator(),
             ],
           ),
         );
@@ -3480,6 +3612,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   @override
   Widget build(BuildContext context) {
+    final hostView = _hostView;
+    final routeView = _routeView;
+    final profileView = _profileView;
+    final organizationView = _organizationView;
     // View-only lost-access routes. They work signed out and carry nothing
     // but the step: every send, verify and finish stays an explicit button
     // inside the page itself.
@@ -3495,14 +3631,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         onExit: widget.onNavigate == null ? null : () => navigated('codes'),
       );
     }
+    final binding = _identityView;
     if (widget.navigation == 'invite' &&
         bridge is SharingInviteBridge &&
-        status == 'restored' &&
-        sessionOwner != null) {
+        hostView.phase == 'restored' &&
+        binding.owner != null) {
       final host = bridge as SharingInviteBridge;
       return Scaffold(
         body: SharingAcceptPage(
-          key: ValueKey((sessionOwner, sessionKey, 'host-invite')),
+          key: ValueKey((binding.binding, 'host-invite')),
           pending: host.invitePending,
           consumeOnce: true,
           autoAccept: host.inviteAutoAccept,
@@ -3536,17 +3673,39 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return ExtensionPopupView(bridge: bridge, clock: widget.clock);
     }
     // Held codes never outlive the session: signed out or ended drops them.
-    if (!['restored', 'session-paused', 'restoring'].contains(status) ||
+    if (!['restored', 'session-paused', 'restoring'].contains(hostView.phase) ||
         !workspace.signedIn) {
       batchSlot.dispose();
     }
     if (widget.workspaceEnabled &&
-        ['restored', 'session-paused', 'restoring'].contains(status) &&
-        !accountOpen) {
+        ['restored', 'session-paused', 'restoring'].contains(hostView.phase) &&
+        !routeView.open) {
+      final client = sharingClient;
+      final shownSharingScope = client == null ? null : sharingIdentity;
+      final codesChrome = _settingsProviders.read(_workspaceCodesChrome);
+      final usesDevice = _usesDeviceOrganization;
+      final needsCached = usesDevice || !organizationView.ready;
+      // Sample native admission on every host frame rather than keeping a
+      // stale capability in the provider. Commands recheck it independently.
+      final codesOrganization = _scopeProviders.read(
+        accountCodesOrganization((
+          activity: organizationView,
+          phase: hostView.phase,
+          usesDevice: usesDevice,
+          online: organization,
+          cachedDisplay: needsCached ? _displayOfflineOrganization : null,
+          cachedEditingAvailable:
+              needsCached &&
+              !organizationView.busy &&
+              !organizationView.tagWrite &&
+              _visibleOfflineOrganization != null,
+        )),
+      );
       return ProductShell(
         // Sign-in approvals need the server. Use the workspace's offline
         // indicator rather than mounting a retry banner above local codes.
-        pendingSignIns: status == 'session-paused' || workspace.offlineView
+        pendingSignIns:
+            hostView.phase == 'session-paused' || codesChrome.offline
             ? null
             : widget.pendingSignIns,
         // One clear readiness card instead of unexplained dashes when this
@@ -3562,13 +3721,21 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 ),
               )
             : null,
-        onShareEntries: sharingClient == null
+        onShareEntries: shownSharingScope == null
             ? null
             : (ids) {
-                setState(() => _shareSelection = Set.of(ids));
+                if (!mounted ||
+                    shownSharingScope != sharingIdentity ||
+                    sharingClient == null) {
+                  return;
+                }
+                _scopeProviders
+                    .read(accountShareSelection.notifier)
+                    .select(shownSharingScope, ids);
+                _scheduleAccountFrame(null, 0);
                 navigated(SettingsCategory.sharing.route);
               },
-        sharePanelBuilder: sharingClient == null
+        sharePanelBuilder: client == null
             ? null
             : (ids, close) => Scaffold(
                 key: const Key('sharing-panel'),
@@ -3582,15 +3749,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 ),
                 body: SharingPage(
                   key: sharingPanelKey(sharingIdentity, ids),
-                  client: sharingClient!,
+                  client: client,
                   initialEntryIds: ids,
                   contacts:
                       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
                       ? ChannelContactEmails()
                       : const UnavailableContactEmails(),
-                  entries: workspace.store.entries
-                      .where((e) => e.manage)
-                      .toList(),
+                  entries: _settingsProviders.read(_workspaceShareEntries),
                 ),
               ),
         importSaver: widget.importSaver ?? webImporter,
@@ -3598,38 +3763,30 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         onNavigate: widget.onNavigate,
         frequencyScores: widget.initialCodesFrequency == null
             ? null
-            : workspace.codesFrequency ?? const <String, double>{},
-        organization: _usesDeviceOrganization
-            ? _displayOfflineOrganization
-            : organizationReady
-            ? organization
-            : _displayOfflineOrganization,
-        organizationBusy:
-            organizationBusy ||
-            tagWriteInFlight ||
-            _editingOrganization == null,
+            : codesChrome.frequency ?? const <String, double>{},
+        organization: codesOrganization.displayed,
+        organizationBusy: codesOrganization.editingDisabled,
         tagDialogEpoch: tagDialogEpoch,
         organizationEpoch: organizationEpoch,
         readOrganizationEpoch: () => organizationEpoch,
-        tagCheckNeeded: tagCheckNeeded,
-        onCheckTagChanges:
-            status == 'restored' && !organizationBusy && !tagWriteInFlight
-            ? checkTagChanges
-            : null,
-        organizationMessage: message,
-        organizationMessageIsError: messageIsError,
-        onOrganizationMessageDismissed: () => setState(() => message = ''),
+        tagCheckNeeded: codesOrganization.checkNeeded,
+        onCheckTagChanges: codesOrganization.canCheck ? checkTagChanges : null,
+        organizationMessage: hostView.notice,
+        organizationMessageIsError: hostView.error,
+        onOrganizationMessageDismissed: () => message = '',
         saveOrganization: saveOrganization,
         savePinOrganization: (editing, intent) =>
             saveOrganization(editing, pinIntent: intent),
         saveOrganizationQuietly: saveOrganizationQuietly,
-        showTileTags: tileDisplay.showTags,
-        profileEmail: overview?['email'] as String? ?? cachedProfile?.email,
-        profilePicture: overview != null
-            ? (overview!['picture'] is String
-                  ? overview!['picture'] as String
+        tileDisplayPreference: tileDisplay,
+        profileEmail:
+            profileView.overview?['email'] as String? ??
+            profileView.cached?.email,
+        profilePicture: profileView.overview != null
+            ? (profileView.overview!['picture'] is String
+                  ? profileView.overview!['picture'] as String
                   : null)
-            : cachedProfile?.picture,
+            : profileView.cached?.picture,
         assignmentEnabled: widget.assignmentEnabled,
         entryEditEnabled: widget.entryEditEnabled,
         entryDomainsEnabled: widget.entryDomainsEnabled,
@@ -3658,7 +3815,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         clock: now,
         onSignedOut: () {
           bridge.clear();
-          setState(() => status = bridge.status);
+          status = bridge.status;
         },
         onOpenAccount: openSettings,
         onCopyAssigned: workspace.copyAssigned,
@@ -3666,7 +3823,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       );
     }
 
-    if (status == 'restoring') {
+    if (hostView.phase == 'restoring') {
       return Scaffold(
         appBar: AppBar(
           title: Row(
@@ -3705,10 +3862,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     }
     // A paused session degrades the settings page instead of replacing it:
     // the menu stays usable offline and the banner offers the manual restore.
-    if (status == 'session-paused') {
+    if (hostView.phase == 'session-paused') {
       return settingsScaffold(paused: true);
     }
-    if (status != 'restored') {
+    if (hostView.phase != 'restored') {
       return Scaffold(
         appBar: AppBar(
           title: Row(
@@ -3750,9 +3907,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ),
         body: AuthEntry(
           bridge: bridge,
-          status: status,
-          message: message,
-          busy: busy,
+          status: hostView.phase,
+          message: hostView.notice,
+          busy: hostView.busy,
           onLostAccess: widget.onNavigate == null
               ? null
               : () => navigated('recovery'),

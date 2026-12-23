@@ -2,10 +2,12 @@ import 'otp_notice.dart';
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'phone_signin_qr.dart';
 import 'phone_signin_result.dart';
+import 'phone_signin_scanner_presentation.dart';
 import 'qr_camera.dart';
 
 /// Opened from Settings > Accounts > Sign-in methods. Scanning a valid OTPanda
@@ -26,48 +28,62 @@ class PhoneSigninInstantScanner extends StatefulWidget {
 }
 
 class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
-  bool busy = false, done = false;
-  String? error;
-  QrCameraProblem? cameraProblem;
+  final _providers = ProviderContainer();
+  PhoneScannerPresentation get _view =>
+      _providers.read(phoneScannerPresentation.notifier);
 
   Future<void> scan(String text) async {
-    if (busy || done) return;
+    if (!mounted || !_view.canScan) return;
     final qr = PhoneSigninQr.parse(text);
     if (qr == null) {
-      setState(() => error = 'This is not a supported OTPanda sign-in code.');
+      _view.showError('This is not a supported OTPanda sign-in code.');
       return;
     }
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    if (!_view.begin(decision: false)) return;
     try {
       final status = await widget.onApprove(qr);
       if (status != 'approved') throw const FormatException();
-      if (mounted) setState(() => done = true);
+      if (mounted) _view.finish(result: PhoneScanResult.approved);
     } on PhoneSigninUpdateRequired {
       if (mounted) {
-        setState(
-          () => error = 'The other device needs the latest OTPanda update before it can be signed in this way.',
+        _view.finish(
+          error: 'The other device needs the latest OTPanda update before it can be signed in this way.',
         );
       }
     } catch (_) {
       if (mounted) {
-        setState(
-          () => error = 'This sign-in code is no longer valid. Show a new code on the other device and scan it again.',
+        _view.finish(
+          error: 'This sign-in code is no longer valid. Show a new code on the other device and scan it again.',
         );
       }
-    } finally {
-      if (mounted) setState(() => busy = false);
     }
   }
 
+  void _cameraUnavailable(QrCameraProblem problem) {
+    if (mounted) _view.cameraUnavailable(problem);
+  }
+
   @override
-  Widget build(BuildContext context) {
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(context, ref.watch(phoneScannerPresentation)),
+    ),
+  );
+
+  Widget _build(BuildContext context, PhoneScannerView view) {
+    final (choices: _, :busy, :error, :result, :cameraProblem) = view;
     return Scaffold(
       appBar: AppBar(title: const Text('Sign in another device')),
       body: SafeArea(
-        child: done
+        child: result == PhoneScanResult.approved
             ? const PhoneSigninResult(
                 message: 'Approved. Continue on the other device.',
                 approved: true,
@@ -78,11 +94,11 @@ class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
                   if (cameraProblem == null)
                     widget.cameraBuilder?.call(
                           (s) => unawaited(scan(s)),
-                          (p) => setState(() => cameraProblem = p),
+                          _cameraUnavailable,
                         ) ??
                         QrCameraView(
                           onText: (s) => unawaited(scan(s)),
-                          onError: (p) => setState(() => cameraProblem = p),
+                          onError: _cameraUnavailable,
                         )
                   else
                     const Center(
@@ -105,7 +121,7 @@ class _PhoneSigninInstantScannerState extends State<PhoneSigninInstantScanner> {
                       ),
                       child: error != null
                           ? OtpNotice(
-                              message: error!,
+                              message: error,
                               dismiss: OtpNoticeDismiss.manual,
                             )
                           : const Text(

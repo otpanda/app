@@ -1,10 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'browser_session_contract.dart';
 import 'assignment_rule_contract.dart';
+import 'codes/review_dialog_presentation.dart';
+
+bool _canConfirmAssignment(ReviewDialogView view) {
+  if (!canConfirmReview(view)) return false;
+  final rule = view.summary!['rule'];
+  return rule is! Map<String, dynamic> || assignmentRuleScopeVerified(rule);
+}
 
 /// Call only from an explicitly enabled real-account surface, never fixtures.
 class AssignmentDialog extends StatefulWidget {
@@ -22,27 +30,45 @@ class AssignmentDialog extends StatefulWidget {
 }
 
 class _AssignmentDialogState extends State<AssignmentDialog> {
-  String state = 'loading';
-  Map<String, dynamic>? summary;
-  bool proof = true;
-  bool busy = true;
+  final _providers = ProviderContainer();
+  ReviewDialogPresentation get _presentation =>
+      _providers.read(reviewDialogState.notifier);
+  ReviewDialogView get _view => _providers.read(reviewDialogState);
+  bool _retired = false;
+  bool get _current => mounted && !_retired;
   int checks = 0;
   Timer? timer;
 
   @override
   void dispose() {
     timer?.cancel();
+    _providers.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant AssignmentDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.bridge, oldWidget.bridge) ||
+        widget.sourceId != oldWidget.sourceId ||
+        widget.eventId != oldWidget.eventId ||
+        widget.entryId != oldWidget.entryId) {
+      _retired = true;
+      timer?.cancel();
+      _presentation.retire();
+    }
   }
 
   /// Status only, never a new begin. Bounded: 2s, 4s, 8s, 16s, then the user
   /// decides.
   void backoff() {
-    if (state != 'pending' || checks >= 4 || !mounted) return;
+    if (!_current || _view.phase != 'pending' || checks >= 4) return;
     timer?.cancel();
     timer = Timer(Duration(seconds: 2 << checks), () {
       checks++;
-      if (mounted && !busy && state == 'pending') check(auto: true);
+      if (_current && !_view.busy && _view.phase == 'pending') {
+        check(auto: true);
+      }
     });
   }
 
@@ -50,9 +76,8 @@ class _AssignmentDialogState extends State<AssignmentDialog> {
   void initState() {
     super.initState();
     final current = widget.bridge.assignmentState;
-    if (['unknown', 'pending', 'submitting'].contains(current)) {
-      state = current;
-      busy = false;
+    if (reviewOutcomeUnconfirmed(current)) {
+      _presentation.resume(current);
     } else {
       prepare();
     }
@@ -77,65 +102,56 @@ class _AssignmentDialogState extends State<AssignmentDialog> {
           value['automationRecipients'] is! int) {
         throw const FormatException();
       }
-      if (!mounted) return;
-      setState(() {
-        summary = value;
-        proof = value['proofRequired'] != false;
-        state = 'confirm';
-        busy = false;
-      });
+      if (_current) _presentation.prepared(value);
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          state = 'unavailable';
-          busy = false;
-        });
-      }
+      if (_current) _presentation.resume('unavailable');
     }
   }
 
   Future<void> confirm() async {
-    setState(() {
-      busy = true;
-      state = 'authenticating';
-    });
+    if (!_current ||
+        !_presentation.beginConfirmation(accepts: _canConfirmAssignment)) {
+      return;
+    }
     String result;
     try {
       result = await widget.bridge.assignmentConfirm();
     } catch (_) {
       result = 'unknown';
     }
-    if (mounted) {
-      setState(() {
-        state = result;
-        busy = false;
-      });
+    if (_current) {
+      _presentation.resume(result);
       backoff();
     }
   }
 
   Future<void> check({bool auto = false}) async {
+    if (!_current || !_presentation.beginStatusCheck()) return;
     if (!auto) checks = 0;
-    setState(() => busy = true);
     String result;
     try {
       result = await widget.bridge.assignmentReconcile();
     } catch (_) {
       result = 'unknown';
     }
-    if (mounted) {
-      setState(() {
-        state = result;
-        busy = false;
-      });
+    if (_current) {
+      _presentation.resume(result);
       backoff();
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final uncertain = ['unknown', 'pending', 'submitting'].contains(state);
-    final s = summary;
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _buildDialog(context, ref.watch(reviewDialogState)),
+    ),
+  );
+
+  Widget _buildDialog(BuildContext context, ReviewDialogView view) {
+    final (phase: state, summary: s, :proof, :busy) = view;
+    final uncertain = reviewOutcomeUnconfirmed(state);
     return PopScope(
       canPop: false,
       child: AlertDialog(
@@ -203,14 +219,7 @@ class _AssignmentDialogState extends State<AssignmentDialog> {
         actions: [
           if (state == 'confirm')
             FilledButton(
-              onPressed:
-                  busy ||
-                      (s?['rule'] is Map<String, dynamic> &&
-                          !assignmentRuleScopeVerified(
-                            s?['rule'] as Map<String, dynamic>,
-                          ))
-                  ? null
-                  : confirm,
+              onPressed: _canConfirmAssignment(view) ? confirm : null,
               child: Text(proof ? 'Confirm with passkey' : 'Confirm'),
             ),
           if (uncertain)
@@ -228,9 +237,11 @@ class _AssignmentDialogState extends State<AssignmentDialog> {
               onPressed: busy
                   ? null
                   : () {
-                      try {
-                        widget.bridge.assignmentDismiss();
-                      } catch (_) {}
+                      if (_current) {
+                        try {
+                          widget.bridge.assignmentDismiss();
+                        } catch (_) {}
+                      }
                       Navigator.pop(context, state.startsWith('assigned'));
                     },
               child: Text(state.startsWith('assigned') ? 'Done' : 'Close'),

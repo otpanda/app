@@ -224,6 +224,40 @@ String _text(Map<String, dynamic> json, String key, {int max = 256}) {
   return value;
 }
 
+/// Immutable rendering payload with the backing view's absolute lifetimes.
+/// It offers no mutation, transport, or copy authority.
+final class CodeStoreView {
+  const CodeStoreView._(
+    this.ownerId,
+    this.entries,
+    this._codes,
+    this.sources,
+    this._unassigned,
+    this._sessionExpiresAt,
+  );
+  const CodeStoreView.empty()
+    : this._(null, const [], const [], const [], const [], null);
+
+  final String? ownerId;
+  final List<ManagedEntry> entries;
+  final List<ReceivedCode> _codes;
+  final List<PrivateSource> sources;
+  final List<UnassignedCode> _unassigned;
+  final int? _sessionExpiresAt;
+
+  bool _expired(int now) {
+    final expiry = _sessionExpiresAt;
+    return expiry != null && now >= expiry;
+  }
+
+  List<ReceivedCode> visibleCodes(int now) => _expired(now)
+      ? const []
+      : List.unmodifiable(_codes.where((code) => code.active(now)));
+  List<UnassignedCode> visibleUnassigned(int now) => _expired(now)
+      ? const []
+      : List.unmodifiable(_unassigned.where((code) => code.active(now)));
+}
+
 /// In-memory only. UI must call clear on logout, backgrounding and account
 /// changes, and use visibleCodes with a live clock before rendering or copying.
 class CodeStore {
@@ -249,6 +283,15 @@ class CodeStore {
     _unassigned.where((c) => !sessionExpired(now) && c.active(now)),
   );
   CodeStore(this.transport);
+
+  CodeStoreView view() => CodeStoreView._(
+    ownerId,
+    List.unmodifiable(_entries),
+    List.unmodifiable(_codes),
+    List.unmodifiable(_sources),
+    List.unmodifiable(_unassigned),
+    _sessionExpiresAt,
+  );
 
   /// Local UI hydration is not a session or permission grant. The caller must
   /// have unlocked and fenced the encrypted owner/install workspace first.

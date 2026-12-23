@@ -1,5 +1,8 @@
-import 'otp_notice.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'connect_dialog_presentation.dart';
+import 'otp_notice.dart';
 
 /// Confirmation side of the desktop sign-in. The web bridge keeps a
 /// strictly parsed intent from the desktop's identity window. Nothing is sent
@@ -46,36 +49,44 @@ class _DesktopConnectDialog extends StatefulWidget {
 }
 
 class _DesktopConnectDialogState extends State<_DesktopConnectDialog> {
-  bool busy = false;
-  String message = '';
+  final _providers = ProviderContainer();
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
 
   Future<void> connect() async {
-    setState(() {
-      busy = true;
-      message = '';
-    });
+    if (!mounted) return;
+    final view = _providers.read(connectDialogPresentation.notifier);
+    if (!view.begin()) return;
     String reason;
     try {
       reason = await widget.bridge.connectDesktop();
     } catch (_) {
       reason = 'unavailable';
     }
-    if (!mounted) return;
     // Empty means the page is already leaving for the desktop.
-    if (reason.isEmpty) return;
-    setState(() {
-      busy = false;
-      message = desktopConnectMessage(reason);
-    });
+    if (mounted && reason.isNotEmpty) view.fail(desktopConnectMessage(reason));
   }
 
   void cancel() {
+    if (!mounted || _providers.read(connectDialogPresentation).busy) return;
     widget.bridge.cancelDesktop();
     Navigator.pop(context);
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(ref.watch(connectDialogPresentation)),
+    ),
+  );
+
+  Widget _build(ConnectDialogView view) => AlertDialog(
     constraints: const BoxConstraints(maxWidth: 400),
     title: const Text('Connect desktop app?'),
     content: Column(
@@ -85,21 +96,25 @@ class _DesktopConnectDialogState extends State<_DesktopConnectDialog> {
         const Text(
           'The OTPanda desktop app asked to sign in to this account. Continue only if you just chose Sign in in the desktop app on this computer.',
         ),
-        if (message.isNotEmpty) ...[
+        if (view.message.isNotEmpty) ...[
           const SizedBox(height: 12),
-          OtpNotice(message: message, key: const Key('desktop-connect-message'), dismiss: OtpNoticeDismiss.manual),
+          OtpNotice(
+            message: view.message,
+            key: const Key('desktop-connect-message'),
+            dismiss: OtpNoticeDismiss.manual,
+          ),
         ],
       ],
     ),
     actions: [
       TextButton(
         key: const Key('desktop-connect-cancel'),
-        onPressed: busy ? null : cancel,
+        onPressed: view.busy ? null : cancel,
         child: const Text('Cancel'),
       ),
       FilledButton(
         key: const Key('desktop-connect-confirm'),
-        onPressed: busy ? null : connect,
+        onPressed: view.busy ? null : connect,
         child: const Text('Connect'),
       ),
     ],

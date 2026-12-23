@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +56,24 @@ Widget host(
   ),
 );
 void main() {
+  testWidgets('repeated load callbacks share the in-flight request', (t) async {
+    final f = Fake()..pending = Completer<SessionResponse>();
+    final store = TotpReadStore(f, monotonicMilliseconds: () => 0);
+    await t.pumpWidget(host(store));
+    final saved = t.widget<FilledButton>(find.byType(FilledButton)).onPressed!;
+    saved();
+    saved();
+    await t.pump();
+    expect(f.calls, 2);
+    expect(find.text('Loading...'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    saved();
+    f.pending!.complete(const SessionResponse(503, '{}'));
+    await t.pump();
+    expect(f.calls, 2);
+    expect(store.visible(), isNull);
+  });
+
   testWidgets('padded seven digits fit at mobile width', (t) async {
     t.view.physicalSize = const Size(390, 844);
     t.view.devicePixelRatio = 1;
@@ -58,7 +81,25 @@ void main() {
     addTearDown(t.view.resetDevicePixelRatio);
     final transport = Fake()..code = '0000001';
     final store = TotpReadStore(transport, monotonicMilliseconds: () => 0);
-    await t.pumpWidget(host(store));
+    final out = Platform.environment['DEMO_PREVIEW_PROOF'];
+    final pixels = GlobalKey();
+    if (out != null) {
+      await t.runAsync(() async {
+        for (final (name, font) in [
+          ('Figtree', 'Figtree-400.ttf'),
+          ('BricolageGrotesque', 'BricolageGrotesque-700.ttf'),
+        ]) {
+          final f = FontLoader(name)
+            ..addFont(
+              File('assets/fonts/$font')
+                  .readAsBytes()
+                  .then(ByteData.sublistView),
+            );
+          await f.load();
+        }
+      });
+    }
+    await t.pumpWidget(RepaintBoundary(key: pixels, child: host(store)));
     await t.tap(find.text('Load fictional code'));
     await t.pumpAndSettle();
     expect(find.text('000 0001'), findsOneWidget);
@@ -67,6 +108,19 @@ void main() {
     expect(box.left, greaterThanOrEqualTo(0));
     expect(box.right, lessThanOrEqualTo(390));
     expect(box.width, greaterThan(0));
+    if (out != null) {
+      await t.runAsync(() async {
+        final image =
+            await (pixels.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary)
+                .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(out).create(recursive: true);
+        await File('$out/fictional-totp-390.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
     await t.pumpWidget(const SizedBox());
     store.clear();
   });

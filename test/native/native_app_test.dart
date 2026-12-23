@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:otpanda_client/native/android_adapters.dart';
 
 import 'package:material_ui/material_ui.dart'
-    show Checkbox, MaterialApp, Scaffold, SelectableText;
+    show Checkbox, FilledButton, MaterialApp, Scaffold, SelectableText;
 import 'package:otpanda_client/auth_entry.dart';
 import 'package:flutter/widgets.dart' show Key, Size, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
@@ -161,6 +161,32 @@ void main() {
       await t.pumpAndSettle();
       expect(br.runs, 1);
       expect(find.byKey(const Key('native-error')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'the native command gate ignores double taps and retired callbacks',
+    (t) async {
+      final first = ctl(), next = ctl();
+      NativeApp host(NativeSessionController c) =>
+          NativeApp(controller: c, googleAvailable: false);
+      await t.pumpWidget(host(first));
+      await t.pumpAndSettle();
+      final saved = t
+          .widget<FilledButton>(find.byKey(const Key('native-browser')))
+          .onPressed!;
+      saved();
+      saved();
+      await t.pumpAndSettle();
+      expect(br.runs, 1);
+      await t.pumpWidget(host(next));
+      await t.pumpAndSettle();
+      saved();
+      await t.pumpAndSettle();
+      expect(br.runs, 1);
+      await t.tap(find.byKey(const Key('native-browser')));
+      await t.pumpAndSettle();
+      expect(br.runs, 2);
     },
   );
 

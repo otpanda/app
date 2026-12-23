@@ -1,22 +1,12 @@
-import 'otp_notice.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-
+import 'lost_access_presentation.dart';
+import 'otp_notice.dart';
 import 'recovery_contract.dart';
 import 'recovery_panel.dart' show recoveryDate;
 
-/// Steps of the flow. [LostAccessPage.initialStage] lets a host open a step
-/// directly (previews, resuming after the wait).
-enum LostAccessStage {
-  choose,
-  startEmail,
-  startCode,
-  requested,
-  finishEmail,
-  finishCode,
-  done,
-  unsure,
-}
+export 'lost_access_presentation.dart' show LostAccessStage;
 
 /// Signed-out "lost all access" flow for the optional email-only escape hatch.
 /// Email never signs anyone in: starting only requests a waiting period, and
@@ -40,23 +30,36 @@ class LostAccessPage extends StatefulWidget {
 
 class _LostAccessPageState extends State<LostAccessPage> {
   final email = TextEditingController(), code = TextEditingController();
-  late LostAccessStage stage = widget.initialStage;
-  bool busy = false;
-  String? error;
-  DateTime? availableAt;
+  final _providers = ProviderContainer();
+  late LostAccessScope _scope = (
+    epoch: Object(),
+    initialStage: widget.initialStage,
+    availableAt: null,
+  );
+  LostAccessPresentation get _view =>
+      _providers.read(lostAccessPresentation(_scope).notifier);
 
   @override
   void didUpdateWidget(covariant LostAccessPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialStage != widget.initialStage) {
-      stage = widget.initialStage;
-      error = null;
+    final replaced = !identical(oldWidget.bridge, widget.bridge);
+    if (replaced || oldWidget.initialStage != widget.initialStage) {
+      final previous = replaced
+          ? null
+          : _providers.read(lostAccessPresentation(_scope)).availableAt;
+      _scope = (
+        epoch: Object(),
+        initialStage: widget.initialStage,
+        availableAt: previous,
+      );
       code.clear();
+      if (replaced) email.clear();
     }
   }
 
   @override
   void dispose() {
+    _providers.dispose();
     email.dispose();
     code.dispose();
     super.dispose();
@@ -67,21 +70,30 @@ class _LostAccessPageState extends State<LostAccessPage> {
   String get address => email.text.trim();
   String get clean => code.text.replaceAll(' ', '').replaceAll('-', '').trim();
 
-  Future<void> run(Future<void> Function() action, String failure) async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
+  Future<void> _run<T>(
+    Future<T> Function(RecoveryBridge bridge) request,
+    void Function(T answer) showResult,
+    String failure, {
+    bool completion = false,
+  }) async {
+    if (!mounted || !_view.begin()) return;
+    final scope = _scope;
+    bool current() => mounted && scope == _scope;
     try {
-      await action();
-    } catch (_) {
-      if (mounted) setState(() => error = failure);
-    } finally {
-      if (mounted) setState(() => busy = false);
+      final answer = await request(widget.bridge);
+      if (current()) showResult(answer);
+    } catch (error) {
+      if (!current()) return;
+      if (completion && error is! RecoveryRefused) {
+        // The reply was lost or unreadable: it may have finished.
+        go(LostAccessStage.unsure);
+      } else {
+        _view.fail(failure);
+      }
     }
   }
 
-  void go(LostAccessStage s) {
+  void go(LostAccessStage s, {DateTime? availableAt}) {
     if (widget.onNavigate != null &&
         [
           LostAccessStage.choose,
@@ -97,89 +109,93 @@ class _LostAccessPageState extends State<LostAccessPage> {
       );
       return;
     }
-    setState(() {
-      stage = s;
-      error = null;
-      code.clear();
-    });
+    code.clear();
+    _view.showStage(s, availableAt: availableAt);
   }
 
   Future<void> sendStart() async {
-    if (!_mail.hasMatch(address)) {
-      setState(() => error = 'Enter your email address.');
+    final value = address;
+    if (!_mail.hasMatch(value)) {
+      _view.fail('Enter your email address.');
       return;
     }
-    await run(() async {
-      await widget.bridge.emailRecoveryStart(address);
-      go(LostAccessStage.startCode);
-    }, 'Could not send a code. Try again in a moment.');
+    await _run<void>(
+      (bridge) => bridge.emailRecoveryStart(value),
+      (_) => go(LostAccessStage.startCode),
+      'Could not send a code. Try again in a moment.',
+    );
   }
 
   Future<void> sendFinish() async {
-    if (!_mail.hasMatch(address)) {
-      setState(() => error = 'Enter your email address.');
+    final value = address;
+    if (!_mail.hasMatch(value)) {
+      _view.fail('Enter your email address.');
       return;
     }
-    await run(() async {
-      await widget.bridge.emailRecoverySendCompletionCode(address);
-      go(LostAccessStage.finishCode);
-    }, 'Could not send a code. Try again in a moment.');
+    await _run<void>(
+      (bridge) => bridge.emailRecoverySendCompletionCode(value),
+      (_) => go(LostAccessStage.finishCode),
+      'Could not send a code. Try again in a moment.',
+    );
   }
 
   Future<void> verify() async {
-    if (!_code.hasMatch(clean)) {
-      setState(() => error = 'Enter the 8-character code from your email.');
+    final value = clean, mail = address;
+    if (!_code.hasMatch(value)) {
+      _view.fail('Enter the 8-character code from your email.');
       return;
     }
-    await run(() async {
-      final at = await widget.bridge.emailRecoveryVerify(address, clean);
-      availableAt = at;
-      go(LostAccessStage.requested);
-    }, 'That code did not work. Check it, or start again for a new one.');
+    await _run<DateTime>(
+      (bridge) => bridge.emailRecoveryVerify(mail, value),
+      (at) => go(LostAccessStage.requested, availableAt: at),
+      'That code did not work. Check it, or start again for a new one.',
+    );
   }
 
   Future<void> complete() async {
-    if (!_code.hasMatch(clean)) {
-      setState(() => error = 'Enter the 8-character code from your email.');
+    final value = clean, mail = address;
+    if (!_code.hasMatch(value)) {
+      _view.fail('Enter the 8-character code from your email.');
       return;
     }
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await widget.bridge.emailRecoveryComplete(address, clean);
-      if (mounted) go(LostAccessStage.done);
-    } on RecoveryRefused {
-      if (mounted) {
-        setState(
-          () => error = 'That request was not accepted. The code may have expired or already been used. If you created a new passkey, try signing in with it. Otherwise request a fresh code.',
-        );
-      }
-    } catch (_) {
-      // The reply was lost or unreadable: it may have finished.
-      if (mounted) go(LostAccessStage.unsure);
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
+    await _run<void>(
+      (bridge) => bridge.emailRecoveryComplete(mail, value),
+      (_) => go(LostAccessStage.done),
+      'That request was not accepted. The code may have expired or already been used. If you created a new passkey, try signing in with it. Otherwise request a fresh code.',
+      completion: true,
+    );
   }
 
-  Widget field(TextEditingController c, String label, {bool upper = false}) =>
-      TextField(
-        controller: c,
-        enabled: !busy,
-        autocorrect: false,
-        textCapitalization: upper
-            ? TextCapitalization.characters
-            : TextCapitalization.none,
-        keyboardType: upper ? TextInputType.text : TextInputType.emailAddress,
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-        ),
-      );
+  Widget field(
+    TextEditingController c,
+    String label, {
+    required bool busy,
+    bool upper = false,
+  }) => TextField(
+    controller: c,
+    enabled: !busy,
+    autocorrect: false,
+    textCapitalization: upper
+        ? TextCapitalization.characters
+        : TextCapitalization.none,
+    keyboardType: upper ? TextInputType.text : TextInputType.emailAddress,
+    decoration: InputDecoration(
+      labelText: label,
+      border: const OutlineInputBorder(),
+    ),
+  );
 
-  List<Widget> body() {
+  VoidCallback _action(LostAccessStage stage, VoidCallback run) {
+    final scope = _scope;
+    return () {
+      if (!mounted || scope != _scope) return;
+      final view = _providers.read(lostAccessPresentation(scope));
+      if (!view.busy && view.stage == stage) run();
+    };
+  }
+
+  List<Widget> body(LostAccessView view) {
+    final (:stage, :busy, :availableAt, error: _) = view;
     switch (stage) {
       case LostAccessStage.choose:
         return [
@@ -188,12 +204,12 @@ class _LostAccessPageState extends State<LostAccessPage> {
           ),
           const SizedBox(height: 16),
           FilledButton(
-            onPressed: () => go(LostAccessStage.startEmail),
+            onPressed: _action(stage, () => go(LostAccessStage.startEmail)),
             child: const Text('Start recovery'),
           ),
           const SizedBox(height: 8),
           OutlinedButton(
-            onPressed: () => go(LostAccessStage.finishEmail),
+            onPressed: _action(stage, () => go(LostAccessStage.finishEmail)),
             child: const Text('I already waited 7 days'),
           ),
         ];
@@ -207,10 +223,12 @@ class _LostAccessPageState extends State<LostAccessPage> {
                 : 'Enter your account email. If a recovery is ready to finish, we send a fresh code.',
           ),
           const SizedBox(height: 16),
-          field(email, 'Email'),
+          field(email, 'Email', busy: busy),
           const SizedBox(height: 12),
           FilledButton(
-            onPressed: busy ? null : (start ? sendStart : sendFinish),
+            onPressed: busy
+                ? null
+                : _action(stage, start ? sendStart : sendFinish),
             child: const Text('Send code'),
           ),
         ];
@@ -220,10 +238,10 @@ class _LostAccessPageState extends State<LostAccessPage> {
             'If that address can recover this way, a code is on its way. Enter it here.',
           ),
           const SizedBox(height: 16),
-          field(code, 'Code', upper: true),
+          field(code, 'Code', busy: busy, upper: true),
           const SizedBox(height: 12),
           FilledButton(
-            onPressed: busy ? null : verify,
+            onPressed: busy ? null : _action(stage, verify),
             child: const Text('Request recovery'),
           ),
         ];
@@ -237,7 +255,7 @@ class _LostAccessPageState extends State<LostAccessPage> {
           Text(
             availableAt == null
                 ? 'You can finish it after 7 days.'
-                : 'You can finish it from ${recoveryDate(availableAt!.millisecondsSinceEpoch)}. Come back here and choose "I already waited 7 days". Nothing is opened until then.',
+                : 'You can finish it from ${recoveryDate(availableAt.millisecondsSinceEpoch)}. Come back here and choose "I already waited 7 days". Nothing is opened until then.',
           ),
           const SizedBox(height: 8),
           const Text(
@@ -260,10 +278,10 @@ class _LostAccessPageState extends State<LostAccessPage> {
             ),
           ),
           const SizedBox(height: 12),
-          field(code, 'Code', upper: true),
+          field(code, 'Code', busy: busy, upper: true),
           const SizedBox(height: 12),
           FilledButton(
-            onPressed: busy ? null : complete,
+            onPressed: busy ? null : _action(stage, complete),
             child: const Text('Create new passkey'),
           ),
         ];
@@ -280,7 +298,7 @@ class _LostAccessPageState extends State<LostAccessPage> {
           ),
           const SizedBox(height: 12),
           OutlinedButton(
-            onPressed: () => go(LostAccessStage.finishEmail),
+            onPressed: _action(stage, () => go(LostAccessStage.finishEmail)),
             child: const Text('Send a fresh code'),
           ),
         ];
@@ -299,43 +317,56 @@ class _LostAccessPageState extends State<LostAccessPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Recover your account'),
-      leading: widget.onExit == null
-          ? null
-          : IconButton(
-              icon: const Icon(Icons.arrow_back),
-              tooltip: 'Back to sign in',
-              onPressed: busy ? null : widget.onExit,
-            ),
-    ),
-    body: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            if (busy) const LinearProgressIndicator(),
-            ...body(),
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: OtpNotice(
-                  message: error!,
-                  key: const Key('lost-error'),
-                  dismiss: OtpNoticeDismiss.manual,
-                ),
-              ),
-            if (stage != LostAccessStage.choose &&
-                stage != LostAccessStage.done)
-              TextButton(
-                onPressed: busy ? null : () => go(LostAccessStage.choose),
-                child: const Text('Back'),
-              ),
-          ],
-        ),
-      ),
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _build(ref.watch(lostAccessPresentation(_scope))),
     ),
   );
+
+  Widget _build(LostAccessView view) {
+    final (:stage, :busy, :error, availableAt: _) = view;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Recover your account'),
+        leading: widget.onExit == null
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.arrow_back),
+                tooltip: 'Back to sign in',
+                onPressed: busy ? null : _action(stage, widget.onExit!),
+              ),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: ListView(
+            padding: const EdgeInsets.all(24),
+            children: [
+              if (busy) const LinearProgressIndicator(),
+              ...body(view),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: OtpNotice(
+                    message: error,
+                    key: const Key('lost-error'),
+                    dismiss: OtpNoticeDismiss.manual,
+                  ),
+                ),
+              if (stage != LostAccessStage.choose &&
+                  stage != LostAccessStage.done)
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : _action(stage, () => go(LostAccessStage.choose)),
+                  child: const Text('Back'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

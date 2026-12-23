@@ -166,6 +166,56 @@ void main() {
     expect(j.value, null);
     expect(t.takeException(), null);
   });
+  testWidgets('queued Check again taps run one read and disable while pending', (t) async {
+    var reads = 0;
+    final retry = Completer<({int status, String body})>();
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: VerifiedImportFlow(
+      deviceId: 'device',
+      current: () async => true,
+      readSession: () async {
+        reads++;
+        if (reads == 1) return (status: 503, body: '{}');
+        return retry.future;
+      },
+      post: (p, b) async => (status: 503, body: null),
+      journal: Journal(),
+      readFile: () async => null,
+    ))));
+    await t.pumpAndSettle();
+    final check = find.widgetWithText(FilledButton, 'Check again');
+    final fire = t.widget<FilledButton>(check).onPressed!;
+    fire();
+    fire();
+    await t.pump();
+    expect(reads, 2);
+    expect(t.widget<FilledButton>(check).onPressed, isNull);
+    retry.complete((status: 200, body: '{"ownerId":"owner"}'));
+    await t.pumpAndSettle();
+    expect(find.text('Import file'), findsOneWidget);
+  });
+
+  testWidgets('retired recovery UI ignores a late terminal reread', (t) async {
+    final journal = _DeferredTerminalJournal()..value = rec.terminal('saved');
+    var refreshed = 0;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: VerifiedImportFlow(
+      deviceId: 'device',
+      current: () async => true,
+      readSession: () async => (status: 200, body: '{"ownerId":"owner"}'),
+      post: (p, b) async => (status: 503, body: null),
+      journal: journal,
+      onSaved: () async { refreshed++; },
+    ))));
+    await t.pump();
+    expect(journal.reads, 2);
+    await t.pumpWidget(const SizedBox());
+    journal.late.complete(journal.value);
+    await t.pumpAndSettle();
+    expect(journal.clears, 0);
+    expect(journal.value?.outcome, 'saved');
+    expect(refreshed, 0);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('foreign recovery blocks new work without wipe', (t) async {
     final j = Journal()..value = rec;
     var posts = 0;
@@ -277,6 +327,81 @@ void main() {
       expect(t.takeException(), null);
     },
   );
+  testWidgets('a pending file picker has one owner and gates another way in', (t) async {
+    final old = FakeFlowSaver(), next = FakeFlowSaver();
+    final pending = Completer<String?>();
+    var reads = 0, callbacks = 0;
+    Widget app(ImportSaver saver, Future<String?> Function() read) => MaterialApp(
+      home: Scaffold(body: TransferFlow(saver: saver, readFile: read,
+        onReviewClosed: () async { callbacks++; },
+      )),
+    );
+    await t.pumpWidget(app(old, () { reads++; return pending.future; }));
+    final pick = find.widgetWithText(OutlinedButton, 'Import file');
+    final scan = find.widgetWithText(FilledButton, 'Scan QR code');
+    final oldPick = t.widget<OutlinedButton>(pick).onPressed!;
+    final oldScan = t.widget<FilledButton>(scan).onPressed!;
+    oldPick();
+    oldPick();
+    oldScan();
+    await t.pumpAndSettle();
+    expect(reads, 1);
+    expect(t.widget<FilledButton>(scan).onPressed, isNull);
+    await t.pumpWidget(app(next, () async => null));
+    pending.complete('otpauth://totp/Example:old?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example');
+    await t.pumpAndSettle();
+    expect(find.text('Review import'), findsNothing);
+    expect(t.widget<FilledButton>(scan).onPressed, isNotNull);
+    expect(reads, 1);
+    expect(callbacks, 0);
+  });
+
+  testWidgets('replacing Transfer owner retires the exact import review route', (t) async {
+    final old = FakeFlowSaver(), next = FakeFlowSaver();
+    var callbacks = 0;
+    Widget app(ImportSaver saver) => MaterialApp(home: Scaffold(body: TransferFlow(
+      saver: saver,
+      readFile: () async => 'otpauth://totp/Example:demo?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example',
+      onReviewClosed: () async { callbacks++; },
+    )));
+    await t.pumpWidget(app(old));
+    await t.tap(find.text('Import file'));
+    await t.pumpAndSettle();
+    expect(find.text('Review import'), findsOneWidget);
+    await t.pumpWidget(app(next));
+    await t.pumpAndSettle();
+    expect(find.text('Review import'), findsNothing);
+    expect(find.text('Import file'), findsOneWidget);
+    expect(callbacks, 0);
+  });
+
+  testWidgets('a picker failure leaves a readable notice and reopens the controls', (t) async {
+    t.view.physicalSize = const Size(390, 740);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final key = GlobalKey();
+    await t.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildOtpandaTheme(Brightness.light),
+      builder: (_, child) => RepaintBoundary(key: key, child: child!),
+      home: Scaffold(body: TransferFlow(saver: FakeFlowSaver(), readFile: () async => throw StateError('picker'))),
+    ));
+    await t.tap(find.text('Import file'));
+    await t.pumpAndSettle();
+    expect(find.text('Could not open the file. Nothing was saved.'), findsOneWidget);
+    expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Import file')).onPressed, isNotNull);
+    final dir = Platform.environment['SCREENSHOT_DIR'];
+    if (dir != null) {
+      await t.runAsync(() async {
+        final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        File('$dir/otp669-transfer-file-notice.png').writeAsBytesSync(data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+        image.dispose();
+      });
+    }
+  });
+
   testWidgets('saved result notice names the count and dismisses in-banner', (
     t,
   ) async {
@@ -517,6 +642,22 @@ void main() {
     expect(find.textContaining('imported successfully'), findsNothing);
     expect(t.takeException(), null);
   });
+}
+
+class _DeferredTerminalJournal extends Journal {
+  int reads = 0, clears = 0;
+  final late = Completer<ImportAttempt?>();
+  @override
+  Future<ImportAttempt?> read() {
+    reads++;
+    return reads == 2 ? late.future : super.read();
+  }
+
+  @override
+  Future<bool> clear(ImportAttempt expected) {
+    clears++;
+    return super.clear(expected);
+  }
 }
 
 class _NoticeJournal extends Journal implements ImportResultNoticeJournal {

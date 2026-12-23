@@ -1,9 +1,12 @@
 import 'otp_notice.dart';
+
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'browser_session_contract.dart';
+import 'codes/rule_sources_presentation.dart';
 import 'rule_action_dialog.dart';
 
 /// Owner-only persistent rules, fetched afresh for this Details route.
@@ -30,18 +33,58 @@ class EntryRuleSources extends StatefulWidget {
 }
 
 class _EntryRuleSourcesState extends State<EntryRuleSources> {
-  List<Map<String, dynamic>>? rules;
-  String error = '';
-  bool busy = false;
+  final _providers = ProviderContainer();
+  RuleSourcesPresentation get _presentation =>
+      _providers.read(ruleSourcesPresentation.notifier);
+  RuleSourcesView get _view => _providers.read(ruleSourcesPresentation);
+  Object _scope = Object();
+  int _read = 0;
+
   @override
   void initState() {
     super.initState();
+    // Management-only rows stay offstage until a read finds content. Observe
+    // outside the offstage Consumer so that read can reveal the whole row.
+    _providers.listen(
+      ruleSourcesPresentation,
+      (_, next) => report(next),
+      fireImmediately: true,
+    );
     load();
   }
 
+  @override
+  void didUpdateWidget(covariant EntryRuleSources oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.bridge, widget.bridge) ||
+        oldWidget.entryId != widget.entryId) {
+      _scope = Object();
+      reported = null;
+      _presentation.reset();
+      report(_view);
+      load();
+    } else if (oldWidget.onHasContent == null && widget.onHasContent != null) {
+      reported = null;
+      report(_view);
+    }
+  }
+
+  @override
+  void dispose() {
+    _providers.dispose();
+    super.dispose();
+  }
+
+  bool _current(Object scope) => mounted && identical(_scope, scope);
+
   Future<void> load() async {
+    final scope = _scope;
+    final read = ++_read;
+    final entryId = widget.entryId;
+    bool current() => _current(scope) && read == _read;
     try {
       final j = jsonDecode(await widget.bridge.readRules());
+      if (!current()) return;
       if (j is! Map || j['rules'] is! List) throw const FormatException();
       final rows = <Map<String, dynamic>>[];
       for (final r in j['rules']) {
@@ -54,23 +97,24 @@ class _EntryRuleSourcesState extends State<EntryRuleSources> {
             !['template', 'phrase', 'sender'].contains(r['basis'])) {
           throw const FormatException();
         }
-        if (r['entryId'] == widget.entryId) rows.add(r);
+        if (r['entryId'] == entryId) rows.add(r);
       }
-      if (mounted) {
-        setState(() {
-          rules = rows;
-          error = j['next'] != null
-              ? 'More rules exist. Reloading a complete list is required before bulk changes.'
-              : '';
-        });
-      }
+      _presentation.loaded(rows, partial: j['next'] != null);
     } catch (_) {
-      if (mounted) setState(() => error = 'Could not load matching rules.');
+      if (current()) _presentation.failed('Could not load matching rules.');
     }
   }
 
   Future<void> action(Map<String, dynamic> r, String op) async {
-    if (busy) return;
+    final scope = _scope;
+    final bridge = widget.bridge;
+    final entryId = widget.entryId;
+    bool canReview() =>
+        _current(scope) &&
+        !_view.busy &&
+        (_view.rows?.any((row) => identical(row, r)) ?? false) &&
+        (op == 'delete' || !widget.managementOnly);
+    if (!canReview()) return;
     if (op == 'delete') {
       final yes = await showDialog<bool>(
         context: context,
@@ -91,20 +135,18 @@ class _EntryRuleSourcesState extends State<EntryRuleSources> {
           ],
         ),
       );
-      if (yes != true || !mounted) return;
-      setState(() => busy = true);
+      if (yes != true || !canReview() || !_presentation.begin()) return;
       try {
-        await widget.bridge.deleteRule(r['ruleId']);
-        await load();
+        await bridge.deleteRule(r['ruleId']);
+        if (_current(scope)) await load();
       } catch (_) {
-        if (mounted) {
-          setState(
-            () => error =
-                'Deletion outcome unconfirmed. Reload before trying again.',
+        if (_current(scope)) {
+          _presentation.failed(
+            'Deletion outcome unconfirmed. Reload before trying again.',
           );
         }
       } finally {
-        if (mounted) setState(() => busy = false);
+        if (_current(scope)) _presentation.finish();
       }
       return;
     }
@@ -142,95 +184,104 @@ class _EntryRuleSourcesState extends State<EntryRuleSources> {
         ),
       );
       input.dispose();
-      if (value == null || !mounted) return;
+      if (value == null || !canReview()) return;
       phrase = value.isEmpty ? null : value.toLowerCase();
     }
-    if (!mounted) return;
+    if (!mounted || !canReview()) return;
     await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => RuleActionDialog(
-        bridge: widget.bridge,
+        bridge: bridge,
         target: {
           'operation': op,
-          'entryId': widget.entryId,
+          'entryId': entryId,
           'ruleId': r['ruleId'],
           if (op == 'edit') 'phrase': phrase,
         },
       ),
     );
-    await load();
+    if (_current(scope)) await load();
   }
 
   bool? reported;
-  void report() {
-    final has = (rules?.isNotEmpty ?? false) || error.isNotEmpty;
+  void report(RuleSourcesView view) {
+    final has = (view.rows?.isNotEmpty ?? false) || view.error.isNotEmpty;
     if (reported == has || widget.onHasContent == null) return;
     reported = has;
+    final scope = _scope;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onHasContent!(has);
+      if (_current(scope) && reported == has) widget.onHasContent?.call(has);
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
-  Widget build(BuildContext context) {
-    report();
-    return _body(context);
-  }
-
-  Widget _body(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      if (rules == null && error.isEmpty && !widget.managementOnly)
-        const Text('Loading matching rules...'),
-      if (rules?.isEmpty == true && !widget.managementOnly)
-        const Text('No saved email or SMS rules.'),
-      for (final r in rules ?? <Map<String, dynamic>>[])
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${r['sourceLabel'] ?? r['kind']} · ${r['sender']}'),
-              Text(
-                '${r['status'] == 'paused'
-                    ? 'Paused'
-                    : r['status'] == 'needs_reassign'
-                    ? 'Needs reassignment'
-                    : 'Active'} · ${r['basis'] == 'phrase'
-                    ? 'phrase "${r['phrase']}"'
-                    : r['basis'] == 'template'
-                    ? 'message template'
-                    : 'legacy sender rule'}',
-              ),
-              Wrap(
-                spacing: 6,
-                children: [
-                  if (!widget.managementOnly && r['status'] == 'paused')
-                    TextButton(
-                      onPressed: busy ? null : () => action(r, 'resume'),
-                      child: const Text('Resume'),
-                    ),
-                  if (!widget.managementOnly && r['status'] == 'active')
-                    TextButton(
-                      onPressed: busy ? null : () => action(r, 'edit'),
-                      child: const Text('Change match'),
-                    ),
-                  TextButton(
-                    onPressed: busy ? null : () => action(r, 'delete'),
-                    child: const Text('Delete rule'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      if (error.isNotEmpty) OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
-      if (error.isNotEmpty)
-        TextButton(
-          onPressed: busy ? null : load,
-          child: const Text('Reload rules'),
-        ),
-    ],
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          _body(context, ref.watch(ruleSourcesPresentation)),
+    ),
   );
+
+  Widget _body(BuildContext context, RuleSourcesView view) {
+    final (rows: rules, :error, :busy) = view;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (rules == null && error.isEmpty && !widget.managementOnly)
+          const Text('Loading matching rules...'),
+        if (rules?.isEmpty == true && !widget.managementOnly)
+          const Text('No saved email or SMS rules.'),
+        for (final r in rules ?? <Map<String, dynamic>>[])
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${r['sourceLabel'] ?? r['kind']} · ${r['sender']}'),
+                Text(
+                  '${r['status'] == 'paused'
+                      ? 'Paused'
+                      : r['status'] == 'needs_reassign'
+                      ? 'Needs reassignment'
+                      : 'Active'} · ${r['basis'] == 'phrase'
+                      ? 'phrase "${r['phrase']}"'
+                      : r['basis'] == 'template'
+                      ? 'message template'
+                      : 'legacy sender rule'}',
+                ),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    if (!widget.managementOnly && r['status'] == 'paused')
+                      TextButton(
+                        onPressed: busy ? null : () => action(r, 'resume'),
+                        child: const Text('Resume'),
+                      ),
+                    if (!widget.managementOnly && r['status'] == 'active')
+                      TextButton(
+                        onPressed: busy ? null : () => action(r, 'edit'),
+                        child: const Text('Change match'),
+                      ),
+                    TextButton(
+                      onPressed: busy ? null : () => action(r, 'delete'),
+                      child: const Text('Delete rule'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        if (error.isNotEmpty)
+          OtpNotice(message: error, dismiss: OtpNoticeDismiss.manual),
+        if (error.isNotEmpty)
+          TextButton(
+            onPressed: busy ? null : load,
+            child: const Text('Reload rules'),
+          ),
+      ],
+    );
+  }
 }

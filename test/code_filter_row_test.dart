@@ -6,9 +6,18 @@ import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:otpanda_client/codes/interaction_presentation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/code_filter_row.dart';
+
+ProviderContainer filterSelection(Set<String> selected) {
+  final container = ProviderContainer();
+  addTearDown(container.dispose);
+  container.read(codesInteraction.notifier).filter(selected);
+  return container;
+}
 
 void main() {
   testWidgets('all fitting chips have no overflow, overflow is compact', (
@@ -26,6 +35,18 @@ void main() {
         );
       }
       await font.load();
+      final headings = FontLoader('BricolageGrotesque');
+      for (final weight in ['700', '800']) {
+        headings.addFont(
+          Future.value(
+            ByteData.sublistView(
+              File('assets/fonts/BricolageGrotesque-$weight.ttf')
+                  .readAsBytesSync(),
+            ),
+          ),
+        );
+      }
+      await headings.load();
     });
     for (final width in [250.0, 390.0, 1280.0]) {
       await t.pumpWidget(
@@ -40,8 +61,7 @@ void main() {
                     CodeFilterChoice('mine', 'Mine'),
                     CodeFilterChoice('shared', 'Shared'),
                   ],
-                  selected: const {},
-                  onChanged: (_) {},
+                  selection: filterSelection(const {}),
                 ),
               ),
             ),
@@ -79,8 +99,7 @@ void main() {
                 CodeFilterChoice('shared', 'Shared'),
                 CodeFilterChoice('long', 'Very long tag'),
               ],
-              selected: const {},
-              onChanged: (_) {},
+              selection: filterSelection(const {}),
             ),
           ),
         ),
@@ -118,8 +137,7 @@ void main() {
                       CodeFilterChoice('extra', 'Extra'),
                       CodeFilterChoice('more', 'More tags'),
                     ],
-                    selected: selected,
-                    onChanged: (_) {},
+                    selection: filterSelection(selected),
                   ),
                 ),
               ),
@@ -150,8 +168,7 @@ void main() {
                       CodeFilterChoice('shared', 'Shared'),
                       CodeFilterChoice('tag', 'Work'),
                     ],
-                    selected: const {'mine', 'tag'},
-                    onChanged: (_) {},
+                    selection: filterSelection(const {'mine', 'tag'}),
                   ),
                 ),
               ),
@@ -167,7 +184,8 @@ void main() {
     t.view.physicalSize = const Size(390, 720);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    var selected = <String>{'work'};
+    final selection = filterSelection({'work'});
+    Set<String> selected() => selection.read(codesInteraction).filters;
     const choices = [
       CodeFilterChoice('mine', 'Mine'),
       CodeFilterChoice('shared', 'Shared'),
@@ -185,13 +203,7 @@ void main() {
               color: Colors.white,
               child: Column(
                 children: [
-                  StatefulBuilder(
-                    builder: (context, update) => CodeFilterRow(
-                      choices: choices,
-                      selected: selected,
-                      onChanged: (value) => update(() => selected = value),
-                    ),
-                  ),
+                  CodeFilterRow(choices: choices, selection: selection),
                 ],
               ),
             ),
@@ -235,9 +247,33 @@ void main() {
         t.getTopLeft(find.byKey(const ValueKey('dialog-filter-mine'))).dx,
       ),
     );
+    selection.read(codesInteraction.notifier).filter({'work', 'shared'});
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<FilterChip>(
+            find.byKey(const ValueKey('dialog-filter-shared')),
+          )
+          .selected,
+      isTrue,
+    );
+    final screenshotDir = Platform.environment['SCREENSHOT_DIR'];
+    if (screenshotDir != null) {
+      await t.runAsync(() async {
+        final image = await t
+            .renderObject<RenderRepaintBoundary>(
+              find.byType(RepaintBoundary).last,
+            )
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('$screenshotDir/otp669-overflow-filters.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
     await t.tap(find.byKey(const ValueKey('dialog-filter-family')));
     await t.pumpAndSettle();
-    expect(selected, containsAll(['work', 'family']));
+    expect(selected(), containsAll(['work', 'family']));
     await t.tap(find.text('Done'));
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
@@ -253,7 +289,95 @@ void main() {
     );
     await t.tap(find.text('Clear all'));
     await t.pumpAndSettle();
-    expect(selected, isEmpty);
+    expect(selected(), isEmpty);
+  });
+
+  testWidgets(
+    'an open overflow cannot select a former owner filter after rebinding',
+    (t) async {
+      final selection = filterSelection({'work'});
+      final interaction = selection.read(codesInteraction.notifier);
+      final scope = Object();
+      interaction.bind(scope, 'first');
+      interaction.filter({'work'});
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 140,
+              child: CodeFilterRow(
+                selection: selection,
+                choices: const [
+                  CodeFilterChoice('mine', 'Mine'),
+                  CodeFilterChoice('work', 'Work'),
+                  CodeFilterChoice('personal', 'Personal'),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.byKey(const Key('code-filter-more')));
+      await t.pumpAndSettle();
+      final oldTap = t
+          .widget<FilterChip>(find.byKey(const ValueKey('dialog-filter-work')))
+          .onSelected!;
+      interaction.bind(scope, 'second');
+      oldTap(true);
+      await t.pumpAndSettle();
+      expect(selection.read(codesInteraction).filters, isEmpty);
+      expect(
+        find.textContaining('The Codes workspace changed'),
+        findsOneWidget,
+      );
+      await t.tap(find.text('Done'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('code-filter-more')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('dialog-filter-work')));
+      await t.pumpAndSettle();
+      expect(selection.read(codesInteraction).filters, {'work'});
+    },
+  );
+
+  testWidgets('an open overflow survives disposal of the Codes container', (
+    t,
+  ) async {
+    final selection = ProviderContainer();
+    final show = ValueNotifier(true);
+    addTearDown(show.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: show,
+            builder: (_, active, _) => !active
+                ? const SizedBox()
+                : SizedBox(
+                    width: 100,
+                    child: CodeFilterRow(
+                      selection: selection,
+                      choices: const [
+                        CodeFilterChoice('mine', 'Mine'),
+                        CodeFilterChoice('work', 'Work'),
+                        CodeFilterChoice('personal', 'Personal'),
+                      ],
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.byKey(const Key('code-filter-more')));
+    await t.pumpAndSettle();
+    show.value = false;
+    await t.pump();
+    selection.dispose();
+    await t.pumpAndSettle();
+    expect(find.textContaining('The Codes workspace changed'), findsOneWidget);
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('the N more label is never clipped', (t) async {
@@ -303,8 +427,7 @@ void main() {
                         CodeFilterChoice('extra', 'Extra'),
                         CodeFilterChoice('more', 'More tags'),
                       ],
-                      selected: selected,
-                      onChanged: (_) {},
+                      selection: filterSelection(selected),
                     ),
                   ),
                 ),

@@ -34,10 +34,17 @@ final class ImportReviewModel {
   void toggle(int i) => include[i] = !include[i];
 
   /// The accounts the user chose, in scan order.
-  List<OtpAccount> selected() => [
-    for (var i = 0; i < _accounts.length; i++)
-      if (include[i]) _accounts[i],
-  ];
+  List<OtpAccount> selected({List<bool>? selection}) {
+    final chosen = selection ?? include;
+    if (chosen.length != _accounts.length) {
+      throw ArgumentError('Selection does not match this review');
+    }
+    return [
+      for (var i = 0; i < _accounts.length; i++)
+        if (chosen[i]) _accounts[i],
+    ];
+  }
+
   @override
   String toString() => 'ImportReviewModel(redacted)';
 }

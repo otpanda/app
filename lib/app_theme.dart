@@ -1,5 +1,8 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'display_settings_presentation.dart';
+import 'theme_choice.dart';
 import 'theme_controller.dart';
 
 /// Semantic colours. Widgets read these through `context.pal` so light and
@@ -379,7 +382,7 @@ ThemeData buildOtpandaTheme(Brightness brightness) {
 }
 
 /// Rebuilds the app when the appearance choice changes.
-class ThemeScope extends StatelessWidget {
+class ThemeScope extends StatefulWidget {
   const ThemeScope({
     super.key,
     required this.controller,
@@ -394,13 +397,56 @@ class ThemeScope extends StatelessWidget {
   )
   builder;
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: controller,
-    builder: (context, _) => builder(
-      context,
-      buildOtpandaTheme(Brightness.light),
-      buildOtpandaTheme(Brightness.dark),
-      controller.mode,
-    ),
+  State<ThemeScope> createState() => _ThemeScopeState();
+}
+
+class _ThemeScopeState extends State<ThemeScope> {
+  final _providers = ProviderContainer();
+  late ProviderSubscription<ThemeChoice> _choice;
+
+  void _listen() {
+    // Keep this low-level app wrapper independent of the provider scopes
+    // mounted by the navigator's screens. This only repaints the wrapper;
+    // the choice itself always comes from the Riverpod subscription.
+    _choice = _providers.listen(themeChoicePresentation(widget.controller), (
+      _,
+      _,
+    ) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  @override
+  void didUpdateWidget(covariant ThemeScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _choice.close();
+      _listen();
+    }
+  }
+
+  @override
+  void dispose() {
+    _choice.close();
+    _providers.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(
+    context,
+    buildOtpandaTheme(Brightness.light),
+    buildOtpandaTheme(Brightness.dark),
+    switch (_choice.read()) {
+      ThemeChoice.system => ThemeMode.system,
+      ThemeChoice.light => ThemeMode.light,
+      ThemeChoice.dark => ThemeMode.dark,
+    },
   );
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'browser_session_contract.dart';
@@ -68,37 +69,40 @@ class RulesCapable extends StatefulWidget {
   State<RulesCapable> createState() => _RulesCapableState();
 }
 
+final class _RulesProbe {
+  const _RulesProbe(this.bridge);
+  final RuleBridge bridge;
+}
+
+final _capability = FutureProvider.autoDispose
+    .family<RulesCapability?, _RulesProbe>((ref, probe) {
+      return probeRulesCapability(probe.bridge);
+    });
+
 class _RulesCapableState extends State<RulesCapable> {
-  RulesCapability? capability;
-  int epoch = 0;
-  @override
-  void initState() {
-    super.initState();
-    probe();
-  }
+  final _providers = ProviderContainer();
+  late _RulesProbe _probe = _RulesProbe(widget.bridge);
 
   @override
-  void didUpdateWidget(RulesCapable old) {
-    super.didUpdateWidget(old);
-    if (!identical(old.bridge, widget.bridge)) {
-      capability = null;
-      probe();
+  void didUpdateWidget(RulesCapable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.bridge, widget.bridge)) {
+      _probe = _RulesProbe(widget.bridge);
     }
   }
 
   @override
   void dispose() {
-    epoch++;
+    _providers.dispose();
     super.dispose();
   }
 
-  Future<void> probe() async {
-    final mine = ++epoch;
-    final c = await probeRulesCapability(widget.bridge);
-    if (!mounted || mine != epoch) return;
-    setState(() => capability = c);
-  }
-
   @override
-  Widget build(BuildContext context) => widget.builder(context, capability);
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) =>
+          widget.builder(context, ref.watch(_capability(_probe)).asData?.value),
+    ),
+  );
 }

@@ -1,8 +1,10 @@
 import 'otp_notice.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
@@ -10,6 +12,8 @@ import 'app_theme.dart';
 import 'browser_session_contract.dart';
 import 'session_contract.dart';
 import 'extension_autofill.dart';
+import 'extension_popup_presentation.dart';
+import 'codes/time_presentation.dart';
 
 /// Marker for the browser-extension popup bridge. Only that bridge says true.
 /// The popup reads the two routes an extension session is allowed
@@ -22,28 +26,38 @@ abstract interface class ExtensionPopupBridge {
 bool isExtensionPopup(Object bridge) =>
     bridge is ExtensionPopupBridge && bridge.extensionPopup;
 
-class ExtensionPopupView extends StatefulWidget {
+class ExtensionPopupView extends StatelessWidget {
   final BrowserSessionBridge bridge;
   final int Function()? clock;
   const ExtensionPopupView({super.key, required this.bridge, this.clock});
+
   @override
-  State<ExtensionPopupView> createState() => _ExtensionPopupViewState();
+  Widget build(BuildContext context) =>
+      _ExtensionPopup(key: ObjectKey(bridge), bridge: bridge, clock: clock);
 }
 
-class _ExtensionPopupViewState extends State<ExtensionPopupView> {
-  bool booting = true, busy = false, loading = false, loaded = false;
-  String message = '';
-  List<ManagedEntry> entries = const [];
-  List<ReceivedCode> codes = const [];
-  Timer? ticker, spacing, metaTimer;
+class _ExtensionPopup extends StatefulWidget {
+  final BrowserSessionBridge bridge;
+  final int Function()? clock;
+  const _ExtensionPopup({super.key, required this.bridge, this.clock});
+  @override
+  State<_ExtensionPopup> createState() => _ExtensionPopupState();
+}
+
+class _ExtensionPopupState extends State<_ExtensionPopup> {
+  final _providers = ProviderContainer();
+  ExtensionPopupPresentation get _view =>
+      _providers.read(extensionPopupPresentation.notifier);
+  ExtensionPopupViewState get _state =>
+      _providers.read(extensionPopupPresentation);
+  Timer? ticker, spacing, metaTimer, _copyTimer;
   bool entriesDirty = true;
   int lastEntries = 0, lastUnknownFetch = -100000;
   Set<String> unresolved = {};
   int nextRead = 0;
-  bool pendingRead = false, liveLost = false;
+  bool pendingRead = false;
   void Function()? unsubscribe;
-  String copiedFor = '';
-  int readEpoch = 0;
+  int readEpoch = 0, _identityEpoch = 0, _copyEpoch = 0;
 
   BrowserSessionBridge get bridge => widget.bridge;
   int now() => widget.clock?.call() ?? DateTime.now().millisecondsSinceEpoch;
@@ -57,7 +71,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
         await bridge.ready;
       } catch (_) {}
       if (!mounted) return;
-      setState(() => booting = false);
+      _view.ready();
       if (signedIn) {
         refresh();
         listen();
@@ -66,14 +80,19 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
     // Only the visible clock. Data is fetched on open and on every live hint,
     // never on a timer.
     ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      if (!signedIn && (_state.loaded || _state.loading)) resetSessionView();
+      _providers.read(codesDisplayPulse.notifier).tick();
     });
   }
 
   void listen() {
     if (unsubscribe != null || bridge is! RealtimeBridge) return;
-    liveLost = true;
-    unsubscribe = (bridge as RealtimeBridge).realtimeSubscribe(onHint);
+    _view.connectionLost(true);
+    final scope = _identityEpoch;
+    unsubscribe = (bridge as RealtimeBridge).realtimeSubscribe((reason) {
+      if (mounted && scope == _identityEpoch) onHint(reason);
+    });
   }
 
   void stopListening() {
@@ -88,11 +107,11 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
   void onHint(String reason) {
     if (!mounted) return;
     if (reason == 'identity-lost') {
-      setState(resetSessionView);
+      resetSessionView();
       return;
     }
     if (reason == 'connection-lost' || reason == 'connection-restored') {
-      setState(() => liveLost = reason == 'connection-lost');
+      _view.connectionLost(reason == 'connection-lost');
       return;
     }
     if (reason == 'connect' || reason == 'changed') {
@@ -110,7 +129,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
   }
 
   void drain() {
-    if (!pendingRead || !mounted || !signedIn || loading) return;
+    if (!pendingRead || !mounted || !signedIn || _state.loading) return;
     final wait = nextRead - now();
     if (wait > 0) {
       spacing ??= Timer(Duration(milliseconds: wait), () {
@@ -126,83 +145,80 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
   @override
   void dispose() {
     ++readEpoch;
+    ++_identityEpoch;
     stopListening();
     ticker?.cancel();
+    _copyTimer?.cancel();
+    _providers.dispose();
     super.dispose();
   }
 
   Future<void> signIn() async {
+    if (!mounted || signedIn || _state.busy) return;
     resetSessionView();
-    setState(() {
-      busy = true;
-      message = '';
-    });
+    final scope = _identityEpoch;
+    bool current() => mounted && scope == _identityEpoch;
+    _view.busy(true);
     try {
       await bridge.start('extension');
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        busy = false;
-        message = 'Sign-in did not finish. Try again.';
-      });
+      if (current()) {
+        _view.busy(false);
+        _view.say('Sign-in did not finish. Try again.');
+      }
       return;
     }
-    if (!mounted) return;
-    setState(() => busy = false);
+    if (!current()) return;
+    _view.busy(false);
     await refresh();
-    listen();
+    if (current() && signedIn) listen();
   }
 
   // Every explicit sign-in is a new view generation, even if the worker
   // revoked the old session without the popup's Sign out action.
   void resetSessionView() {
     ++readEpoch;
-    loading = false;
+    ++_identityEpoch;
+    ++_copyEpoch;
+    _copyTimer?.cancel();
+    _copyTimer = null;
     entriesDirty = true;
     lastEntries = 0;
     lastUnknownFetch = -100000;
     unresolved = {};
     nextRead = 0;
-    copiedFor = '';
     stopListening();
-    loaded = false;
-    entries = const [];
-    codes = const [];
-    message = '';
+    _view.reset();
   }
 
   void signOut() {
+    if (!mounted || !signedIn) return;
     resetSessionView();
     bridge.logout();
     if (bridge is RealtimeBridge) {
-      final epoch = readEpoch;
+      final scope = _identityEpoch;
       unsubscribe = (bridge as RealtimeBridge).realtimeSubscribe((reason) {
-        if (!mounted || epoch != readEpoch) return;
+        if (!mounted || scope != _identityEpoch) return;
         if (reason != 'logout-failed' && reason != 'logout-complete') return;
         stopListening();
         if (reason == 'logout-failed') {
-          setState(
-            () => message = 'Sign out did not complete on this device. Close the extension and try again.',
+          _view.say(
+            'Sign out did not complete on this device. Close the extension and try again.',
           );
         }
       });
     }
-    setState(() {
-      loaded = false;
-      entries = const [];
-      codes = const [];
-      message = '';
-    });
+    _providers.read(codesDisplayPulse.notifier).tick();
   }
 
   /// Codes lead on every refresh. Entries (names) are fetched on open/connect,
   /// at most once per 30s after a hint, and at once (still coalesced) when a
   /// code names an entry we do not know. The domains route is never read.
   Future<void> refresh() async {
-    if (loading || !signedIn) return;
+    if (!mounted || _state.loading || !signedIn) return;
     final epoch = ++readEpoch;
     bool current() => mounted && epoch == readEpoch && signedIn;
-    setState(() => loading = true);
+    _view.loading(true);
     nextRead = now() + 2000;
     try {
       final c = await bridge.read('/v1/manage/active-codes');
@@ -213,7 +229,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
         for (final j in (cb['records'] as List).cast<Map<String, dynamic>>())
           ReceivedCode.fromJson(j),
       ];
-      var es = entries;
+      var es = _state.entries;
       final known = es.map((x) => x.id).toSet();
       // A code for an entry we do not know may fetch names once per 10s, and
       // the same unresolved ids never trigger another fetch until entries
@@ -225,7 +241,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
       final fresh = unknownIds.difference(unresolved).isNotEmpty;
       final unknown = fresh && now() - lastUnknownFetch >= 10000;
       final due = entriesDirty && now() - lastEntries >= 30000;
-      if (!loaded || unknown || due) {
+      if (!_state.loaded || unknown || due) {
         if (unknown) lastUnknownFetch = now();
         final e = await bridge.read('/v1/manage/entries');
         if (!current()) return;
@@ -259,12 +275,7 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
       final cs = raw.where((x) => ids.contains(x.entryId)).toList()
         ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
       if (!current()) return;
-      setState(() {
-        entries = es;
-        codes = cs;
-        loaded = true;
-        message = '';
-      });
+      _view.rows(es, cs);
     } catch (error) {
       if (!current()) return;
       final status = error is ClientFailure ? error.status : 0;
@@ -273,27 +284,66 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
         nextRead = now() + ((after ?? 60).clamp(1, 3600)) * 1000;
       }
       if (status == 503 || status == 0) nextRead = now() + 10000;
-      setState(() {
-        message = signedIn
-            ? 'Could not load your codes. Retrying shortly.'
-            : '';
-      });
+      _view.say(signedIn ? 'Could not load your codes. Retrying shortly.' : '');
     } finally {
-      if (mounted && epoch == readEpoch) setState(() => loading = false);
+      if (mounted && epoch == readEpoch) _view.loading(false);
     }
   }
 
   Future<void> copy(ReceivedCode code) async {
+    if (!mounted ||
+        !signedIn ||
+        !code.active(now()) ||
+        !_state.codes.contains(code)) {
+      return;
+    }
+    final scope = _identityEpoch, attempt = ++_copyEpoch;
+    bool current() =>
+        mounted && scope == _identityEpoch && attempt == _copyEpoch && signedIn;
     await Clipboard.setData(ClipboardData(text: code.value));
-    if (!mounted) return;
-    setState(() => copiedFor = code.entryId);
-    Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => copiedFor = '');
+    if (!current()) return;
+    _view.rowCopied(code.entryId);
+    _copyTimer?.cancel();
+    _copyTimer = Timer(const Duration(seconds: 2), () {
+      _copyTimer = null;
+      if (mounted && scope == _identityEpoch && signedIn) _view.rowCopied('');
     });
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _providers,
+    child: Consumer(
+      builder: (context, ref, _) {
+        final view = ref.watch(extensionPopupPresentation);
+        // Session status may stay equal on a pulse while row time advances.
+        ref.watch(codesDisplayPulse);
+        final signedIn = ref.watch(extensionPopupSignedIn(bridge));
+        final rows = signedIn && !view.booting
+            ? ref.watch(extensionPopupRows(now()))
+            : const <ExtensionPopupRow>[];
+        return _build(context, view, signedIn, rows);
+      },
+    ),
+  );
+
+  Widget _build(
+    BuildContext context,
+    ExtensionPopupViewState view,
+    bool signedIn,
+    List<ExtensionPopupRow> active,
+  ) {
+    final (
+      :booting,
+      :busy,
+      :message,
+      :liveLost,
+      :loaded,
+      :copiedFor,
+      loading: _,
+      entries: _,
+      codes: _,
+    ) = view;
     final title = Text(
       'OTPanda',
       style: TextStyle(
@@ -348,8 +398,6 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
         ),
       );
     }
-    final names = {for (final e in entries) e.id: e};
-    final active = codes.where((c) => c.active(now())).toList();
     return Scaffold(
       appBar: AppBar(
         title: title,
@@ -376,7 +424,10 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
           if (message.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: OtpNotice(message: message, dismiss: OtpNoticeDismiss.manual),
+              child: OtpNotice(
+                message: message,
+                dismiss: OtpNoticeDismiss.manual,
+              ),
             ),
           if (!loaded && message.isEmpty)
             const Padding(
@@ -393,18 +444,20 @@ class _ExtensionPopupViewState extends State<ExtensionPopupView> {
                 style: TextStyle(color: context.pal.muted),
               ),
             ),
-          for (final c in active)
+          for (final row in active)
             Card(
               child: ListTile(
-                title: Text(names[c.entryId]?.service ?? 'Code'),
+                title: Text(row.service),
                 subtitle: Text(
-                  '${names[c.entryId]?.account ?? ''}\n'
-                  '${_left(c.expiresAt - now())} left',
+                  '${row.account}\n'
+                  '${_left(row.remaining)} left',
                 ),
                 isThreeLine: true,
                 trailing: TextButton(
-                  onPressed: () => copy(c),
-                  child: Text(copiedFor == c.entryId ? 'Copied' : c.value),
+                  onPressed: () => copy(row.code),
+                  child: Text(
+                    copiedFor == row.code.entryId ? 'Copied' : row.code.value,
+                  ),
                 ),
               ),
             ),

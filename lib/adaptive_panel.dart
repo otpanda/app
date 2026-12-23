@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'account_security/listenable_projection.dart';
 
 /// Breakpoint between the full-screen and side-panel presentations, matching
 /// the workspace shell's desktop cutoff.
@@ -236,6 +239,21 @@ class AdaptivePanelController extends ChangeNotifier {
     request.complete(result);
   }
 }
+
+/// Current render slot only. The controller keeps the Navigator request,
+/// completion, and resize identity; the provider never opens a flow.
+final adaptivePanelPresentation = Provider.autoDispose
+    .family<({Widget widget, bool dismissible})?, AdaptivePanelController?>(
+      (ref, controller) {
+        if (controller == null) return null;
+        return watchProjection(ref, controller, () {
+          final widget = controller.panelWidget;
+          return widget == null
+              ? null
+              : (widget: widget, dismissible: controller.panelDismissible);
+        });
+      },
+    );
 
 class _DockedPanelRequest {
   _DockedPanelRequest(this.builder, this.dismissible);
