@@ -175,6 +175,43 @@ Future<void> _fonts() async {
 }
 
 void main() {
+  testWidgets('Sharing settings keep the limits and actions with shorter copy', (
+    t,
+  ) async {
+    final rec = await open(t, {
+      '/v1/manage/sharing/contacts/list': '{"contacts":[]}',
+      '/v1/manage/sharing/invite/list': jsonEncode({
+        'invites': [
+          {
+            'inviteId': 'pending',
+            'mode': 'all',
+            'canDelegate': false,
+            'createdAt': 1700000000000,
+            'expiresAt': 1700086400000,
+          },
+        ],
+      }),
+    }, []);
+    for (final text in [
+      'People can read shared codes. Only you can change accounts.',
+      'Links are shown once. Revoke an unused invite before replacing a lost link.',
+      "People you've shared with appear here. Share again without a new link.",
+      'Scripts and devices use profile tokens. Each read returns one '
+          'code per source for one account.',
+    ]) {
+      expect(find.text(text), findsOneWidget);
+    }
+    for (final action in [
+      'invite-button',
+      'share-email-button',
+      'revoke-invite-pending',
+      'profile-button',
+    ]) {
+      expect(find.byKey(Key(action)), findsOneWidget);
+    }
+    expect(rec.calls.every((call) => call.$1.endsWith('/list')), isTrue);
+  });
+
   testWidgets(
     'a retired owner cannot paint contacts or start the old invite read',
     (t) async {
