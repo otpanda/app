@@ -79,3 +79,35 @@ test('repeated 4408 within 30s uses normal backoff and no forced renew', async (
   await s3.onclose({ code: 4408 }); await r.flush();
   assert.equal(maints(), 2);
 });
+
+test('popup sign-in settles with the identity handoff: the adapter navigation wait resolves and codes can be read', async () => {
+  const sent = [];
+  let signIn = { ok: true, value: { ok: true, identityVersion: 'v2' }, identityVersion: 'v2' };
+  const scope = {
+    chrome: { runtime: { getURL: p => 'chrome-extension://x/' + p, id: 'x', onMessage: { addListener() {}, removeListener() {} }, sendMessage: async m => {
+      sent.push(m.type);
+      if (m.type === 'status') return { ok: true, value: 'signed-out', identityVersion: 'v1' };
+      if (m.type === 'signIn') return signIn;
+      if (m.type === 'read') return { ok: true, value: { status: 200, body: '{}' }, identityVersion: 'v2' };
+      return { ok: true, value: {}, identityVersion: 'v2' };
+    } } },
+    setTimeout, clearTimeout, WebSocket: class {},
+  };
+  vm.createContext(scope); vm.runInContext(src, scope);
+  const S = scope.OTPandaSession; await S.ready;
+  assert.equal(S.status(), 'idle');
+  assert.equal(typeof S.waitForAuthNavigation, 'function');
+  // The adapter's sequence for the popup: start, then the navigation wait. Both must settle without a page navigation.
+  await S.start('extension');
+  assert.equal(await Promise.race([S.waitForAuthNavigation().then(() => 'settled'), new Promise(r => setTimeout(() => r('waiting'), 50))]), 'settled');
+  assert.equal(S.status(), 'restored');
+  assert.deepEqual((await S.read('/v1/manage/active-codes')).status, 200);
+  assert.equal(sent.at(-1), 'read');
+  // A failed sign-in still rejects from start itself, so the adapter never reaches the wait and nothing is read.
+  const before = sent.length;
+  signIn = { ok: true, value: { ok: false, error: 'rejected' }, identityVersion: 'v2' };
+  await assert.rejects(S.start('extension'), /rejected/);
+  assert.equal(S.status(), 'idle');
+  assert.equal((await S.read('/v1/manage/active-codes')).status, 401);
+  assert.equal(sent.slice(before).includes('read'), false);
+});
