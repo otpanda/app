@@ -256,8 +256,18 @@ void main() {
       await t.pumpWidget(host(GmailSourceConnect(bridge: b)));
       await t.pumpAndSettle();
       expect(find.text('Connecting Gmail is paused.'), findsOneWidget);
-      expect(find.textContaining('does not clear by itself'), findsOneWidget);
-      expect(find.textContaining('will not retry it for you'), findsOneWidget);
+      expect(
+        find.textContaining('cannot confirm what remains'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('will not retry or lift the pause automatically'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('You can still disconnect Gmail here.'),
+        findsOneWidget,
+      );
       expect(find.textContaining('retries automatically'), findsNothing);
       final button = t.widget<FilledButton>(find.byType(FilledButton));
       expect(button.onPressed, isNull);
@@ -287,14 +297,28 @@ void main() {
     await t.pumpWidget(host(GmailSourceConnect(bridge: b)));
     await t.pumpAndSettle();
     expect(
-      find.textContaining('1 OTPanda label and 1 filter may remain'),
+      find.textContaining(
+        'After disconnecting, 1 OTPanda label and 1 filter may remain.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('You can remove them in Gmail settings.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'To revoke any remaining access, remove OTPanda from your Google Account.',
+      ),
       findsOneWidget,
     );
     b.leftover = 2;
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await t.pumpAndSettle();
     expect(
-      find.textContaining('2 OTPanda labels and 2 filters may remain'),
+      find.textContaining(
+        'After disconnecting, 2 OTPanda labels and 2 filters may remain.',
+      ),
       findsOneWidget,
     );
     await t.pumpWidget(const MaterialApp(home: SizedBox()));
