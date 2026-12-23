@@ -168,6 +168,10 @@
       googleLinkResult: () => '',
       firstPasskeyAvailable: () => false,
       extensionPopup: () => true,
+      // The shared web adapter awaits this after every non-restore start, because Pages sign-in leaves through a navigation.
+      // The popup's start() settles only after its own identity handoff has finished and has nothing to navigate to, so
+      // there is nothing left to wait for. A failed start rejects before the adapter reaches this.
+      waitForAuthNavigation: async () => {},
       extensionIntent: () => '',
       extensionCancel: () => {},
       extensionConnect: async () => 'expired',
