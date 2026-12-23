@@ -105,6 +105,8 @@ void main() {
     'focus-refocus-connected',
     'focus-refocus-held-rollover',
     'focus-refocus-held-rollover-late',
+    'focus-refocus-held-rollover-repeated',
+    'focus-refocus-held-rollover-revoked',
     'binding-after-enrollment',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
@@ -216,7 +218,10 @@ void main() {
       var reconnectRenewals = 0, reconnectSessionChecks = 0;
       final onlineRefocus = action == 'focus-refocus-connected';
       final refocusRollover = action.startsWith('focus-refocus-held-rollover');
-      final lateRefocusRollover = action.endsWith('held-rollover-late');
+      final repeatRefocus = action.endsWith('held-rollover-repeated');
+      final revokeRefocus = action.endsWith('held-rollover-revoked');
+      final lateRefocusRollover =
+          repeatRefocus || action.endsWith('held-rollover-late');
       Completer<void>? refocusSessionCheck;
       var refocusSessionChecks = 0;
       final loseTagReply = action.endsWith('-lost-reply');
@@ -1707,6 +1712,40 @@ void main() {
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await t.pump();
         expect(digits, findsOneWidget);
+        if (repeatRefocus) {
+          for (var i = 0; i < 3; i++) {
+            t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            await t.pump();
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            await t.pump();
+            expect(digits, findsOneWidget);
+            expect(
+              generatedSeconds.where((s) => s == rolloverFloor),
+              hasLength(1),
+            );
+          }
+        }
+        if (revokeRefocus) {
+          retiredBindingSession = true;
+          await session.forceRenew();
+          await t.pump();
+          expect(session.phase, NativeSessionPhase.signInRequired);
+          expect(digits, findsNothing);
+          staleNext.complete();
+          final remaining = nextPeriod - steadyClock;
+          steadyClock = nextPeriod;
+          await t.pump(Duration(milliseconds: remaining));
+          for (var i = 0; i < 20; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+            expect(abandoned, findsNothing);
+            expect(confirmedNext, findsNothing);
+          }
+          expect(generatedSeconds.where((s) => s == rolloverFloor), hasLength(1));
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
         if (!lateRefocusRollover) {
           staleNext.complete();
           await t.pump();
