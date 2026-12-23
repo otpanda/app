@@ -724,7 +724,7 @@ class _SharingPageState extends State<SharingPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          'People you share with can read codes. Only you can change accounts.',
+          'People can read shared codes. Only you can change accounts.',
           style: TextStyle(color: context.pal.muted),
         ),
         // The selection the page was opened with (from the selection
@@ -767,7 +767,7 @@ class _SharingPageState extends State<SharingPage> {
           ),
           const SizedBox(height: 4),
           const Text(
-            'Links appear only once. Revoke an unused invitation before making a replacement if its link was lost.',
+            'Links are shown once. Revoke an unused invite before replacing a lost link.',
           ),
           for (final invite in invites)
             Card(
@@ -861,8 +861,7 @@ class _SharingPageState extends State<SharingPage> {
           const Center(child: CircularProgressIndicator())
         else if (list.isEmpty)
           Text(
-            'People you share with will appear here, so you do not need to '
-            'send them another link.',
+            "People you've shared with appear here. Share again without a new link.",
             key: const Key('no-contacts'),
             style: TextStyle(color: context.pal.muted),
           )
@@ -889,7 +888,7 @@ class _SharingPageState extends State<SharingPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          'A profile has tokens for scripts and devices. Each read returns one '
+          'Scripts and devices use profile tokens. Each read returns one '
           'code per source for one account.',
           style: TextStyle(color: context.pal.muted),
         ),
