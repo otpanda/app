@@ -429,6 +429,7 @@ class ReadWorkspaceController extends ChangeNotifier {
       sources: snapshot.sources,
       unassigned: snapshot.activeUnassigned(clock()),
     );
+    _continuityAccessExpired = false;
     _seedCachedFrequency(owner, cachedCodesFrequency);
     locallyHydrated = true;
     hasLoaded = true;
@@ -447,6 +448,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     // Keep the existing owner identity, not the local rows. Consumers use it
     // to distinguish withdrawal from an account change or sign-out.
     store.clear(keepOwner: true);
+    _continuityAccessExpired = false;
     if (!_authenticatedFrequency) _clearCodesFrequency();
     _cancelSettingsProbe();
     publishedRevision++;
@@ -620,8 +622,22 @@ class ReadWorkspaceController extends ChangeNotifier {
     _drainHint();
   }
 
-  void _notify() {
-    if (!_disposed) notifyListeners();
+  bool _clockOnlyNotification = false;
+  bool _continuityAccessExpired = false;
+
+  /// True only while dispatching an ordinary clock tick. The clock still
+  /// repaints time-sensitive UI; it provides no new native readiness evidence.
+  bool get clockOnlyNotification => _clockOnlyNotification;
+
+  void _notify({bool clockOnly = false}) {
+    if (_disposed) return;
+    final previous = _clockOnlyNotification;
+    _clockOnlyNotification = clockOnly;
+    try {
+      notifyListeners();
+    } finally {
+      _clockOnlyNotification = previous;
+    }
   }
 
   /// After a Settings round trip: the socket stayed up and no hint, reconnect
@@ -779,6 +795,7 @@ class ReadWorkspaceController extends ChangeNotifier {
           _seedCachedFrequency(nextOwner, cachedFrequency);
         }
         store = staged;
+        _continuityAccessExpired = false;
         locallyHydrated = false;
         offlineView = false;
         publishedRevision++;
@@ -823,19 +840,26 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   void tick() {
     if (_disposed || suspended) return;
+    final now = clock();
+    var continuityChanged = false;
     if (bridge is SessionContinuityBridge) {
       store.updateSessionExpiry(
         (bridge as SessionContinuityBridge).accessExpiresAt,
-        clock(),
+        now,
       );
       // Expired access hides records through CodeStore's clock, but is not
-      // proof that the separate refresh session has ended.
-      if (store.sessionExpired(clock())) {
-        _notify();
+      // proof that the separate refresh session has ended. The transition
+      // in either direction is meaningful; staying expired is a paint tick.
+      final expired = store.sessionExpired(now);
+      continuityChanged = expired != _continuityAccessExpired;
+      _continuityAccessExpired = expired;
+      if (expired) {
+        _notify(clockOnly: !continuityChanged);
         return;
       }
     }
-    if (store.sessionExpired(clock())) {
+    final ended = store.sessionExpired(now);
+    if (ended) {
       sessionEnded = true;
       _stopRealtime();
       bridge.clear();
@@ -843,7 +867,7 @@ class ReadWorkspaceController extends ChangeNotifier {
       message = 'Your session ended. Sign in again.';
     }
     _ensureRealtime();
-    _notify();
+    _notify(clockOnly: !ended && !continuityChanged);
   }
 
   void clear() {
@@ -866,6 +890,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     _sawFrequencyScope = _codesFrequencyScope != null;
     _clearCodesFrequency();
     store.clear();
+    _continuityAccessExpired = false;
     contexts = const [];
     _notify();
   }

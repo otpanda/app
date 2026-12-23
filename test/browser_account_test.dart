@@ -181,8 +181,9 @@ class _OrganizationContinuityFixture extends Bridge
 
   @override
   Future<void> maintain() async {}
+  int accessExpiry = 999999;
   @override
-  int get accessExpiresAt => 999999;
+  int get accessExpiresAt => accessExpiry;
 }
 
 class ExtensionBridge extends Bridge implements ExtensionConnectBridge {
@@ -1984,7 +1985,11 @@ void main() {
       final gate = pending = Completer<bool?>();
       changes.value++;
       await t.pump();
-      expect(banner, findsNothing, reason: 'uncertainty hides just the warning');
+      expect(
+        banner,
+        findsNothing,
+        reason: 'uncertainty hides just the warning',
+      );
       changesSeen.add(position().pixels);
       pending = null;
       gate.complete(false);
@@ -1998,6 +2003,169 @@ void main() {
       bridge.readPaths.where((p) => p == '/v1/manage/entries').length,
       entryReads,
     );
+  });
+
+  testWidgets('idle expiry ticks do not recheck native readiness', (t) async {
+    final bridge = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        for (var i = 0; i < 36; i++)
+          {
+            'entry_id': 'fixture-$i',
+            'service_name': 'Synthetic service $i',
+            'capabilities': {'manage': true},
+          },
+      ];
+    final readinessChanged = ValueNotifier(0);
+    addTearDown(readinessChanged.dispose);
+    Completer<bool?>? pending;
+    var reads = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          organizationAdmissionChanges: readinessChanged,
+          offlineReadiness: (owner) {
+            expect(owner, 'synthetic');
+            reads++;
+            return pending?.future ?? Future.value(false);
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final banner = find.byKey(const Key('offline-not-ready'));
+    final list = find.descendant(
+      of: find.byType(ProductShell),
+      matching: find.byType(ListView),
+    );
+    ScrollPosition position() => t.widget<ListView>(list).controller!.position;
+    position().jumpTo(500);
+    await t.pumpAndSettle();
+    final original = position();
+    expect(banner, findsOneWidget);
+    final entryReads = bridge.readPaths
+        .where((p) => p == '/v1/manage/entries')
+        .length;
+    final before = reads;
+    final gate = pending = Completer<bool?>();
+    // Stable owner and registration: only the expiry and code clock advances.
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(seconds: 1));
+      expect(reads, before, reason: 'a clock tick is not a catalog change');
+      expect(banner, findsOneWidget);
+      expect(position(), same(original));
+      expect(position().pixels, 500);
+    }
+    readinessChanged.value++;
+    await t.pump();
+    expect(
+      reads,
+      before + 1,
+      reason: 'a native admission change still rechecks',
+    );
+    expect(
+      banner,
+      findsNothing,
+      reason: 'old negative proof is no longer current',
+    );
+    pending = null;
+    gate.complete(true);
+    await t.pump();
+    expect(banner, findsNothing);
+    expect(position().pixels, 500);
+    expect(
+      bridge.readPaths.where((p) => p == '/v1/manage/entries').length,
+      entryReads,
+    );
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('expired access rechecks readiness once until access changes', (
+    t,
+  ) async {
+    final bridge = _OrganizationContinuityFixture()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..accessExpiry = 101000
+      ..entries = [
+        {
+          'entry_id': 'fixture',
+          'service_name': 'Synthetic service',
+          'capabilities': {'manage': true},
+        },
+      ];
+    final admission = ValueNotifier(0);
+    addTearDown(admission.dispose);
+    late ReadWorkspaceController controller;
+    var reads = 0;
+    Completer<bool?>? pending;
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          clock: () => bridge.clockNow!,
+          onWorkspaceReady: (value) => controller = value,
+          organizationAdmissionChanges: admission,
+          offlineReadiness: (_) {
+            reads++;
+            return pending?.future ?? Future.value(false);
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final banner = find.byKey(const Key('offline-not-ready'));
+    expect(banner, findsOneWidget);
+    final before = reads;
+    Future<void> tick() async {
+      bridge.clockNow = bridge.clockNow! + 1000;
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    final expiry = pending = Completer<bool?>();
+    await tick();
+    expect(controller.store.sessionExpired(bridge.clockNow!), isTrue);
+    expect(controller.sessionEnded, isFalse);
+    expect(bridge.status, 'restored');
+    expect(reads, before + 1, reason: 'the expiry edge is a real change');
+    expect(banner, findsNothing);
+    pending = null;
+    expiry.complete(false);
+    await t.pump();
+    expect(banner, findsOneWidget);
+    final duringExpiry = pending = Completer<bool?>();
+    for (var i = 0; i < 3; i++) {
+      await tick();
+      expect(reads, before + 1, reason: 'no new access change');
+      expect(banner, findsOneWidget);
+      expect(find.text('Synthetic service'), findsOneWidget);
+    }
+    admission.value++;
+    await t.pump();
+    expect(reads, before + 2, reason: 'real admission still rechecks');
+    pending = null;
+    duringExpiry.complete(false);
+    await t.pump();
+    expect(banner, findsOneWidget);
+
+    bridge.accessExpiry = 150000;
+    final renewed = pending = Completer<bool?>();
+    await tick();
+    expect(controller.store.sessionExpired(bridge.clockNow!), isFalse);
+    expect(reads, before + 3, reason: 'renewed access also rechecks');
+    expect(banner, findsNothing);
+    pending = null;
+    renewed.complete(true);
+    await t.pump();
+    await tick();
+    expect(reads, before + 3);
+    expect(banner, findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('native readiness banner waits for a definitive current result', (
