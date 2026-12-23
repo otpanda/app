@@ -72,7 +72,10 @@ void main() {
       b.hint();
       await t.pumpAndSettle();
       expect(b.checks, 2);
-      expect(find.textContaining('3 messages are waiting'), findsOneWidget);
+      expect(
+        find.text('3 messages waiting. OTPanda retries automatically.'),
+        findsOneWidget,
+      );
       b.hint('connect');
       await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
@@ -110,18 +113,27 @@ void main() {
   ) async {
     final b = LiveBridge()..pending = 1;
     await openLive(t, b);
-    expect(find.textContaining('1 message is waiting'), findsOneWidget);
+    expect(
+      find.text('1 message waiting. OTPanda retries automatically.'),
+      findsOneWidget,
+    );
     b.fail = true;
     b.pending = 2;
     b.hint();
     await t.pump(const Duration(seconds: 2));
     await t.pumpAndSettle();
-    expect(find.textContaining('1 message is waiting'), findsOneWidget);
+    expect(
+      find.text('1 message waiting. OTPanda retries automatically.'),
+      findsOneWidget,
+    );
     b.fail = false;
     b.hint();
     await t.pump(const Duration(seconds: 2));
     await t.pumpAndSettle();
-    expect(find.textContaining('2 messages are waiting'), findsOneWidget);
+    expect(
+      find.text('2 messages waiting. OTPanda retries automatically.'),
+      findsOneWidget,
+    );
     await t.pumpWidget(gone);
   });
   testWidgets(
