@@ -1207,7 +1207,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   String? seenWorkspaceOwner;
   void workspaceChanged() {
-    _offlineReadinessChanged();
+    // The regular expiry/paint tick doesn't change native catalog evidence.
+    // Still react to scope, lifecycle, runtime and real workspace changes.
+    if (!workspace.clockOnlyNotification) _offlineReadinessChanged();
     if (!mounted) return;
     final owner = workspace.store.ownerId;
     if (seenWorkspaceOwner != null && seenWorkspaceOwner != owner) {
