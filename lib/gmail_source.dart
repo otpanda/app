@@ -325,6 +325,10 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
       :delayed,
       :skipped,
     ) = status;
+    final waiting = pending == 1
+        ? '1 message waiting'
+        : '$pending messages waiting';
+    final skippedMessages = skipped == 1 ? '1 message' : '$skipped messages';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -345,7 +349,7 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
                   ? 'Connecting Gmail is paused.'
                   : passkey
                   ? 'Add a passkey in Account & security before connecting Gmail.'
-                  : 'Read verification codes from a mailbox you choose. Google sign-in and mailbox collection are separate.',
+                  : 'Collect codes from a Gmail inbox. Google sign-in is separate.',
             ),
             if (!checking && ready && blocked)
               const Padding(
@@ -366,15 +370,15 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   delayed
-                      ? 'Collection is delayed while ${pending == 1 ? '1 message waits' : '$pending messages wait'} to be fetched from Gmail. OTPanda retries automatically.'
-                      : '${pending == 1 ? '1 message is' : '$pending messages are'} waiting to be fetched from Gmail. OTPanda retries automatically.',
+                      ? 'Collection delayed: $waiting. OTPanda retries automatically.'
+                      : '$waiting. OTPanda retries automatically.',
                 ),
               ),
             if (skipped > 0)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  '${skipped == 1 ? '1 message in the last 8 days was' : '$skipped messages in the last 8 days were'} not collected because ${skipped == 1 ? 'it was too large or invalid' : 'they were too large or invalid'}.',
+                  'Skipped $skippedMessages in the last 8 days: too large or invalid.',
                 ),
               ),
             if (claim && !checking && ready && widget.hasGmailSource)
