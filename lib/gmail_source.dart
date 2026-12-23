@@ -355,14 +355,20 @@ class _GmailSourceConnectState extends State<GmailSourceConnect>
               const Padding(
                 padding: EdgeInsets.only(top: 8),
                 child: Text(
-                  'An earlier Gmail connect, disconnect or renewal step did not finish cleanly, so OTPanda cannot tell what is left in the mailbox. This does not clear by itself and OTPanda will not retry it for you. You can still disconnect a connected Gmail source here.',
+                  'Gmail setup, disconnect, or renewal did not finish. OTPanda '
+                  'cannot confirm what remains in the mailbox. It will not retry '
+                  'or lift the pause automatically. You can still disconnect Gmail here.',
                 ),
               ),
             if (leftoverLabels > 0 || leftoverFilters > 0)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  '${leftoverLabels == 1 ? '1 OTPanda label' : '$leftoverLabels OTPanda labels'} and ${leftoverFilters == 1 ? '1 filter' : '$leftoverFilters filters'} may remain in Gmail after disconnecting. Remove the OTPanda label and its filter in Gmail settings if you no longer want them. The Google grant may also remain until you remove it in your Google Account.',
+                  'After disconnecting, '
+                  '${leftoverLabels == 1 ? '1 OTPanda label' : '$leftoverLabels OTPanda labels'} and '
+                  '${leftoverFilters == 1 ? '1 filter' : '$leftoverFilters filters'} may remain. '
+                  'You can remove them in Gmail settings. To revoke any remaining '
+                  'access, remove OTPanda from your Google Account.',
                 ),
               ),
             if (pending > 0)
