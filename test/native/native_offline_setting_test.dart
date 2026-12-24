@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/app_theme.dart' show buildOtpandaTheme;
 import 'package:otpanda_client/native/native_offline_enrollment.dart';
 import 'package:otpanda_client/native/native_offline_setting.dart';
 import 'package:otpanda_client/offline_totp/seed_enrollment_coordinator.dart';
 import 'package:otpanda_client/offline_totp/seed_sync_channel.dart';
+import 'package:otpanda_client/settings_hub.dart' show settingsCard;
 
 import '../offline_totp/fake_seed_custody.dart';
 import '../offline_totp/seed_enrollment_coordinator_test.dart'
@@ -124,10 +128,12 @@ void main() {
     final offline = find.text('Offline authenticator codes');
     final other = find.text('Device unlock');
     expect(t.getTopLeft(offline).dx, t.getTopLeft(other).dx);
-    final offlineRow = t.widget<SwitchListTile>(toggle);
     final otherTile = find.widgetWithText(SwitchListTile, 'Device unlock');
     final otherRow = t.widget<SwitchListTile>(otherTile);
-    final offlineSubtitle = find.byWidget(offlineRow.subtitle!);
+    final offlineSubtitle = find.descendant(
+      of: toggle,
+      matching: find.text(subtitle),
+    );
     final otherSubtitle = find.byWidget(otherRow.subtitle!);
     expect(offlineSubtitle, findsOneWidget);
     expect(t.widget<Text>(offlineSubtitle).data, subtitle);
@@ -343,6 +349,83 @@ void main() {
   });
 
   final progress = find.byKey(const Key('offline-setting-progress'));
+
+  testWidgets('large narrow row keeps the title whole and the control steady', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(320, 840);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.runAsync(() async {
+      final font = FontLoader('Figtree')
+        ..addFont(rootBundle.load('assets/fonts/Figtree-400.ttf'));
+      await font.load();
+    });
+    final gate = Completer<bool>();
+    final c = make(
+      current: (_) => gate.future,
+      passkey: FakePasskey()..cancel = true,
+    )..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildOtpandaTheme(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: settingsCard('Protection', [
+              NativeOfflineSetting(enrollment: c),
+            ]),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final title = find.text('Offline authenticator codes');
+    List<TextBox> wordBoxes() => t
+        .renderObject<RenderParagraph>(title)
+        .getBoxesForSelection(
+          const TextSelection(baseOffset: 8, extentOffset: 21),
+        );
+    final label = find.bySemanticsLabel(RegExp('Offline authenticator codes'));
+    final switchFinder = find.descendant(
+      of: toggle,
+      matching: find.byType(Switch),
+    );
+    expect(label, findsOneWidget);
+    expect(
+      t.getSemantics(label).getSemanticsData().hasAction(SemanticsAction.tap),
+      isTrue,
+    );
+    expect(wordBoxes(), hasLength(1));
+    final titleRect = t.getRect(title);
+    final subtitleRect = t.getRect(find.text(subtitle));
+    final center = t.getCenter(switchFinder);
+    await t.tap(title);
+    await t.pump();
+    expect(toggle, findsNothing);
+    expect(progress, findsOneWidget);
+    expect(
+      t.getSemantics(label).getSemanticsData().hasAction(SemanticsAction.tap),
+      isFalse,
+    );
+    expect(wordBoxes(), hasLength(1));
+    expect(t.getRect(title), titleRect);
+    expect(t.getRect(find.text(subtitle)), subtitleRect);
+    expect(t.getCenter(progress), center);
+    gate.complete(true);
+    await t.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(t.getCenter(switchFinder), center);
+    expect(t.widget<Switch>(switchFinder).value, isFalse);
+    expect(erased, isEmpty);
+    expect(t.takeException(), isNull);
+  });
 
   for (final succeeds in [true, false]) {
     testWidgets('On shows progress until setup settles: success=$succeeds', (

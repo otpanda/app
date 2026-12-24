@@ -333,44 +333,107 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       'Use your own authenticator codes offline. Shared codes still expire. '
       'Your operating system protects the encrypted copy on this device.',
     );
+    const controlWidth = 60.0;
+    const toggleKey = Key('offline-setting-toggle');
+    const spinner = SizedBox(
+      width: controlWidth,
+      child: Center(
+        heightFactor: 1,
+        child: SizedBox.square(
+          dimension: 24,
+          child: CircularProgressIndicator(
+            key: Key('offline-setting-progress'),
+            strokeWidth: 3,
+            semanticsLabel: 'Updating offline authenticator codes',
+          ),
+        ),
+      ),
+    );
+    final ValueChanged<bool>? onChanged =
+        enrollment.busy ||
+            enrollment.owner == null ||
+            enrollment.eraseUnknown ||
+            (on ? !config.canDisable : !config.canSetUp)
+        ? null
+        : (enable) => enable ? _turnOn() : _turnOff();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (enrollment.busy)
-          const ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: title,
-            subtitle: subtitle,
-            trailing: SizedBox(
-              width: 60,
-              child: Center(
-                widthFactor: 1,
-                heightFactor: 1,
-                child: SizedBox.square(
-                  dimension: 24,
-                  child: CircularProgressIndicator(
-                    key: Key('offline-setting-progress'),
-                    strokeWidth: 3,
-                    semanticsLabel: 'Updating offline authenticator codes',
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final tile = ListTileTheme.of(context);
+            final theme = Theme.of(context);
+            final gap =
+                (tile.horizontalTitleGap ?? 16) +
+                2 * theme.visualDensity.horizontal;
+            final longestWord = TextPainter(
+              text: TextSpan(
+                text: 'authenticator',
+                style:
+                    tile.titleTextStyle ??
+                    (theme.useMaterial3
+                        ? theme.textTheme.bodyLarge
+                        : theme.textTheme.titleMedium),
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout();
+            final needsFullTitle =
+                longestWord.width > constraints.maxWidth - controlWidth - gap;
+            longestWord.dispose();
+            if (needsFullTitle) {
+              // Give the title the full row. Keep one control slot beside
+              // the subtitle so its center does not move during progress.
+              return MergeSemantics(
+                child: ListTile(
+                  key: enrollment.busy ? null : toggleKey,
+                  contentPadding: EdgeInsets.zero,
+                  enabled: enrollment.busy || onChanged != null,
+                  onTap: onChanged == null ? null : () => onChanged(!on),
+                  title: title,
+                  subtitle: Row(
+                    children: [
+                      const Expanded(child: subtitle),
+                      SizedBox(width: gap.clamp(0.0, double.infinity)),
+                      if (enrollment.busy)
+                        spinner
+                      else
+                        SizedBox(
+                          width: controlWidth,
+                          child: Center(
+                            heightFactor: 1,
+                            child: ExcludeFocus(
+                              child: Switch(
+                                value: on,
+                                onChanged: onChanged,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-              ),
-            ),
-          )
-        else
-          SwitchListTile(
-            key: const Key('offline-setting-toggle'),
-            contentPadding: EdgeInsets.zero,
-            title: title,
-            subtitle: subtitle,
-            value: on,
-            onChanged:
-                enrollment.owner == null ||
-                    enrollment.eraseUnknown ||
-                    (on ? !config.canDisable : !config.canSetUp)
-                ? null
-                : (enable) => enable ? _turnOn() : _turnOff(),
-          ),
+              );
+            }
+            return enrollment.busy
+                ? const ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: title,
+                    subtitle: subtitle,
+                    trailing: spinner,
+                  )
+                : SwitchListTile(
+                    key: toggleKey,
+                    contentPadding: EdgeInsets.zero,
+                    title: title,
+                    subtitle: subtitle,
+                    value: on,
+                    onChanged: onChanged,
+                  );
+          },
+        ),
         if (enrollment.message case final message?)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
