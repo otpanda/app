@@ -40,6 +40,9 @@ class SeedSyncBatchHandle private constructor(
     /** The public half of the ephemeral key, canonical base64url (what the batch request sends). Public data only. */
     fun ephemeralPublic(): String = SeedSyncWire.b64(eph.raw)
 
+    internal fun matchesScope(owner: String, deviceId: String, generation: Long, epoch: Long, keyId: String): Boolean =
+        this.owner == owner && this.deviceId == deviceId && this.generation == generation && this.epoch == epoch && this.keyId == keyId
+
     /** Entries not yet consumed. */
     fun pendingEntries(): Set<String> = synchronized(lock) { pending.toSet() }
 
@@ -114,10 +117,18 @@ class SeedSyncBatchHandle private constructor(
 
     companion object {
         const val DEFAULT_MAX_ENTRIES = 3
+        internal const val BUFFERED_MAX_ENTRIES = 20
 
         /** Starts a batch for exactly [specs] (from the device's own snapshot). generation and epoch are checked against native state at signing time. */
         fun begin(core: SeedSyncKeyCore, owner: String, deviceId: String, generation: Long, epoch: Long, specs: List<SealedEntrySpec>, maxEntries: Int = DEFAULT_MAX_ENTRIES): SeedSyncBatchHandle {
-            if (specs.isEmpty() || specs.size > minOf(maxEntries, DEFAULT_MAX_ENTRIES) || specs.map { it.entryId }.toSet().size != specs.size) throw WireException("entries")
+            return beginCapped(core, owner, deviceId, generation, epoch, specs, minOf(maxEntries, DEFAULT_MAX_ENTRIES))
+        }
+
+        internal fun beginBuffered(core: SeedSyncKeyCore, owner: String, deviceId: String, generation: Long, epoch: Long, specs: List<SealedEntrySpec>): SeedSyncBatchHandle =
+            beginCapped(core, owner, deviceId, generation, epoch, specs, BUFFERED_MAX_ENTRIES)
+
+        private fun beginCapped(core: SeedSyncKeyCore, owner: String, deviceId: String, generation: Long, epoch: Long, specs: List<SealedEntrySpec>, cap: Int): SeedSyncBatchHandle {
+            if (specs.isEmpty() || specs.size > cap || specs.map { it.entryId }.toSet().size != specs.size) throw WireException("entries")
             val probe = SeedSyncWire.Ephemeral.generate()
             for (s in specs) SeedSyncWire.sealAad(SeedSyncWire.SealContext(owner, deviceId, epoch, s.entryId, s.seedVersion, s.algorithm, s.digits, s.period, "A".repeat(43)), probe.digest)
             SeedSyncWire.entriesDigest(specs.map { it.entryId to it.seedVersion })

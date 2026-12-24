@@ -8,6 +8,7 @@ private class V2Vault : KeyVault {
     val keys = HashMap<String, SecretKeySpec>()
     var hardware = true
     var importError: VaultException.Kind? = null
+    var beforeImport: (() -> Unit)? = null
     var keyError: VaultException.Kind? = null
     var deleteDown = false
     var listDown = false
@@ -15,6 +16,7 @@ private class V2Vault : KeyVault {
     override fun containsAlias(alias: String) = alias in keys
     override fun aliases(): Set<String> { if (listDown) throw VaultException(VaultException.Kind.UNAVAILABLE, "list"); return keys.keys.toSet() }
     override fun importSeed(alias: String, seed: ByteArray, algorithm: TotpCalculator.Algorithm): ProtectionReport {
+        beforeImport?.invoke()
         importError?.let { throw VaultException(it, "import") }
         keys[alias] = SecretKeySpec(seed.copyOf(), if (wrongAlgorithm) "HmacSHA1" else algorithm.jcaName)
         return ProtectionReport(hardware, if (hardware) "secure_hardware" else "software")
@@ -28,8 +30,11 @@ private class V2Store : OwnerStateStore {
     val docs = HashMap<String, String>()
     var down = false
     var writeDown = false
+    var afterWriteError = false
+    var dropWrite = false
+    override fun readSettled(key: String) = read(key)
     override fun read(key: String): String? { if (down) throw java.io.IOException("down"); return docs[key] }
-    override fun write(key: String, text: String) { if (down || writeDown) throw java.io.IOException("down"); docs[key] = text }
+    override fun write(key: String, text: String) { if (down || writeDown) throw java.io.IOException("down"); if (!dropWrite) docs[key] = text; if (afterWriteError) throw java.io.IOException("ambiguous write") }
     override fun keys(): Set<String> { if (down) throw java.io.IOException("down"); return docs.keys.toSet() }
 }
 
@@ -50,6 +55,77 @@ fun main() {
     // Cross-language pin: the Dart custodyAad output for these inputs (computed with the Dart contract at the fixed tag).
     val expected = "0000001d6f7470616e64612d6e61746976652d736565642d7265636f72642d7631000000076f776e6572203100000008656e7472792fc3a900000001370000000673686132353600000001370000000236300000000133"
     check(hexOf(custodyAad("owner 1", "entry/\u00e9", 7, TotpCalculator.Algorithm.SHA256, 7, 60, 3)) == expected) { "AAD differs from Dart" }
+
+    // Same owner and epoch, after a setup that started with no usable keys.
+    // The current per-entry import is the negative control for atomic setup.
+    if (System.getenv("OTP_ATOMIC_NEGATIVE_CONTROL") == "1") {
+        val t = Env()
+        var attempts = 0
+        t.vault.beforeImport = {
+            attempts++
+            if (attempts == 2) throw VaultException(VaultException.Kind.UNAVAILABLE, "synthetic import interruption")
+        }
+        want(CustodyError.UNAVAILABLE) { listOf("a", "b", "c").forEach { t.prov(e = it) } }
+        val restarted = NativeSeedCustodyCore(t.vault, t.store)
+        val readable = restarted.readCatalog("o").entries.map { it.entry }
+        check(readable.isEmpty()) { "interrupted setup published a partial set: $readable" }
+    }
+
+    // Failure after staging the first key, failure before rename, and an
+    // uncertain reply after rename all survive a cold read without a partial set.
+    for (fault in listOf("import", "before-write", "drop-write", "after-write", "success")) {
+        val t = Env()
+        val ids = listOf("a", "b", "c")
+        val snap = Snapshot(0, 1, true, ids.associateWith { 1L })
+        t.c.reconcile("o", snap)
+        val old = t.store.docs.toMap()
+        var attempts = 0
+        t.vault.beforeImport = {
+            check(NativeSeedCustodyCore(t.vault, t.store).readCatalog("o").entries.isEmpty())
+            if (++attempts == 2 && fault == "import") throw VaultException(VaultException.Kind.UNAVAILABLE, "synthetic interruption")
+        }
+        val downloads = ids.map { NativeSeedCustodyCore.DownloadedSeed(it, 1, SHA1, 8, 30, s1()) }
+        t.store.writeDown = fault == "before-write"
+        t.store.afterWriteError = fault == "after-write"
+        t.store.dropWrite = fault == "drop-write"
+        val failure = err { t.c.publishCompleteDownload("o", snap, downloads) }
+        check(failure == when (fault) { "import" -> CustodyError.UNAVAILABLE; "success" -> null; else -> CustodyError.METADATA_UNAVAILABLE })
+        check(downloads.all { it.bytes.all { byte -> byte == 0.toByte() } })
+        val restarted = NativeSeedCustodyCore(t.vault, t.store)
+        if (fault in listOf("import", "before-write", "drop-write")) {
+            check(t.store.docs == old && t.vault.keys.isEmpty())
+            check(restarted.readCatalog("o").entries.isEmpty())
+        } else {
+            check(restarted.readCatalog("o").entries.map { it.entry } == ids)
+            check(ids.all { restarted.generate("o", it, 1, 59) == "94287082" })
+        }
+    }
+
+    // A scoped refresh cannot move backward or replace a valid earlier key
+    // on an error. A staged-only alias is no evidence of usable keys.
+    run {
+        val t = Env(); t.prov(e = "a")
+        val snapshot = Snapshot(0, 2, true, mapOf("a" to 1, "b" to 2, "c" to 2))
+        t.c.reconcile("o", snapshot)
+        val before = t.store.docs.toMap()
+        val prior = t.vault.keys.keys.toSet()
+        val b = { NativeSeedCustodyCore.DownloadedSeed("b", 2, SHA1, 8, 30, s1()) }
+        val c = { NativeSeedCustodyCore.DownloadedSeed("c", 2, SHA1, 8, 30, s1()) }
+        want(CustodyError.STALE_SNAPSHOT) { t.c.publishCompleteDownload("o", snapshot.copy(revision = 1), listOf(b(), c())) }
+        want(CustodyError.INVALID_INPUT) { t.c.publishCompleteDownload("o", snapshot, listOf(b())) }
+        val orphan = custodyAlias("o", "b", 2, SHA1, 8, 30, 0)
+        t.vault.importSeed(orphan, s1(), SHA1)
+        val read = NativeSeedCustodyCore(t.vault, t.store)
+        check(read.readCatalog("o").entries.map { it.entry } == listOf("a"))
+        want(CustodyError.NOT_FOUND) { read.generate("o", "b", 2, 59) }
+        var attempts = 0
+        t.vault.beforeImport = { if (++attempts == 2) throw VaultException(VaultException.Kind.UNAVAILABLE, "synthetic interruption") }
+        want(CustodyError.UNAVAILABLE) { t.c.publishCompleteDownload("o", snapshot, listOf(b(), c())) }
+        check(t.vault.keys.keys == prior && t.store.docs == before && t.gen(e = "a") == "94287082")
+        t.vault.beforeImport = null
+        t.c.publishCompleteDownload("o", snapshot, listOf(b(), c()))
+        check(read.readCatalog("o").entries.map { it.entry } == listOf("a", "b", "c"))
+    }
 
     // generateBatch: per-item generate semantics in request order; a failed item never fails the rest.
     run {

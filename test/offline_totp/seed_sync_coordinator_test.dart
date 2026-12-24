@@ -196,6 +196,49 @@ class FakeNative implements SeedSyncNative {
   Future<void> finish(String handleId) async => log.add('finish');
 }
 
+class FakeAtomicNative extends FakeNative implements SeedSyncAtomicNative {
+  FakeAtomicNative(super.log);
+  final commits = <List<SeedSyncBufferedBatch>>[];
+  Future<void>? commitGate;
+  Object? commitError;
+
+  @override
+  Future<SeedBatchStart> beginBuffered({
+    required String owner,
+    required String deviceId,
+    required int generation,
+    required int epoch,
+    required List<SeedBatchEntry> entries,
+  }) => begin(
+    owner: owner,
+    deviceId: deviceId,
+    generation: generation,
+    epoch: epoch,
+    entries: entries,
+  );
+
+  @override
+  Future<void> commitCompleteDownload({
+    required SeedSyncScope scope,
+    required String deviceId,
+    required String keyId,
+    required int generation,
+    required SeedSyncSnapshot snapshot,
+    required List<SeedSyncBufferedBatch> batches,
+  }) async {
+    expect(scope.owner, 'owner');
+    expect(scope.epoch, 4);
+    expect(deviceId, 'dev');
+    expect(keyId, 'a' * 32);
+    expect(generation, 2);
+    expect(snapshot.revision, 9);
+    commits.add(batches);
+    log.add('atomic-commit');
+    if (commitGate != null) await commitGate;
+    if (commitError != null) throw commitError!;
+  }
+}
+
 // Uses the stateful custody contract rather than a fixed needs list. Crypto is
 // deliberately a seam here; the installed Android channel fixture separately
 // covers the real sealed open and durable same-statement identity.
@@ -262,7 +305,7 @@ class FakeApi implements SeedSyncPullApi {
   List<SeedSyncBatchResult> Function(List<({String entryId, int seedVersion})>)
   answer = (e) => [for (final x in e) sealed(x.entryId, x.seedVersion)];
   final requested = <List<({String entryId, int seedVersion})>>[];
-  Future<void>? gate;
+  Future<void>? gate, batchFinishGate;
   void Function(String)? onCall;
   @override
   Future<SeedSyncChallenge> snapshotBegin({
@@ -308,6 +351,7 @@ class FakeApi implements SeedSyncPullApi {
   }) async {
     log.add('batch-finish');
     onCall?.call('batch-finish');
+    if (batchFinishGate != null) await batchFinishGate;
     if (batchFinishError != null) throw batchFinishError!;
     final results = answer(requested.last);
     return SeedSyncBatch(
@@ -360,9 +404,227 @@ class Rig {
   Future<SeedSyncResult> run([SeedSyncScope s = scope]) => c.sync(s);
 }
 
+class AtomicRig {
+  AtomicRig() {
+    custody = FakeCustody(log)..need = ids;
+    native = FakeAtomicNative(log)..j = journal();
+    api = FakeApi(log)..snapshot = snap([for (final id in ids) se(id, 1)]);
+    engine = SeedSyncCoordinator(
+      api: api,
+      native: native,
+      custody: custody,
+      current: (_) async => signedIn,
+    );
+  }
+  static const ids = ['a', 'b', 'c', 'd', 'e'];
+  final log = Log();
+  late FakeCustody custody;
+  late FakeAtomicNative native;
+  late FakeApi api;
+  late SeedSyncCoordinator engine;
+  bool signedIn = true;
+}
+
 bool noForbidden(Rig r) => !r.ev.any((e) => e.startsWith('FORBIDDEN'));
 
 void main() {
+  test(
+    'a 15-key atomic setup uses one data reply and one local commit',
+    () async {
+      final r = AtomicRig();
+      final ids = List.generate(15, (i) => 'e${i + 10}');
+      r.custody.need = ids;
+      r.api.snapshot = snap([for (final id in ids) se(id, 1)], maxBatch: 20);
+      final result = await r.engine.sync(scope);
+      expect(result.outcome, SeedSyncOutcome.synced);
+      expect(r.log.events.where((e) => e == 'batch-finish'), hasLength(1));
+      expect(r.native.commits.single.single.response.results, hasLength(15));
+      expect(r.native.opened, isEmpty);
+    },
+  );
+
+  test(
+    'same-owner scope replacement while a batch is in flight cannot publish',
+    () async {
+      final r = AtomicRig();
+      final reply = Completer<void>(), requested = Completer<void>();
+      var current = true;
+      r.api.onCall = (call) {
+        if (call != 'batch-finish') return;
+        r.api.batchFinishGate = reply.future;
+        requested.complete();
+      };
+      final transfer = SeedSyncTransfer()..bindLifetime(() => current);
+      final result = r.engine.sync(scope, transfer: transfer);
+      await requested.future;
+      current = false;
+      reply.complete();
+      expect((await result).outcome, SeedSyncOutcome.notCurrent);
+      expect(r.native.commits, isEmpty);
+    },
+  );
+
+  test(
+    'no-download setup completion fences Cancel before preference write',
+    () {
+      final stages = <SeedSyncDownloadStage>[];
+      final transfer = SeedSyncTransfer(onProgress: (p) => stages.add(p.stage));
+      transfer.finishSetupPreferences();
+      expect(stages, [SeedSyncDownloadStage.saving]);
+      expect(transfer.cancel(), isFalse);
+    },
+  );
+
+  test(
+    'atomic receiver sees no keys until every encrypted reply is in',
+    () async {
+      final r = AtomicRig(), lastRequested = Completer<void>();
+      final lastReply = Completer<void>(), allowCommit = Completer<void>();
+      var finishes = 0, settled = false;
+      r.native.commitGate = allowCommit.future;
+      r.api.onCall = (call) {
+        if (call == 'batch-finish' && ++finishes == 2) {
+          r.api.batchFinishGate = lastReply.future;
+          lastRequested.complete();
+        }
+      };
+      final result = r.engine.sync(scope)..whenComplete(() => settled = true);
+      await lastRequested.future;
+      expect(r.native.commits, isEmpty);
+      expect(r.native.opened, isEmpty);
+      expect(r.log.events, isNot(contains('finish')));
+      lastReply.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        r.native.commits.single.expand(
+          (b) => b.response.results.map((x) => x.entryId),
+        ),
+        AtomicRig.ids,
+      );
+      expect(r.native.opened, isEmpty);
+      expect(
+        settled,
+        isFalse,
+        reason: 'success waits for atomic native readback',
+      );
+      allowCommit.complete();
+      expect((await result).outcome, SeedSyncOutcome.synced);
+      expect(r.log.events.where((x) => x == 'finish'), hasLength(2));
+    },
+  );
+
+  test('cancel during the second reply never lets it reach native', () async {
+    final r = AtomicRig(),
+        waiting = Completer<void>(),
+        reply = Completer<void>();
+    final progress = <SeedSyncDownloadProgress>[];
+    final transfer = SeedSyncTransfer(onProgress: progress.add);
+    var finishes = 0;
+    r.api.onCall = (call) {
+      if (call == 'batch-finish' && ++finishes == 2) {
+        r.api.batchFinishGate = reply.future;
+        waiting.complete();
+      }
+    };
+    final result = r.engine.sync(scope, transfer: transfer);
+    await waiting.future;
+    expect(progress.map((p) => p.received), [0, 0, 3]);
+    expect(progress.last.total, 5);
+    expect(transfer.cancel(), isTrue);
+    reply.complete();
+    expect((await result).outcome, SeedSyncOutcome.cancelled);
+    expect(r.native.commits, isEmpty);
+    expect(r.native.opened, isEmpty);
+    expect(progress.map((p) => p.received), [0, 0, 3]);
+    expect(r.log.events.where((event) => event == 'finish'), hasLength(2));
+  });
+
+  test(
+    'cancel cannot claim success once the atomic write was dispatched',
+    () async {
+      final r = AtomicRig(),
+          saving = Completer<void>(),
+          committed = Completer<void>();
+      r.native.commitGate = committed.future;
+      final transfer = SeedSyncTransfer(
+        onProgress: (p) {
+          if (p.stage == SeedSyncDownloadStage.saving) saving.complete();
+        },
+      );
+      final result = r.engine.sync(scope, transfer: transfer);
+      await saving.future;
+      expect(transfer.cancel(), isFalse);
+      expect(r.native.commits, hasLength(1));
+      committed.complete();
+      expect((await result).outcome, SeedSyncOutcome.synced);
+    },
+  );
+
+  test('cancel before dispatch performs no network operation', () async {
+    final r = AtomicRig(), transfer = SeedSyncTransfer();
+    final result = r.engine.sync(scope, transfer: transfer);
+    expect(transfer.cancel(), isTrue);
+    expect((await result).outcome, SeedSyncOutcome.cancelled);
+    expect(r.log.events, isEmpty);
+  });
+
+  for (final fault in [
+    'response',
+    'duplicate',
+    'stale',
+    'sign-out',
+    'commit',
+  ]) {
+    test(
+      'atomic receiver never reports partial provision after $fault',
+      () async {
+        final r = AtomicRig();
+        var finishes = 0;
+        r.api.onCall = (call) {
+          if (call != 'batch-finish' || ++finishes != 2) return;
+          if (fault == 'response') {
+            r.api.batchFinishError = const SeedSyncPullException(
+              SeedSyncPullFailure.unavailable,
+            );
+          } else if (fault == 'duplicate') {
+            r.api.answer = (batch) => [
+              for (final _ in batch) sealed(batch.first.entryId, 1),
+            ];
+          } else if (fault == 'stale') {
+            r.api.answer = (batch) => [
+              for (final x in batch)
+                SeedSyncBatchResult(
+                  entryId: x.entryId,
+                  status: SeedSyncResultStatus.stale,
+                ),
+            ];
+          } else if (fault == 'sign-out') {
+            r.signedIn = false;
+          } else {
+            r.native.commitError = const SeedSyncFailure(
+              SeedSyncFailureKind.unknownOutcome,
+            );
+          }
+        };
+        final res = await r.engine.sync(scope);
+        expect(res.outcome, switch (fault) {
+          'response' => SeedSyncOutcome.serverUnavailable,
+          'duplicate' => SeedSyncOutcome.serverMalformed,
+          'stale' => SeedSyncOutcome.partial,
+          'sign-out' => SeedSyncOutcome.notCurrent,
+          _ => SeedSyncOutcome.unknownOutcome,
+        });
+        expect(r.native.commits.length, fault == 'commit' ? 1 : 0);
+        expect(r.native.opened, isEmpty);
+        expect(
+          res.entries.where((e) => e.state == SeedSyncEntryState.provisioned),
+          isEmpty,
+        );
+        expect(r.log.events.where((event) => event == 'finish'), hasLength(2));
+      },
+    );
+  }
+
   test('interrupted pull replays exact snapshot and pulls only remaining custody need', () async {
     final log = Log(), custody = FakeSeedCustody();
     await custody.enableOwner('owner', epoch: 4);
@@ -725,6 +987,44 @@ void main() {
       SeedSyncEntryState.notAttempted,
     ]);
     expect(r.ev.last, 'finish');
+  });
+
+  test('later batch failure retains earlier keys; the next pull fills only the missing set', () async {
+    final r = Rig();
+    final ids = 'abcdefghijklmno'.split('');
+    r.custody.need = ids;
+    r.api.snapshot = snap([for (final id in ids) se(id, 1)], maxBatch: 3);
+    var finishes = 0;
+    r.api.onCall = (call) {
+      if (call == 'batch-finish' && ++finishes == 2) {
+        r.api.batchFinishError = const SeedSyncPullException(
+          SeedSyncPullFailure.unavailable,
+        );
+      }
+    };
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.serverUnavailable);
+    expect(r.api.requested.map((batch) => batch.length), [3, 3]);
+    expect(r.native.opened, ids.take(3));
+    expect(res.entries.map((entry) => entry.state), [
+      for (var i = 0; i < 3; i++) SeedSyncEntryState.provisioned,
+      for (var i = 3; i < ids.length; i++) SeedSyncEntryState.notAttempted,
+    ]);
+    expect(r.ev.where((event) => event == 'snapshot-begin').length, 1);
+    expect(finishes, 2);
+
+    // A signed-in reconnect starts another pull. Report the keys the native
+    // layer already stored from the first attempt, not an empty device.
+    r.custody.need = ids.skip(3).toList();
+    r.api.batchFinishError = null;
+    r.api.onCall = null;
+    final restored = await r.run();
+    expect(restored.outcome, SeedSyncOutcome.synced);
+    expect(
+      r.api.requested.skip(2).expand((batch) => batch.map((e) => e.entryId)),
+      ids.skip(3),
+    );
+    expect(r.native.opened, ids);
   });
 
   test('a failed batch stops the run: later batches are not started', () async {

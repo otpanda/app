@@ -8,8 +8,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/app_theme.dart' show buildOtpandaTheme;
 import 'package:otpanda_client/native/native_offline_enrollment.dart';
 import 'package:otpanda_client/native/native_offline_setting.dart';
+import 'package:otpanda_client/native/native_offline_setup_dialog.dart';
 import 'package:otpanda_client/offline_totp/seed_enrollment_coordinator.dart';
 import 'package:otpanda_client/offline_totp/seed_sync_channel.dart';
+import 'package:otpanda_client/offline_totp/seed_sync_coordinator.dart';
 import 'package:otpanda_client/settings_hub.dart' show settingsCard;
 
 import '../offline_totp/fake_seed_custody.dart';
@@ -72,6 +74,7 @@ void main() {
     WidgetTester t,
     NativeOfflineEnrollment c, {
     Future<bool?> Function(String)? readiness,
+    NativeOfflineSetupWork? runOfflineSetup,
     ValueNotifier<int>? readinessChanges,
     int Function()? pendingOfflineWork,
     bool Function()? pendingOfflineKeys,
@@ -82,6 +85,7 @@ void main() {
         body: NativeOfflineSetting(
           enrollment: c,
           readiness: readiness,
+          runOfflineSetup: runOfflineSetup,
           readinessChanges: readinessChanges,
           pendingOfflineWork: pendingOfflineWork,
           pendingOfflineKeys: pendingOfflineKeys,
@@ -174,6 +178,55 @@ void main() {
     expect(switchValue(t), isTrue);
     expect(erased, isEmpty);
   });
+
+  for (final action in ['cancel', 'ready', 'unconfirmed']) {
+    testWidgets('atomic setup dialog and in-place switch: $action', (t) async {
+      var ready = false;
+      final workFence = Completer<void>();
+      final c = make()..bindOwner('owner');
+      addTearDown(c.dispose);
+      await pump(
+        t,
+        c,
+        readiness: (_) async => ready,
+        runOfflineSetup: (transfer) async {
+          transfer.onProgress!((
+            stage: SeedSyncDownloadStage.downloading,
+            received: 0,
+            total: 15,
+          ));
+          await workFence.future;
+          if (transfer.cancelled) return NativeOfflineSetupResult.cancelled;
+          await c.setUp();
+          ready = action == 'ready';
+          // A premature or mistaken result cannot independently turn it On.
+          return NativeOfflineSetupResult.ready;
+        },
+      );
+      expect(switchValue(t), isFalse);
+      await t.tap(toggle);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 280));
+      expect(find.text('Setting up offline codes'), findsOneWidget);
+      expect(find.text('Downloaded 0 of 15 keys'), findsOneWidget);
+      if (action == 'cancel') {
+        await t.tap(find.text('Cancel'));
+      }
+      workFence.complete();
+      await t.pumpAndSettle();
+      if (action == 'unconfirmed') {
+        expect(
+          find.textContaining("Couldn't confirm offline setup"),
+          findsOneWidget,
+        );
+        await t.tap(find.text('Close'));
+        await t.pumpAndSettle();
+      }
+      expect(find.text('Setting up offline codes'), findsNothing);
+      expect(switchValue(t), action == 'ready');
+      if (action == 'cancel') expect(c.confirmed, isFalse);
+    });
+  }
 
   testWidgets('no readiness signal: never On, even with confirmed setup', (
     t,

@@ -443,7 +443,7 @@ class SeedSyncKeyCore(
     /** Runs [block] only if, at this very moment and under the core lock, [keyId] is still the active key with no erase pending or owed and the real native epoch
      * equals [epoch]. Returns null when it ran, or the refusal reason ("epoch" or "inactive"). Because erase, enroll and sign take the same lock, no erase can land
      * between the check and [block]; an erase that arrives meanwhile waits until [block] returns and then purges whatever it provisioned. Lock order is always
-     * core lock, then custody lock; [block] may call custody but must not call back into this core. INTERNAL: only SeedSyncBatchHandle may call it. */
+     * core lock, then custody lock; [block] may call custody but must not call back into this core. INTERNAL: used by SeedSyncBatchHandle and the complete-download commit handler. */
     internal fun runIfActive(owner: String, keyId: String, epoch: Long, block: () -> Unit): String? = synchronized(lock) {
         noReentry()
         checkOwner(owner)

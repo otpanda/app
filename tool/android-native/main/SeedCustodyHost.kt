@@ -207,9 +207,34 @@ object SeedCustodyHost {
                 catch (_: AdmissionFailure) { false }
             },
         )
-        fun handle(method: String, args: Any?): ChannelReply =
-            if (method.startsWith("sync")) sync.handle(method, args)
-            else custodyChannel.handle(method, args)
+        private fun manualSetup(method: String, raw: Any?): ChannelReply {
+            val args = raw as? Map<*, *> ?: return ChannelReply.Err("INVALID_INPUT")
+            val owner = (args["owner"] as? String)?.takeIf(::validCustodyId) ?: return ChannelReply.Err("INVALID_INPUT")
+            val k = ownerKey(owner)
+            val cell = context.getSharedPreferences("otpanda_manual_offline_setup", Context.MODE_PRIVATE)
+            if (method == "manualSetupPending") {
+                if (args.keys != setOf("owner")) return ChannelReply.Err("INVALID_INPUT")
+                return ChannelReply.Ok(cell.contains(k))
+            }
+            if (args.keys != setOf("owner", "attempt")) return ChannelReply.Err("INVALID_INPUT")
+            val attempt = args["attempt"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
+            if (!attempt.matches(Regex("[0-9a-f]{32}"))) return ChannelReply.Err("INVALID_INPUT")
+            if (!ordinaryMutationAllowed(owner)) return ChannelReply.Err("DENIED")
+            val ok = if (method == "manualSetupBegin") {
+                // Write before enrollment can prepare anything. An interrupted
+                // attempt stays manual across process death and epoch changes.
+                cell.edit().putString(k, attempt).commit() && cell.getString(k, null) == attempt
+            } else {
+                // An older completion never clears a replacement attempt.
+                cell.getString(k, null) == attempt && cell.edit().remove(k).commit() && !cell.contains(k)
+            }
+            return if (ok) ChannelReply.Ok(true) else ChannelReply.Err("METADATA_UNAVAILABLE")
+        }
+
+        fun handle(method: String, args: Any?): ChannelReply = when (method) {
+            "manualSetupPending", "manualSetupBegin", "manualSetupComplete" -> manualSetup(method, args)
+            else -> if (method.startsWith("sync")) sync.handle(method, args) else custodyChannel.handle(method, args)
+        }
     }
     // Only worker accesses state. The application context never retains Activity.
     private var state: State? = null

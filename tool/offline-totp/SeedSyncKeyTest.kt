@@ -668,6 +668,57 @@ private fun handleChecks() {
             val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
             refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs + SealedEntrySpec("e4", 1, "SHA-1", 6, 30), maxEntries = 10) }
         }
+        // The atomic route uses the real existing seal opener, not a fake
+        // decrypt. A fault in the final encrypted batch never exposes the first.
+        for (fault in listOf("success", "large-success", "last-ciphertext", "omitted-batch", "wrong-device", "erase")) {
+            val r = Rig(); val ch = SeedSyncChannelHandler(r.c, r.custody, { now })
+            fun call(method: String, args: Map<String, Any?>) = ch.handle(method, args)
+            fun ok(reply: ChannelReply): Any? = (reply as? ChannelReply.Ok ?: error("not ok: $reply")).value
+            val en = r.c.prepareEnrollment("o", INST, 1)
+            val dig = SeedSyncWire.enrollActionDigest("o", INST, en.keyId, en.publicKey, 1)
+            ok(call("syncSignEnrollProof", mapOf("owner" to "o", "keyId" to en.keyId, "challenge" to chl, "expiresAt" to now + 60_000, "actionDigest" to dig)))
+            check(r.c.confirmEnrollment("o", en.keyId, dig))
+            val ep = r.custody.readOwnerState("o").epoch
+            val wanted = if (fault == "large-success") List(21) { n -> SealedEntrySpec("key-${10+n}", 1, "SHA-1", 6, 30) } else specs
+            val versions = wanted.associate { it.entryId to it.seedVersion }
+            r.custody.reconcile("o", Snapshot(ep, 1, true, versions))
+            val writes = r.cs.writes
+            val batches = (if (fault == "large-success") wanted.chunked(20) else listOf(wanted.take(2), wanted.drop(2))).mapIndexed { j, items ->
+                val args = mapOf("owner" to "o", "epoch" to ep, "deviceId" to "device", "generation" to 1L,
+                    "entries" to items.map { mapOf("entryId" to it.entryId, "seedVersion" to it.seedVersion, "algorithm" to it.algorithm, "digits" to it.digits, "periodSeconds" to it.period) })
+                if (items.size == 20) check(call("syncBatchBegin", args) == ChannelReply.Err("WIRE_ENTRIES"))
+                val started = ok(call("syncBufferedBatchBegin", args)) as Map<*, *>
+                val id = started["handleId"] as String
+                ok(call("syncBatchBind", mapOf("handleId" to id, "challenge" to chl, "expiresAt" to now + 60_000)))
+                ok(call("syncBatchSign", mapOf("handleId" to id)))
+                val server = Srv()
+                val rows = items.mapIndexed { k, spec ->
+                    val (nonce, ct) = seal(server, started["ephemeralPublic"] as String, ctxOf(spec, ep), seedOf(1 + k + j), ByteArray(12) { k.toByte() })
+                    val broken = if (fault == "last-ciphertext" && j == 1) SeedSyncWire.b64(SeedSyncWire.unb64(ct).also { it[0] = (it[0].toInt() xor 1).toByte() }) else ct
+                    mapOf("entryId" to spec.entryId, "nonce" to nonce, "ciphertext" to broken)
+                }
+                // The normal per-entry path may never open a buffered handle.
+                check(call("syncBatchOpen", rows.first() + mapOf("handleId" to id, "serverPublicKey" to server.pub)) == ChannelReply.Err("WIRE_STATE"))
+                check(r.cs.writes == writes && r.custody.readCatalog("o").entries.isEmpty())
+                mapOf("handleId" to id, "serverPublicKey" to server.pub, "entries" to rows)
+            }
+            val payload = mapOf("owner" to "o", "installId" to INST, "deviceId" to if (fault == "wrong-device") "replacement" else "device", "keyId" to en.keyId,
+                "generation" to 1L, "snapshot" to mapOf("epoch" to ep, "revision" to 1L, "complete" to true, "versions" to versions, "tombstones" to emptyMap<String, Long>()),
+                "batches" to if (fault == "omitted-batch") batches.take(1) else batches)
+            if (fault == "erase") r.c.erase("o", ep, EraseTrigger.SIGN_OUT)
+            val reply = call("syncCommitCompleteDownload", payload)
+            val reopened = NativeSeedCustodyCore(r.cv, r.cs)
+            if (fault == "success" || fault == "large-success") {
+                check(reply == ChannelReply.Ok(null) && r.cs.writes == writes + 1)
+                check(reopened.readCatalog("o").entries.map { it.entry } == wanted.map { it.entryId })
+                check(wanted.all { reopened.generate("o", it.entryId, it.seedVersion, 59).length == it.digits })
+                check(call("syncCommitCompleteDownload", payload) is ChannelReply.Err)
+            } else {
+                check(reply is ChannelReply.Err && reopened.readCatalog("o").entries.isEmpty()) { "$fault: $reply" }
+                check(r.cv.keys.isEmpty())
+            }
+        }
+
         // W14a. journaled enrollment over the channel: prepare is create-only, the journal survives a restart, a signature journals "signed" first,
         // and only the exact signed tuple confirms. Nothing here replaces a key.
         run {

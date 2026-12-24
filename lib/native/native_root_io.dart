@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show Random;
 
 import '../transfer/android_export_saver.dart';
 import 'foreground_settle.dart';
@@ -32,6 +33,7 @@ import '../offline_totp/seed_disable_reporter.dart';
 import '../offline_totp/seed_sync_coordinator.dart';
 import '../offline_totp/seed_sync_http.dart';
 import 'native_offline_setting.dart';
+import 'native_offline_setup_dialog.dart';
 import '../offline_totp/seed_sync_channel.dart';
 import '../offline_totp/seed_enrollment_coordinator.dart';
 import '../offline_totp/seed_enrollment_http.dart';
@@ -48,6 +50,7 @@ import 'native_platform_browser.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../browser_account_page.dart';
+import '../recovery_panel.dart' show OfflineDeviceProof;
 import '../local_codes_display.dart';
 import '../browser_session_contract.dart' show ScopedSignOutResult;
 import '../phone_signin_requester_page.dart';
@@ -146,6 +149,7 @@ Widget buildAndroidNativeRootForTest({
   RealtimeConnector? realtimeConnector,
   LocalLockController? localLock,
   int Function()? workspaceClock,
+  bool? atomicOfflineSetup,
 }) => _Boot(
   google: AndroidGoogleSource(),
   sessionOverride: session,
@@ -155,6 +159,7 @@ Widget buildAndroidNativeRootForTest({
   realtimeOverride: realtimeConnector,
   localLockOverride: localLock,
   workspaceClock: workspaceClock,
+  atomicOfflineSetup: atomicOfflineSetup,
 );
 
 /// Installed localhost fixture only. Substitute the disposable passkey
@@ -199,6 +204,7 @@ class _Boot extends StatefulWidget {
     this.realtimeOverride,
     this.localLockOverride,
     this.workspaceClock,
+    this.atomicOfflineSetup,
     this.fixtureSeedPasskey,
     this.fixtureSignInPasskey,
     this.holdFixtureWriterClose = false,
@@ -214,6 +220,7 @@ class _Boot extends StatefulWidget {
   final RealtimeConnector? realtimeOverride;
   final LocalLockController? localLockOverride;
   final int Function()? workspaceClock;
+  final bool? atomicOfflineSetup;
   final PasskeyAssertionSource? fixtureSeedPasskey;
   final PasskeyAssertionSource? fixtureSignInPasskey;
   final bool holdFixtureWriterClose;
@@ -287,17 +294,46 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _offlineReportAcknowledged,
   ]);
   late final SeedSyncCoordinator offlinePull;
+  // Qualify against the matching API and installed Android tests before
+  // enabling this for regular builds. This switch never requests a release.
+  bool get _atomicOfflineSetup =>
+      widget.atomicOfflineSetup ??
+      const bool.fromEnvironment('OTPANDA_ATOMIC_OFFLINE_SETUP');
+  final _manualSetupStore = AndroidSeedCustody();
+  SeedSyncTransfer? _manualSetup;
   bool _pulling = false;
+
+  Future<bool> _passiveOfflineSetupAllowed(String owner) async {
+    if (!_atomicOfflineSetup) return true;
+    if (_manualSetup != null) return false;
+    try {
+      return !await _manualSetupStore.manualSetupPending(owner) &&
+          _manualSetup == null;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _pullOfflineCodes() async {
-    final scope = workspace.scope;
+    final scope = workspace.scope,
+        fence = NativeAdmissionSessionFence(controller);
     if (_pulling ||
         workspace.uploadOnly ||
         scope == null ||
-        !await _currentOfflineOwner(scope.owner)) {
+        _manualSetup != null) {
       return;
     }
     _pulling = true;
     try {
+      if (!await _passiveOfflineSetupAllowed(scope.owner) ||
+          !fence.current ||
+          !identical(scope, workspace.scope) ||
+          !await _currentOfflineOwner(scope.owner) ||
+          _manualSetup != null ||
+          !fence.current ||
+          !identical(scope, workspace.scope)) {
+        return;
+      }
       await offlinePull.sync(
         SeedSyncScope(
           owner: scope.owner,
@@ -306,9 +342,96 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           deviceId: controller.session?.deviceId,
         ),
       );
-      await offlineRuntime.refreshLocalCodes();
+      if (fence.current && identical(scope, workspace.scope)) {
+        await offlineRuntime.refreshLocalCodes();
+      }
     } finally {
       _pulling = false;
+    }
+  }
+
+  Future<NativeOfflineSetupResult> _runManualOfflineSetup(
+    SeedSyncTransfer transfer,
+  ) async {
+    const unconfirmed = NativeOfflineSetupResult.unconfirmed;
+    final owner = _onlineOwner, device = controller.session?.deviceId;
+    if (owner == null ||
+        device == null ||
+        offlineEnrollment.owner != owner ||
+        _manualSetup != null ||
+        _pulling ||
+        _admissionQueue.busy) {
+      return unconfirmed;
+    }
+    final lock = localLock.lockGeneration;
+    final session = NativeAdmissionSessionFence(controller);
+    bool requested() =>
+        mounted &&
+        !transfer.cancelled &&
+        !_signingOut &&
+        identical(_manualSetup, transfer) &&
+        session.current &&
+        _onlineOwner == owner &&
+        offlineEnrollment.owner == owner &&
+        localLock.ready &&
+        !localLock.locked &&
+        localLock.lockGeneration == lock;
+    NativeWorkspaceScope? pinned;
+    bool currentPull() =>
+        requested() &&
+        localLock.foreground &&
+        !workspace.uploadOnly &&
+        pinned != null &&
+        identical(pinned, workspace.scope);
+    _manualSetup = transfer;
+    try {
+      if (!requested() || !localLock.foreground) return unconfirmed;
+      final random = Random.secure();
+      final attempt = List.generate(
+        16,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+      await _manualSetupStore.beginManualSetup(owner, attempt);
+      if (!requested()) return unconfirmed;
+      await offlineEnrollment.setUp(stillRequested: requested);
+      if (!requested() ||
+          !offlineEnrollment.confirmed ||
+          !offlineEnrollment.enabled ||
+          offlineEnrollment.eraseUnknown) {
+        return unconfirmed;
+      }
+      await _admitWorkspace(manualSetup: transfer);
+      final scope = workspace.scope;
+      if (scope == null || scope.owner != owner) return unconfirmed;
+      pinned = scope;
+      if (!currentPull()) return unconfirmed;
+      transfer.bindLifetime(currentPull);
+      final result = await offlinePull.sync(
+        SeedSyncScope(
+          owner: owner,
+          installId: scope.install,
+          epoch: scope.epoch,
+          deviceId: device,
+        ),
+        transfer: transfer,
+      );
+      if (result.outcome == SeedSyncOutcome.cancelled) {
+        return NativeOfflineSetupResult.cancelled;
+      }
+      if (result.outcome != SeedSyncOutcome.synced || !currentPull()) {
+        return unconfirmed;
+      }
+      await offlineRuntime.refreshLocalCodes(isCurrent: currentPull);
+      if (!currentPull() || !_hasGeneratedExactOfflineCodes(owner)) {
+        return unconfirmed;
+      }
+      transfer.finishSetupPreferences();
+      await _manualSetupStore.completeManualSetup(owner, attempt);
+      return currentPull() ? NativeOfflineSetupResult.ready : unconfirmed;
+    } catch (_) {
+      return unconfirmed;
+    } finally {
+      if (identical(_manualSetup, transfer)) _manualSetup = null;
     }
   }
 
@@ -376,7 +499,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _EnrollmentBindingAttempt attempt,
   ) async {
     bool current() => _canRecheckEnrollmentBinding(attempt);
-    if (!current() || !_admissionQueue.tryBegin()) return;
+    if (_manualSetup != null || !current() || !_admissionQueue.tryBegin()) {
+      return;
+    }
     final foreground = _foregroundLease(), lock = localLock.lockGeneration;
     bool leaseChanged() => !foreground() || localLock.lockGeneration != lock;
     try {
@@ -405,7 +530,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     if (!offlineEnrollment.confirmed ||
         !offlineEnrollment.enabled ||
         offlineEnrollment.eraseUnknown) {
-      _clearOfflineSetting();
       _enrollmentBindingAttempt = _queuedEnrollmentBinding = null;
     }
     final scope = workspace.scope, session = controller.session;
@@ -432,7 +556,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         }
       }
     }
-    if (offlineEnrollment.confirmed) {
+    if (offlineEnrollment.confirmed && _manualSetup == null) {
       if (!offlineEnrollment.busy &&
           (workspace.uploadOnly || workspace.scope == null)) {
         unawaited(_admitWorkspace());
@@ -613,12 +737,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   void _automaticRetirementObserved(String owner, int through) {
-    final lastSetting = _lastOfflineSetting?.scope;
-    if (lastSetting != null &&
-        lastSetting.owner == owner &&
-        lastSetting.epoch <= through) {
-      _clearOfflineSetting();
-    }
     final bound = _boundOffScope;
     if (bound != null && bound.owner == owner && bound.epoch <= through) {
       _boundOffScope = null;
@@ -662,38 +780,58 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           );
   }
 
-  // Catalog arrival refreshes the runtime even when the mounted workspace
-  // itself has not changed. Settings must re-read its exact readiness proof.
+  // A device, the Settings switch, and the Codes page share this positive
+  // proof. Enrollment, catalog metadata, and an older scope aren't enough.
+  bool _hasGeneratedExactOfflineCodes(String owner) =>
+      _hasLocalOfflineAuthority(owner) &&
+      offlineEnrollment.owner == owner &&
+      offlineEnrollment.confirmed &&
+      offlineEnrollment.enabled &&
+      !offlineEnrollment.eraseUnknown &&
+      offlineRuntime.hasGeneratedOfflineCodes(owner);
+
   late final Listenable _offlineSettingChanges = Listenable.merge([
+    controller,
+    localLock,
     workspace,
     offlineRuntime,
+    offlineEnrollment,
   ]);
-  ({_OfflineSettingScope scope, bool ready})? _lastOfflineSetting;
-  int _offlineSettingRead = 0;
+  late final OfflineDeviceProof _offlineDeviceProof = (
+    changes: _offlineSettingChanges,
+    read: (owner, device) =>
+        controller.session?.deviceId == device &&
+        _hasGeneratedExactOfflineCodes(owner),
+  );
 
-  void _clearOfflineSetting() {
-    _offlineSettingRead++;
-    _lastOfflineSetting = null;
-  }
+  Future<bool?> _readOfflineSetting(String owner) =>
+      _readCodesOfflineReadiness(owner);
 
-  Future<bool?> _readOfflineSetting(String owner) async {
-    final scope = _offlineSettingScope;
-    bool applicable() =>
+  Future<bool?> _readCodesOfflineReadiness(String owner) async {
+    final scope = workspace.scope;
+    final saved = offlineRuntime.snapshot;
+    final identity = controller.identityEpoch, lock = localLock.lockGeneration;
+    bool current() =>
         mounted &&
         !_signingOut &&
-        workspace.hasLocalView &&
-        _offlineSettingScope == scope &&
-        offlineEnrollment.owner == owner &&
-        offlineEnrollment.confirmed &&
-        offlineEnrollment.enabled &&
-        !offlineEnrollment.eraseUnknown;
-    if (scope == null || scope.owner != owner || !applicable()) return null;
-    final read = ++_offlineSettingRead;
-    final ready = await workspace.offlineReadiness(owner);
-    if (read != _offlineSettingRead || !applicable()) return null;
-    if (ready != null) _lastOfflineSetting = (scope: scope, ready: ready);
-    final last = _lastOfflineSetting;
-    return last?.scope == scope ? last?.ready : null;
+        scope != null &&
+        scope.owner == owner &&
+        identical(workspace.scope, scope) &&
+        identical(offlineRuntime.snapshot, saved) &&
+        controller.identityEpoch == identity &&
+        localLock.lockGeneration == lock;
+    if (!current()) return null;
+    final catalog = await workspace.offlineReadiness(owner);
+    if (!current()) return null;
+    if (catalog == false) {
+      // A fresh exact negative invalidates the generated proof in every
+      // surface; neither older generation nor a future catalog row can
+      // reassert readiness without successful local generation again.
+      offlineRuntime.invalidateGeneratedOfflineCodes(owner, saved);
+      return false;
+    }
+    // Transient unknown is not a revocation of matching generation proof.
+    return _hasGeneratedExactOfflineCodes(owner) ? true : null;
   }
 
   NativeWorkspaceScope? _boundOffScope;
@@ -816,11 +954,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   void _workspaceChanged() {
     if (!mounted) return;
-    if (!workspace.hasLocalView ||
-        (_lastOfflineSetting != null &&
-            _lastOfflineSetting!.scope != _offlineSettingScope)) {
-      _clearOfflineSetting();
-    }
     final scope = workspace.scope;
     if (!identical(_boundOffScope, scope)) _boundOffScope = null;
     if (scope != null) unawaited(_readBoundOfflineAuthority(scope));
@@ -943,8 +1076,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _admitWorkspace({bool retryIfBusy = false}) async {
-    if (!mounted ||
+  Future<void> _admitWorkspace({
+    bool retryIfBusy = false,
+    SeedSyncTransfer? manualSetup,
+  }) async {
+    if (!identical(_manualSetup, manualSetup) ||
+        manualSetup?.cancelled == true ||
+        !mounted ||
         !_importForeground ||
         _signingOut ||
         (_usesProtectedLogoutFixture &&
@@ -963,6 +1101,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final foreground = _foregroundLease();
     bool current() =>
         mounted &&
+        identical(_manualSetup, manualSetup) &&
+        manualSetup?.cancelled != true &&
         !_signingOut &&
         !controller.protectedLogoutBlocking &&
         fence.current &&
@@ -1016,6 +1156,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             } else if (held != null &&
                 seed != null &&
                 secret != null &&
+                sameGrant() &&
+                await _passiveOfflineSetupAllowed(owner) &&
                 sameGrant()) {
               if (offlineEnrollment.confirmed) {
                 // Already enrolled: link only this sign-in to the enrolled key.
@@ -1147,7 +1289,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             offlineRuntime.snapshot?.ownerId == owner) {
           workspaceSync.connectionRestored();
         }
-        if (authenticated()) unawaited(_pullOfflineCodes());
+        if (authenticated() && manualSetup == null) {
+          unawaited(_pullOfflineCodes());
+        }
       }
     } catch (_) {
     } finally {
@@ -1359,6 +1503,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         controller.phase == NativeSessionPhase.signedIn &&
         _onlineOwner != null &&
         !workspace.offlineView &&
+        !(offlineEnrollment.confirmed &&
+            offlineRuntime.hasGeneratedOfflineCodes(_onlineOwner!) &&
+            !_hasLocalOfflineAuthority(_onlineOwner!)) &&
         (offlineEnrollment.enabled ||
             (_eligibleLogoutSuccessor?.identity == controller.identityEpoch &&
                 _eligibleLogoutSuccessor?.owner == _onlineOwner) ||
@@ -1625,8 +1772,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           SeedInstallId(SeedInstallIdChannelStore(seedChannel)).get(),
     );
     offlinePull = SeedSyncCoordinator(
-      api: SeedSyncHttp(post: bridge.seedPullPost),
-      native: SeedSyncNativeAdapter(seedNative),
+      api: SeedSyncHttp(
+        post: bridge.seedPullPost,
+        atomicBatchProfile: _atomicOfflineSetup,
+      ),
+      native: _atomicOfflineSetup
+          ? SeedSyncAtomicNativeAdapter(seedNative)
+          : SeedSyncNativeAdapter(seedNative),
       custody: AndroidSeedCustody(),
       current: _currentOfflineOwner,
     );
@@ -2215,7 +2367,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   );
                 },
                 cachedOrganizationChanges: offlineRuntime,
-                offlineReadiness: workspace.offlineReadiness,
+                offlineReadiness: _readCodesOfflineReadiness,
+                offlineDeviceProof: _offlineDeviceProof,
                 organizationRollbacks: _organizationRollbacks,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
@@ -2295,6 +2448,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   canDisable: chrome.canDisableOffline,
                   captureDisable: _captureOfflineDisable,
                   readiness: _readOfflineSetting,
+                  runOfflineSetup: _atomicOfflineSetup
+                      ? _runManualOfflineSetup
+                      : null,
                   readinessChanges: _offlineSettingChanges,
                   pendingOfflineWork: () => workspaceSync.pendingCount(),
                   pendingOfflineKeys: () =>

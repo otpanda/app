@@ -2,11 +2,21 @@
 # Disposable emulator only. Real Flutter engine, production composition, synthetic owner.
 set -euo pipefail
 out=${1:-seed-host-out}; mkdir -p "$out"
+flavor=${2:-google}; [[ $flavor == google || $flavor == fdroid ]]
+apk="build/app/outputs/flutter-apk/app-$flavor-debug.apk"
 [ "$(adb shell getprop ro.kernel.qemu | tr -d '\r\n')" = 1 ] || { echo 'HARNESS non-emulator'; exit 2; }
 python3 tool/android-seed-host/install.py
-flutter build apk --debug --flavor google -t tool/android-seed-host/fixture_main.dart > "$out/build.log" 2>&1
+flutter build apk --debug --flavor "$flavor" -t tool/android-seed-host/fixture_main.dart > "$out/build.log" 2>&1
 adb uninstall app.otpanda > "$out/uninstall-before.txt" 2>&1 || true
-adb install -t build/app/outputs/flutter-apk/app-google-debug.apk > "$out/install.txt" 2>&1
+adb install -t "$apk" > "$out/install.txt" 2>&1
+installed=$(adb shell pm path app.otpanda | tr -d '\r')
+[[ $installed == package:/data/app/*/base.apk && $installed != *$'\n'* ]]
+adb pull "${installed#package:}" "$out/installed.apk" > "$out/pull-installed.txt" 2>&1
+cmp -s "$apk" "$out/installed.apk"
+git rev-parse HEAD > "$out/commit.txt"
+printf '%s\n' "$flavor" > "$out/flavor.txt"
+sha256sum "$apk" "$out/installed.apk" > "$out/apk-sha256.txt"
+rm "$out/installed.apk"
 trap 'adb uninstall app.otpanda > "$out/uninstall-after.txt" 2>&1 || true' EXIT
 # Disposable launcher can ANR during first Google services startup. Reset only
 # this test emulator launcher before collecting any app proof.
@@ -15,8 +25,9 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell input keyevent KEYCODE_HOME
 sleep 5
-for phase in create restart; do
+for phase in create restart atomic-reopen; do
   adb shell am force-stop app.otpanda
+  test -z "$(adb shell pidof app.otpanda | tr -d '\r\n')"
   adb logcat -c
   adb shell am start -n app.otpanda/app.otpanda.seedfixture.SeedHostActivity --es phase "$phase" > "$out/start-$phase.txt"
   for i in $(seq 1 40); do
@@ -25,6 +36,7 @@ for phase in create restart; do
     if grep -q 'CHECK .* false' "$out/$phase.log"; then break; fi
     sleep 1
   done
+  adb shell pidof app.otpanda | tr -d '\r' > "$out/pid-$phase.txt"
   sleep 2
   adb shell uiautomator dump /sdcard/seedfx-ui.xml > "$out/ui-dump-$phase.txt"
   adb pull /sdcard/seedfx-ui.xml "$out/ui-$phase.xml" > "$out/ui-pull-$phase.txt" 2>&1

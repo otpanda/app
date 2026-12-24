@@ -102,8 +102,8 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   }
 
   /// Already enrolled: spend the sign-in's grant to link this session to the
-  /// install's active key, so Devices & sessions marks it Works offline at
-  /// sign-in time. True only on a confirmed link; the caller keeps a fresh
+  /// install's active key. The Devices & sessions marker also needs local
+  /// generation proof. True only on a confirmed link; the caller keeps a fresh
   /// grant for a later admission retry, and the next seed sync is the fallback.
   Future<bool> linkSession({required SeedEnrollGrant grant}) async {
     final who = owner;
@@ -127,9 +127,15 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   }
 
   /// [grant]: what this sign-in left, so the key enrolls with no passkey prompt.
-  Future<void> setUp({SeedEnrollGrant? grant}) async {
+  Future<void> setUp({
+    SeedEnrollGrant? grant,
+    bool Function()? stillRequested,
+  }) async {
     final who = owner, generation = _generation;
-    if (who == null || busy || eraseUnknown) {
+    if (who == null ||
+        busy ||
+        eraseUnknown ||
+        stillRequested?.call() == false) {
       if (grant != null) {
         debugPrint(
           'otpanda: offline auto-enrollment skipped: current-check failed',
@@ -137,15 +143,21 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       }
       return;
     }
+    bool requested() =>
+        !_disposed &&
+        generation == _generation &&
+        (stillRequested?.call() ?? true);
+    Future<bool> current() async =>
+        requested() && await isCurrent(who) && requested();
     busy = true;
     message = null;
     _emit();
     try {
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
+      if (!await current()) {
         return;
       }
       var state = await custody.readOwnerState(who);
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
+      if (!await current()) {
         if (grant != null) {
           debugPrint('otpanda: offline auto-enrollment skipped: not current');
         }
@@ -158,7 +170,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
           !state.enabled ||
           ((grant != null || (allowManualEnable != null && !confirmed)) &&
               !await sync.permitsAutomaticEnrollment(who));
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
+      if (!await current()) {
         return;
       }
       final stageLogoutSuccessor = grant == null
@@ -166,7 +178,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
           : explicitRecovery
           ? await prepareGrantedLogoutSuccessor?.call(who, state.epoch)
           : null;
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
+      if (!await current()) {
         return;
       }
       if (explicitRecovery) {
@@ -189,9 +201,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
           return;
         }
         final checked = await custody.readOwnerState(who);
-        if (_disposed ||
-            generation != _generation ||
-            !await isCurrent(who) ||
+        if (!await current() ||
             !checked.enabled ||
             checked.epoch != state.epoch) {
           return;
@@ -201,7 +211,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
         _emit();
       }
       final id = await installId();
-      if (_disposed || generation != _generation || !await isCurrent(who)) {
+      if (!await current()) {
         return;
       }
       Future<SeedEnrollResult> run() => enrollment.run(
@@ -209,12 +219,13 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
         installId: id,
         grant: grant,
         grantEpoch: grant == null ? null : state.epoch,
+        stillRequested: stillRequested == null ? null : requested,
       );
       final explicit = runExplicitEnrollment;
       final result = await (grant == null && explicit != null
           ? explicit(who, run)
           : run());
-      if (_disposed || generation != _generation || !await isCurrent(who)) {
+      if (!await current()) {
         return;
       }
       final seedConfirmed =
@@ -223,7 +234,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       final settled =
           seedConfirmed &&
           (stageLogoutSuccessor == null || await stageLogoutSuccessor());
-      if (!await isCurrent(who) || _disposed || generation != _generation) {
+      if (!await current()) {
         return;
       }
       confirmed = settled;
@@ -239,7 +250,7 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
       if (grant != null) {
         debugPrint('otpanda: offline auto-enrollment failed: $e');
       }
-      if (!_disposed && generation == _generation) {
+      if (requested()) {
         message = 'Offline setup is unavailable. Existing data was kept.';
       }
     } finally {

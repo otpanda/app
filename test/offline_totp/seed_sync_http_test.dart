@@ -143,6 +143,59 @@ void main() {
   });
 
   test(
+    'atomic profile offers 20 only on the two profiled operations',
+    () async {
+      final f = Fake();
+      final h = SeedSyncHttp(post: f.post, atomicBatchProfile: true);
+      final c = await challenge(h, f);
+      f.replies.add(ok(snapBody(over: {'maxBatch': 20})));
+      expect(
+        (await h.snapshotFinish(challenge: c, signature: sig)).maxBatch,
+        20,
+      );
+      expect(f.sent.first.$2, {'epoch': 4, 'keyId': keyId});
+      expect(f.sent.last.$2, {
+        'signature': sig,
+        'token': token,
+        'batchProfile': 'atomic-v2',
+      });
+      final entries = List.generate(
+        20,
+        (i) => (
+          entryId: 'key-${(i + 10).toString().padRight(124, 'a')}',
+          seedVersion: 9007199254740991,
+        ),
+      );
+      final b = snapChallenge();
+      (b['challenge'] as Map<String, dynamic>)
+        ..['ephemeralDigest'] = sha256HexOfBytes(ephRaw)
+        ..['entriesDigest'] = sha256HexOf(
+          jsonEncode(entries.map((e) => [e.entryId, e.seedVersion]).toList()),
+        );
+      f.replies.add(ok(b));
+      await h.batchBegin(
+        keyId: keyId,
+        epoch: 4,
+        ephemeralKey: eph,
+        entries: entries,
+      );
+      expect(f.sent.last.$2['batchProfile'], 'atomic-v2');
+      expect(
+        utf8.encode(jsonEncode(f.sent.last.$2)).length,
+        lessThanOrEqualTo(4096),
+      );
+      expect(
+        seedSyncPullRequestAllowed('batch-finish', {
+          'token': token,
+          'signature': sig,
+          'batchProfile': 'atomic-v2',
+        }),
+        isFalse,
+      );
+    },
+  );
+
+  test(
     'snapshot happy path: exact requests, echoes, digest, tombstone floors',
     () async {
       final f = Fake(), h = SeedSyncHttp(post: f.post);

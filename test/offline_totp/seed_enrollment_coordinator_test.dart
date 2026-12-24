@@ -731,6 +731,37 @@ void main() {
     });
   });
 
+  for (final point in ['stepUpBegin', 'enrollBegin', 'finish']) {
+    test('manual setup stops admitting further work after $point', () async {
+      var requested = true;
+      final coordinator = build();
+      api.onCall = (call) {
+        if (call == point) requested = false;
+      };
+      final work = coordinator.run(
+        owner: 'owner',
+        installId: _install,
+        stillRequested: () => requested,
+      );
+      // A separate invocation may not co-opt the cancelled manual work.
+      expect((await run(coordinator)).outcome, SeedEnrollOutcome.notCurrent);
+      final result = await work;
+      expect(native.calls, isNot(contains('confirm')));
+      if (point == 'stepUpBegin') expect(passkey.count, 0);
+      if (point != 'finish') {
+        expect(native.calls, isNot(contains('sign')));
+        expect(api.committed, isFalse);
+        expect(result.outcome, SeedEnrollOutcome.notCurrent);
+      } else {
+        // The server may already have accepted the in-flight request. Keep
+        // the signed journal and do not publish a confirmed local enrollment.
+        expect(api.committed, isTrue);
+        expect(native.stored!.phase, SeedEnrollmentPhase.signed);
+        expect(result.outcome, SeedEnrollOutcome.pendingServerOutcome);
+      }
+    });
+  }
+
   test('concurrent callers share one run: one passkey, one finish', () async {
     final c = build();
     final rs = await Future.wait([run(c), run(c), run(c)]);

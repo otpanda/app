@@ -20,8 +20,14 @@ class SeedHostActivity : MainActivity() {
                 "save" -> { java.io.File(noBackupFilesDir,"seedfx-public").writeText(call.arguments as String); result.success(null) }
                 "load" -> result.success(java.io.File(noBackupFilesDir,"seedfx-public").readText())
                 "seal" -> {
-                    try { result.success(SyntheticSeedSealer.seal(call.argument<String>("ephemeral")!!)) }
+                    try { result.success(SyntheticSeedSealer.seal(call.argument<String>("ephemeral")!!,
+                        call.argument<String>("owner") ?: "fixture-owner", call.argument<String>("entry") ?: "sealed-entry")) }
                     catch (_: Throwable) { result.error("FIXTURE_SEAL",null,null) }
+                }
+                "atomicEnrollmentDigest" -> {
+                    try { result.success(SeedSyncWire.enrollActionDigest("fixture-atomic-owner", call.argument<String>("install")!!,
+                        call.argument<String>("key")!!, call.argument<ByteArray>("public")!!, 1L)) }
+                    catch (_: Throwable) { result.error("FIXTURE_ACTION", null, null) }
                 }
                 "config" -> result.success(intent.getStringExtra("phase") ?: "create")
                 "verify" -> {

@@ -23,6 +23,8 @@ import 'package:otpanda_client/offline_totp/native_workspace_cache.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/offline_totp/pending_add_store.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
+import 'package:otpanda_client/offline_totp/seed_sync_http.dart'
+    show sha256HexOf, sha256HexOfBytes;
 import 'package:otpanda_client/offline_totp/workspace_edit_journal.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/product_shell.dart';
@@ -108,6 +110,8 @@ void main() {
     'focus-refocus-held-rollover-repeated',
     'focus-refocus-held-rollover-revoked',
     'binding-after-enrollment',
+    'binding-after-enrollment-atomic-cancel',
+    'binding-after-enrollment-atomic-success',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
     'binding-after-enrollment-refused',
@@ -173,6 +177,20 @@ void main() {
       const entry = 'synthetic-entry';
       final cachedOrder = action == 'frequency-cached';
       final lateBinding = action.startsWith('binding-after-enrollment');
+      final atomicCancel = action == 'binding-after-enrollment-atomic-cancel';
+      final atomicSuccess = action == 'binding-after-enrollment-atomic-success';
+      final atomicSetup = atomicSuccess || atomicCancel;
+      final committedReplyGate = Completer<void>();
+      final fictitiousPointBytes = [4, ...List.filled(64, 1)];
+      final fictitiousPoint = base64UrlEncode(fictitiousPointBytes)
+          .replaceAll('=', '');
+      var finalWrites = 0, batchDataReplies = 0;
+
+      final setupBeginGate = Completer<void>();
+      var manualPending = false,
+          pendingReads = 0,
+          setupCompletes = 0,
+          snapshotRequests = 0;
       final staleLocalProof = action.contains('-stale-local-proof');
       final postBindDenied = action.endsWith('-local-proof-denied');
       final staleOffBinding = Completer<void>();
@@ -283,7 +301,11 @@ void main() {
           const ManagedEntry(entry, 'Synthetic service', '', true, true),
           if (cachedOrder)
             const ManagedEntry('ranked', 'Frequent service', '', true, true),
-          if (focus && !lateCatalog && !staleLocalProof && !refocusRollover)
+          if (focus &&
+              !atomicSuccess &&
+              !lateCatalog &&
+              !staleLocalProof &&
+              !refocusRollover)
             const ManagedEntry(second, 'Alphabetical other', '', true, true),
         ],
         codes: const [],
@@ -453,7 +475,8 @@ void main() {
       Completer<void>? heldDiscovery;
       var heldDiscoveries = 0;
       var readNegativeCatalog = 0;
-      var verifiedCatalogMissing = lateCatalog, unreadableCatalog = false;
+      var verifiedCatalogMissing = lateCatalog || atomicSuccess,
+          unreadableCatalog = false;
       var unreadableCatalogReads = 0;
       final bound =
           action == 'off' ||
@@ -657,6 +680,45 @@ void main() {
       var heldCatalogReads = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
+          case 'manualSetupPending' when atomicSetup:
+            pendingReads++;
+            expectSync(call.arguments, {'owner': owner});
+            return manualPending;
+          case 'manualSetupBegin' when atomicSetup:
+            final args = call.arguments as Map;
+            expectSync(args['owner'], owner);
+            expect(args['attempt'], matches(r'^[0-9a-f]{32}$'));
+            manualPending = true;
+            if (atomicCancel) await setupBeginGate.future;
+            return true;
+          case 'manualSetupComplete' when atomicSetup:
+            setupCompletes++;
+            manualPending = false;
+            return true;
+          case 'syncSignSnapshotProof' when atomicSuccess:
+          case 'syncBatchSign' when atomicSuccess:
+            return 'A' * 86;
+          case 'syncBatchBind' when atomicSuccess:
+          case 'syncBatchFinish' when atomicSuccess:
+            return null;
+          case 'syncBufferedBatchBegin' when atomicSuccess:
+            return {'handleId': 'b' * 32, 'ephemeralPublic': fictitiousPoint};
+          case 'reconcile' when atomicSuccess:
+            return {
+              'removed': [],
+              'superseded': [],
+              'needsProvision': [entry],
+              'pendingPurge': [],
+            };
+          case 'syncCommitCompleteDownload' when atomicSuccess:
+            finalWrites++;
+            expectSync((call.arguments as Map)['deviceId'], 'DEV');
+            expectSync((call.arguments as Map)['keyId'], nextKey);
+            final batches = (call.arguments as Map)['batches'] as List;
+            expectSync(batches.length, 1);
+            await committedReplyGate.future;
+            verifiedCatalogMissing = false;
+            return null;
           case 'syncInstallIdGet':
             return {'installId': install};
           case 'readOwnerState':
@@ -915,6 +977,7 @@ void main() {
       var bearerCalls = 0;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       Widget root() => buildAndroidNativeRootForTest(
+        atomicOfflineSetup: atomicSetup ? true : null,
         workspaceClock: networkFixture || reenableReadyCatalog
             ? () => steadyClock
             : null,
@@ -922,6 +985,7 @@ void main() {
         localLock: lock,
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
+          if (path.endsWith('/seed-sync/snapshot-begin')) snapshotRequests++;
           if (online && path == '/v1/manage/session') {
             if (holdOlderAdmission) {
               holdOlderAdmission = false;
@@ -1025,7 +1089,7 @@ void main() {
                 'passkeys': [],
                 'sessions': [
                   {
-                    'id': 'synthetic-device',
+                    'id': 'DEV',
                     'clientKind': 'android',
                     'createdAt': 1700000000000,
                     'current': true,
@@ -1055,6 +1119,7 @@ void main() {
                     'capabilities': {'manage': true},
                   },
                   if (focus &&
+                      !atomicSuccess &&
                       !refocusRollover &&
                       !lateCatalog &&
                       !staleLocalProof &&
@@ -1128,6 +1193,86 @@ void main() {
               path.startsWith('/v1/manage/seed-sync/')) {
             final op = path.split('/').last;
             final exp = DateTime.now().millisecondsSinceEpoch + 60000;
+            if (atomicSuccess) {
+              final c = {
+                'ownerId': owner,
+                'keyId': nextKey,
+                'deviceId': 'DEV',
+                'generation': 1,
+                'epoch': 0,
+                'challenge': 'D' * 43,
+                'expiresAt': exp,
+              };
+              final binding = {
+                'ownerId': owner,
+                'deviceId': 'DEV',
+                'epoch': 0,
+                'challengeDigest': sha256HexOf('D' * 43),
+              };
+              final ephemeral = sha256HexOfBytes(fictitiousPointBytes);
+              final parsed = body == null ? null : jsonDecode(body);
+              if (op == 'snapshot-finish' || op == 'batch-begin') {
+                expectSync((parsed as Map)['batchProfile'], 'atomic-v2');
+              }
+              if (op == 'batch-finish') batchDataReplies++;
+              final pullReply = switch (op) {
+                'snapshot-begin' => {
+                  'token': 'otpda_${'S' * 55}',
+                  'challenge': c,
+                },
+                'snapshot-finish' => {
+                  ...binding,
+                  'revision': 1,
+                  'complete': true,
+                  'maxBatch': 20,
+                  'entries': [
+                    {
+                      'entryId': entry,
+                      'seedVersion': 1,
+                      'algorithm': 'SHA-1',
+                      'digits': 6,
+                      'period': 30,
+                    },
+                  ],
+                  'unsupported': [],
+                  'tombstones': [],
+                },
+                'batch-begin' => {
+                  'token': 'otpda_${'B' * 55}',
+                  'challenge': {
+                    ...c,
+                    'ephemeralDigest': ephemeral,
+                    'entriesDigest': sha256HexOf(
+                      jsonEncode([
+                        [entry, 1],
+                      ]),
+                    ),
+                  },
+                },
+                'batch-finish' => {
+                  ...binding,
+                  'serverPublicKey': fictitiousPoint,
+                  'results': [
+                    {
+                      'entryId': entry,
+                      'seedVersion': 1,
+                      'status': 'sealed',
+                      'algorithm': 'SHA-1',
+                      'digits': 6,
+                      'period': 30,
+                      'nonce': base64UrlEncode(List.filled(12, 0))
+                          .replaceAll('=', ''),
+                      'ciphertext': base64UrlEncode(List.filled(26, 0))
+                          .replaceAll('=', ''),
+                    },
+                  ],
+                },
+                _ => null,
+              };
+              if (pullReply != null) {
+                return SessionResponse(200, jsonEncode(pullReply));
+              }
+            }
             final reply = switch (op) {
               'context' => {'generation': 1},
               'stepup-begin' => {
@@ -1309,6 +1454,69 @@ void main() {
         expect(t.widget<SwitchListTile>(tile).value, isFalse);
         await t.tap(tile);
         await settle();
+        if (atomicCancel) {
+          expect(manualPending, isTrue);
+          expect(find.text('Setting up offline codes'), findsOneWidget);
+          await t.tap(find.text('Cancel'));
+          setupBeginGate.complete();
+          await settle();
+          expect(find.text('Setting up offline codes'), findsNothing);
+          expect(t.widget<SwitchListTile>(tile).value, isFalse);
+          expect(
+            successorPhase,
+            isNull,
+            reason: 'late local marker reply cannot admit enrollment',
+          );
+          expect(prompted, 0);
+          expect(setupCompletes, 0);
+          expect(manualPending, isTrue);
+          final priorReads = pendingReads;
+          final priorSnapshots = snapshotRequests;
+          // Supply a confirmed journal to the replacement root. Enrollment
+          // metadata alone cannot let its passive pull finish cancelled setup.
+          successorPhase = 'confirmed';
+          await t.pumpWidget(const SizedBox.shrink());
+          await settle();
+          await t.pumpWidget(root());
+          await settle();
+          expect(pendingReads, greaterThan(priorReads));
+          expect(snapshotRequests, priorSnapshots);
+          expect(manualPending, isTrue);
+          expect(setupCompletes, 0);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        if (atomicSuccess) {
+          expect(batchDataReplies, 1);
+          expect(finalWrites, 1);
+          expect(setupCompletes, 0);
+          expect(manualPending, isTrue);
+          expect(t.widget<SwitchListTile>(tile).value, isFalse);
+          expect(
+            find.text('Saving and checking offline codes…'),
+            findsOneWidget,
+          );
+          expect(
+            t
+                .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
+                .onPressed,
+            isNull,
+          );
+          committedReplyGate.complete();
+          await settle();
+          expect(
+            setupCompletes,
+            1,
+            reason: 'manual completion needs verified local generation',
+          );
+          expect(find.text('Setting up offline codes'), findsNothing);
+          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          expect(manualPending, isFalse);
+          expect(finalWrites, 1);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
         expect(successorPhase, 'confirmed');
         final dynamic boot = t.state(find.byWidget(liveRoot));
         final enrollment = boot.offlineEnrollment as NativeOfflineEnrollment;
@@ -1372,8 +1580,17 @@ void main() {
         if (staleLocalProof) {
           expect(staleOffBindingReads, 1);
           expect(checkedBinding, isTrue);
-          expect(t.widget<SwitchListTile>(tile).value, isTrue);
-          expect(find.text('Works offline'), findsOneWidget);
+          expect(
+            t.widget<SwitchListTile>(tile).value,
+            !postBindDenied,
+            reason: 'the switch and badge cannot claim a denied device binding',
+          );
+          await workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(
+            find.text('Works offline'),
+            postBindDenied ? findsNothing : findsOneWidget,
+          );
           expect(
             t.widget<SwitchListTile>(tile).onChanged,
             postBindDenied ? isNull : isNotNull,
@@ -1381,7 +1598,11 @@ void main() {
           );
           staleOffBinding.complete();
           await settle();
-          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(
+            t.widget<SwitchListTile>(tile).value,
+            !postBindDenied,
+            reason: 'the switch and badge cannot claim a denied device binding',
+          );
           expect(
             t.widget<SwitchListTile>(tile).onChanged,
             postBindDenied ? isNull : isNotNull,
@@ -1761,7 +1982,10 @@ void main() {
             expect(abandoned, findsNothing);
             expect(confirmedNext, findsNothing);
           }
-          expect(generatedSeconds.where((s) => s == rolloverFloor), hasLength(1));
+          expect(
+            generatedSeconds.where((s) => s == rolloverFloor),
+            hasLength(1),
+          );
           await t.pumpWidget(const SizedBox.shrink());
           return;
         }
@@ -2464,7 +2688,11 @@ void main() {
           expect(erases, hasLength(1));
           expect(sent, hasLength(1));
           expect(reportAccepted, isFalse);
-          expect(find.text('Works offline'), findsOneWidget);
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'local Off removes the marker before the server ack',
+          );
           final beforeAck = recoveryReads;
           expect(retiredReads, overlappedOff ? 0 : 1);
           expect(t.widget<SwitchListTile>(tile).value, isFalse);

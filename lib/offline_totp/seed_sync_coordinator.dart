@@ -31,6 +31,9 @@ import 'seed_sync_http.dart';
 ///    the next run starts again from a fresh snapshot and a fresh custody read.
 
 enum SeedSyncOutcome {
+  /// The owner stopped this manual attempt before the save was dispatched.
+  cancelled,
+
   /// Everything custody asked for was provisioned in this run, nothing else
   /// outstanding that this run could do.
   synced,
@@ -193,6 +196,86 @@ abstract interface class SeedSyncNative {
   Future<void> finish(String handleId);
 }
 
+enum SeedSyncDownloadStage { checking, downloading, saving }
+
+typedef SeedSyncDownloadProgress = ({
+  SeedSyncDownloadStage stage,
+  int received,
+  int? total,
+});
+
+/// One manual attempt. Cancel is synchronous and has no effect on another
+/// transfer. Once the write is dispatched its reply can be uncertain, so
+/// Cancel is no longer offered or accepted from that point.
+final class SeedSyncTransfer {
+  SeedSyncTransfer({this.onProgress});
+  final void Function(SeedSyncDownloadProgress)? onProgress;
+  bool _cancelled = false, _saving = false;
+  bool get cancelled => _cancelled;
+  bool Function()? _current;
+
+  void bindLifetime(bool Function() current) {
+    if (_current != null || _saving) throw StateError('transfer already bound');
+    _current = current;
+  }
+
+  bool cancel() {
+    if (_saving || _cancelled) return false;
+    _cancelled = true;
+    return true;
+  }
+
+  /// Explicitly resumes passive maintenance after scoped generation proof.
+  /// Already-saving transfers keep their final progress count. If no key
+  /// needed writing, this is the first non-cancellable durable operation.
+  void finishSetupPreferences() {
+    _check();
+    if (!_saving) _publish(SeedSyncDownloadStage.saving, 0, 0);
+  }
+
+  void _check() {
+    if (_cancelled) throw _Stop(SeedSyncOutcome.cancelled);
+    if (_current?.call() == false) throw _Stop(SeedSyncOutcome.notCurrent);
+  }
+
+  void _publish(SeedSyncDownloadStage stage, int received, int? total) {
+    _check();
+    if (stage == SeedSyncDownloadStage.saving) _saving = true;
+    onProgress?.call((stage: stage, received: received, total: total));
+    _check();
+  }
+}
+
+/// Ciphertext and its one-use native handle. This is not a local key or
+/// evidence that anything was saved; no plaintext crosses this interface.
+final class SeedSyncBufferedBatch {
+  const SeedSyncBufferedBatch(this.handleId, this.response);
+  final String handleId;
+  final SeedSyncBatch response;
+}
+
+abstract interface class SeedSyncAtomicNative implements SeedSyncNative {
+  Future<SeedBatchStart> beginBuffered({
+    required String owner,
+    required String deviceId,
+    required int generation,
+    required int epoch,
+    required List<SeedBatchEntry> entries,
+  });
+
+  /// Reverify the pinned native registrations and every handle, open the
+  /// complete buffered response inside native custody, then publish once.
+  /// Throws if the full set is incomplete, stale or not confirmed written.
+  Future<void> commitCompleteDownload({
+    required SeedSyncScope scope,
+    required String deviceId,
+    required String keyId,
+    required int generation,
+    required SeedSyncSnapshot snapshot,
+    required List<SeedSyncBufferedBatch> batches,
+  });
+}
+
 final class SeedSyncNativeAdapter implements SeedSyncNative {
   SeedSyncNativeAdapter(this.channel);
   final SeedSyncChannel channel;
@@ -260,6 +343,67 @@ final class SeedSyncNativeAdapter implements SeedSyncNative {
   Future<void> finish(String handleId) => channel.finish(handleId);
 }
 
+/// Explicitly selected for the coordinated native rollout. The legacy
+/// adapter stays unchanged until the atomic-capable host is present.
+final class SeedSyncAtomicNativeAdapter extends SeedSyncNativeAdapter
+    implements SeedSyncAtomicNative {
+  SeedSyncAtomicNativeAdapter(super.channel);
+
+  @override
+  Future<SeedBatchStart> beginBuffered({
+    required String owner,
+    required String deviceId,
+    required int generation,
+    required int epoch,
+    required List<SeedBatchEntry> entries,
+  }) => channel.begin(
+    owner: owner,
+    deviceId: deviceId,
+    generation: generation,
+    epoch: epoch,
+    entries: entries,
+    buffered: true,
+  );
+
+  @override
+  Future<void> commitCompleteDownload({
+    required SeedSyncScope scope,
+    required String deviceId,
+    required String keyId,
+    required int generation,
+    required SeedSyncSnapshot snapshot,
+    required List<SeedSyncBufferedBatch> batches,
+  }) => channel.commitCompleteDownload({
+    'owner': scope.owner,
+    'installId': scope.installId,
+    'deviceId': deviceId,
+    'keyId': keyId,
+    'generation': generation,
+    'snapshot': {
+      'epoch': scope.epoch,
+      'revision': snapshot.revision,
+      'complete': snapshot.complete,
+      'versions': {for (final e in snapshot.entries) e.entryId: e.seedVersion},
+      'tombstones': snapshot.tombstones,
+    },
+    'batches': [
+      for (final b in batches)
+        {
+          'handleId': b.handleId,
+          'serverPublicKey': b.response.serverPublicKey!,
+          'entries': [
+            for (final e in b.response.results)
+              {
+                'entryId': e.entryId,
+                'nonce': e.nonce!,
+                'ciphertext': e.ciphertext!,
+              },
+          ],
+        },
+    ],
+  });
+}
+
 /// Thrown internally to end a run with one outcome.
 final class _Stop implements Exception {
   _Stop(this.outcome);
@@ -280,25 +424,35 @@ final class SeedSyncCoordinator {
 
   Future<SeedSyncResult>? _running;
   SeedSyncScope? _runningScope;
+  SeedSyncTransfer? _runningTransfer;
   Future<void> _tail = Future<void>.value();
 
   /// One pull. Concurrent callers with the same scope share the run; a different
   /// scope waits for it. Never throws.
-  Future<SeedSyncResult> sync(SeedSyncScope scope) {
+  Future<SeedSyncResult> sync(
+    SeedSyncScope scope, {
+    SeedSyncTransfer? transfer,
+  }) {
     final running = _running;
-    if (running != null && _runningScope!.sameAs(scope)) return running;
+    if (running != null &&
+        _runningScope!.sameAs(scope) &&
+        identical(transfer, _runningTransfer)) {
+      return running;
+    }
     final run = _tail
-        .then((_) => _run(scope))
+        .then((_) => _run(scope, transfer))
         .catchError(
           (Object _) => SeedSyncResult(SeedSyncOutcome.unknownOutcome),
         );
     _tail = run.then<void>((_) {});
     _running = run;
     _runningScope = scope;
+    _runningTransfer = transfer;
     run.whenComplete(() {
       if (identical(_running, run)) {
         _running = null;
         _runningScope = null;
+        _runningTransfer = null;
       }
     });
     return run;
@@ -367,8 +521,17 @@ final class SeedSyncCoordinator {
     }
   }
 
-  Future<SeedSyncResult> _run(SeedSyncScope scope) async {
-    var journal = await _guarded(() => _check(scope, null));
+  Future<SeedSyncResult> _run(
+    SeedSyncScope scope,
+    SeedSyncTransfer? transfer,
+  ) async {
+    if (transfer != null && _native is! SeedSyncAtomicNative) {
+      return SeedSyncResult(SeedSyncOutcome.nativeUnavailable);
+    }
+    var journal = await _guarded(() async {
+      transfer?._publish(SeedSyncDownloadStage.checking, 0, null);
+      return _check(scope, null);
+    });
     if (journal is _Stop) return SeedSyncResult(journal.outcome);
     final pinned = journal as SeedEnrollmentJournal;
     int? revision;
@@ -377,8 +540,12 @@ final class SeedSyncCoordinator {
         pendingPurge = <String>[];
     var unprovisionable = <String>[];
     final entries = <SeedSyncEntryResult>[];
+    final bridge = _native;
+    final atomic = bridge is SeedSyncAtomicNative ? bridge : null;
+    final buffered = <SeedSyncBufferedBatch>[];
     SeedSyncOutcome? stopped;
     try {
+      transfer?._check();
       // 1. Fresh signed snapshot.
       final challenge = await _server(
         () => _api.snapshotBegin(keyId: pinned.keyId, epoch: scope.epoch),
@@ -389,6 +556,7 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.challengeMismatch);
       }
       await _check(scope, pinned);
+      transfer?._check();
       String proof;
       try {
         proof = await _native.snapshotProof(
@@ -404,6 +572,7 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.nativeUnavailable);
       }
       await _check(scope, pinned);
+      transfer?._check();
       final snapshot = await _server(
         () => _api.snapshotFinish(challenge: challenge, signature: proof),
       );
@@ -412,6 +581,7 @@ final class SeedSyncCoordinator {
 
       // 2. Apply to custody before any pull.
       await _check(scope, pinned);
+      transfer?._check();
       if (snapshot.revision == 0) {
         if (snapshot.entries.isNotEmpty || snapshot.tombstones.isNotEmpty) {
           throw _Stop(SeedSyncOutcome.serverMalformed);
@@ -462,7 +632,25 @@ final class SeedSyncCoordinator {
           pull.add(e);
         }
       }
-      final size = snapshot.maxBatch < 3 ? snapshot.maxBatch : 3;
+      if (atomic != null &&
+          (!snapshot.complete ||
+              snapshot.unsupported.isNotEmpty ||
+              unprovisionable.isNotEmpty)) {
+        return SeedSyncResult(
+          SeedSyncOutcome.partial,
+          revision: revision,
+          removed: removed,
+          superseded: superseded,
+          pendingPurge: pendingPurge,
+          unprovisionable: unprovisionable,
+          entries: entries,
+        );
+      }
+      final size = snapshot.maxBatch.clamp(
+        1,
+        atomic == null ? 3 : seedSyncAtomicBatchLimit,
+      );
+      transfer?._publish(SeedSyncDownloadStage.downloading, 0, pull.length);
       for (var i = 0; i < pull.length && stopped == null; i += size) {
         final end = i + size < pull.length ? i + size : pull.length;
         stopped = await _batch(
@@ -471,7 +659,54 @@ final class SeedSyncCoordinator {
           deviceId,
           pull.sublist(i, end),
           entries,
+          atomic == null ? null : buffered,
+          transfer,
         );
+        if (stopped == null) {
+          transfer?._publish(
+            SeedSyncDownloadStage.downloading,
+            end,
+            pull.length,
+          );
+        }
+      }
+      if (stopped == null && atomic != null && buffered.isNotEmpty) {
+        // Not one key has been opened yet. Only the native atomic receiver
+        // may make the complete verified set available.
+        await _check(scope, pinned);
+        transfer?._check();
+        transfer?._publish(
+          SeedSyncDownloadStage.saving,
+          pull.length,
+          pull.length,
+        );
+        try {
+          await atomic.commitCompleteDownload(
+            scope: scope,
+            deviceId: deviceId,
+            keyId: pinned.keyId,
+            generation: pinned.generation,
+            snapshot: snapshot,
+            batches: List.unmodifiable(buffered),
+          );
+        } on SeedSyncFailure catch (f) {
+          stopped = f.kind == SeedSyncFailureKind.unknownOutcome
+              ? SeedSyncOutcome.unknownOutcome
+              : SeedSyncOutcome.nativeUnavailable;
+        } catch (_) {
+          stopped = SeedSyncOutcome.unknownOutcome;
+        }
+        if (stopped == null) {
+          for (final e in pull) {
+            entries.add(
+              SeedSyncEntryResult(
+                e.entryId,
+                SeedSyncEntryState.provisioned,
+                serverStatus: SeedSyncResultStatus.sealed,
+              ),
+            );
+          }
+        }
       }
       if (stopped != null) {
         final done = entries.map((e) => e.entryId).toSet();
@@ -494,7 +729,7 @@ final class SeedSyncCoordinator {
       }
     } on _Stop catch (s) {
       return SeedSyncResult(
-        s.outcome,
+        transfer?.cancelled == true ? SeedSyncOutcome.cancelled : s.outcome,
         revision:
             s.outcome == SeedSyncOutcome.unknownOutcome ||
                 s.outcome == SeedSyncOutcome.staleSnapshot
@@ -506,6 +741,14 @@ final class SeedSyncCoordinator {
         unprovisionable: unprovisionable,
         entries: entries,
       );
+    } finally {
+      for (final batch in buffered) {
+        try {
+          await _native.finish(batch.handleId);
+        } catch (_) {
+          // Bounded native expiry also drops handles after a lost reply.
+        }
+      }
     }
     final clean =
         unprovisionable.isEmpty &&
@@ -537,13 +780,21 @@ final class SeedSyncCoordinator {
     String deviceId,
     List<SeedSyncSnapshotEntry> want,
     List<SeedSyncEntryResult> out,
+    List<SeedSyncBufferedBatch>? buffer,
+    SeedSyncTransfer? transfer,
   ) async {
     String? handle;
+    var buffered = false;
     try {
       await _check(scope, pinned);
+      transfer?._check();
       SeedBatchStart start;
       try {
-        start = await _native.begin(
+        final native = _native;
+        final begin = buffer != null && native is SeedSyncAtomicNative
+            ? native.beginBuffered
+            : native.begin;
+        start = await begin(
           owner: scope.owner,
           deviceId: deviceId,
           generation: pinned.generation,
@@ -586,6 +837,7 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.challengeMismatch);
       }
       await _check(scope, pinned);
+      transfer?._check();
       try {
         await _native.bind(
           handle,
@@ -596,6 +848,7 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.unknownOutcome);
       }
       await _check(scope, pinned);
+      transfer?._check();
       String signature;
       try {
         signature = await _native.signBatch(handle);
@@ -603,13 +856,16 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.unknownOutcome);
       }
       await _check(scope, pinned);
+      transfer?._check();
       final batch = await _server(
         () => _api.batchFinish(challenge: challenge, signature: signature),
       );
+      transfer?._check();
       // The answer must cover exactly the requested set, with sealed metadata
       // equal to the snapshot's. Anything else is not this request's answer.
       final wantById = {for (final e in want) e.entryId: e};
       if (batch.results.length != want.length ||
+          batch.results.map((r) => r.entryId).toSet().length != want.length ||
           batch.results.any((r) => !wantById.containsKey(r.entryId))) {
         throw _Stop(SeedSyncOutcome.serverMalformed);
       }
@@ -623,10 +879,23 @@ final class SeedSyncCoordinator {
           throw _Stop(SeedSyncOutcome.serverMalformed);
         }
       }
+      if (buffer != null) {
+        if (batch.results.any((r) => r.status != SeedSyncResultStatus.sealed)) {
+          throw _Stop(SeedSyncOutcome.partial);
+        }
+        if (batch.serverPublicKey == null ||
+            batch.results.any((r) => r.nonce == null || r.ciphertext == null)) {
+          throw _Stop(SeedSyncOutcome.serverMalformed);
+        }
+        buffer.add(SeedSyncBufferedBatch(handle, batch));
+        buffered = true;
+        return null;
+      }
       final byResult = {for (final r in batch.results) r.entryId: r};
       for (final e in want) {
         final r = byResult[e.entryId]!;
         await _check(scope, pinned);
+        transfer?._check();
         try {
           if (r.status == SeedSyncResultStatus.sealed) {
             await _native.open(
@@ -681,9 +950,11 @@ final class SeedSyncCoordinator {
       }
       return null;
     } on _Stop catch (s) {
-      return s.outcome;
+      return transfer?.cancelled == true
+          ? SeedSyncOutcome.cancelled
+          : s.outcome;
     } finally {
-      if (handle != null) {
+      if (handle != null && !buffered) {
         try {
           await _native.finish(handle);
         } catch (_) {

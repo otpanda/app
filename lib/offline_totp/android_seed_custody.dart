@@ -85,6 +85,31 @@ final class AndroidSeedCustody implements NativeSeedCustody {
     return CustodyOwnerState(epoch: epoch, enabled: v['enabled'] as bool);
   }
 
+  /// Native local owner preference, deliberately independent of custody epoch.
+  /// An unreadable preference must not admit background setup.
+  Future<bool> manualSetupPending(String owner) async {
+    final result = await _call('manualSetupPending', {'owner': owner});
+    if (result is! bool) _invalid();
+    return result;
+  }
+
+  Future<void> beginManualSetup(String owner, String attempt) async {
+    if (await _call('manualSetupBegin', {'owner': owner, 'attempt': attempt}) !=
+        true) {
+      _invalid();
+    }
+  }
+
+  Future<void> completeManualSetup(String owner, String attempt) async {
+    if (await _call('manualSetupComplete', {
+          'owner': owner,
+          'attempt': attempt,
+        }) !=
+        true) {
+      _invalid();
+    }
+  }
+
   int _number(Object? v, {int min = 0, int max = custodyMaxSafeInt}) {
     if (v is! int || v < min || v > max) _invalid();
     return v;

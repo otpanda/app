@@ -88,7 +88,11 @@ RecoveryStatus st({
   request: req,
 );
 
-Future<void> panel(WidgetTester t, FakeRecovery f) async {
+Future<void> panel(
+  WidgetTester t,
+  FakeRecovery f, {
+  Listenable? proofChanges,
+}) async {
   t.view.physicalSize = const Size(400, 1800);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.resetPhysicalSize);
@@ -97,7 +101,14 @@ Future<void> panel(WidgetTester t, FakeRecovery f) async {
     MaterialApp(
       home: Scaffold(
         body: SingleChildScrollView(
-          child: RecoveryPanel(key: UniqueKey(), bridge: f),
+          child: RecoveryPanel(
+            key: UniqueKey(),
+            bridge: f,
+            offlineDeviceOwner: 'synthetic',
+            offlineDeviceProof: proofChanges == null
+                ? null
+                : (changes: proofChanges, read: (_, _) => true),
+          ),
         ),
       ),
     ),
@@ -915,7 +926,9 @@ void main() {
         ],
       ),
     );
-    await panel(t, bridge);
+    final proof = ChangeNotifier();
+    addTearDown(proof.dispose);
+    await panel(t, bridge, proofChanges: proof);
     expect(find.text('Works offline'), findsOneWidget);
     expect(find.textContaining('works offline'), findsNothing);
     // Outlined, not filled: the tag is a capability note, not a status alarm.
@@ -964,6 +977,8 @@ void main() {
               key: UniqueKey(),
               bridge: bridge,
               refreshListenable: trigger,
+              offlineDeviceOwner: 'synthetic',
+              offlineDeviceProof: (changes: trigger, read: (_, _) => true),
             ),
           ),
         ),
@@ -1008,6 +1023,8 @@ void main() {
             body: RecoveryPanel(
               bridge: source,
               refreshListenable: trigger,
+              offlineDeviceOwner: 'synthetic',
+              offlineDeviceProof: (changes: trigger, read: (_, _) => true),
               sections: const {RecoverySection.devices},
             ),
           ),

@@ -363,6 +363,87 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
             } finally { seed.fill(0) }
         }
 
+    /** Contents opened and authenticated by the native sync receiver, not a
+     * channel argument. Ownership of the temporary seed buffers is transferred. */
+    internal class DownloadedSeed(val entry: String, val version: Long, val algorithm: TotpCalculator.Algorithm,
+        val digits: Int, val period: Int, val bytes: ByteArray)
+
+    /** Publish the whole missing set at once. Reconciliation must already have
+     * recorded this exact complete snapshot, including any immediate denials.
+     * An interrupted import leaves the previous logical set intact. No channel
+     * exposes this operation before its authenticated receiver is wired. */
+    internal fun publishCompleteDownload(owner: String, snapshot: Snapshot, downloaded: List<DownloadedSeed>) = synchronized(lock) {
+        val staged = ArrayList<String>()
+        val fileKey = ownerKey(owner)
+        var commitAttempted = false
+        var committed = false
+        try {
+            checkIds(owner); checkEpoch(snapshot.epoch)
+            if (!snapshot.complete || snapshot.preserve.isNotEmpty() || snapshot.versions.isEmpty() ||
+                snapshot.versions.size > MAX_SNAPSHOT_ENTRIES || downloaded.size > snapshot.versions.size) fail(CustodyError.INVALID_SNAPSHOT)
+            val state = load(owner)
+            if (state.disabled) fail(CustodyError.DISABLED)
+            if (state.epoch != snapshot.epoch) fail(CustodyError.EPOCH_MISMATCH)
+            if (state.snapEpoch != snapshot.epoch || state.snapRevision != snapshot.revision ||
+                state.snapIdentity != snapshot.identity()) fail(CustodyError.STALE_SNAPSHOT)
+            if (state.records.values.any { it.version != snapshot.versions[it.entry] || it.epoch != state.epoch })
+                fail(CustodyError.VERSION_CONFLICT)
+            val retainedAliases = state.records.values.map { it.alias }.toSet()
+            val protectedAliases = retainedAliases + state.pending.map { it.alias } + state.logoutAliases
+            if (state.logoutToken != null) fail(CustodyError.DENIED)
+            val required = snapshot.versions.keys - state.records.keys
+            if (downloaded.size != required.size || downloaded.map { it.entry }.toSet() != required) fail(CustodyError.INVALID_INPUT)
+            for (record in state.records.values) {
+                val present = try { vault.containsAlias(record.alias) } catch (_: VaultException) { fail(CustodyError.UNAVAILABLE) }
+                if (!present) fail(CustodyError.MISSING_KEY)
+            }
+            val prepared = downloaded.map { seed ->
+                checkIds(seed.entry); checkVersion(seed.version)
+                if (seed.version != snapshot.versions[seed.entry] || seed.digits !in 6..10 || seed.period !in 1..86400 ||
+                    seed.bytes.size !in LocalSeedCustody.MIN_SEED..LocalSeedCustody.MAX_SEED) fail(CustodyError.INVALID_INPUT)
+                val mark = state.marks[seed.entry]
+                if (mark != null && (seed.version <= mark.floor || seed.version < mark.minAccept)) fail(CustodyError.VERSION_CONFLICT)
+                val alias = custodyAlias(owner, seed.entry, seed.version, seed.algorithm, seed.digits, seed.period, state.epoch)
+                if (alias in protectedAliases) fail(CustodyError.VERSION_CONFLICT)
+                seed to alias
+            }
+            for ((seed, alias) in prepared) {
+                // It may have been staged by an interrupted attempt, but no
+                // live, retired or logout record may reference this alias.
+                val report = try {
+                    if (vault.containsAlias(alias)) vault.delete(alias)
+                    staged.add(alias)
+                    vault.importSeed(alias, seed.bytes, seed.algorithm)
+                } catch (e: VaultException) {
+                    fail(when (e.kind) { VaultException.Kind.LOCKED -> CustodyError.LOCKED; VaultException.Kind.UNSUPPORTED_SEED -> CustodyError.INVALID_INPUT; else -> CustodyError.UNAVAILABLE })
+                } finally { seed.bytes.fill(0) }
+                state.records[seed.entry] = Rec(seed.entry, seed.version, state.epoch, seed.algorithm, seed.digits, seed.period, report.level, alias)
+                state.marksOf(seed.entry).floor = seed.version
+            }
+            if (staged.isNotEmpty()) {
+                commitAttempted = true
+                save(state)
+                // A store may return without making a new primary visible.
+                // The caller observes success only after settled readback.
+                val settled = try { store.readSettled(fileKey) } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
+                if (settled != state.encode()) fail(CustodyError.METADATA_UNAVAILABLE)
+                committed = true
+            }
+        } finally {
+            for (seed in downloaded) seed.bytes.fill(0)
+            if (!committed && staged.isNotEmpty()) {
+                // After an ambiguous write, delete nothing unless settled
+                // readback proves the file does not refer to the alias.
+                val referenced = if (!commitAttempted) emptySet<String>() else runCatching {
+                    val settled = store.readSettled(fileKey)?.let { OwnerState.decode(it, owner) }
+                        ?: throw java.io.IOException("missing settled catalog")
+                    (settled.records.values.map { it.alias } + settled.pending.map { it.alias } + settled.logoutAliases).toSet()
+                }.getOrNull()
+                if (referenced != null) for (alias in staged) if (alias !in referenced) runCatching { vault.delete(alias) }
+            }
+        }
+    }
+
     fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String =
         generate(owner, entry, seedVersion, unixSeconds, null)
 

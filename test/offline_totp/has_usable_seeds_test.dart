@@ -64,6 +64,7 @@ void main() {
   test('trivially ready when no managed TOTP entries exist', () async {
     final runtime = await open(entries: const []);
     expect(await runtime.hasUsableSeeds(owner), true);
+    expect(runtime.hasGeneratedOfflineCodes(owner), false);
   });
 
   test(
@@ -110,6 +111,14 @@ void main() {
       );
       expect(await runtime.hasUsableSeeds(owner), true);
       expect(await runtime.catalogOfflineReadiness(owner), isTrue);
+      expect(
+        runtime.hasGeneratedOfflineCodes(owner),
+        false,
+        reason: 'catalog metadata does not prove generation',
+      );
+      await runtime.refreshLocalCodes();
+      expect(runtime.hasGeneratedOfflineCodes(owner), true);
+      expect(runtime.hasGeneratedOfflineCodes('other'), false);
       custody.afterReadCatalog = () =>
           throw const CustodyException(CustodyError.locked);
       expect(await runtime.catalogOfflineReadiness(owner), isNull);
@@ -118,9 +127,12 @@ void main() {
       expect(await runtime.catalogOfflineReadiness(owner), isNull);
       custody.metadataDown = false;
       runtime.suspendNativeAdmission(owner, 0, true);
+      expect(runtime.hasGeneratedOfflineCodes(owner), false);
       expect(await runtime.catalogOfflineReadiness(owner), isNull);
       runtime.suspendNativeAdmission(owner, 0, false);
       await custody.delete(owner, 'a', seedVersion: 1);
+      await runtime.refreshLocalCodes();
+      expect(runtime.hasGeneratedOfflineCodes(owner), false);
       expect(await runtime.hasUsableSeeds(owner), false);
       expect(await runtime.catalogOfflineReadiness(owner), isFalse);
       runtime.lock();

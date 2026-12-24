@@ -272,11 +272,230 @@ Future<void> sealedCheck(SeedSyncChannel sync) async {
   }
 }
 
+const atomicOwner = 'fixture-atomic-owner';
+const atomicSnapshot = CustodySnapshot(
+  epoch: 0,
+  revision: 1,
+  complete: true,
+  versions: {'atomic-first': 1, 'atomic-second': 1},
+);
+
+Future<bool> atomicCodesUsable(AndroidSeedCustody custody) async {
+  for (final entry in atomicSnapshot.versions.keys) {
+    if (await custody.generate(
+          ownerId: atomicOwner,
+          entryId: entry,
+          seedVersion: 1,
+          unixSeconds: 59,
+        ) !=
+        '94287082') {
+      return false;
+    }
+  }
+  return true;
+}
+
+Future<bool> atomicCatalogEmpty(AndroidSeedCustody custody) async =>
+    (await custody.readCatalog(atomicOwner)).entries.isEmpty;
+
+Future<void> atomicTransfer(
+  SeedSyncChannel sync,
+  String install,
+  String key, {
+  required bool abandon,
+  bool badLastBatch = false,
+}) async {
+  final batches = <Map<String, Object>>[];
+  try {
+    for (final entry in atomicSnapshot.versions.keys) {
+      final b = await sync.begin(
+        owner: atomicOwner,
+        deviceId: 'device',
+        generation: 1,
+        epoch: 0,
+        buffered: true,
+        entries: [SeedBatchEntry(entry, 1, 'SHA-1', 8, 30)],
+      );
+      await sync.bind(
+        b.handleId,
+        challenge: 'A' * 43,
+        expiresAt: DateTime.now().millisecondsSinceEpoch + 60000,
+      );
+      await sync.signBatch(b.handleId);
+      final sealed = (await driver.invokeMethod<Map>('seal', {
+        'owner': atomicOwner,
+        'entry': entry,
+        'ephemeral': b.ephemeralPublic,
+      }))!;
+      var ciphertext = sealed['ciphertext'] as String;
+      if (badLastBatch && entry == 'atomic-second') {
+        final bytes = base64Url.decode(base64Url.normalize(ciphertext));
+        bytes.last ^= 1;
+        ciphertext = base64UrlEncode(bytes).replaceAll('=', '');
+      }
+      batches.add({
+        'handleId': b.handleId,
+        'serverPublicKey': sealed['serverPublicKey'] as String,
+        'entries': [
+          {
+            'entryId': entry,
+            'nonce': sealed['nonce'] as String,
+            'ciphertext': ciphertext,
+          },
+        ],
+      });
+    }
+    if (abandon) return;
+    await sync.commitCompleteDownload({
+      'owner': atomicOwner,
+      'installId': install,
+      'deviceId': 'device',
+      'generation': 1,
+      'keyId': key,
+      'snapshot': {
+        'epoch': 0,
+        'revision': 1,
+        'complete': true,
+        'versions': atomicSnapshot.versions,
+        'tombstones': <String, int>{},
+      },
+      'batches': batches,
+    });
+  } finally {
+    // The abandon phase intentionally leaves the encrypted buffers/handles
+    // live until adb force-stops the process. They must never become usable.
+    if (!abandon) {
+      for (final batch in batches) {
+        await sync.finish(batch['handleId'] as String);
+      }
+    }
+  }
+}
+
+Future<void> atomicCheck(
+  String phase,
+  SeedSyncChannel sync,
+  String install,
+) async {
+  final custody = AndroidSeedCustody(channel: channel);
+  final firstAttempt = 'a' * 32, nextAttempt = 'b' * 32;
+  if (phase == 'create') {
+    await check(
+      'manual_marker_initially_absent',
+      !await custody.manualSetupPending(atomicOwner),
+    );
+    await custody.beginManualSetup(atomicOwner, firstAttempt);
+    await check(
+      'manual_marker_written',
+      await custody.manualSetupPending(atomicOwner),
+    );
+    final enroll = await sync.prepareEnrollment(
+      owner: atomicOwner,
+      installId: install,
+      generation: 1,
+    );
+    final digest = (await driver.invokeMethod<String>(
+      'atomicEnrollmentDigest',
+      {'install': install, 'key': enroll.keyId, 'public': enroll.publicKey},
+    ))!;
+    await sync.enrollProof(
+      owner: atomicOwner,
+      keyId: enroll.keyId,
+      challenge: 'A' * 43,
+      actionDigest: digest,
+      expiresAt: DateTime.now().millisecondsSinceEpoch + 60000,
+    );
+    await check(
+      'atomic_confirmed_enrollment',
+      await sync.confirmEnrollment(
+        owner: atomicOwner,
+        keyId: enroll.keyId,
+        actionDigest: digest,
+      ),
+    );
+    await custody.reconcile(atomicOwner, atomicSnapshot);
+    await atomicTransfer(sync, install, enroll.keyId, abandon: true);
+    await check('buffered_keys_not_visible', await atomicCatalogEmpty(custody));
+  } else if (phase == 'restart') {
+    await check(
+      'manual_marker_survives_process_death',
+      await custody.manualSetupPending(atomicOwner),
+    );
+    await check(
+      'abandoned_keys_absent_after_death',
+      await atomicCatalogEmpty(custody),
+    );
+    final journal = (await sync.enrollmentJournal(atomicOwner))!;
+    await check(
+      'atomic_confirmed_enrollment_survives',
+      journal.phase == SeedEnrollmentPhase.confirmed,
+    );
+    await custody.beginManualSetup(atomicOwner, nextAttempt);
+    try {
+      await custody.completeManualSetup(atomicOwner, firstAttempt);
+      await check('older_manual_clear_refused', false);
+    } on CustodyException {
+      await check(
+        'older_manual_clear_refused',
+        await custody.manualSetupPending(atomicOwner),
+      );
+    }
+    await custody.reconcile(atomicOwner, atomicSnapshot);
+    try {
+      await atomicTransfer(
+        sync,
+        install,
+        journal.keyId,
+        abandon: false,
+        badLastBatch: true,
+      );
+      await check('atomic_bad_final_batch_refused', false);
+    } on SeedSyncFailure catch (e) {
+      await check(
+        'atomic_bad_final_batch_refused',
+        e.kind == SeedSyncFailureKind.wire,
+      );
+    }
+    await check(
+      'bad_final_batch_publishes_nothing',
+      await atomicCatalogEmpty(custody),
+    );
+    await atomicTransfer(sync, install, journal.keyId, abandon: false);
+    await check(
+      'atomic_two_local_codes_usable',
+      await atomicCodesUsable(custody),
+    );
+    await custody.completeManualSetup(atomicOwner, nextAttempt);
+    await check(
+      'completed_manual_marker_cleared',
+      !await custody.manualSetupPending(atomicOwner),
+    );
+  } else {
+    await check(
+      'atomic_codes_survive_process_death',
+      await atomicCodesUsable(custody),
+    );
+    await check(
+      'cleared_manual_marker_survives_death',
+      !await custody.manualSetupPending(atomicOwner),
+    );
+  }
+}
+
 Future<void> run() async {
   final phase = await driver.invokeMethod<String>('config');
   final sync = SeedSyncChannel(channel);
   final id = await SeedInstallId(SeedInstallIdChannelStore(channel)).get();
   await check('install_id_valid', RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(id));
+  if (phase == 'atomic-reopen') {
+    await atomicCheck(phase!, sync, id);
+    await check('phase_complete', true);
+    return;
+  }
+  if (phase != 'create' && phase != 'restart') {
+    throw StateError('fixture phase');
+  }
+  await atomicCheck(phase!, sync, id);
   if (phase == 'create') {
     await check(
       'fresh_owner',

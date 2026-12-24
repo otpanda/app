@@ -75,7 +75,7 @@ class SeedSyncChannelHandler(
     companion object { const val MAX_HANDLES = 4; const val HANDLE_TTL_MS = 150_000L }
 
     private class Bad : Exception()
-    private class Live(val owner: String, val epoch: Long, val handle: SeedSyncBatchHandle, val bornMs: Long)
+    private class Live(val owner: String, val epoch: Long, val handle: SeedSyncBatchHandle, val bornMs: Long, val buffered: Boolean)
 
     private val lock = Any()
     private val handles = LinkedHashMap<String, Live>()
@@ -94,9 +94,9 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val ownerWork = setOf("syncPrepareEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncSignEnrollProof", "syncSignSnapshotProof",
-        "syncSignRevokeProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled")
+        "syncSignRevokeProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncBufferedBatchBegin", "syncCommitCompleteDownload", "syncAcknowledgeDisabled")
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
-        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
+        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncBufferedBatchBegin", "syncCommitCompleteDownload", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
         val it = handles.entries.iterator()
@@ -118,6 +118,72 @@ class SeedSyncChannelHandler(
         existing
     }
     private fun pending(l: Live) = ChannelReply.Ok(mapOf("pending" to l.handle.pendingEntries().sorted()))
+
+    private fun versions(raw: Any?): Map<String, Long> {
+        val map = (raw as? Map<*, *>) ?: throw Bad()
+        if (map.size > 1000) throw Bad()
+        return map.entries.associate { (entry, value) ->
+            val id = (entry as? String)?.takeIf(::validCustodyId) ?: throw Bad()
+            val version = when (value) { is Int -> value.toLong(); is Long -> value; else -> throw Bad() }
+            if (version !in 1..CUSTODY_MAX_SAFE_INT) throw Bad()
+            id to version
+        }
+    }
+
+    private fun commitCompleteDownload(a: Map<*, *>): ChannelReply = synchronized(lock) {
+        a.exact("owner", "installId", "deviceId", "generation", "keyId", "snapshot", "batches")
+        val owner = a.str("owner"); val install = a.str("installId"); val device = a.str("deviceId")
+        val generation = a.long("generation"); val keyId = a.str("keyId")
+        val raw = a["snapshot"] as? Map<*, *> ?: throw Bad()
+        raw.exact("epoch", "revision", "complete", "versions", "tombstones")
+        if (raw["complete"] != true) throw Bad()
+        val snapshot = Snapshot(raw.long("epoch"), raw.long("revision"), true, versions(raw["versions"]), versions(raw["tombstones"]))
+        val batches = a["batches"] as? List<*> ?: throw Bad()
+        if (batches.isEmpty() || batches.size > MAX_HANDLES) throw Bad()
+        val staged = ArrayList<NativeSeedCustodyCore.DownloadedSeed>()
+        val borrowed = LinkedHashMap<String, Pair<Live, Map<*, *>>>()
+        try {
+            sweep(clockMs())
+            val journal = core.enrollmentJournal(owner) ?: throw WireException("inactive")
+            if (journal.keyId != keyId || journal.installId != install || journal.generation != generation || journal.phase != "confirmed")
+                throw WireException("inactive")
+            val received = HashSet<String>()
+            for (record in batches) {
+                val batch = record as? Map<*, *> ?: throw Bad()
+                batch.exact("handleId", "serverPublicKey", "entries")
+                val id = batch.str("handleId")
+                val native = live(batch)
+                if (!native.buffered || !native.handle.matchesScope(owner, device, generation, snapshot.epoch, keyId)) throw WireException("state")
+                if (borrowed.putIfAbsent(id, native to batch) != null) throw Bad()
+                val pending = native.handle.pendingEntries()
+                val rows = batch["entries"] as? List<*> ?: throw Bad()
+                if (rows.isEmpty() || rows.size != pending.size || rows.size > SeedSyncBatchHandle.BUFFERED_MAX_ENTRIES || batch.str("serverPublicKey").length != 87) throw Bad()
+                for (row in rows) {
+                    val sealed = row as? Map<*, *> ?: throw Bad()
+                    sealed.exact("entryId", "nonce", "ciphertext")
+                    val entry = sealed.str("entryId")
+                    if (entry !in pending || !received.add(entry) || sealed.str("nonce").length != 16 || sealed.str("ciphertext").length !in 35..192) throw Bad()
+                }
+            }
+            // Only now, after the full input is in hand, open the ciphertext.
+            // Each existing one-use handle performs its own authenticated open.
+            for ((native, batch) in borrowed.values) {
+                for (row in batch["entries"] as List<*>) {
+                    val sealed = row as Map<*, *>
+                    native.handle.open(sealed.str("entryId"), batch.str("serverPublicKey"), sealed.str("nonce"), sealed.str("ciphertext"), clockMs()) { spec, seed ->
+                        staged.add(NativeSeedCustodyCore.DownloadedSeed(spec.entryId, spec.seedVersion, wireAlgorithm(spec.algorithm), spec.digits, spec.period, seed.copyOf()))
+                    }
+                }
+            }
+            if (!allowOwnerMutation(owner)) throw SyncKeyFailure(SyncKeyError.ERASE_INCOMPLETE)
+            val refused = core.runIfActive(owner, keyId, snapshot.epoch) { custody.publishCompleteDownload(owner, snapshot, staged) }
+            if (refused != null) throw WireException(refused)
+            ChannelReply.Ok(null)
+        } finally {
+            for (item in staged) item.bytes.fill(0)
+            for (id in borrowed.keys) handles.remove(id)?.handle?.finish()
+        }
+    }
 
     private fun trigger(name: String) = when (name) {
         "sign_out" -> EraseTrigger.SIGN_OUT; "disable" -> EraseTrigger.DISABLE; "owner_switch" -> EraseTrigger.OWNER_SWITCH; else -> throw Bad()
@@ -240,8 +306,13 @@ class SeedSyncChannelHandler(
                         st.createIfAbsent(a.str("installId")).let { ChannelReply.Ok(mapOf("installId" to it.first, "created" to it.second)) }
                     } }
                 "syncRetryPending" -> { a.exact(); core.retryPending(allowOwnerMutation).let { ChannelReply.Ok(mapOf("keyDeletesPending" to it.keyDeletesPending.toLong(), "purgesOwed" to it.purgesOwed.toLong(), "unreadableOwners" to it.unreadableOwners.toLong())) } }
-                "syncBatchBegin" -> { a.exact("owner", "deviceId", "generation", "epoch", "entries")
-                    val specs = (a["entries"] as? List<*> ?: throw Bad()).map { e ->
+                "syncCommitCompleteDownload" -> commitCompleteDownload(a)
+                "syncBatchBegin", "syncBufferedBatchBegin" -> { a.exact("owner", "deviceId", "generation", "epoch", "entries")
+                    val isBuffered = method == "syncBufferedBatchBegin"
+                    val rows = a["entries"] as? List<*> ?: throw Bad()
+                    val cap = if (isBuffered) SeedSyncBatchHandle.BUFFERED_MAX_ENTRIES else SeedSyncBatchHandle.DEFAULT_MAX_ENTRIES
+                    if (rows.isEmpty() || rows.size > cap) throw WireException("entries")
+                    val specs = rows.map { e ->
                         val m = e as? Map<*, *> ?: throw Bad(); m.exact("entryId", "seedVersion", "algorithm", "digits", "periodSeconds")
                         SealedEntrySpec(m.str("entryId"), m.long("seedVersion"), m.str("algorithm"), m.int("digits"), m.int("periodSeconds"))
                     }
@@ -249,21 +320,23 @@ class SeedSyncChannelHandler(
                         sweep(now)
                         if (handles.size >= MAX_HANDLES) return ChannelReply.Err("BUSY")
                         val owner = a.str("owner")
-                        val h = SeedSyncBatchHandle.begin(core, owner, a.str("deviceId"), a.long("generation"), a.long("epoch"), specs)
+                        val h = if (isBuffered) SeedSyncBatchHandle.beginBuffered(core, owner, a.str("deviceId"), a.long("generation"), a.long("epoch"), specs)
+                                else SeedSyncBatchHandle.begin(core, owner, a.str("deviceId"), a.long("generation"), a.long("epoch"), specs)
                         val id = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
-                        handles[id] = Live(owner, a.long("epoch"), h, now)
+                        handles[id] = Live(owner, a.long("epoch"), h, now, isBuffered)
                         ChannelReply.Ok(mapOf("handleId" to id, "ephemeralPublic" to h.ephemeralPublic()))
                     } }
                 "syncBatchBind" -> { a.exact("handleId", "challenge", "expiresAt"); synchronized(lock) { sweep(now); live(a).handle.bind(a.str("challenge"), a.long("expiresAt"), now) }; ChannelReply.Ok(null) }
                 "syncBatchSign" -> { a.exact("handleId"); synchronized(lock) { sweep(now); ChannelReply.Ok(live(a).handle.signProof(now)) } }
                 "syncBatchOpen" -> { a.exact("handleId", "entryId", "serverPublicKey", "nonce", "ciphertext"); synchronized(lock) {
                     sweep(now); val l = live(a)
+                    if (l.buffered) throw WireException("state")
                     // provisioning happens inside the guarded step: the seed goes straight into custody at the handle's epoch, and custody keeps its own copy
                     l.handle.open(a.str("entryId"), a.str("serverPublicKey"), a.str("nonce"), a.str("ciphertext"), now) { spec, seed ->
                         provisioner(l.owner, spec, seed, l.epoch)
                     }
                     sweep(now); pending(l) } }
-                "syncBatchSkip" -> { a.exact("handleId", "entryId"); synchronized(lock) { sweep(now); val l = live(a); l.handle.skip(a.str("entryId"), now); val r = pending(l); sweep(now); r } }
+                "syncBatchSkip" -> { a.exact("handleId", "entryId"); synchronized(lock) { sweep(now); val l = live(a); if (l.buffered) throw WireException("state"); l.handle.skip(a.str("entryId"), now); val r = pending(l); sweep(now); r } }
                 "syncBatchFinish" -> { a.exact("handleId"); synchronized(lock) { handles.remove(a.str("handleId"))?.handle?.finish(); sweep(now) }; ChannelReply.Ok(null) }
                 else -> ChannelReply.NotImplemented
             }

@@ -613,12 +613,15 @@ final class SeedSyncChannel {
     );
   }
 
+  static const _maxBufferedEntries = 20;
+
   Future<SeedBatchStart> begin({
     required String owner,
     required String deviceId,
     required int generation,
     required int epoch,
     required List<SeedBatchEntry> entries,
+    bool buffered = false,
   }) async {
     return _mutation(() async {
       _owner(owner);
@@ -626,7 +629,7 @@ final class SeedSyncChannel {
       _number(generation);
       _number(epoch);
       if (entries.isEmpty ||
-          entries.length > 3 ||
+          entries.length > (buffered ? _maxBufferedEntries : 3) ||
           entries.map((e) => e.entryId).toSet().length != entries.length) {
         _input();
       }
@@ -642,7 +645,7 @@ final class SeedSyncChannel {
         }
       }
       final m = _map(
-        await _call('syncBatchBegin', {
+        await _call(buffered ? 'syncBufferedBatchBegin' : 'syncBatchBegin', {
           'owner': owner,
           'deviceId': deviceId,
           'generation': generation,
@@ -759,6 +762,17 @@ final class SeedSyncChannel {
           'entryId': entryId,
         }, mutation: true),
       );
+    });
+  }
+
+  /// Receives only the encrypted batches. Native owns all open, exact
+  /// scope validation, and the single durable write.
+  Future<void> commitCompleteDownload(Map<String, Object> payload) async {
+    return _mutation(() async {
+      if (await _call('syncCommitCompleteDownload', payload, mutation: true) !=
+          null) {
+        _bad();
+      }
     });
   }
 

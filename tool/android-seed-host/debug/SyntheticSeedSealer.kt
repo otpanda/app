@@ -26,7 +26,9 @@ object SyntheticSeedSealer {
     private fun hex(b: ByteArray)=b.joinToString(""){"%02x".format(it)}
     private fun hmac(k:ByteArray,b:ByteArray)=Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k,"HmacSHA256"));doFinal(b) }
     private fun fix(n:BigInteger)=n.toByteArray().let { if(it.size>32) it.copyOfRange(it.size-32,it.size) else ByteArray(32-it.size)+it }
-    fun seal(ephemeral: String): Map<String,String> {
+    fun seal(ephemeral: String, owner: String = "fixture-owner", entry: String = "sealed-entry"): Map<String,String> {
+        require(owner in setOf("fixture-owner", "fixture-atomic-owner"))
+        require(entry in setOf("sealed-entry", "atomic-first", "atomic-second"))
         val raw=Base64.decode(ephemeral,Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         require(raw.size==65 && raw[0]==4.toByte() && b64(raw)==ephemeral)
         val kp=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
@@ -41,7 +43,7 @@ object SyntheticSeedSealer {
         val info="$label|$ephDigest|${hex(sha(serverRaw))}".toByteArray(Charsets.UTF_8)
         val prk=hmac(challengeHash,shared)
         val key=hmac(prk,info+byteArrayOf(1))
-        val aad="[\"$label\",\"fixture-owner\",\"device\",0,\"sealed-entry\",1,\"SHA-1\",8,30,\"${hex(challengeHash)}\",\"$ephDigest\"]".toByteArray(Charsets.UTF_8)
+        val aad="[\"$label\",\"$owner\",\"device\",0,\"$entry\",1,\"SHA-1\",8,30,\"${hex(challengeHash)}\",\"$ephDigest\"]".toByteArray(Charsets.UTF_8)
         val nonce=ByteArray(12).also { SecureRandom().nextBytes(it) }
         val seed="12345678901234567890".toByteArray(Charsets.US_ASCII)
         return try {

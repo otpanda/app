@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../account_security/scoped_read.dart';
 import '../otp_notice.dart';
 import 'native_offline_enrollment.dart';
+import 'native_offline_setup_dialog.dart';
 
 /// One yes/no answer to "can this device genuinely generate codes offline?",
 /// and the control for it. On means the catalog check the Codes notice uses
@@ -18,6 +19,7 @@ class NativeOfflineSetting extends StatelessWidget {
     super.key,
     required this.enrollment,
     this.readiness,
+    this.runOfflineSetup,
     this.readinessChanges,
     this.readinessIdentity,
     this.pendingOfflineWork,
@@ -28,6 +30,10 @@ class NativeOfflineSetting extends StatelessWidget {
     this.canDisable = true,
   });
   final NativeOfflineEnrollment enrollment;
+
+  /// The Android host can use the atomic setup dialog once its native and
+  /// API receiver are qualified. Older hosts retain the existing behavior.
+  final NativeOfflineSetupWork? runOfflineSetup;
 
   /// Catalog readiness for the current owner, shared with the Codes notice.
   /// Only a checked value for the current workspace can make the switch On.
@@ -88,6 +94,7 @@ typedef _ReadinessProof = ({String owner, bool ready});
 typedef _RowState = ({
   String? owner,
   bool busy,
+  bool inSetupDialog,
   bool enabled,
   bool confirmed,
   bool eraseUnknown,
@@ -98,11 +105,13 @@ final class _OfflineRow extends Notifier<_RowState> {
   _OfflineRow(this.enrollment);
   final NativeOfflineEnrollment enrollment;
   int _toggle = 0;
+  bool _inSetupDialog = false;
   bool _refreshQueued = false;
 
   _RowState _snapshot() => (
     owner: enrollment.owner,
     busy: enrollment.busy || _toggle != 0,
+    inSetupDialog: _inSetupDialog,
     enabled: enrollment.enabled,
     confirmed: enrollment.confirmed,
     eraseUnknown: enrollment.eraseUnknown,
@@ -125,14 +134,19 @@ final class _OfflineRow extends Notifier<_RowState> {
     return _snapshot();
   }
 
-  Future<void> toggle(Future<void> Function() action) async {
+  Future<void> toggle(
+    Future<void> Function() action, {
+    bool inSetupDialog = false,
+  }) async {
     if (_toggle != 0 || enrollment.busy) return;
     _toggle++;
+    _inSetupDialog = inSetupDialog;
     state = _snapshot();
     try {
       await action();
     } finally {
       _toggle--;
+      _inSetupDialog = false;
       if (ref.mounted) state = _snapshot();
     }
   }
@@ -239,7 +253,34 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     final enrollment = config.enrollment;
     final owner = enrollment.owner;
     final row = _rowProvider;
+    final runSetup = config.runOfflineSetup;
     await ref.read(row.notifier).toggle(() async {
+      if (runSetup != null) {
+        await showNativeOfflineSetupDialog(context, (transfer) async {
+          final result = await runSetup(transfer);
+          if (result != NativeOfflineSetupResult.ready || transfer.cancelled) {
+            return result;
+          }
+          bool current() =>
+              mounted &&
+              identical(row, _rowProvider) &&
+              enrollment.owner == owner &&
+              enrollment.confirmed &&
+              enrollment.enabled &&
+              !enrollment.eraseUnknown;
+          if (!current()) return NativeOfflineSetupResult.unconfirmed;
+          final proof = _readyProvider;
+          await ref.read(proof.notifier).refresh();
+          if (!current() || !identical(proof, _readyProvider)) {
+            return NativeOfflineSetupResult.unconfirmed;
+          }
+          final checked = ref.read(proof).value;
+          return checked?.owner == owner && checked?.ready == true
+              ? NativeOfflineSetupResult.ready
+              : NativeOfflineSetupResult.unconfirmed;
+        });
+        return;
+      }
       await enrollment.setUp();
       if (!mounted ||
           !identical(row, _rowProvider) ||
@@ -256,7 +297,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
           .read(_readyProvider.notifier)
           .refresh()
           .timeout(const Duration(seconds: 3), onTimeout: () {});
-    });
+    }, inSetupDialog: runSetup != null);
   }
 
   Future<void> _turnOff() async {
@@ -333,6 +374,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       'Use your own authenticator codes offline. Shared codes still expire. '
       'Your operating system protects the encrypted copy on this device.',
     );
+    final showSpinner = enrollment.busy && !enrollment.inSetupDialog;
     const controlWidth = 60.0;
     const toggleKey = Key('offline-setting-toggle');
     const spinner = SizedBox(
@@ -386,16 +428,16 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
               // the subtitle so its center does not move during progress.
               return MergeSemantics(
                 child: ListTile(
-                  key: enrollment.busy ? null : toggleKey,
+                  key: showSpinner ? null : toggleKey,
                   contentPadding: EdgeInsets.zero,
-                  enabled: enrollment.busy || onChanged != null,
+                  enabled: showSpinner || onChanged != null,
                   onTap: onChanged == null ? null : () => onChanged(!on),
                   title: title,
                   subtitle: Row(
                     children: [
                       const Expanded(child: subtitle),
                       SizedBox(width: gap.clamp(0.0, double.infinity)),
-                      if (enrollment.busy)
+                      if (showSpinner)
                         spinner
                       else
                         SizedBox(
@@ -417,7 +459,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
                 ),
               );
             }
-            return enrollment.busy
+            return showSpinner
                 ? const ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: title,

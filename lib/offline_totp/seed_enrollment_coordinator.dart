@@ -257,20 +257,33 @@ final class SeedEnrollmentCoordinator {
   final SeedPasskeyAsserter passkey;
   final SeedEnrollmentGuard isCurrent;
   final void Function(String)? fixtureDiagnostic;
-  final _running = <String, Future<SeedEnrollResult>>{};
+  final _running = <String, ({bool fenced, Future<SeedEnrollResult> result})>{};
 
-  /// One run per owner at a time. A concurrent caller shares the running result.
+  /// One run per owner. A manually cancellable run never joins an existing
+  /// enrollment or lets an automatic invocation inherit its result.
   Future<SeedEnrollResult> run({
     required String owner,
     required String installId,
     SeedEnrollGrant? grant,
     int? grantEpoch,
-  }) => _running.putIfAbsent(
-    owner,
-    () => _run(owner, installId, grant, grantEpoch).whenComplete(() {
-      _running.remove(owner);
-    }),
-  );
+    bool Function()? stillRequested,
+  }) {
+    final prior = _running[owner];
+    if (prior != null) {
+      return prior.fenced || stillRequested != null
+          ? Future.value(_r(SeedEnrollOutcome.notCurrent))
+          : prior.result;
+    }
+    final result = _run(
+      owner,
+      installId,
+      grant,
+      grantEpoch,
+      stillRequested,
+    ).whenComplete(() => _running.remove(owner));
+    _running[owner] = (fenced: stillRequested != null, result: result);
+    return result;
+  }
 
   /// Already enrolled: link the current session to [keyId] with the sign-in's
   /// grant, so the session list marks it Works offline now instead of after a
@@ -292,9 +305,11 @@ final class SeedEnrollmentCoordinator {
     }
   }
 
-  Future<bool> _current(String owner) async {
+  Future<bool> _current(String owner, [bool Function()? stillRequested]) async {
     try {
-      return await isCurrent(owner);
+      return (stillRequested?.call() ?? true) &&
+          await isCurrent(owner) &&
+          (stillRequested?.call() ?? true);
     } catch (_) {
       return false;
     }
@@ -308,8 +323,10 @@ final class SeedEnrollmentCoordinator {
     String installId,
     SeedEnrollGrant? grant,
     int? grantEpoch,
+    bool Function()? stillRequested,
   ) async {
-    if ((grant == null) != (grantEpoch == null)) {
+    if ((grant == null) != (grantEpoch == null) ||
+        stillRequested?.call() == false) {
       return _r(SeedEnrollOutcome.notCurrent);
     }
     SeedEnrollmentJournal? journal;
@@ -318,7 +335,9 @@ final class SeedEnrollmentCoordinator {
     } catch (_) {
       return _r(SeedEnrollOutcome.nativeUnavailable);
     }
-    if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
+    if (!await _current(owner, stillRequested)) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     if (journal == null) {
       final int generation;
       try {
@@ -326,7 +345,9 @@ final class SeedEnrollmentCoordinator {
       } catch (_) {
         return _r(SeedEnrollOutcome.serverUnavailable);
       }
-      if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
+      if (!await _current(owner, stillRequested)) {
+        return _r(SeedEnrollOutcome.notCurrent);
+      }
       try {
         await native.prepare(
           owner: owner,
@@ -350,6 +371,9 @@ final class SeedEnrollmentCoordinator {
       }
       if (journal == null) return _r(SeedEnrollOutcome.nativeUnavailable);
     }
+    if (stillRequested?.call() == false) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     if (journal.installId != installId) {
       return _r(SeedEnrollOutcome.installMismatch, journal.keyId);
     }
@@ -362,12 +386,14 @@ final class SeedEnrollmentCoordinator {
         owner,
         journal,
         grantEpoch: grantEpoch,
+        stillRequested: stillRequested,
       ),
       SeedEnrollmentPhase.prepared => _enroll(
         owner,
         journal,
         grant: grant,
         grantEpoch: grantEpoch,
+        stillRequested: stillRequested,
       ),
     };
   }
@@ -377,7 +403,11 @@ final class SeedEnrollmentCoordinator {
     String owner,
     SeedEnrollmentJournal j, {
     int? grantEpoch,
+    bool Function()? stillRequested,
   }) async {
+    if (stillRequested?.call() == false) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     final SeedServerKeyState state;
     try {
       state = await api.keyStatus(owner: owner, keyId: j.keyId);
@@ -386,7 +416,9 @@ final class SeedEnrollmentCoordinator {
     }
     switch (state) {
       case SeedServerKeyState.active:
-        if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
+        if (!await _current(owner, stillRequested)) {
+          return _r(SeedEnrollOutcome.notCurrent);
+        }
         return _confirm(
           owner,
           j.keyId,
@@ -400,7 +432,7 @@ final class SeedEnrollmentCoordinator {
       case SeedServerKeyState.unknown:
         // Not provably committed and not provably absent. Retry the same key.
         return grantEpoch == null
-            ? _enroll(owner, j, resumed: true)
+            ? _enroll(owner, j, resumed: true, stillRequested: stillRequested)
             : _r(SeedEnrollOutcome.pendingServerOutcome, j.keyId);
     }
   }
@@ -434,7 +466,11 @@ final class SeedEnrollmentCoordinator {
     bool resumed = false,
     SeedEnrollGrant? grant,
     int? grantEpoch,
+    bool Function()? stillRequested,
   }) async {
+    if (stillRequested?.call() == false) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     final jwk = seedPublicJwk(j.publicKey);
     final int generation;
     try {
@@ -445,7 +481,9 @@ final class SeedEnrollmentCoordinator {
     if (generation != j.generation) {
       return _r(SeedEnrollOutcome.staleGeneration, j.keyId);
     }
-    if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
+    if (!await _current(owner, stillRequested)) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     // With a sign-in grant there is no step-up and so no prompt. A grant that is
     // refused or spent never falls back to a prompt: the user can still set up
     // offline from settings, which asks as before.
@@ -462,13 +500,18 @@ final class SeedEnrollmentCoordinator {
         fixtureDiagnostic?.call(
           'seed step-up HTTP response matched expected schema',
         );
+        if (!await _current(owner, stillRequested)) {
+          return _r(SeedEnrollOutcome.notCurrent, j.keyId);
+        }
         assertion = await passkey.assertStepUp(step.options);
         fixtureDiagnostic?.call('synthetic assertion passed Dart validation');
       } catch (e) {
         fixtureDiagnostic?.call('seed step-up halted (${e.runtimeType})');
         return _r(SeedEnrollOutcome.serverUnavailable, j.keyId);
       }
-      if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
+      if (!await _current(owner, stillRequested)) {
+        return _r(SeedEnrollOutcome.notCurrent);
+      }
     }
     final SeedEnrollChallenge challenge;
     try {
@@ -503,7 +546,9 @@ final class SeedEnrollmentCoordinator {
         challenge.generation != j.generation) {
       return _r(SeedEnrollOutcome.challengeMismatch, j.keyId);
     }
-    if (!await _current(owner)) return _r(SeedEnrollOutcome.notCurrent);
+    if (!await _current(owner, stillRequested)) {
+      return _r(SeedEnrollOutcome.notCurrent);
+    }
     final String signature;
     try {
       signature = await native.signEnroll(
@@ -531,7 +576,7 @@ final class SeedEnrollmentCoordinator {
       return _r(SeedEnrollOutcome.nativeUnavailable, j.keyId);
     }
     // Signed now. Finish is sent at most once. After sign, every failure is unknown.
-    if (!await _current(owner)) {
+    if (!await _current(owner, stillRequested)) {
       return _r(SeedEnrollOutcome.notCurrent, j.keyId);
     }
     bool committed;
@@ -544,6 +589,9 @@ final class SeedEnrollmentCoordinator {
       committed = false;
     }
     if (!committed) return _r(SeedEnrollOutcome.pendingServerOutcome, j.keyId);
+    if (!await _current(owner, stillRequested)) {
+      return _r(SeedEnrollOutcome.pendingServerOutcome, j.keyId);
+    }
     return _confirm(
       owner,
       j.keyId,
