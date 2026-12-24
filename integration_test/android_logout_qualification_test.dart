@@ -495,15 +495,26 @@ void main() {
         final dynamic setupEnrollment = setupBoot.offlineEnrollment;
         final String? setupOwner = setupEnrollment.owner as String?;
         final dynamic setupRuntime = setupBoot.offlineRuntime;
+        // Journal read outcome, allowlisted categories only: no raw platform
+        // text and no identifiers. "absent" means the host reports no active
+        // journal, "present" carries the durable phase, and "failed_<kind>"
+        // names the refusal class the channel itself exposes.
+        var journalRead = 'absent';
         SeedEnrollmentJournal? setupJournal;
         try {
           if (setupOwner != null) {
-            setupJournal = await (setupEnrollment.sync as dynamic)
-                .enrollmentJournal(setupOwner) as SeedEnrollmentJournal?;
+            setupJournal =
+                await (setupEnrollment.sync as dynamic).enrollmentJournal(
+                  setupOwner,
+                ) as SeedEnrollmentJournal?;
+            if (setupJournal != null) journalRead = 'present';
           }
-        } catch (_) {}
-        // ignore: avoid_print
-        print('SETUP_TERMINAL ${jsonEncode({
+        } on SeedSyncFailure catch (f) {
+          journalRead = 'failed_${f.kind.name}';
+        } catch (_) {
+          journalRead = 'failed_other';
+        }
+        final Map<String, Object?> terminal = {
           'visible_outcome': outcome == expected ? 'empty_enabled' : 'other',
           'owner_present': setupOwner != null,
           'local_authority': setupOwner == null
@@ -516,12 +527,14 @@ void main() {
           'managed_entries_zero': setupOwner == null
               ? false
               : (setupRuntime as NativeOfflineWorkspaceRuntime)
-                  .hasNoManagedTotpEntries(setupOwner),
+                    .hasNoManagedTotpEntries(setupOwner),
           'same_root': identityHashCode(setupBoot) == setupBeforeId,
+          'journal_read': journalRead,
           'journal_phase': setupJournal?.phase.name,
-          'journal_matches_owner': setupJournal != null,
           'enrollment_message': setupEnrollment.message,
-        })}');
+        };
+        // ignore: avoid_print
+        print('SETUP_TERMINAL ${jsonEncode(terminal)}');
         expect(outcome, expected);
         await appEvidence(t, 'empty-setup-outcome');
         final overlay = find.widgetWithText(TextButton, 'Close');
