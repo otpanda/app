@@ -614,6 +614,38 @@ void main() {
         rethrow;
       }
       expect(enrollment.installId, old.install);
+      // The reported state, test-only observation: with real codes on this
+      // device, a visible "Works offline" must not sit next to a disabled
+      // switch on the same screen.
+      final closeDialog = find.widgetWithText(TextButton, 'Close');
+      if (closeDialog.evaluate().isNotEmpty) {
+        await t.tap(closeDialog.hitTestable());
+      }
+      final offlineClaim = find.descendant(
+        of: find.byKey(const Key('devices-section')),
+        matching: find.text('Works offline'),
+      );
+      final claimEnd = DateTime.now().add(const Duration(seconds: 20));
+      while (offlineClaim.evaluate().isEmpty &&
+          DateTime.now().isBefore(claimEnd)) {
+        await t.pump(const Duration(milliseconds: 100));
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 180)),
+        );
+      }
+      final claimVisible = offlineClaim.evaluate().isNotEmpty;
+      final switchUsable = t.widget<SwitchListTile>(toggle).onChanged != null;
+      print(
+        'CODES_SCREEN ${jsonEncode({'works_offline_visible': claimVisible, 'switch_usable': switchUsable})}',
+      );
+      if (claimVisible) {
+        expect(
+          switchUsable,
+          isTrue,
+          reason: 'switch usable while Works offline is visible',
+        );
+      }
+      await appEvidence(t, 'codes-setup-same-screen');
       await until(t, () async {
         final catalog = await custody.readCatalog(owner);
         return catalog.entries.any(
