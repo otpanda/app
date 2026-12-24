@@ -2448,7 +2448,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     }
 
-    void reportMissingReadback() {
+    void reportPinReadback(String text, {bool retryable = false}) {
       if (mounted &&
           epoch == organizationEpoch &&
           owner == tagOwner &&
@@ -2457,11 +2457,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           bridge.status == 'restored' &&
           _messageRevision == messageRevision &&
           (message.isEmpty || retriesEarlierFailure)) {
-        messageIsError = true;
-        message =
-            "Couldn't confirm your pin change. Refresh to see what's pinned.";
+        if (retryable) {
+          reportFailure(text);
+        } else {
+          messageIsError = true;
+          message = text;
+        }
       }
     }
+
+    void reportMissingReadback() => reportPinReadback(
+      "Couldn't confirm your pin change. Refresh to see what's pinned.",
+    );
 
     bool finish(bool saved) {
       if (saved &&
@@ -2500,7 +2507,25 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (response.status != 200) reportFailure(pinSaveFailure);
       acceptedPin = acceptedPinReceipt(response);
       final refreshed = await loadOrganization();
-      if (!refreshed && acceptedPin) reportMissingReadback();
+      if (acceptedPin && pinIntent != null) {
+        if (!refreshed) {
+          reportMissingReadback();
+        } else {
+          // The revision receipt is not a per-entry result. A newer winner
+          // can keep the current pin different even though the PUT was accepted.
+          final current = organization.view();
+          if (pinIntent.entryIds.any(
+            (id) => current.preferencesFor(id)?.pinned != pinIntent.pinned,
+          )) {
+            reportPinReadback(
+              "Couldn't keep your pin change. The current pins are shown.",
+              retryable: true,
+            );
+            // The fresh projection already replaced the optimistic draft.
+            return false;
+          }
+        }
+      }
       return finish(response.status == 200 && organizationReady);
     } catch (_) {
       if (!mounted || epoch != organizationEpoch) return false;
