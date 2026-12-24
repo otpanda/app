@@ -21,8 +21,17 @@ adb_target shell iptables -I OUTPUT 1 '!' -o lo -j REJECT >> "$OUT/guest-isolati
 adb_target shell ip6tables -I OUTPUT 1 '!' -o lo -j REJECT >> "$OUT/guest-isolation.log" 2>&1
 check_guest_isolation >> "$OUT/guest-isolation.log" 2>&1
 printf '%s\n' 'Verified top-priority IPv4/IPv6 guest egress rules; loopback only' >> "$OUT/guest-isolation.log"
+mode="${MODE:-ordinary}"
+empty=false
+extra=()
+case "$mode" in
+  ordinary) interrupted=false; phases=(cleanup restart) ;;
+  interrupted) interrupted=true; phases=(cleanup recover restart resume) ;;
+  empty-setup) interrupted=false; empty=true; phases=(cleanup); extra=(--empty-setup-qualification) ;;
+  *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
+esac
 ( cd "$API_DIR" && npm ci --no-audit --no-fund )
-( cd "$API_DIR" && OTPANDA_LOGOUT_CHECKER="$CHECKER" OTPANDA_LOGOUT_DEVICE="$DEVICE" exec node tool/native-roundtrip-harness.mjs --logout-qualification --port "$PORT" ) > "$OUT/harness.log" 2>&1 &
+( cd "$API_DIR" && OTPANDA_LOGOUT_CHECKER="$CHECKER" OTPANDA_LOGOUT_DEVICE="$DEVICE" exec node tool/native-roundtrip-harness.mjs --logout-qualification --port "$PORT" "${extra[@]}" ) > "$OUT/harness.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; adb_target reverse --remove "tcp:$PORT" 2>/dev/null || true' EXIT
 for _ in $(seq 1 60); do
@@ -34,12 +43,6 @@ grep -q '^READY' "$OUT/harness.log"
 adb_target reverse "tcp:$PORT" "tcp:$PORT"
 adb_target uninstall app.otpanda > "$OUT/initial-package-reset.txt" 2>&1 || true
 origin="http://127.0.0.1:$PORT"
-mode="${MODE:-ordinary}"
-case "$mode" in
-  ordinary) interrupted=false; phases=(cleanup restart) ;;
-  interrupted) interrupted=true; phases=(cleanup recover restart resume) ;;
-  *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
-esac
 evidence_extractor="$(cd "$(dirname "$0")" && pwd)/extract-shots.py"
 sealed_journal_hash() {
   local result
@@ -73,7 +76,7 @@ for phase in "${phases[@]}"; do
   if ! flutter test --no-pub --no-uninstall integration_test/android_logout_qualification_test.dart --flavor google -d "$DEVICE" \
     --dart-define="OTPANDA_API_ORIGIN=$origin" --dart-define="HARNESS=$origin" \
     --dart-define=OTPANDA_LOGOUT_NETWORK_ISOLATED=true --dart-define=OTPANDA_LOGOUT_QUALIFICATION=true --dart-define="OTPANDA_LOGOUT_PHASE=$phase" \
-    --dart-define="OTPANDA_LOGOUT_TEST_INTERRUPT=$interrupted" \
+    --dart-define="OTPANDA_LOGOUT_TEST_INTERRUPT=$interrupted" --dart-define="OTPANDA_EMPTY_SETUP_QUALIFICATION=$empty" \
     --reporter expanded 2>&1 | tee "$OUT/$phase.log"; then
     printf '%s\n' 'Fixture test failed; rechecking guest egress' >> "$OUT/guest-isolation.log"
     if ! check_guest_isolation >> "$OUT/guest-isolation.log" 2>&1; then
@@ -93,6 +96,12 @@ for phase in "${phases[@]}"; do
     grep -q 'LOGOUT_QUALIFICATION fresh grant confirmed, successor admission deliberately held' "$OUT/$phase.log"
   fi
   python3 "$evidence_extractor" "$OUT/$phase.log" "$OUT/shots"
+  if [[ "$empty" == true ]]; then
+    for shot in empty-setup-outcome empty-setup-on empty-setup-current-device; do
+      test -s "$OUT/shots/$shot.png"
+    done
+    break
+  fi
   if [[ "$phase" == cleanup && "$interrupted" == true ]]; then
     interrupted_hash=$(sealed_journal_hash)
     printf '%s\n' 'Sealed journal file present after the first app process ended' > "$OUT/storage-before-restart.txt"

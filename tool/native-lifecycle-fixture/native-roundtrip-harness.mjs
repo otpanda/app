@@ -43,6 +43,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg('port', '8787'));
 const logoutQualification = process.argv.includes('--logout-qualification');
+const emptySetupQualification = process.argv.includes('--empty-setup-qualification');
+if (emptySetupQualification && !logoutQualification) throw new Error('empty setup needs the isolated qualification harness');
 const preflightOnly = logoutQualification && process.argv.includes('--fixture-preflight');
 const checker = process.env.OTPANDA_LOGOUT_CHECKER;
 const guest = process.env.OTPANDA_LOGOUT_DEVICE;
@@ -126,6 +128,12 @@ async function seed() {
   const account = await signup.finish({token: b.token, binding: 'harness', response: a.registration({expected: b.options.challenge})});
   const sessions = new DeviceSessionService(db, {clock});
   const web = await sessions.issue({proof: {...account, verifiedAt: now, purpose: 'authenticate'}, clientKind: 'web'});
+  if (emptySetupQualification) {
+    const count = await db.prepare('SELECT COUNT(*) AS count FROM entries WHERE owner_id=?').bind(account.ownerId).first();
+    if (count?.count !== 0) throw new Error('fixture account is not empty');
+    seeded = {ownerId: account.ownerId, webDeviceId: web.deviceId, entryCount: count.count};
+    return seeded;
+  }
   const key = await crypto.subtle.importKey('raw', keyBytes, {name: 'AES-GCM'}, false, ['encrypt', 'decrypt']);
   const store = new SourceEntryStore(db, new CodeCipher({keys: new Map([['synthetic', key]]), activeKeyId: 'synthetic'}));
   const source = await store.createSource(account.ownerId, 'sms', 'Fictional phone', now);
@@ -213,7 +221,9 @@ const server = createServer(async (req, res) => {
     if (u.pathname.startsWith('/__harness/')) {
       if (u.pathname === '/__harness/health') return json(res, 200, {ok: true});
       if (u.pathname === '/__harness/seed' && req.method === 'POST') {
-        const s = await seed(); return json(res, 200, {ownerId: s.ownerId, entryId: s.entryId, sourceId: s.sourceId, code: s.code, ...(logoutQualification ? {totpEntry: s.totpEntry} : {})});
+        const s = await seed();
+        if (emptySetupQualification) return json(res, 200, {ownerId: s.ownerId, entryCount: s.entryCount});
+        return json(res, 200, {ownerId: s.ownerId, entryId: s.entryId, sourceId: s.sourceId, code: s.code, ...(logoutQualification ? {totpEntry: s.totpEntry} : {})});
       }
       if (u.pathname === '/__harness/mint' && req.method === 'POST') {
         const s = await seed(), {challenge} = JSON.parse((await readBody(req)).toString());

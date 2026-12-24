@@ -28,6 +28,7 @@ import 'support/android_logout_fixture_control.dart';
 
 const harness = String.fromEnvironment('HARNESS');
 const phase = String.fromEnvironment('OTPANDA_LOGOUT_PHASE');
+const emptySetup = bool.fromEnvironment('OTPANDA_EMPTY_SETUP_QUALIFICATION');
 const interrupt = bool.fromEnvironment('OTPANDA_LOGOUT_TEST_INTERRUPT');
 const redirectOrigin = 'https://otpanda-api.abrahammurciano.workers.dev';
 const store = FixtureDeviceStore();
@@ -429,6 +430,73 @@ void main() {
     expect(await fixture('GET', 'health'), {'ok': true});
     final passkey = FixturePasskey();
     final seeded = await fixture('POST', 'seed');
+    if (emptySetup) {
+      expect(phase, 'cleanup');
+      expect(seeded['entryCount'], 0);
+      expect(await store.readDeviceId(), isNull);
+      await t.runAsync(signInFixture);
+      await t.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      try {
+        await t.pumpWidget(installedRoot(passkey));
+        await openOfflineSwitch(t);
+        final toggle = find.byKey(const Key('offline-setting-toggle'));
+        bool usable(bool expected) {
+          if (toggle.evaluate().length != 1) return false;
+          final tile = t.widget(toggle);
+          if (tile is SwitchListTile) {
+            return tile.onChanged != null && tile.value == expected;
+          }
+          final nested = find.descendant(
+            of: toggle,
+            matching: find.byType(Switch),
+          );
+          if (nested.evaluate().length != 1) return false;
+          final control = t.widget<Switch>(nested);
+          return control.onChanged != null && control.value == expected;
+        }
+
+        await until(
+          t,
+          () async => usable(false) ? true : null,
+          'usable Off switch on empty synthetic account',
+        );
+        await t.tap(toggle.hitTestable());
+        await visible(
+          t,
+          find.text(
+            'Offline setup is on. There are no authenticator codes to download yet.',
+          ),
+        );
+        await appEvidence(t, 'empty-setup-outcome');
+        final overlay = find.widgetWithText(TextButton, 'Close');
+        await t.tap(overlay.hitTestable());
+        await until(
+          t,
+          () async => usable(true) ? true : null,
+          'usable On switch after setup',
+        );
+        await appEvidence(t, 'empty-setup-on');
+        final devices = find.byKey(const Key('devices-section'));
+        await visible(t, devices);
+        final current = find.descendant(
+          of: devices,
+          matching: find.textContaining('This device'),
+        );
+        await visible(t, current);
+        await t.ensureVisible(current);
+        expect(
+          find.descendant(of: devices, matching: find.text('Works offline')),
+          findsNothing,
+        );
+        await appEvidence(t, 'empty-setup-current-device');
+        await phaseComplete();
+      } catch (_) {
+        await appEvidence(t, 'empty-setup-failure');
+        rethrow;
+      }
+      return;
+    }
     final owner = seeded['ownerId'] as String,
         seedEntry = seeded['totpEntry'] as String;
     final custody = AndroidSeedCustody();
