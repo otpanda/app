@@ -45,7 +45,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: MODE=ordinary HOLD_BINDING_MS=40000 API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh empty-offline-ui-out
+          script: MODE=empty-setup API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh empty-offline-ui-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
