@@ -51,6 +51,13 @@ abstract class GoogleIdTokenSource {
   Future<String?> idToken({required String nonce});
 }
 
+typedef GooglePickerCredential = ({String idToken, String? displayName});
+
+/// An optional cosmetic label from the same result as the ID token.
+abstract interface class GooglePickerSource implements GoogleIdTokenSource {
+  Future<GooglePickerCredential?> credential({required String nonce});
+}
+
 abstract class NativeSecureStore {
   Future<String?> readDeviceId();
   Future<void> writeDeviceId(String id);
@@ -408,8 +415,17 @@ class NativeAuth {
       if (b.status != 200 || b.body?['nonce'] is! String) {
         throw _fail(b.status, b.body);
       }
-      final token = await google.idToken(nonce: b.body!['nonce'] as String);
+      final nonce = b.body!['nonce'] as String;
+      final source = google;
+      final picked = source is GooglePickerSource
+          ? await source.credential(nonce: nonce)
+          : (idToken: await source.idToken(nonce: nonce), displayName: null);
+      final token = picked?.idToken;
       if (token == null) throw const NativeAuthException('cancelled');
+      final label = picked?.displayName?.trim();
+      final name = label != null && label.isNotEmpty && label.length <= 100
+          ? label
+          : null;
       String? known;
       try {
         known = await recognition?.read();
@@ -418,22 +434,35 @@ class NativeAuth {
       }
       final platform = await _platform();
       final enroll = _newSeedEnroll();
-      Map<String, dynamic> body({required bool verify}) => {
-        'id_token': token,
-        'platform': platform,
-        'enroll': enroll,
-        'renewal_key': key,
-        'remember': true,
-        if (verify) 'verify': true,
-        if (known != null && known.isNotEmpty && known.length <= 200)
-          'recognition': known,
-      };
+      Map<String, dynamic> body({required bool verify, bool withName = true}) =>
+          {
+            'id_token': token,
+            if (withName && name != null) 'display_name': name,
+            'platform': platform,
+            'enroll': enroll,
+            'renewal_key': key,
+            'remember': true,
+            if (verify) 'verify': true,
+            if (known != null && known.isNotEmpty && known.length <= 200)
+              'recognition': known,
+          };
       var r = await _post('/auth/native/google/complete', body(verify: true));
+      // Older APIs reject the optional name before reading the token. Preserve
+      // the same verification request when resending without the display field.
+      if (r.status == 400 && name != null) {
+        r = await _post(
+          '/auth/native/google/complete',
+          body(verify: true, withName: false),
+        );
+      }
       // An API that predates the second factor rejects the unknown key with a
       // 400 before it reads the token, so the same call without it is safe and
       // gives the old behavior (409 browser_required). Deploy the API first.
       if (r.status == 400) {
-        r = await _post('/auth/native/google/complete', body(verify: false));
+        r = await _post(
+          '/auth/native/google/complete',
+          body(verify: false, withName: false),
+        );
       }
       if (r.status == 200 && r.body?['status'] == 'verification_required') {
         if (!_holdGoogleVerify(r.body!, key)) {

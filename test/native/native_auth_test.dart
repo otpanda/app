@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/native/android_adapters.dart';
 import 'package:otpanda_client/native/native_auth.dart';
 
 const api = 'https://otpanda-api.abrahammurciano.workers.dev';
@@ -85,6 +87,7 @@ class FakeGoogle implements GoogleIdTokenSource {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   Map<String, Object?> okBody([Map<String, Object?> extra = const {}]) => {
     'device_id': 'AbCdEfGhIjKl',
     'access': 'a',
@@ -104,16 +107,21 @@ void main() {
   late Map<String, ({int status, Map<String, dynamic>? body})> routes;
   var throwPaths = <String>{};
 
-  NativeAuth make({Future<String?> Function()? label}) => NativeAuth(
+  NativeAuth make({
+    Future<String?> Function()? label,
+    GoogleIdTokenSource? google,
+    JsonPost? respond,
+  }) => NativeAuth(
     deviceLabel: label,
     post: (p, b) async {
       calls.add((p, b));
       if (throwPaths.contains(p)) throw const SocketException('offline');
+      if (respond != null) return respond(p, b);
       return routes[p] ?? (status: 404, body: null);
     },
     keystore: ks,
     browser: br,
-    google: g,
+    google: google ?? g,
     store: st,
     apiOrigin: api,
     launchUrl: (c, s) => Uri.https('otpanda.github.io', '/app/', {
@@ -250,6 +258,56 @@ void main() {
       expect(st.id, 'AbCdEfGhIjKl');
     },
   );
+
+  for (final (result, expectedName, olderApi) in <(Object, String?, bool)>[
+    (
+      {'idToken': 'idtok', 'displayName': '  Example Name  '},
+      'Example Name',
+      false,
+    ),
+    ({'idToken': 'idtok', 'displayName': 'Example Name'}, 'Example Name', true),
+    ({'idToken': 'idtok', 'displayName': 42}, null, false),
+    ('idtok', null, false),
+  ]) {
+    test(
+      'google picker: optional name ($expectedName, old API=$olderApi, ${result.runtimeType})',
+      () async {
+        const channel = MethodChannel('test/otp521/google');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'available') return true;
+          expect(call.method, 'idToken');
+          expect(call.arguments['nonce'], 'N1');
+          return result;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final google = AndroidGoogleSource(channel: channel);
+        await google.probe();
+        final auth = make(
+          google: google,
+          respond: (path, body) async {
+            if (path.endsWith('/begin')) {
+              return (status: 200, body: {'nonce': 'N1'});
+            }
+            if (olderApi && body.containsKey('display_name')) {
+              return (status: 400, body: {'error': 'invalid_request'});
+            }
+            return (status: 200, body: okBody());
+          },
+        );
+        expect((await auth.signInWithGoogle()).deviceId, 'AbCdEfGhIjKl');
+        expect(calls[1].$2['id_token'], 'idtok');
+        expect(calls[1].$2['display_name'], expectedName);
+        expect(calls[1].$2.containsKey('display_name'), expectedName != null);
+        expect(calls, hasLength(olderApi ? 3 : 2));
+        if (olderApi) {
+          expect(calls.last.$2, Map.of(calls[1].$2)..remove('display_name'));
+          expect(calls.last.$2['verify'], isTrue);
+        }
+      },
+    );
+  }
 
   test('google: complete carries only the hash of a fresh secret; the grant it returns is kept with that secret', () async {
     routes['/auth/native/google/begin'] = (
