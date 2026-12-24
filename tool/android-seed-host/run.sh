@@ -33,7 +33,15 @@ for phase in create restart atomic-reopen receipt-create receipt-recover receipt
   adb shell am force-stop app.otpanda
   test -z "$(adb shell pidof app.otpanda | tr -d '\r\n')"
   adb logcat -c
-  adb shell am start -n app.otpanda/app.otpanda.seedfixture.SeedHostActivity --es phase "$phase" > "$out/start-$phase.txt"
+  # A cleared install can drop its first start while the package is still being
+  # reconciled. Retry the launch and require a confirmed start before polling.
+  started=0
+  for launch in 1 2 3 4; do
+    adb shell am start -W -n app.otpanda/app.otpanda.seedfixture.SeedHostActivity --es phase "$phase" > "$out/start-$phase.txt" 2>&1 || true
+    if tr -d '\r' < "$out/start-$phase.txt" | grep -qx 'Status: ok'; then started=1; break; fi
+    sleep 3
+  done
+  test "$started" = 1 || { echo "HARNESS $phase did not start"; exit 3; }
   for i in $(seq 1 40); do
     adb logcat -d -s SEEDFX:I '*:S' > "$out/$phase.log"
     if grep -q 'CHECK phase_complete true' "$out/$phase.log"; then break; fi
@@ -42,6 +50,7 @@ for phase in create restart atomic-reopen receipt-create receipt-recover receipt
   done
   adb shell pidof app.otpanda | tr -d '\r' > "$out/pid-$phase.txt"
   sleep 2
+  grep -q 'CHECK ' "$out/$phase.log" || { echo "HARNESS $phase produced no checks"; exit 4; }
   adb shell uiautomator dump /sdcard/seedfx-ui.xml > "$out/ui-dump-$phase.txt"
   adb pull /sdcard/seedfx-ui.xml "$out/ui-$phase.xml" > "$out/ui-pull-$phase.txt" 2>&1
   adb exec-out screencap -p > "$out/$phase.png"
