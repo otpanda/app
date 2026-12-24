@@ -427,6 +427,13 @@ void main() {
       await fixture('POST', 'launch-witness', {'pid': pid, 'phase': phase}),
       {'isolated': true},
     );
+    if (emptySetup) {
+      expect(
+        const bool.fromEnvironment('OTPANDA_ATOMIC_OFFLINE_SETUP'),
+        isTrue,
+        reason: 'test build must use the gated atomic setup flow',
+      );
+    }
     expect(await fixture('GET', 'health'), {'ok': true});
     final passkey = FixturePasskey();
     final seeded = await fixture('POST', 'seed');
@@ -462,12 +469,21 @@ void main() {
           'usable Off switch on empty synthetic account',
         );
         await t.tap(toggle.hitTestable());
-        await visible(
-          t,
-          find.text(
-            'Offline setup is on. There are no authenticator codes to download yet.',
-          ),
-        );
+        await visible(t, find.text('Setting up offline codes'));
+        await appEvidence(t, 'empty-setup-flow');
+        const expected =
+            'Offline setup is on. There are no authenticator codes to download yet.';
+        final outcome = await until(t, () async {
+          for (final message in [
+            expected,
+            "Couldn't confirm offline setup. Check the switch before trying again.",
+            'This setup needs more keys than the current download can handle. No new offline keys were saved.',
+          ]) {
+            if (find.text(message).evaluate().isNotEmpty) return message;
+          }
+          return null;
+        }, 'an atomic setup outcome');
+        expect(outcome, expected);
         await appEvidence(t, 'empty-setup-outcome');
         final overlay = find.widgetWithText(TextButton, 'Close');
         await t.tap(overlay.hitTestable());
