@@ -14,6 +14,80 @@ void main() {
     expect(h.route, 'codes');
     expect(h.atRoot, isTrue);
   });
+  testWidgets('an unchanged history clear does not repaint the route', (
+    t,
+  ) async {
+    final history = NativeNavigationHistory();
+    addTearDown(history.dispose);
+    var builds = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: NativeNavigation(
+          history: history,
+          builder: (_, route, _) {
+            builds++;
+            return Text(route);
+          },
+        ),
+      ),
+    );
+    final before = builds;
+    history.clear();
+    await t.pumpAndSettle();
+    expect(builds, before);
+    history.navigate('settings');
+    await t.pumpAndSettle();
+    expect(find.text('settings'), findsOneWidget);
+    history.clear();
+    await t.pumpAndSettle();
+    expect(find.text('codes'), findsOneWidget);
+    expect(
+      t.widget<PopScope>(find.byWidgetPredicate((w) => w is PopScope)).canPop,
+      isTrue,
+    );
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('history changes during a sibling build update the next frame', (
+    t,
+  ) async {
+    final history = NativeNavigationHistory()..navigate('settings');
+    final shouldClear = ValueNotifier(false);
+    addTearDown(history.dispose);
+    addTearDown(shouldClear.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            NativeNavigation(
+              history: history,
+              builder: (_, route, _) => Text(route),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: shouldClear,
+              builder: (_, clear, _) {
+                if (clear) history.clear();
+                return const SizedBox();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('settings'), findsOneWidget);
+    shouldClear.value = true;
+    await t.pump();
+    // The projection invalidates after the sibling's build, then repaints.
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(find.text('codes'), findsOneWidget);
+    expect(
+      t.widget<PopScope>(find.byWidgetPredicate((w) => w is PopScope)).canPop,
+      isTrue,
+    );
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'a replaced native history never receives a stale navigation callback',
     (t) async {

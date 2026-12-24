@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../account_security/listenable_projection.dart';
+
 class NativeNavigationHistory extends ChangeNotifier {
   String route = 'codes';
   bool blocked = false;
@@ -36,13 +38,20 @@ class NativeNavigation extends StatefulWidget {
   State<NativeNavigation> createState() => _NativeNavigationState();
 }
 
-final _nativeRoutePresentation =
-    Provider.family<({String route, bool atRoot}), NativeNavigationHistory>(
-      (ref, history) => (route: history.route, atRoot: history.atRoot),
+typedef _NativeRouteView = ({String route, bool atRoot});
+
+final _nativeRoutePresentation = Provider.autoDispose
+    .family<_NativeRouteView, NativeNavigationHistory>(
+      (ref, history) => watchProjection(
+        ref,
+        history,
+        () => (route: history.route, atRoot: history.atRoot),
+      ),
     );
 
 class _NativeNavigationState extends State<NativeNavigation> {
-  ProviderContainer _providers = ProviderContainer();
+  final _providers = ProviderContainer();
+  late ProviderSubscription<_NativeRouteView> _route;
   late NativeNavigationHistory history;
 
   @override
@@ -53,38 +62,34 @@ class _NativeNavigationState extends State<NativeNavigation> {
 
   void _bindHistory() {
     history = widget.history ?? NativeNavigationHistory();
-    history.addListener(_changed);
-  }
-
-  void _changed() {
-    if (!mounted) return;
-    _providers.invalidate(_nativeRoutePresentation(history));
-    setState(() {});
+    // Observe the rendered projection without changing the provider scope
+    // inherited by the app's Settings and Codes screens.
+    _route = _providers.listen(_nativeRoutePresentation(history), (_, _) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void didUpdateWidget(NativeNavigation oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (identical(oldWidget.history, widget.history)) return;
-    history.removeListener(_changed);
+    _route.close();
     if (oldWidget.history == null) history.dispose();
-    _providers.dispose();
-    _providers = ProviderContainer();
     _bindHistory();
   }
 
   @override
   void dispose() {
-    history.removeListener(_changed);
-    if (widget.history == null) history.dispose();
+    _route.close();
     _providers.dispose();
+    if (widget.history == null) history.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final source = history;
-    final view = _providers.read(_nativeRoutePresentation(source));
+    final view = _route.read();
     bool current() => mounted && identical(history, source);
     return PopScope(
       canPop: view.atRoot,
