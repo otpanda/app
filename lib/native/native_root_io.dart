@@ -1068,11 +1068,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         return;
       }
       _boundOffScope = scope;
+      if (widget.holdFixtureBindingRead != null) {
+        debugPrint('BINDING_READ ${jsonEncode({'bound': true})}');
+      }
       offlineEnrollment.bindOwner(scope.owner);
       if (mounted) setState(() {});
       await offlineEnrollment.refresh();
     } catch (_) {
       // Legacy, corrupt, inaccessible or mismatched binding is display-only.
+      if (widget.holdFixtureBindingRead != null) {
+        debugPrint('BINDING_READ ${jsonEncode({'bound': false})}');
+      }
     } finally {
       if (identical(_pendingOffCheck?.ticket, ticket)) _pendingOffCheck = null;
     }

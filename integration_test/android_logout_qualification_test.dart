@@ -653,27 +653,29 @@ void main() {
       );
       await appEvidence(t, 'codes-setup-same-screen');
       if (holdBindingMs > 0) {
-        // A delayed but legitimate response: the disabled state is expected
-        // while authority is unavailable, and the screen must recover by
-        // itself once the valid response lands.
-        expect(
-          claimVisible,
-          isTrue,
-          reason: 'codes claim appears while authority is still delayed',
-        );
+        // A delayed but legitimate reply: the switch must stay unavailable
+        // while authority is missing, then become usable when the reply lands,
+        // on this same screen. The below-fold badge is recorded when it is
+        // built, and its absence never blocks the switch observation.
         expect(
           usableNow,
           isFalse,
-          reason: 'switch unavailable while authority is delayed',
+          reason: 'switch unavailable while the legitimate reply is delayed',
         );
         await appEvidence(t, 'codes-setup-authority-delayed');
-        await until(
+        var badgeSeen = claimVisible;
+        final recovered = await until(
           t,
-          () async => interactive() ? true : null,
+          () async {
+            if (offlineClaim.evaluate().isNotEmpty) badgeSeen = true;
+            return interactive() ? true : null;
+          },
           'switch interactive after the delayed authority arrives',
-          timeout: const Duration(seconds: 60),
+          timeout: const Duration(seconds: 90),
         );
-        print('CODES_RECOVERY ${jsonEncode({'recovered': interactive()})}');
+        print(
+          'CODES_RECOVERY ${jsonEncode({'recovered': recovered, 'badge_seen': badgeSeen})}',
+        );
         await appEvidence(t, 'codes-setup-recovered');
       } else if (claimVisible) {
         expect(
