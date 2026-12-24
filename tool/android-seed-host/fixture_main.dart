@@ -651,9 +651,13 @@ Future<void> emptySetupCheck(
     // whether the owner state is enabled, without changing either. These are
     // separate true-valued labels on purpose: verify.py rejects any log that
     // contains a false check, and run.sh stops a phase at the first one.
-    await check('fresh_catalog_epoch_${catalog.epoch}', true);
+    // The fixture host only logs a label that matches [a-z_]{1,64}, so a
+    // numeric suffix is silently dropped: spell the values as words.
+    final epochWord = catalog.epoch == 0 ? 'zero' : 'nonzero';
+    final purgeWord = catalog.pendingPurge.isEmpty ? 'none' : 'some';
+    await check('fresh_catalog_epoch_$epochWord', true);
     await check('fresh_catalog_enabled_${catalog.enabled}', true);
-    await check('fresh_catalog_pending_purge_${catalog.pendingPurge.length}', true);
+    await check('fresh_catalog_pending_purge_$purgeWord', true);
     await custody.completeEmptyManualSetup(pinned, attempt);
     await check(
       'fresh_scope_enabled_without_keys',

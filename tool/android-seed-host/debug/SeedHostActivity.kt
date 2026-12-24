@@ -58,7 +58,10 @@ class SeedHostActivity : MainActivity() {
                 "log" -> {
                     // Fixed labels and booleans only. No identity, key, seed or proof output.
                     val label = call.argument<String>("label") ?: "missing"
+                    // A label outside this shape is dropped by the log filter, so say so
+                    // in a label that survives it: a lost diagnostic must never be silent.
                     if (label.matches(Regex("[a-z_]{1,64}"))) android.util.Log.i("SEEDFX", "CHECK $label ${call.argument<Boolean>("ok") == true}")
+                    else android.util.Log.i("SEEDFX", "CHECK invalid_label_rejected true")
                     result.success(null)
                 }
                 else -> result.notImplemented()
