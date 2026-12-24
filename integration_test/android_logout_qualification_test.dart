@@ -37,6 +37,10 @@ final seed = SeedSyncChannel(MethodChannel('app.otpanda/seed-custody'));
 final admission = NativeWorkspaceAdmission();
 final _picture = GlobalKey();
 
+/// Fixture-only delay before the guarded admission read, so this run can
+/// observe the screen while authority is not yet available.
+const holdBindingMs = int.fromEnvironment('OTPANDA_HOLD_BINDING_READ_MS');
+
 Widget installedRoot(
   FixturePasskey passkey, {
   FixturePasskey? signInPasskey,
@@ -49,6 +53,9 @@ Widget installedRoot(
     fixtureSignInPasskey: signInPasskey,
     holdFixtureWriterClose: hold,
     holdFixtureGrantedSuccessorStage: holdGrantedStage,
+    holdFixtureBindingRead: holdBindingMs > 0
+        ? Duration(milliseconds: holdBindingMs)
+        : null,
   ),
 );
 
@@ -634,18 +641,47 @@ void main() {
         );
       }
       final claimVisible = offlineClaim.evaluate().isNotEmpty;
-      final switchUsable = t.widget<SwitchListTile>(toggle).onChanged != null;
+      bool interactive() {
+        if (toggle.evaluate().length != 1) return false;
+        final tile = t.widget(toggle);
+        return tile is SwitchListTile && tile.onChanged != null;
+      }
+
+      final usableNow = interactive();
       print(
-        'CODES_SCREEN ${jsonEncode({'works_offline_visible': claimVisible, 'switch_usable': switchUsable})}',
+        'CODES_SCREEN ${jsonEncode({'works_offline_visible': claimVisible, 'switch_usable': usableNow, 'authority_delayed': holdBindingMs > 0})}',
       );
-      if (claimVisible) {
+      await appEvidence(t, 'codes-setup-same-screen');
+      if (holdBindingMs > 0) {
+        // A delayed but legitimate response: the disabled state is expected
+        // while authority is unavailable, and the screen must recover by
+        // itself once the valid response lands.
         expect(
-          switchUsable,
+          claimVisible,
+          isTrue,
+          reason: 'codes claim appears while authority is still delayed',
+        );
+        expect(
+          usableNow,
+          isFalse,
+          reason: 'switch unavailable while authority is delayed',
+        );
+        await appEvidence(t, 'codes-setup-authority-delayed');
+        await until(
+          t,
+          () async => interactive() ? true : null,
+          'switch interactive after the delayed authority arrives',
+          timeout: const Duration(seconds: 60),
+        );
+        print('CODES_RECOVERY ${jsonEncode({'recovered': interactive()})}');
+        await appEvidence(t, 'codes-setup-recovered');
+      } else if (claimVisible) {
+        expect(
+          usableNow,
           isTrue,
           reason: 'switch usable while Works offline is visible',
         );
       }
-      await appEvidence(t, 'codes-setup-same-screen');
       await until(t, () async {
         final catalog = await custody.readCatalog(owner);
         return catalog.entries.any(

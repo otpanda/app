@@ -31,6 +31,10 @@ case "$mode" in
   empty-setup) interrupted=false; empty=true; phases=(cleanup); extra=(--empty-setup-qualification); app_defines=(--dart-define=OTPANDA_ATOMIC_OFFLINE_SETUP=true) ;;
   *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
 esac
+# Fixture-only delay before the guarded admission read. Unset means no delay.
+if [[ -n "${HOLD_BINDING_MS:-}" ]]; then
+  app_defines+=(--dart-define="OTPANDA_HOLD_BINDING_READ_MS=$HOLD_BINDING_MS")
+fi
 ( cd "$API_DIR" && npm ci --no-audit --no-fund )
 ( cd "$API_DIR" && OTPANDA_LOGOUT_CHECKER="$CHECKER" OTPANDA_LOGOUT_DEVICE="$DEVICE" exec node tool/native-roundtrip-harness.mjs --logout-qualification --port "$PORT" "${extra[@]}" ) > "$OUT/harness.log" 2>&1 &
 pid=$!

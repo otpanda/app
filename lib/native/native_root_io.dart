@@ -171,6 +171,7 @@ Widget buildAndroidLogoutQualificationRoot(
   PasskeyAssertionSource? fixtureSignInPasskey,
   bool holdFixtureWriterClose = false,
   bool holdFixtureGrantedSuccessorStage = false,
+  Duration? holdFixtureBindingRead,
 }) {
   if (!_logoutQualificationEnabled()) {
     throw StateError('Local Android qualification only');
@@ -181,6 +182,7 @@ Widget buildAndroidLogoutQualificationRoot(
     fixtureSignInPasskey: fixtureSignInPasskey,
     holdFixtureWriterClose: holdFixtureWriterClose,
     holdFixtureGrantedSuccessorStage: holdFixtureGrantedSuccessorStage,
+    holdFixtureBindingRead: holdFixtureBindingRead,
   );
 }
 
@@ -210,6 +212,7 @@ class _Boot extends StatefulWidget {
     this.fixtureSignInPasskey,
     this.holdFixtureWriterClose = false,
     this.holdFixtureGrantedSuccessorStage = false,
+    this.holdFixtureBindingRead,
   });
   final AndroidGoogleSource google;
   final NativeSessionController? sessionOverride;
@@ -226,6 +229,11 @@ class _Boot extends StatefulWidget {
   final PasskeyAssertionSource? fixtureSignInPasskey;
   final bool holdFixtureWriterClose;
   final bool holdFixtureGrantedSuccessorStage;
+
+  /// Test seam: delay this long before the guarded admission read, so a
+  /// fixture can observe the screen while authority is not yet available.
+  /// The read itself, its checks and its reply are unchanged.
+  final Duration? holdFixtureBindingRead;
   @override
   State<_Boot> createState() => _BootState();
 }
@@ -1047,6 +1055,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     final ticket = Object();
     _pendingOffCheck = (scope: scope, ticket: ticket);
     try {
+      final hold = widget.holdFixtureBindingRead;
+      if (hold != null) await Future<void>.delayed(hold);
       await workspace.admission.requireBoundSession(scope);
       if (stillCurrent?.call() == false ||
           !foreground() ||
