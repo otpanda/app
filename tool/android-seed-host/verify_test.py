@@ -33,6 +33,10 @@ with tempfile.TemporaryDirectory() as t:
    reset(); f=p/f'{phase}.log';f.write_text(f.read_text().replace(f'CHECK {label} true',''));assert not ok()
    reset();f.write_text(f.read_text()+f'\nCHECK {label} true');assert not ok()
   reset();f=p/f'{phase}.log';f.write_text(f.read_text()+'\nCHECK phase_failed false');assert not ok()
+  # A named refusal is still a failed phase, and the message has to name it.
+  reset();f=p/f'{phase}.log';f.write_text(f.read_text()+'\nCHECK phase_error_denied true')
+  r=subprocess.run([sys.executable,str(v),t,'0'*40,'google'],capture_output=True,text=True)
+  assert r.returncode!=0 and f'{phase}: app reported phase_error_denied' in r.stderr, r.stderr
   reset();(p/f'crash-{phase}.txt').write_text('FATAL EXCEPTION');assert not ok()
   reset();(p/f'ui-{phase}.xml').write_text('<node text="missing fixture"/>');assert not ok()
   for anr in ["isn't responding", 'is not responding']:

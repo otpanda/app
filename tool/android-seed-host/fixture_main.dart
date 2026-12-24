@@ -648,11 +648,12 @@ Future<void> emptySetupCheck(
     final catalog = await custody.readCatalog(atomicOwner);
     await check('fresh_empty_catalog', catalog.entries.isEmpty);
     // Evidence for a refused completion: the epoch the catalog reports and
-    // whether the owner state is enabled, without changing either.
-    await check(
-      'fresh_catalog_epoch_${catalog.epoch}_enabled_${catalog.enabled}',
-      true,
-    );
+    // whether the owner state is enabled, without changing either. These are
+    // separate true-valued labels on purpose: verify.py rejects any log that
+    // contains a false check, and run.sh stops a phase at the first one.
+    await check('fresh_catalog_epoch_${catalog.epoch}', true);
+    await check('fresh_catalog_enabled_${catalog.enabled}', true);
+    await check('fresh_catalog_pending_purge_${catalog.pendingPurge.length}', true);
     await custody.completeEmptyManualSetup(pinned, attempt);
     await check(
       'fresh_scope_enabled_without_keys',
@@ -883,15 +884,17 @@ void main() {
     ),
   );
   run().catchError((Object e) async {
-    // Name the failure class in the evidence, never the app's own text.
+    // Name the failure class in the evidence, never the app's own text. The
+    // label is true-valued: a false check ends the phase early in run.sh and
+    // fails verification in verify.py, which would hide the very class we are
+    // trying to name.
     final kind = e is CustodyException
         ? e.error.name
         : e.runtimeType.toString();
+    final label = kind.toString().replaceAll(RegExp(r'[^A-Za-z0-9_]'), '_');
     await driver.invokeMethod('log', {
-      'label':
-          'phase_failed_${kind.toString().replaceAll(RegExp(r'[^A-Za-z0-9_]'), '_')}',
-      'ok': false,
+      'label': 'phase_error_$label',
+      'ok': true,
     });
-    await driver.invokeMethod('log', {'label': 'phase_failed', 'ok': false});
   });
 }

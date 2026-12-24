@@ -25,6 +25,8 @@ for phase, labels in extra.items():
  pids.add(pid)
  expected=common if phase in ('create', 'restart') else ['install_id_valid','phase_complete']
  text=(p/f'{phase}.log').read_text()
+ err=re.search(r'CHECK phase_error_(\w+) true', text)
+ assert not err, f'{phase}: app reported phase_error_{err.group(1)}'
  assert ' false' not in text, f'{phase}: failed check'
  for label in expected+labels: assert text.count(f'CHECK {label} true')==1, f'{phase}: missing/duplicate {label}'
  ui=(p/f'ui-{phase}.xml').read_text()
