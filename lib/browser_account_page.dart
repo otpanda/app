@@ -623,10 +623,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   String get status => _hostView.phase;
   set status(String value) => _accountHost.phase(value);
   int _messageRevision = 0;
-
-  /// Result of a device sign-out, shown next to Devices & sessions where the
-  /// action was taken rather than at the top of the page.
-  String _devicesNotice = '';
   ({PinSaveIntent intent, int epoch, Object instance})? _pinFailure;
   String get message => _hostView.notice;
   set message(String value) {
@@ -2839,8 +2835,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           message = 'Signing out...';
         });
         final confirmed = await (b as ConfirmedLogoutBridge).logoutAndWait();
-        message = '';
-        _devicesNotice = confirmed
+        message = confirmed
             ? 'Signed out.'
             : (b as ConfirmedLogoutBridge).retainsLocalOnLogoutFailure
             ? 'Could not sign out. You are still signed in. Try again.'
@@ -2881,8 +2876,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     setState(() {
       status = bridge.status;
       busy = false;
-      message = '';
-      _devicesNotice = switch (outcome) {
+      message = switch (outcome) {
         ScopedSignOutResult.unconfirmed =>
           'Could not confirm sign-out. Your offline copy was kept.',
         ScopedSignOutResult.confirmedCleanupPending =>
@@ -3404,19 +3398,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   Widget devicesSection(List<Widget> devices) {
     return KeyedSubtree(
       key: const Key('devices-section'),
-      child: stableSettingsCard('Devices & sessions', [
-        if (_devicesNotice.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OtpError(
-              _devicesNotice,
-              key: const Key('devices-signout-result'),
-              notice: true,
-              onDismiss: () => setState(() => _devicesNotice = ''),
-            ),
-          ),
-        ...devices,
-      ]),
+      child: stableSettingsCard('Devices & sessions', devices),
     );
   }
 
