@@ -621,14 +621,18 @@ Future<void> emptySetupCheck(
   // The fresh phase starts from cleared app data: it admits its own workspace
   // and never reconciles, which is the revision-zero owner the product path
   // handles without touching custody.
-  final scope = phase == 'empty-fresh'
+  // A cleared install needs its synthetic server device row before the
+  // workspace can be admitted, exactly as the receipt phase does. The app
+  // admits exactly once and keeps that result, so this keeps it too: the
+  // admission grants creation once, and a second admit would report the
+  // existing scope instead of the real outcome.
+  final freshAdmission = phase == 'empty-fresh'
       ? (await (() async {
-          // A cleared install needs its synthetic server device row before the
-          // workspace can be admitted, exactly as the receipt phase does.
           await driver.invokeMethod<String>('writeSyntheticDevice');
           return workspaceAdmission.admit(atomicOwner, 0);
-        })()).scope
-      : (await workspaceAdmission.discover())!;
+        })())
+      : null;
+  final scope = freshAdmission?.scope ?? (await workspaceAdmission.discover())!;
   final pinned = <String, Object>{
     'owner': atomicOwner,
     'install': install,
@@ -648,7 +652,7 @@ Future<void> emptySetupCheck(
     // (native_root_io: _admitWorkspace(manualSetup:) before the pull), and the
     // host only confirms a download binding against a settled admission. A
     // cleared install has none until this runs, so mirror the app's order.
-    final freshAdmitted = await workspaceAdmission.admit(atomicOwner, 0);
+    final freshAdmitted = freshAdmission!;
     await check('fresh_scope_admitted', freshAdmitted.create);
     await workspaceAdmission.confirm(freshAdmitted.scope);
     await check(
