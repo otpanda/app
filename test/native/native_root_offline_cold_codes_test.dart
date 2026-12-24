@@ -1265,9 +1265,10 @@ void main() {
               if (op == 'snapshot-finish' || op == 'batch-begin') {
                 // The atomic receiver changes only the local cap. The wire body
                 // stays exactly the server's key set, with no profile field.
-                expectSync((parsed as Map).containsKey('batchProfile'), false);
+                final sent = parsed as Map;
+                expectSync(sent.containsKey('batchProfile'), false);
                 expectSync(
-                  (parsed as Map).keys.toSet(),
+                  sent.keys.toSet(),
                   op == 'snapshot-finish'
                       ? {'signature', 'token'}
                       : {'entries', 'ephemeralKey', 'epoch', 'keyId'},
