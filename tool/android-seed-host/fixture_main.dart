@@ -622,7 +622,12 @@ Future<void> emptySetupCheck(
   // and never reconciles, which is the revision-zero owner the product path
   // handles without touching custody.
   final scope = phase == 'empty-fresh'
-      ? (await workspaceAdmission.admit(atomicOwner, 0)).scope
+      ? (await (() async {
+          // A cleared install needs its synthetic server device row before the
+          // workspace can be admitted, exactly as the receipt phase does.
+          await driver.invokeMethod<String>('writeSyntheticDevice');
+          return workspaceAdmission.admit(atomicOwner, 0);
+        })()).scope
       : (await workspaceAdmission.discover())!;
   final pinned = <String, Object>{
     'owner': atomicOwner,
@@ -633,6 +638,9 @@ Future<void> emptySetupCheck(
   };
   final attempt = 'd' * 32;
   if (phase == 'empty-fresh') {
+    // First line of the phase, so an early failure can never look like a
+    // silent app start in the evidence.
+    await check('fresh_phase_started', true);
     // Cleared data: a fresh install enrolls first, then completes with no
     // reconciliation at all, which is the revision-zero owner path.
     await enrollAtomicFixture(sync, install, 'fresh_enrollment_confirmed');
