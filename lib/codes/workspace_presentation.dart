@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../organization_contract.dart';
@@ -29,9 +30,10 @@ typedef CodesWorkspaceView = ({
 
 final codesWorkspace = Provider.autoDispose
     .family<CodesWorkspaceView, ReadWorkspaceController>((ref, controller) {
-      void changed() => ref.invalidateSelf();
-      controller.addListener(changed);
-      ref.onDispose(() => controller.removeListener(changed));
+      _observeOutsideBuild(ref, (changed) {
+        controller.addListener(changed);
+        return () => controller.removeListener(changed);
+      }, deferOnlyInFrame: true);
       final signedIn = controller.signedIn;
       return (
         phase: !signedIn
@@ -66,10 +68,19 @@ final codesOrganization = Provider.autoDispose
 /// stack unwinds; this does not defer retirement or command validation.
 void _observeOutsideBuild(
   Ref ref,
-  void Function() Function(void Function()) listen,
-) {
+  void Function() Function(void Function()) listen, {
+  bool deferOnlyInFrame = false,
+}) {
   var queued = false;
   final stop = listen(() {
+    if (deferOnlyInFrame &&
+        SchedulerBinding.instance.schedulerPhase !=
+            SchedulerPhase.persistentCallbacks) {
+      // An ordinary event is immediately visible to callers reading the
+      // projection, including the signed-out or expired view.
+      if (ref.mounted) ref.invalidateSelf();
+      return;
+    }
     if (queued) return;
     queued = true;
     scheduleMicrotask(() {
