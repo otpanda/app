@@ -645,7 +645,14 @@ Future<void> emptySetupCheck(
     // reconciliation at all, which is the revision-zero owner path.
     await enrollAtomicFixture(sync, install, 'fresh_enrollment_confirmed');
     await custody.beginManualSetup(atomicOwner, attempt);
-    await check('fresh_empty_catalog', await atomicCatalogEmpty(custody));
+    final catalog = await custody.readCatalog(atomicOwner);
+    await check('fresh_empty_catalog', catalog.entries.isEmpty);
+    // Evidence for a refused completion: the epoch the catalog reports and
+    // whether the owner state is enabled, without changing either.
+    await check(
+      'fresh_catalog_epoch_${catalog.epoch}_enabled_${catalog.enabled}',
+      true,
+    );
     await custody.completeEmptyManualSetup(pinned, attempt);
     await check(
       'fresh_scope_enabled_without_keys',
@@ -876,6 +883,15 @@ void main() {
     ),
   );
   run().catchError((Object e) async {
+    // Name the failure class in the evidence, never the app's own text.
+    final kind = e is CustodyException
+        ? e.error.name
+        : e.runtimeType.toString();
+    await driver.invokeMethod('log', {
+      'label':
+          'phase_failed_${kind.toString().replaceAll(RegExp(r'[^A-Za-z0-9_]'), '_')}',
+      'ok': false,
+    });
     await driver.invokeMethod('log', {'label': 'phase_failed', 'ok': false});
   });
 }
