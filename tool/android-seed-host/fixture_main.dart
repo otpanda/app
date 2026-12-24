@@ -644,6 +644,17 @@ Future<void> emptySetupCheck(
     // Cleared data: a fresh install enrolls first, then completes with no
     // reconciliation at all, which is the revision-zero owner path.
     await enrollAtomicFixture(sync, install, 'fresh_enrollment_confirmed');
+    // The app admits and confirms the workspace inside its manual-setup flow
+    // (native_root_io: _admitWorkspace(manualSetup:) before the pull), and the
+    // host only confirms a download binding against a settled admission. A
+    // cleared install has none until this runs, so mirror the app's order.
+    final freshAdmitted = await workspaceAdmission.admit(atomicOwner, 0);
+    await check('fresh_scope_admitted', freshAdmitted.create);
+    await workspaceAdmission.confirm(freshAdmitted.scope);
+    await check(
+      'fresh_scope_confirmed',
+      freshAdmitted.scope.owner == atomicOwner,
+    );
     await custody.beginManualSetup(atomicOwner, attempt);
     final catalog = await custody.readCatalog(atomicOwner);
     await check('fresh_empty_catalog', catalog.entries.isEmpty);
