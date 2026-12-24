@@ -143,7 +143,7 @@ void main() {
   });
 
   test(
-    'atomic profile offers 20 only on the two profiled operations',
+    'atomic receiver raises only the local cap, never the wire shape',
     () async {
       final f = Fake();
       final h = SeedSyncHttp(post: f.post, atomicBatchProfile: true);
@@ -154,11 +154,7 @@ void main() {
         20,
       );
       expect(f.sent.first.$2, {'epoch': 4, 'keyId': keyId});
-      expect(f.sent.last.$2, {
-        'signature': sig,
-        'token': token,
-        'batchProfile': 'atomic-v2',
-      });
+      expect(f.sent.last.$2, {'signature': sig, 'token': token});
       final entries = List.generate(
         20,
         (i) => (
@@ -179,13 +175,30 @@ void main() {
         ephemeralKey: eph,
         entries: entries,
       );
-      expect(f.sent.last.$2['batchProfile'], 'atomic-v2');
+      expect(f.sent.last.$2.keys.toSet(), {
+        'entries',
+        'ephemeralKey',
+        'epoch',
+        'keyId',
+      });
       expect(
         utf8.encode(jsonEncode(f.sent.last.$2)).length,
         lessThanOrEqualTo(4096),
       );
+      // A profile field is not part of the server's key set and is refused
+      // before it can leave the client, on every operation.
       expect(
-        seedSyncPullRequestAllowed('batch-finish', {
+        seedSyncPullRequestAllowed('batch-begin', {
+          'entries': [],
+          'ephemeralKey': 'e',
+          'epoch': 1,
+          'keyId': 'k',
+          'batchProfile': 'atomic-v2',
+        }),
+        isFalse,
+      );
+      expect(
+        seedSyncPullRequestAllowed('snapshot-finish', {
           'token': token,
           'signature': sig,
           'batchProfile': 'atomic-v2',

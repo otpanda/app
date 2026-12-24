@@ -1263,7 +1263,15 @@ void main() {
               final ephemeral = sha256HexOfBytes(fictitiousPointBytes);
               final parsed = body == null ? null : jsonDecode(body);
               if (op == 'snapshot-finish' || op == 'batch-begin') {
-                expectSync((parsed as Map)['batchProfile'], 'atomic-v2');
+                // The atomic receiver changes only the local cap. The wire body
+                // stays exactly the server's key set, with no profile field.
+                expectSync((parsed as Map).containsKey('batchProfile'), false);
+                expectSync(
+                  (parsed as Map).keys.toSet(),
+                  op == 'snapshot-finish'
+                      ? {'signature', 'token'}
+                      : {'entries', 'ephemeralKey', 'epoch', 'keyId'},
+                );
               }
               if (op == 'batch-finish') batchDataReplies++;
               final pullReply = switch (op) {

@@ -22,7 +22,9 @@ import '../native/native_device_routes.dart' show DevicePost;
 /// here: this adapter purges and erases nothing.
 
 const seedSyncPullBase = '/v1/manage/seed-sync/';
-const seedSyncAtomicBatchProfile = 'atomic-v2';
+
+/// Largest batch this client's atomic receiver can hold. Only a local bound:
+/// the server's advertised maxBatch still governs what is requested.
 const seedSyncAtomicBatchLimit = 20;
 
 /// Exact request key sets, as the server enforces them (src/seed-sync-http.js).
@@ -41,14 +43,7 @@ const seedSyncTombstoneLimit = 200;
 bool seedSyncPullRequestAllowed(String op, Map<String, dynamic> body) {
   final keys = seedSyncPullBodyKeys[op];
   if (keys == null) return false;
-  final hasProfile = body.containsKey('batchProfile');
-  if (hasProfile &&
-      ((op != 'snapshot-finish' && op != 'batch-begin') ||
-          body['batchProfile'] != seedSyncAtomicBatchProfile)) {
-    return false;
-  }
-  if (body.length != keys.length + (hasProfile ? 1 : 0) ||
-      !keys.every(body.containsKey)) {
+  if (body.length != keys.length || !keys.every(body.containsKey)) {
     return false;
   }
   return utf8.encode(jsonEncode(body)).length <= 4096;
@@ -223,8 +218,9 @@ final class SeedSyncHttp implements SeedSyncPullApi {
   SeedSyncHttp({required this._post, this.atomicBatchProfile = false});
   final DevicePost _post;
 
-  /// Enable only with the matching atomic native receiver. Old instances keep
-  /// exact legacy request shapes and continue refusing larger replies.
+  /// Enable only with the matching atomic native receiver. It changes only this
+  /// client's local cap: the wire shape stays exactly the server's key set, and
+  /// the server's advertised maxBatch still decides how much is asked for.
   final bool atomicBatchProfile;
   int get _maximumBatch => atomicBatchProfile ? seedSyncAtomicBatchLimit : 3;
 
@@ -340,7 +336,6 @@ final class SeedSyncHttp implements SeedSyncPullApi {
   }) async {
     if (!_sig.hasMatch(signature)) throw ArgumentError('signature shape');
     final r = await _send('snapshot-finish', {
-      if (atomicBatchProfile) 'batchProfile': seedSyncAtomicBatchProfile,
       'signature': signature,
       'token': challenge.token,
     });
@@ -475,7 +470,6 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       throw ArgumentError('ephemeral key');
     }
     final r = await _send('batch-begin', {
-      if (atomicBatchProfile) 'batchProfile': seedSyncAtomicBatchProfile,
       'entries': [
         for (final e in entries)
           {'entryId': e.entryId, 'seedVersion': e.seedVersion},
