@@ -30,6 +30,10 @@ const harness = String.fromEnvironment('HARNESS');
 const phase = String.fromEnvironment('OTPANDA_LOGOUT_PHASE');
 const emptySetup = bool.fromEnvironment('OTPANDA_EMPTY_SETUP_QUALIFICATION');
 const interrupt = bool.fromEnvironment('OTPANDA_LOGOUT_TEST_INTERRUPT');
+
+/// Ordinary-build mode for the empty setup: the protected-logout fixture is
+/// switched off, so the setup runs with the wiring a normal install has.
+const emptySetupPlain = bool.fromEnvironment('OTPANDA_EMPTY_SETUP_PLAIN');
 const redirectOrigin = 'https://otpanda-api.abrahammurciano.workers.dev';
 const store = FixtureDeviceStore();
 final seed = SeedSyncChannel(MethodChannel('app.otpanda/seed-custody'));
@@ -418,7 +422,16 @@ void main() {
     expect(Platform.isAndroid, isTrue);
     expect(Uri.parse(harness).host, '127.0.0.1');
     expect(harness, apiOrigin);
-    expect(const bool.fromEnvironment('OTPANDA_LOGOUT_QUALIFICATION'), isTrue);
+    // Which build this is, as allowlisted labels, so the evidence names the
+    // fixture set instead of assuming it.
+    final bool logoutFixture = const bool.fromEnvironment(
+      'OTPANDA_LOGOUT_QUALIFICATION',
+    );
+    // ignore: avoid_print
+    print(
+      'FIXTURES ${jsonEncode({'logout_qualification': logoutFixture, 'empty_setup_plain': emptySetupPlain, 'empty_setup_qualification': emptySetup, 'atomic_offline_setup': const bool.fromEnvironment('OTPANDA_ATOMIC_OFFLINE_SETUP'), 'network_isolated': const bool.fromEnvironment('OTPANDA_LOGOUT_NETWORK_ISOLATED')})}',
+    );
+    expect(logoutFixture, isNot(emptySetupPlain));
     expect(
       const bool.fromEnvironment('OTPANDA_LOGOUT_NETWORK_ISOLATED'),
       isTrue,
