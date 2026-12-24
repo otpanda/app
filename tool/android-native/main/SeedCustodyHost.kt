@@ -275,9 +275,12 @@ object SeedCustodyHost {
             if (pending.binding != bindingDigest(binding)) return null
             return pending.takeIf { custody.matchesSettledDownloadImage(owner, binding.epoch, image) }
         }
+        // A fresh owner has no settled snapshot yet, so this reads the durable
+        // catalog itself: enabled, no entry, nothing pending, same epoch.
         private fun settledCatalogIsEmpty(binding: OfflineDownloadBinding): Boolean =
-            custody.readColdRenewalCatalog(binding.owner, binding.epoch).let {
-                it.enabled && it.entries.isEmpty() && it.pendingPurge.isEmpty()
+            custody.readCatalog(binding.owner).let {
+                it.enabled && it.epoch == binding.epoch &&
+                    it.entries.isEmpty() && it.pendingPurge.isEmpty()
             }
         private fun manualSetup(method: String, raw: Any?): ChannelReply {
             val args = raw as? Map<*, *> ?: return ChannelReply.Err("INVALID_INPUT")
