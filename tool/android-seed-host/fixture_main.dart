@@ -612,11 +612,72 @@ Future<void> receiptCheck(
   }
 }
 
+Future<void> emptySetupCheck(String phase, String install) async {
+  final custody = AndroidSeedCustody(channel: channel);
+  final scope = (await workspaceAdmission.discover())!;
+  final pinned = <String, Object>{
+    'owner': atomicOwner,
+    'install': install,
+    'device': 'device',
+    'epoch': 0,
+    'namespace': scope.namespace,
+  };
+  final attempt = 'd' * 32;
+  if (phase == 'empty-complete') {
+    await custody.beginManualSetup(atomicOwner, attempt);
+    try {
+      await custody.completeEmptyManualSetup(pinned, attempt);
+      await check('nonempty_catalog_refuses_empty_setup', false);
+    } on CustodyException {
+      await check(
+        'nonempty_catalog_refuses_empty_setup',
+        await custody.manualSetupPending(atomicOwner),
+      );
+    }
+    await custody.reconcile(
+      atomicOwner,
+      const CustodySnapshot(
+        epoch: 0,
+        revision: 2,
+        complete: true,
+        versions: {},
+      ),
+    );
+    await check(
+      'empty_catalog_before_completion',
+      await atomicCatalogEmpty(custody),
+    );
+    await custody.completeEmptyManualSetup(pinned, attempt);
+    await check(
+      'empty_scope_enabled_without_keys',
+      await custody.emptyManualSetupEnabled(pinned) &&
+          !await custody.manualSetupPending(atomicOwner) &&
+          await atomicCatalogEmpty(custody),
+    );
+  } else {
+    await check(
+      'empty_setup_survives_process_death',
+      await custody.emptyManualSetupEnabled(pinned) &&
+          !await custody.manualSetupPending(atomicOwner) &&
+          await atomicCatalogEmpty(custody),
+    );
+    await check(
+      'empty_setup_refuses_other_device',
+      !await custody.emptyManualSetupEnabled({...pinned, 'device': 'wrong'}),
+    );
+  }
+}
+
 Future<void> run() async {
   final phase = await driver.invokeMethod<String>('config');
   final sync = SeedSyncChannel(channel);
   final id = await SeedInstallId(SeedInstallIdChannelStore(channel)).get();
   await check('install_id_valid', RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(id));
+  if (phase == 'empty-complete' || phase == 'empty-reopen') {
+    await emptySetupCheck(phase!, id);
+    await check('phase_complete', true);
+    return;
+  }
   if (phase == 'receipt-create' ||
       phase == 'receipt-recover' ||
       phase == 'receipt-final') {

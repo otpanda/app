@@ -461,9 +461,21 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       if (result.outcome == SeedSyncOutcome.cancelled) {
         return NativeOfflineSetupResult.cancelled;
       }
-      if (result.outcome != SeedSyncOutcome.synced || !currentPull()) {
-        return unconfirmed;
+      if (!currentPull()) return unconfirmed;
+      if (result.outcome == SeedSyncOutcome.atomicTransferTooLarge) {
+        return NativeOfflineSetupResult.tooLarge;
       }
+      if (result.exactlyEmpty && _canVerifyEmptySetup(owner)) {
+        transfer.finishSetupPreferences();
+        await _manualSetupStore.completeEmptyManualSetup(
+          _setupNativeScope(scope, device),
+          attempt,
+        );
+        return currentPull() && _canVerifyEmptySetup(owner)
+            ? NativeOfflineSetupResult.emptyEnabled
+            : unconfirmed;
+      }
+      if (result.outcome != SeedSyncOutcome.synced) return unconfirmed;
       await offlineRuntime.refreshLocalCodes(isCurrent: currentPull);
       if (!currentPull() || !_hasGeneratedExactOfflineCodes(owner)) {
         return unconfirmed;
@@ -847,8 +859,54 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         _hasGeneratedExactOfflineCodes(owner),
   );
 
-  Future<bool?> _readOfflineSetting(String owner) =>
-      _readCodesOfflineReadiness(owner);
+  bool _canVerifyEmptySetup(String owner) =>
+      _hasLocalOfflineAuthority(owner) &&
+      offlineEnrollment.owner == owner &&
+      offlineEnrollment.confirmed &&
+      offlineEnrollment.enabled &&
+      !offlineEnrollment.eraseUnknown &&
+      offlineRuntime.hasNoManagedTotpEntries(owner);
+
+  Map<String, Object> _setupNativeScope(
+    NativeWorkspaceScope scope,
+    String device,
+  ) => {
+    'owner': scope.owner,
+    'install': scope.install,
+    'device': device,
+    'epoch': scope.epoch,
+    'namespace': scope.namespace,
+  };
+
+  Future<bool?> _readOfflineSetting(String owner) async {
+    final scope = workspace.scope, device = controller.session?.deviceId;
+    if (_atomicOfflineSetup &&
+        scope != null &&
+        device != null &&
+        _canVerifyEmptySetup(owner)) {
+      final fence = NativeAdmissionSessionFence(controller),
+          foreground = _foregroundLease();
+      final snapshot = offlineRuntime.snapshot, lock = localLock.lockGeneration;
+      try {
+        final enabled = await _manualSetupStore.emptyManualSetupEnabled(
+          _setupNativeScope(scope, device),
+        );
+        if (fence.current &&
+            foreground() &&
+            identical(workspace.scope, scope) &&
+            identical(offlineRuntime.snapshot, snapshot) &&
+            localLock.lockGeneration == lock &&
+            controller.session?.deviceId == device &&
+            _canVerifyEmptySetup(owner)) {
+          return enabled ? true : null;
+        }
+      } catch (_) {
+        /* Missing native proof is not an enabled preference. */
+      }
+      return null;
+    }
+    return _readCodesOfflineReadiness(owner);
+  }
 
   Future<bool?> _readCodesOfflineReadiness(String owner) async {
     final scope = workspace.scope;

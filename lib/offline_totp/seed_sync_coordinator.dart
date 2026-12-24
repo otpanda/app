@@ -30,6 +30,25 @@ import 'seed_sync_http.dart';
 ///    native batch handle is abandoned (finish is best-effort cleanup only), and
 ///    the next run starts again from a fresh snapshot and a fresh custody read.
 
+const seedSyncAtomicHandleLimit = 4; // SeedSyncChannelHandler.MAX_HANDLES
+
+/// The server charges a batch in units of the legacy three-key maximum and
+/// allows 12 units per key per minute. One atomic transfer must fit in that
+/// window, or a later batch would be refused after the earlier ones were paid
+/// for. A larger atomic transfer needs its own reviewed budget design.
+const seedSyncAtomicBudgetUnits = 12;
+
+/// Units one all-or-nothing transfer of [missing] keys costs at [size] keys a
+/// batch: ceil(n/3) each, the same weighting the server applies.
+int seedSyncAtomicUnits(int missing, int size) {
+  var units = 0;
+  for (var left = missing; left > 0; left -= size) {
+    final n = left < size ? left : size;
+    units += (n + 2) ~/ 3;
+  }
+  return units;
+}
+
 enum SeedSyncOutcome {
   /// The owner stopped this manual attempt before the save was dispatched.
   cancelled,
@@ -46,6 +65,9 @@ enum SeedSyncOutcome {
   /// The server snapshot is revision 0 with no entries: nothing is authorized,
   /// custody was not touched (it refuses revision 0).
   emptyOwner,
+
+  /// The exact missing set needs more buffered handles than one atomic save allows.
+  atomicTransferTooLarge,
 
   /// No confirmed enrollment for this owner (none, or prepared/signed only).
   notEnrolled,
@@ -123,6 +145,7 @@ final class SeedSyncResult {
     this.superseded = const [],
     this.pendingPurge = const [],
     this.unprovisionable = const [],
+    this.exactlyEmpty = false,
     List<SeedSyncEntryResult> entries = const [],
   }) : entries = List.unmodifiable(entries);
   final SeedSyncOutcome outcome;
@@ -130,6 +153,10 @@ final class SeedSyncResult {
   /// Revision of the snapshot custody applied, when it did.
   final int? revision;
   final List<String> removed, superseded, pendingPurge;
+
+  /// Proven empty by the exact complete, supported server snapshot. This is
+  /// a successful setup-without-keys condition, never proof of local code use.
+  final bool exactlyEmpty;
 
   /// Needed by custody but the server listed them as unsupported or not at all.
   final List<String> unprovisionable;
@@ -549,6 +576,7 @@ final class SeedSyncCoordinator {
     final atomic = bridge is SeedSyncAtomicNative ? bridge : null;
     final buffered = <SeedSyncBufferedBatch>[];
     SeedSyncOutcome? stopped;
+    var exactlyEmpty = false;
     try {
       transfer?._check();
       // 1. Fresh signed snapshot.
@@ -583,15 +611,26 @@ final class SeedSyncCoordinator {
       );
       final deviceId = challenge.deviceId;
       revision = snapshot.revision;
+      exactlyEmpty =
+          snapshot.complete &&
+          snapshot.entries.isEmpty &&
+          snapshot.unsupported.isEmpty;
 
       // 2. Apply to custody before any pull.
       await _check(scope, pinned);
       transfer?._check();
       if (snapshot.revision == 0) {
-        if (snapshot.entries.isNotEmpty || snapshot.tombstones.isNotEmpty) {
+        if (!snapshot.complete ||
+            snapshot.entries.isNotEmpty ||
+            snapshot.unsupported.isNotEmpty ||
+            snapshot.tombstones.isNotEmpty) {
           throw _Stop(SeedSyncOutcome.serverMalformed);
         }
-        return SeedSyncResult(SeedSyncOutcome.emptyOwner, revision: 0);
+        return SeedSyncResult(
+          SeedSyncOutcome.emptyOwner,
+          revision: 0,
+          exactlyEmpty: true,
+        );
       }
       ReconcileResult reconciled;
       try {
@@ -655,6 +694,20 @@ final class SeedSyncCoordinator {
         1,
         atomic == null ? 3 : seedSyncAtomicBatchLimit,
       );
+      // Reconcile still applies immediate revocations, but never begin an
+      // encrypted download that cannot fit in one native publication.
+      final tooLarge =
+          pull.length > size * seedSyncAtomicHandleLimit ||
+          seedSyncAtomicUnits(pull.length, size) > seedSyncAtomicBudgetUnits;
+      if (atomic != null && tooLarge) {
+        return SeedSyncResult(
+          SeedSyncOutcome.atomicTransferTooLarge,
+          revision: revision,
+          removed: removed,
+          superseded: superseded,
+          pendingPurge: pendingPurge,
+        );
+      }
       transfer?._publish(SeedSyncDownloadStage.downloading, 0, pull.length);
       for (var i = 0; i < pull.length && stopped == null; i += size) {
         final end = i + size < pull.length ? i + size : pull.length;
@@ -763,6 +816,7 @@ final class SeedSyncCoordinator {
     return SeedSyncResult(
       clean ? SeedSyncOutcome.synced : SeedSyncOutcome.partial,
       revision: revision,
+      exactlyEmpty: clean && exactlyEmpty,
       removed: removed,
       superseded: superseded,
       pendingPurge: pendingPurge,

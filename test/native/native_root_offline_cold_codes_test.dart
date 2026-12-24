@@ -21,6 +21,7 @@ import 'package:otpanda_client/offline_totp/durable_workspace_edits.dart';
 import 'package:otpanda_client/offline_totp/encrypted_workspace_database.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_cache.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
+import 'package:otpanda_client/offline_totp/native_offline_workspace_runtime.dart';
 import 'package:otpanda_client/offline_totp/pending_add_store.dart';
 import 'package:otpanda_client/offline_totp/otp_account.dart';
 import 'package:otpanda_client/offline_totp/seed_sync_http.dart'
@@ -112,6 +113,7 @@ void main() {
     'binding-after-enrollment',
     'binding-after-enrollment-atomic-cancel',
     'binding-after-enrollment-atomic-success',
+    'binding-after-enrollment-atomic-empty',
     'binding-after-enrollment-atomic-recover-committed',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
@@ -181,8 +183,11 @@ void main() {
       final atomicCancel = action == 'binding-after-enrollment-atomic-cancel';
       final atomicRecovery =
           action == 'binding-after-enrollment-atomic-recover-committed';
+      final atomicEmpty = action == 'binding-after-enrollment-atomic-empty';
       final atomicSuccess =
-          atomicRecovery || action == 'binding-after-enrollment-atomic-success';
+          atomicRecovery ||
+          atomicEmpty ||
+          action == 'binding-after-enrollment-atomic-success';
       final atomicSetup = atomicSuccess || atomicCancel;
       final committedReplyGate = Completer<void>();
       final fictitiousPointBytes = [4, ...List.filled(64, 1)];
@@ -197,6 +202,7 @@ void main() {
           recoveryCompletes = 0,
           snapshotRequests = 0;
       String? markerAttempt, stagedAttempt;
+      var emptyEnabled = false, emptyCompletions = 0;
       final staleLocalProof = action.contains('-stale-local-proof');
       final postBindDenied = action.endsWith('-local-proof-denied');
       final staleOffBinding = Completer<void>();
@@ -304,7 +310,8 @@ void main() {
         epoch: 0,
         savedAtMs: DateTime.now().millisecondsSinceEpoch,
         entries: [
-          const ManagedEntry(entry, 'Synthetic service', '', true, true),
+          if (!atomicEmpty)
+            const ManagedEntry(entry, 'Synthetic service', '', true, true),
           if (cachedOrder)
             const ManagedEntry('ranked', 'Frequent service', '', true, true),
           if (focus &&
@@ -698,6 +705,21 @@ void main() {
             manualPending = true;
             if (atomicCancel) await setupBeginGate.future;
             return true;
+          case 'manualSetupEmptyEnabled' when atomicEmpty:
+          case 'manualSetupEmptyComplete' when atomicEmpty:
+            final args = call.arguments as Map;
+            expectSync(args['owner'], owner);
+            expectSync(args['install'], install);
+            expectSync(args['epoch'], 0);
+            expectSync(args['device'], 'DEV');
+            expectSync(args['namespace'], scope()['namespace']);
+            if (call.method == 'manualSetupEmptyEnabled') return emptyEnabled;
+            expectSync(args['attempt'], markerAttempt);
+            expect(manualPending, isTrue);
+            manualPending = false;
+            emptyEnabled = true;
+            emptyCompletions++;
+            return true;
           case 'manualSetupRecover' when atomicSetup:
           case 'manualSetupRecoverComplete' when atomicSetup:
             final args = call.arguments as Map;
@@ -731,7 +753,9 @@ void main() {
             return {
               'removed': [],
               'superseded': [],
-              'needsProvision': [if (stagedAttempt == null) entry],
+              'needsProvision': [
+                if (stagedAttempt == null && !atomicEmpty) entry,
+              ],
               'pendingPurge': [],
             };
           case 'syncCommitCompleteDownload' when atomicSuccess:
@@ -1138,12 +1162,13 @@ void main() {
             final body = switch (path) {
               '/v1/manage/entries' => {
                 'entries': [
-                  {
-                    'entry_id': entry,
-                    'label': 'Synthetic service',
-                    'service_id': 'custom-totp',
-                    'capabilities': {'manage': true},
-                  },
+                  if (!atomicEmpty)
+                    {
+                      'entry_id': entry,
+                      'label': 'Synthetic service',
+                      'service_id': 'custom-totp',
+                      'capabilities': {'manage': true},
+                    },
                   if (focus &&
                       !atomicSuccess &&
                       !refocusRollover &&
@@ -1248,17 +1273,18 @@ void main() {
                 },
                 'snapshot-finish' => {
                   ...binding,
-                  'revision': 1,
+                  'revision': atomicEmpty ? 0 : 1,
                   'complete': true,
                   'maxBatch': 20,
                   'entries': [
-                    {
-                      'entryId': entry,
-                      'seedVersion': 1,
-                      'algorithm': 'SHA-1',
-                      'digits': 6,
-                      'period': 30,
-                    },
+                    if (!atomicEmpty)
+                      {
+                        'entryId': entry,
+                        'seedVersion': 1,
+                        'algorithm': 'SHA-1',
+                        'digits': 6,
+                        'period': 30,
+                      },
                   ],
                   'unsupported': [],
                   'tombstones': [],
@@ -1459,7 +1485,10 @@ void main() {
 
         await settle();
         expect(session.phase, NativeSessionPhase.signedIn);
-        expect(find.text('Synthetic service'), findsOneWidget);
+        expect(
+          find.text('Synthetic service'),
+          atomicEmpty ? findsNothing : findsOneWidget,
+        );
         expect(
           bindingCalls,
           greaterThan(0),
@@ -1509,6 +1538,41 @@ void main() {
           expect(snapshotRequests, priorSnapshots);
           expect(manualPending, isTrue);
           expect(setupCompletes, 0);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        if (atomicEmpty) {
+          expect(emptyCompletions, 1);
+          expect(manualPending, isFalse);
+          expect(batchDataReplies, 0);
+          expect(finalWrites, 0);
+          expect(
+            find.text(
+              'Offline setup is on. There are no authenticator codes to download yet.',
+            ),
+            findsOneWidget,
+          );
+          await t.tap(find.text('Close'));
+          await settle();
+          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          final dynamic boot = t.state(find.byWidget(liveRoot));
+          expect(
+            (boot.offlineRuntime as NativeOfflineWorkspaceRuntime)
+                .hasGeneratedOfflineCodes(owner),
+            isFalse,
+          );
+          expect(find.text('Works offline'), findsNothing);
+          await t.pumpWidget(const SizedBox.shrink());
+          await settle();
+          await t.pumpWidget(root());
+          await settle();
+          await t.tap(find.byTooltip('Account & security'));
+          await settle();
+          await t.tap(find.text('Account & security'));
+          await settle();
+          expect(t.widget<SwitchListTile>(tile).value, isTrue);
+          expect(emptyCompletions, 1);
           await t.pumpWidget(const SizedBox.shrink());
           return;
         }

@@ -5,7 +5,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../offline_totp/seed_sync_coordinator.dart';
 
-enum NativeOfflineSetupResult { ready, cancelled, unconfirmed }
+enum NativeOfflineSetupResult {
+  ready,
+  emptyEnabled,
+  cancelled,
+  unconfirmed,
+  tooLarge,
+}
 
 typedef NativeOfflineSetupWork = Future<NativeOfflineSetupResult> Function(
   SeedSyncTransfer transfer,
@@ -20,18 +26,21 @@ Future<NativeOfflineSetupResult?> showNativeOfflineSetupDialog(
   builder: (context) => ProviderScope(child: _OfflineSetupDialog(run: run)),
 );
 
-typedef _SetupState = ({SeedSyncDownloadProgress? progress, bool failed});
+typedef _SetupState = ({
+  SeedSyncDownloadProgress? progress,
+  NativeOfflineSetupResult? terminal,
+});
 
 class _SetupPresentation extends Notifier<_SetupState> {
   @override
-  _SetupState build() => (progress: null, failed: false);
+  _SetupState build() => (progress: null, terminal: null);
 
   void update(SeedSyncDownloadProgress progress) {
-    if (ref.mounted) state = (progress: progress, failed: false);
+    if (ref.mounted) state = (progress: progress, terminal: null);
   }
 
-  void failed() {
-    if (ref.mounted) state = (progress: null, failed: true);
+  void showResult(NativeOfflineSetupResult result) {
+    if (ref.mounted) state = (progress: null, terminal: result);
   }
 }
 
@@ -70,8 +79,10 @@ class _OfflineSetupDialogState extends ConsumerState<_OfflineSetupDialog> {
       // A lost response is not proof that the write failed or succeeded.
     }
     if (!mounted || _transfer.cancelled) return;
-    if (result == NativeOfflineSetupResult.unconfirmed) {
-      ref.read(_state.notifier).failed();
+    if (result == NativeOfflineSetupResult.unconfirmed ||
+        result == NativeOfflineSetupResult.emptyEnabled ||
+        result == NativeOfflineSetupResult.tooLarge) {
+      ref.read(_state.notifier).showResult(result);
     } else {
       Navigator.of(context).pop(result);
     }
@@ -94,7 +105,12 @@ class _OfflineSetupDialogState extends ConsumerState<_OfflineSetupDialog> {
         stage == SeedSyncDownloadStage.downloading &&
         total != null &&
         total > 0;
-    final status = state.failed
+    final terminal = state.terminal;
+    final status = terminal == NativeOfflineSetupResult.emptyEnabled
+        ? 'Offline setup is on. There are no authenticator codes to download yet.'
+        : terminal == NativeOfflineSetupResult.tooLarge
+        ? 'This setup needs more keys than the current download can handle. No new offline keys were saved.'
+        : terminal == NativeOfflineSetupResult.unconfirmed
         ? "Couldn't confirm offline setup. Check the switch before trying again."
         : switch (stage) {
             SeedSyncDownloadStage.downloading when receiving =>
@@ -115,7 +131,7 @@ class _OfflineSetupDialogState extends ConsumerState<_OfflineSetupDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Semantics(liveRegion: true, child: Text(status)),
-            if (!state.failed) ...[
+            if (terminal == null) ...[
               const SizedBox(height: 16),
               LinearProgressIndicator(
                 value: receiving ? (received / total).clamp(0.0, 1.0) : null,
@@ -125,11 +141,9 @@ class _OfflineSetupDialogState extends ConsumerState<_OfflineSetupDialog> {
           ],
         ),
         actions: [
-          if (state.failed)
+          if (terminal != null)
             TextButton(
-              onPressed: () =>
-                  Navigator.of(context)
-                      .pop(NativeOfflineSetupResult.unconfirmed),
+              onPressed: () => Navigator.of(context).pop(terminal),
               child: const Text('Close'),
             )
           else

@@ -217,10 +217,13 @@ object SeedCustodyHost {
             fun text() = if (image == null) "pending $attempt\n" else "writing $attempt $binding $image\n"
         }
         private fun manualSetupName(owner: String) = "${ownerKey(owner)}.setup"
+        private fun manualReadText(owner: String): String? =
+            CustodyStateFiles.readSettledAtomicPrimary(manualSetupDir, manualSetupName(owner), 256)?.toString(Charsets.UTF_8)
+        private fun emptyBinding(text: String): String? =
+            text.removePrefix("empty ").removeSuffix("\n").takeIf { digestFormat.matches(it) && text == "empty $it\n" }
         private fun manualRead(owner: String): ManualSetup? {
-            val raw = CustodyStateFiles.readSettledAtomicPrimary(manualSetupDir, manualSetupName(owner), 256) ?: return null
-            val text = raw.toString(Charsets.UTF_8)
-            if (text == "complete\n") return null
+            val text = manualReadText(owner) ?: return null
+            if (text == "complete\n" || emptyBinding(text) != null) return null
             val parts = text.removeSuffix("\n").split(' ')
             val pending = when {
                 parts.size == 2 && parts[0] == "pending" -> ManualSetup(parts[1])
@@ -231,10 +234,11 @@ object SeedCustodyHost {
             if (!attemptFormat.matches(pending.attempt) || pending.text() != text) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
             return pending
         }
-        private fun manualWrite(owner: String, state: ManualSetup?) {
+        private fun manualWrite(owner: String, state: ManualSetup?) = manualWriteText(owner, state?.text() ?: "complete\n")
+        private fun manualWriteText(owner: String, text: String) {
             if (!(manualSetupDir.isDirectory || manualSetupDir.mkdirs())) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
             val file = AtomicFile(File(manualSetupDir, manualSetupName(owner)))
-            val bytes = (state?.text() ?: "complete\n").toByteArray(Charsets.UTF_8)
+            val bytes = text.toByteArray(Charsets.UTF_8)
             val writer = file.startWrite()
             try { writer.write(bytes); file.finishWrite(writer) }
             catch (e: Exception) { file.failWrite(writer); throw e }
@@ -252,9 +256,7 @@ object SeedCustodyHost {
             if (marker?.attempt != attempt || marker.image != null) throw CustodyFailure(CustodyError.DENIED)
             manualWrite(binding.owner, ManualSetup(attempt, bindingDigest(binding), image))
         }
-        private fun recoverableSetup(owner: String, args: Map<*, *>): ManualSetup? {
-            val pending = manualRead(owner) ?: return null
-            val image = pending.image ?: return null
+        private fun confirmedDownloadBinding(owner: String, args: Map<*, *>): OfflineDownloadBinding? {
             val install = args["install"] as? String ?: throw CustodyFailure(CustodyError.INVALID_INPUT)
             val device = args["device"] as? String ?: throw CustodyFailure(CustodyError.INVALID_INPUT)
             val epoch = when (val v = args["epoch"]) { is Int -> v.toLong(); is Long -> v; else -> throw CustodyFailure(CustodyError.INVALID_INPUT) }
@@ -264,9 +266,19 @@ object SeedCustodyHost {
             if (scope.namespace != args["namespace"]) return null
             val journal = syncCore.settledEnrollmentJournal(owner) ?: return null
             if (journal.phase != "confirmed" || journal.installId != install) return null
-            if (pending.binding != bindingDigest(OfflineDownloadBinding(owner, install, device, journal.keyId, journal.generation, epoch))) return null
-            return pending.takeIf { custody.matchesSettledDownloadImage(owner, epoch, image) }
+            return OfflineDownloadBinding(owner, install, device, journal.keyId, journal.generation, epoch)
         }
+        private fun recoverableSetup(owner: String, args: Map<*, *>): ManualSetup? {
+            val pending = manualRead(owner) ?: return null
+            val image = pending.image ?: return null
+            val binding = confirmedDownloadBinding(owner, args) ?: return null
+            if (pending.binding != bindingDigest(binding)) return null
+            return pending.takeIf { custody.matchesSettledDownloadImage(owner, binding.epoch, image) }
+        }
+        private fun settledCatalogIsEmpty(binding: OfflineDownloadBinding): Boolean =
+            custody.readColdRenewalCatalog(binding.owner, binding.epoch).let {
+                it.enabled && it.entries.isEmpty() && it.pendingPurge.isEmpty()
+            }
         private fun manualSetup(method: String, raw: Any?): ChannelReply {
             val args = raw as? Map<*, *> ?: return ChannelReply.Err("INVALID_INPUT")
             val owner = (args["owner"] as? String)?.takeIf(::validCustodyId) ?: return ChannelReply.Err("INVALID_INPUT")
@@ -280,7 +292,13 @@ object SeedCustodyHost {
                 if (args.keys != scopeFields) return ChannelReply.Err("INVALID_INPUT")
                 return ChannelReply.Ok(recoverableSetup(owner, args)?.attempt)
             }
-            if (args.keys != (if (method == "manualSetupRecoverComplete") scopeFields + "attempt" else setOf("owner", "attempt")))
+            if (method == "manualSetupEmptyEnabled") {
+                if (args.keys != scopeFields) return ChannelReply.Err("INVALID_INPUT")
+                val recorded = manualReadText(owner)?.let(::emptyBinding) ?: return ChannelReply.Ok(false)
+                val binding = confirmedDownloadBinding(owner, args) ?: return ChannelReply.Ok(false)
+                return ChannelReply.Ok(recorded == bindingDigest(binding) && settledCatalogIsEmpty(binding))
+            }
+            if (args.keys != (if (method in setOf("manualSetupRecoverComplete", "manualSetupEmptyComplete")) scopeFields + "attempt" else setOf("owner", "attempt")))
                 return ChannelReply.Err("INVALID_INPUT")
             val attempt = (args["attempt"] as? String)?.takeIf(attemptFormat::matches) ?: return ChannelReply.Err("INVALID_INPUT")
             when (method) {
@@ -289,6 +307,13 @@ object SeedCustodyHost {
                     // including an unreadable one. It only denies passive
                     // work. A passive read may never repair or replace it.
                     manualWrite(owner, ManualSetup(attempt))
+                }
+                "manualSetupEmptyComplete" -> {
+                    val pending = manualRead(owner)
+                    if (pending?.attempt != attempt || pending.image != null) return ChannelReply.Err("METADATA_UNAVAILABLE")
+                    val binding = confirmedDownloadBinding(owner, args) ?: return ChannelReply.Err("DENIED")
+                    if (!settledCatalogIsEmpty(binding)) return ChannelReply.Err("DENIED")
+                    manualWriteText(owner, "empty ${bindingDigest(binding)}\n")
                 }
                 "manualSetupComplete", "manualSetupRecoverComplete" -> {
                     val pending = if (method == "manualSetupRecoverComplete") recoverableSetup(owner, args) else manualRead(owner)
@@ -300,7 +325,8 @@ object SeedCustodyHost {
         }
 
         fun handle(method: String, args: Any?): ChannelReply = when (method) {
-            "manualSetupPending", "manualSetupBegin", "manualSetupComplete", "manualSetupRecover", "manualSetupRecoverComplete" -> manualSetup(method, args)
+            "manualSetupPending", "manualSetupBegin", "manualSetupComplete", "manualSetupRecover", "manualSetupRecoverComplete",
+            "manualSetupEmptyEnabled", "manualSetupEmptyComplete" -> manualSetup(method, args)
             else -> if (method.startsWith("sync")) sync.handle(method, args) else custodyChannel.handle(method, args)
         }
     }

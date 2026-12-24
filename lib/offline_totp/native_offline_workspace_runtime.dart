@@ -962,6 +962,16 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
         requiredEntries.keys.every(generated.contains);
   }
 
+  /// A mounted owner projection can confirm there is no eligible entry to
+  /// prepare. This is separate from local code generation and cannot set a badge.
+  bool hasNoManagedTotpEntries(String owner) {
+    final saved = snapshot;
+    return saved != null &&
+        saved.ownerId == owner &&
+        canPresentOrEdit &&
+        !saved.entries.any((entry) => entry.manage && entry.totp);
+  }
+
   /// Invalidate a previous generated display after a conclusive negative from
   /// the same admitted projection, not from an unavailable catalog or old scope.
   void invalidateGeneratedOfflineCodes(

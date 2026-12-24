@@ -429,6 +429,60 @@ class AtomicRig {
 bool noForbidden(Rig r) => !r.ev.any((e) => e.startsWith('FORBIDDEN'));
 
 void main() {
+  test('81 missing keys refuse before any batch but apply immediate reconciliation', () async {
+    final r = AtomicRig();
+    final ids = List.generate(81, (i) => 'e${i + 10}');
+    r.custody.need = ids;
+    r.api.snapshot = snap([for (final id in ids) se(id, 1)], maxBatch: 20);
+    final result = await r.engine.sync(scope, transfer: SeedSyncTransfer());
+    expect(result.outcome, SeedSyncOutcome.atomicTransferTooLarge);
+    expect(r.log.events, contains('reconcile'));
+    expect(r.api.requested, isEmpty);
+    expect(r.native.commits, isEmpty);
+    expect(r.native.opened, isEmpty);
+  });
+
+  test(
+    'the whole atomic transfer must fit the server per-key budget',
+    () async {
+      for (final (missing, ok) in [
+        (35, true),
+        (36, false),
+        (60, false),
+        (81, false),
+      ]) {
+        final r = AtomicRig();
+        final ids = List.generate(missing, (i) => 'e${i + 10}');
+        r.custody.need = ids;
+        r.api.snapshot = snap([for (final id in ids) se(id, 1)], maxBatch: 20);
+        final result = await r.engine.sync(scope);
+        expect(
+          result.outcome,
+          ok ? SeedSyncOutcome.synced : SeedSyncOutcome.atomicTransferTooLarge,
+          reason: '$missing keys',
+        );
+        expect(r.api.requested.isEmpty, !ok);
+      }
+      // 20 + 15 is 7 + 5 units, the executed boundary; 20 + 16 is 7 + 6.
+      expect(seedSyncAtomicUnits(35, 20), 12);
+      expect(seedSyncAtomicUnits(36, 20), 13);
+      expect(seedSyncAtomicUnits(15, 20), 5);
+    },
+  );
+
+  test(
+    'complete empty current snapshot explicitly succeeds without a download',
+    () async {
+      final r = AtomicRig();
+      r.custody.need = [];
+      r.api.snapshot = snap([], revision: 9);
+      final result = await r.engine.sync(scope);
+      expect(result.outcome, SeedSyncOutcome.synced);
+      expect(result.exactlyEmpty, isTrue);
+      expect(r.api.requested, isEmpty);
+      expect(r.native.commits, isEmpty);
+    },
+  );
   test(
     'a 15-key atomic setup uses one data reply and one local commit',
     () async {
@@ -808,6 +862,7 @@ void main() {
     r.api.snapshot = snap([], revision: 0);
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.emptyOwner);
+    expect(res.exactlyEmpty, isTrue);
     expect(r.ev.contains('reconcile'), isFalse);
     r.api.snapshot = snap([se('a', 1)], revision: 0);
     final bad = await r.run();

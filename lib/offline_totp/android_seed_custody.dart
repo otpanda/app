@@ -134,6 +134,25 @@ final class AndroidSeedCustody implements NativeSeedCustody {
     }
   }
 
+  Future<bool> emptyManualSetupEnabled(Map<String, Object> scope) async {
+    final value = await _call('manualSetupEmptyEnabled', scope);
+    if (value is! bool) _invalid();
+    return value;
+  }
+
+  Future<void> completeEmptyManualSetup(
+    Map<String, Object> scope,
+    String attempt,
+  ) async {
+    if (await _call('manualSetupEmptyComplete', {
+          ...scope,
+          'attempt': attempt,
+        }) !=
+        true) {
+      _invalid();
+    }
+  }
+
   int _number(Object? v, {int min = 0, int max = custodyMaxSafeInt}) {
     if (v is! int || v < min || v > max) _invalid();
     return v;

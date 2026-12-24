@@ -258,7 +258,9 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       if (runSetup != null) {
         await showNativeOfflineSetupDialog(context, (transfer) async {
           final result = await runSetup(transfer);
-          if (result != NativeOfflineSetupResult.ready || transfer.cancelled) {
+          if ((result != NativeOfflineSetupResult.ready &&
+                  result != NativeOfflineSetupResult.emptyEnabled) ||
+              transfer.cancelled) {
             return result;
           }
           bool current() =>
@@ -276,7 +278,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
           }
           final checked = ref.read(proof).value;
           return checked?.owner == owner && checked?.ready == true
-              ? NativeOfflineSetupResult.ready
+              ? result
               : NativeOfflineSetupResult.unconfirmed;
         });
         return;
