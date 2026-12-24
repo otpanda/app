@@ -1,0 +1,33 @@
+name: Capture #486 sign-out notice render
+on:
+  push:
+    branches: [fix/486-signout-notice-placement]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: bash tool/bootstrap.sh
+      - name: Render the page with the sign-out result
+        run: flutter test test/settings_signout_pending_test.dart --dart-define=CAPTURE_486=true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render-486
+          path: render-out
+          retention-days: 3

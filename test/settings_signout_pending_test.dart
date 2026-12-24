@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -250,4 +253,35 @@ void main() {
     expect(bridge.status, 'restored');
     expect(find.textContaining('You are still signed in'), findsOneWidget);
   });
+
+  // Capture-only: writes the rendered page to a PNG so the placement can be
+  // inspected. Runs only with --dart-define=CAPTURE_486=true.
+  if (const bool.fromEnvironment('CAPTURE_486')) {
+    testWidgets('capture: sign-out result renders in Devices & sessions', (
+      t,
+    ) async {
+      final bridge = _ScopedPendingBridge();
+      await pump(t, bridge, navigation: 'settings');
+      await _signOut(t);
+      await t.tap(find.text('Sign out and lose them'));
+      await t.pump();
+      bridge.reply.complete(ScopedSignOutResult.complete);
+      await t.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('devices-section')),
+          matching: find.text('Signed out.'),
+        ),
+        findsOneWidget,
+      );
+      final layer = t.binding.renderView.debugLayer! as OffsetLayer;
+      final image = await layer.toImage(t.binding.renderView.paintBounds);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      final out = File('render-out/486-devices-signout.png')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(data!.buffer.asUint8List());
+      // ignore: avoid_print
+      print('CAPTURE_WRITTEN ${out.path}');
+    });
+  }
 }
