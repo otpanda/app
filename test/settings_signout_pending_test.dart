@@ -96,19 +96,20 @@ void main() {
         expect(bridge.attempts, 0);
         bridge.reply.complete(outcome);
         await t.pumpAndSettle();
-        if (outcome == ScopedSignOutResult.unconfirmed) {
-          expect(
-            find.text(
-              'Could not confirm sign-out. Your offline copy was kept.',
-            ),
-            findsOneWidget,
-          );
-        } else {
-          expect(
-            find.text('Signed out. Local cleanup is still pending.'),
-            findsOneWidget,
-          );
-        }
+        final resultText = outcome == ScopedSignOutResult.unconfirmed
+            ? 'Could not confirm sign-out. Your offline copy was kept.'
+            : 'Signed out. Local cleanup is still pending.';
+        expect(find.text(resultText), findsOneWidget);
+        // The result belongs next to the section it came from, not at the top
+        // of the page above Protection.
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('devices-section')),
+            matching: find.text(resultText),
+          ),
+          findsOneWidget,
+          reason: 'sign-out result renders inside Devices & sessions',
+        );
       },
     );
   }
