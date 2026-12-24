@@ -468,6 +468,10 @@ void main() {
           () async => usable(false) ? true : null,
           'usable Off switch on empty synthetic account',
         );
+        final dynamic setupBefore = t.state(
+          find.byWidget(t.widget<RepaintBoundary>(find.byKey(_picture)).child!),
+        );
+        final int setupBeforeId = identityHashCode(setupBefore);
         await t.tap(toggle.hitTestable());
         await visible(t, find.text('Setting up offline codes'));
         await appEvidence(t, 'empty-setup-flow');
@@ -491,6 +495,13 @@ void main() {
         final dynamic setupEnrollment = setupBoot.offlineEnrollment;
         final String? setupOwner = setupEnrollment.owner as String?;
         final dynamic setupRuntime = setupBoot.offlineRuntime;
+        SeedEnrollmentJournal? setupJournal;
+        try {
+          if (setupOwner != null) {
+            setupJournal = await (setupEnrollment.sync as dynamic)
+                .enrollmentJournal(setupOwner) as SeedEnrollmentJournal?;
+          }
+        } catch (_) {}
         // ignore: avoid_print
         print('SETUP_TERMINAL ${jsonEncode({
           'visible_outcome': outcome == expected ? 'empty_enabled' : 'other',
@@ -506,6 +517,10 @@ void main() {
               ? false
               : (setupRuntime as NativeOfflineWorkspaceRuntime)
                   .hasNoManagedTotpEntries(setupOwner),
+          'same_root': identityHashCode(setupBoot) == setupBeforeId,
+          'journal_phase': setupJournal?.phase.name,
+          'journal_matches_owner': setupJournal != null,
+          'enrollment_message': setupEnrollment.message,
         })}');
         expect(outcome, expected);
         await appEvidence(t, 'empty-setup-outcome');
