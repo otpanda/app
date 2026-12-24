@@ -61,6 +61,74 @@ void main() {
     return runtime;
   }
 
+  test('the offline tag needs generated codes, not a usable catalog', () async {
+    final custody = FakeSeedCustody();
+    final (runtime, path) = fixture('positive-only-badge-');
+    await runtime.open(
+      keys: FakeSecretStore(),
+      custody: custody,
+      namespace: 'fixture',
+      path: path,
+      owner: owner,
+      install: install,
+      epoch: 0,
+      admittedFreshWorkspace: true,
+      stillLocallyUnlocked: () => true,
+    );
+    runtime.publishAuthenticated(
+      NativeWorkspaceSnapshot(
+        ownerId: owner,
+        installId: install,
+        epoch: 0,
+        savedAtMs: 1797400000000,
+        entries: const [
+          ManagedEntry('a', 'S', '', true, true),
+          ManagedEntry('b', 'S', '', true, true),
+        ],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      ),
+    );
+    await custody.enableOwner(owner, epoch: 0);
+    Future<void> provision(String id) => custody.provision(
+      ownerId: owner,
+      entryId: id,
+      seedVersion: 1,
+      algorithm: OtpAlgorithm.sha1,
+      digits: 6,
+      period: 30,
+      seed: Uint8List.fromList(List<int>.generate(20, (i) => i + 7)),
+      epoch: 0,
+    );
+    await provision('a');
+    await provision('b');
+    // A usable catalog is not the claim: nothing has been generated here yet.
+    expect(await runtime.catalogOfflineReadiness(owner), isTrue);
+    expect(runtime.hasGeneratedOfflineCodes(owner), isFalse);
+    // Complete local generation is.
+    await runtime.refreshLocalCodes();
+    expect(runtime.hasGeneratedOfflineCodes(owner), isTrue);
+    // Losing a key clears the claim on the next read, without a server reply.
+    await custody.delete(owner, 'b', seedVersion: 1);
+    await runtime.refreshLocalCodes();
+    expect(runtime.hasGeneratedOfflineCodes(owner), isFalse);
+    // An empty account never claims the tag.
+    runtime.publishAuthenticated(
+      NativeWorkspaceSnapshot(
+        ownerId: owner,
+        installId: install,
+        epoch: 0,
+        savedAtMs: 1797400000000,
+        entries: const [],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      ),
+    );
+    expect(runtime.hasGeneratedOfflineCodes(owner), isFalse);
+  });
+
   test('trivially ready when no managed TOTP entries exist', () async {
     final runtime = await open(entries: const []);
     expect(await runtime.hasUsableSeeds(owner), true);

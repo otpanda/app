@@ -1374,6 +1374,100 @@ void main() {
           expect(checkedBinding, isTrue);
           expect(t.widget<SwitchListTile>(tile).value, isTrue);
           expect(find.text('Works offline'), findsOneWidget);
+          // Positive-only: drop the entry, then restore it, with Settings still
+          // mounted. The tag follows the local proof, not the server row.
+          NativeWorkspaceSnapshot published(List<ManagedEntry> entries) =>
+              NativeWorkspaceSnapshot(
+                ownerId: owner,
+                installId: install,
+                epoch: 0,
+                savedAtMs: DateTime.now().millisecondsSinceEpoch,
+                entries: entries,
+                codes: const [],
+                sources: const [],
+                unassigned: const [],
+              );
+          final shots = Platform.environment['OTP580_BADGE_SHOTS'];
+          Future<void> shot(String name) async {
+            if (shots == null) return;
+            final boundary = t.renderObject<RenderRepaintBoundary>(
+              find.byType(RepaintBoundary).first,
+            );
+            final bytes = await t.runAsync(() async {
+              final image = await boundary.toImage();
+              try {
+                return (await image.toByteData(format: ui.ImageByteFormat.png))!
+                    .buffer
+                    .asUint8List();
+              } finally {
+                image.dispose();
+              }
+            });
+            if (bytes != null) File('$shots/$name.png').writeAsBytesSync(bytes);
+          }
+
+          final holdCodes = Completer<void>();
+          heldGeneration = holdCodes;
+          workspace.runtime.publishAuthenticated(
+            published(const [
+              ManagedEntry(entry, 'Synthetic service', '', true, true),
+            ]),
+          );
+          final pendingCodes = workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'entry present but nothing generated yet',
+          );
+          await shot('badge-partial');
+          holdCodes.complete();
+          await pendingCodes;
+          await settle();
+          expect(
+            find.text('Works offline'),
+            findsOneWidget,
+            reason: 'generation lands and the tag appears in place',
+          );
+          await shot('badge-complete');
+          workspace.runtime.publishAuthenticated(published(const []));
+          await workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'no managed codes left, so no claim',
+          );
+          await shot('badge-cleared');
+          workspace.runtime.publishAuthenticated(
+            published(const [
+              ManagedEntry(entry, 'Synthetic service', '', true, true),
+            ]),
+          );
+          await workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(
+            find.text('Works offline'),
+            findsOneWidget,
+            reason: 'regenerated codes restore the tag in place',
+          );
+          // A change that lands in the same turn as the proof read must still
+          // leave the tag off: it follows the change, not the answer that was
+          // already on its way.
+          workspace.runtime.publishAuthenticated(
+            published(const [
+              ManagedEntry(entry, 'Synthetic service', '', true, true),
+            ]),
+          );
+          scheduleMicrotask(
+            () => workspace.runtime.publishAuthenticated(published(const [])),
+          );
+          await settle();
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'a change during an in-flight proof read wins over it',
+          );
           expect(
             t.widget<SwitchListTile>(tile).onChanged,
             postBindDenied ? isNull : isNotNull,
@@ -1386,6 +1480,30 @@ void main() {
             t.widget<SwitchListTile>(tile).onChanged,
             postBindDenied ? isNull : isNotNull,
             reason: 'the stale reply must not change the fresh binding result',
+          );
+          // Warm mount: codes are already generated and nothing else happens,
+          // so only the mount-time proof read can surface the tag.
+          workspace.runtime.publishAuthenticated(
+            published(const [
+              ManagedEntry(entry, 'Synthetic service', '', true, true),
+            ]),
+          );
+          await workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(find.text('Works offline'), findsOneWidget);
+          // Remount the whole root: the panel opens warm, with generated codes
+          // and no other event, so only the mount-time proof read can show it.
+          await t.pumpWidget(const SizedBox.shrink());
+          await t.pumpWidget(liveRoot);
+          await settle();
+          await t.tap(find.byTooltip('Account & security'));
+          await settle();
+          await t.tap(find.text('Account & security'));
+          await settle();
+          expect(
+            find.text('Works offline'),
+            findsOneWidget,
+            reason: 'a warm mount proves readiness with no other event',
           );
         }
         if (lateCatalog) {
@@ -1761,7 +1879,10 @@ void main() {
             expect(abandoned, findsNothing);
             expect(confirmedNext, findsNothing);
           }
-          expect(generatedSeconds.where((s) => s == rolloverFloor), hasLength(1));
+          expect(
+            generatedSeconds.where((s) => s == rolloverFloor),
+            hasLength(1),
+          );
           await t.pumpWidget(const SizedBox.shrink());
           return;
         }
@@ -2464,7 +2585,13 @@ void main() {
           expect(erases, hasLength(1));
           expect(sent, hasLength(1));
           expect(reportAccepted, isFalse);
-          expect(find.text('Works offline'), findsOneWidget);
+          // Positive-only: the local erase clears the claim at once; the
+          // server acknowledgement is not what grants or keeps it.
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'local erase clears the tag before any server ack',
+          );
           final beforeAck = recoveryReads;
           expect(retiredReads, overlappedOff ? 0 : 1);
           expect(t.widget<SwitchListTile>(tile).value, isFalse);

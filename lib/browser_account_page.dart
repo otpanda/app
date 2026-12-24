@@ -172,6 +172,10 @@ class BrowserAccountPage extends StatefulWidget {
   /// False shows one clear offline-readiness card; null means no signal.
   final Future<bool?> Function(String owner)? offlineReadiness;
 
+  /// Positive-only proof for the "Works offline" tag: real local generation
+  /// for this device, never a catalog row or a server session flag.
+  final Future<bool?> Function(String owner)? offlineCodesGenerated;
+
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
   /// devices list): the panel re-reads instead of keeping its first snapshot.
@@ -224,6 +228,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.organizationAdmissionChanges,
     this.organizationAdmission,
     this.offlineReadiness,
+    this.offlineCodesGenerated,
     this.initialCodesFrequency,
     this.pendingSignIns,
     this.statusRefreshListenable,
@@ -923,8 +928,62 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       _offlineReadyOwner == workspace.store.ownerId &&
       _offlineReady == false;
 
+  // The tag needs proof, not the absence of a negative: no local generation
+  // yet, an unknown answer or an unreadable workspace all keep it hidden.
+  bool? _offlineCodesProven;
+  String? _offlineCodesProvenOwner;
+  bool _offlineProofBusy = false;
+  bool _offlineProofStale = false;
+  int _offlineProofEpoch = 0;
+
+  bool get _currentDeviceOfflineNotReady =>
+      _offlineCodesDefinitelyNotReady ||
+      (widget.offlineCodesGenerated != null &&
+          (_offlineCodesProvenOwner != workspace.store.ownerId ||
+              _offlineCodesProven != true));
+
+  void _readOfflineProof() {
+    final read = widget.offlineCodesGenerated;
+    final owner = workspace.store.ownerId;
+    if (read == null || owner == null) {
+      _offlineCodesProven = null;
+      _offlineCodesProvenOwner = null;
+      return;
+    }
+    // A notification that lands during a read is never dropped: mark the
+    // result stale and read again when the current read settles, so old proof
+    // cannot linger until some later event.
+    if (_offlineProofBusy) {
+      _offlineProofStale = true;
+      return;
+    }
+    _offlineProofBusy = true;
+    final epoch = ++_offlineProofEpoch;
+    unawaited(
+      Future.sync(() => read(owner))
+          .then((proven) {
+            if (!mounted || epoch != _offlineProofEpoch) return;
+            final changed =
+                proven != _offlineCodesProven ||
+                owner != _offlineCodesProvenOwner;
+            _offlineCodesProven = proven;
+            _offlineCodesProvenOwner = owner;
+            if (changed && mounted) setState(() {});
+          })
+          .catchError((Object _) {})
+          .whenComplete(() {
+            _offlineProofBusy = false;
+            if (_offlineProofStale && mounted) {
+              _offlineProofStale = false;
+              _readOfflineProof();
+            }
+          }),
+    );
+  }
+
   void _offlineReadinessChanged() {
     if (!mounted) return;
+    _readOfflineProof();
     _offlineReadyEpoch++;
     if (_offlineReady == false) {
       _offlineReadinessState.clear();
@@ -1105,6 +1164,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void initState() {
     super.initState();
+    // A warm mount asks for the proof once, without waiting for another event.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _readOfflineProof();
+    });
     WidgetsBinding.instance.addObserver(this);
     _watchAccountFrame();
     unawaited(tileDisplay.load());
@@ -3299,10 +3362,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               RecoverySection.devices,
             },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
-            currentDeviceOfflineNotReady:
-                binding.owner != null &&
-                binding.owner == _offlineReadyOwner &&
-                _offlineCodesDefinitelyNotReady,
+            currentDeviceOfflineNotReady: _currentDeviceOfflineNotReady,
             // Returning to this page shows the last known state, disabled,
             // while the live read runs, never a spinner in place of a switch.
             identity: identity,
