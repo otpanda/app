@@ -519,6 +519,66 @@ void main() {
     expect(t.widget<SharingPage>(find.byType(SharingPage)).initialEntryIds, isNull);
   });
 
+  testWidgets(
+    'a confirmed workspace edit during another widget build repaints Codes',
+    (t) async {
+      final bridge = Bridge()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..entries = [
+          {
+            'entry_id': 'fixture',
+            'service_name': 'Old service label',
+            'capabilities': {'manage': true},
+          },
+        ];
+      late ReadWorkspaceController workspace;
+      final didConfirm = ValueNotifier(false);
+      addTearDown(didConfirm.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Stack(
+            children: [
+              BrowserAccountPage(
+                bridge: bridge,
+                workspaceEnabled: true,
+                clock: () => 100000,
+                onWorkspaceReady: (value) => workspace = value,
+              ),
+              ValueListenableBuilder<bool>(
+                valueListenable: didConfirm,
+                builder: (_, confirmed, _) {
+                  if (confirmed) {
+                    workspace.applyEntryEdit(
+                      'fixture',
+                      service: 'New service label',
+                    );
+                  }
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Old service label'), findsOneWidget);
+      final reads = bridge.reads;
+      didConfirm.value = true;
+      await t.pump();
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('New service label'), findsOneWidget);
+      expect(find.text('Old service label'), findsNothing);
+      expect(
+        bridge.reads,
+        reads,
+        reason: 'a presentation update needs no new read',
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('both Sharing surfaces follow confirmed owned workspace rows', (
     t,
   ) async {

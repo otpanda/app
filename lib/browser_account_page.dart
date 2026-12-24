@@ -1333,7 +1333,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         !organizationBusy) {
       unawaited(loadOrganizationSection());
     }
-    setState(() {});
+    _scheduleAccountFrame(null, 0);
   }
 
   /// Web phone sign-in. The requester keeps the pending request, its key and

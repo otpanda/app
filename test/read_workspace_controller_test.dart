@@ -97,13 +97,13 @@ void main() {
     expect(loaded.data.entries.single.service, 'Fictional');
     expect(() => loaded.data.entries.clear(), throwsUnsupportedError);
     controller.applyEntryEdit('entry', service: 'Updated');
-    await container.pump();
     expect(container.read(view).data.entries.single.service, 'Updated');
+    await container.pump();
     expect(loaded.data.entries.single.service, 'Fictional');
     bridge.state = 'idle';
     controller.tick();
-    await container.pump();
     expect(container.read(view).phase, CodesWorkspacePhase.signedOut);
+    await container.pump();
     expect(container.read(view).data.ownerId, isNull);
     expect(container.read(view).data.entries, isEmpty);
     expect(first, second);
