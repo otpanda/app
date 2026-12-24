@@ -9,7 +9,8 @@ labels={'create':common+['fresh_owner','enroll_public_only','install_mismatch_re
  'receipt-recover':['install_id_valid','phase_complete','receipt_namespace_mismatch_refused','receipt_device_mismatch_refused','receipt_matches_after_process_death','receipt_actual_local_codes','receipt_marker_cleared_after_proof'],
  'receipt-final':['install_id_valid','phase_complete','recovered_marker_stays_clear','recovered_local_codes_remain'],
  'empty-complete':['install_id_valid','phase_complete','nonempty_catalog_refuses_empty_setup','empty_catalog_before_completion','empty_scope_enabled_without_keys'],
- 'empty-reopen':['install_id_valid','phase_complete','empty_setup_survives_process_death','empty_setup_refuses_other_device']}
+ 'empty-reopen':['install_id_valid','phase_complete','empty_setup_survives_process_death','empty_setup_refuses_other_device'],
+ 'empty-fresh':['install_id_valid','phase_complete','fresh_empty_catalog','fresh_scope_enabled_without_keys']}
 with tempfile.TemporaryDirectory() as t:
  p=Path(t)
  def reset():

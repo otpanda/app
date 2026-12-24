@@ -16,7 +16,8 @@ extra={'create':['fresh_owner','enroll_public_only','install_mismatch_refused','
  'receipt-recover':['receipt_namespace_mismatch_refused','receipt_device_mismatch_refused','receipt_matches_after_process_death','receipt_actual_local_codes','receipt_marker_cleared_after_proof'],
  'receipt-final':['recovered_marker_stays_clear','recovered_local_codes_remain'],
  'empty-complete':['nonempty_catalog_refuses_empty_setup','empty_catalog_before_completion','empty_scope_enabled_without_keys'],
- 'empty-reopen':['empty_setup_survives_process_death','empty_setup_refuses_other_device']}
+ 'empty-reopen':['empty_setup_survives_process_death','empty_setup_refuses_other_device'],
+ 'empty-fresh':['fresh_empty_catalog','fresh_scope_enabled_without_keys']}
 pids=set()
 for phase, labels in extra.items():
  pid=(p/f'pid-{phase}.txt').read_text().strip()
@@ -29,4 +30,4 @@ for phase, labels in extra.items():
  ui=(p/f'ui-{phase}.xml').read_text()
  assert ('Synthetic offline service' if phase == 'create' else 'Synthetic seed host check') in ui and (phase != 'create' or '94287082' in ui) and not any(s in ui for s in ("isn't responding", 'is not responding')), f'{phase}: fixture frame obscured or not ready'
  assert 'FATAL EXCEPTION' not in (p/f'crash-{phase}.txt').read_text(), f'{phase}: Android crash'
-print('PASS real Flutter channel, composed shared custody/install/sync host, AndroidKeystore enrollment/signature, eight app processes incl. exact empty setup, abandoned atomic download, checked publication, post-write recovery and disable; synthetic owners only, local sealed seed path only, no remote API or physical provider proof')
+print('PASS real Flutter channel, composed shared custody/install/sync host, AndroidKeystore enrollment/signature, nine app processes incl. a fresh revision-zero empty setup, abandoned atomic download, checked publication, post-write recovery and disable; synthetic owners only, local sealed seed path only, no remote API or physical provider proof')

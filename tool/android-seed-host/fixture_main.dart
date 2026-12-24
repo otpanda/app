@@ -612,9 +612,18 @@ Future<void> receiptCheck(
   }
 }
 
-Future<void> emptySetupCheck(String phase, String install) async {
+Future<void> emptySetupCheck(
+  String phase,
+  SeedSyncChannel sync,
+  String install,
+) async {
   final custody = AndroidSeedCustody(channel: channel);
-  final scope = (await workspaceAdmission.discover())!;
+  // The fresh phase starts from cleared app data: it admits its own workspace
+  // and never reconciles, which is the revision-zero owner the product path
+  // handles without touching custody.
+  final scope = phase == 'empty-fresh'
+      ? (await workspaceAdmission.admit(atomicOwner, 0)).scope
+      : (await workspaceAdmission.discover())!;
   final pinned = <String, Object>{
     'owner': atomicOwner,
     'install': install,
@@ -623,7 +632,20 @@ Future<void> emptySetupCheck(String phase, String install) async {
     'namespace': scope.namespace,
   };
   final attempt = 'd' * 32;
-  if (phase == 'empty-complete') {
+  if (phase == 'empty-fresh') {
+    // Cleared data: a fresh install enrolls first, then completes with no
+    // reconciliation at all, which is the revision-zero owner path.
+    await enrollAtomicFixture(sync, install, 'fresh_enrollment_confirmed');
+    await custody.beginManualSetup(atomicOwner, attempt);
+    await check('fresh_empty_catalog', await atomicCatalogEmpty(custody));
+    await custody.completeEmptyManualSetup(pinned, attempt);
+    await check(
+      'fresh_scope_enabled_without_keys',
+      await custody.emptyManualSetupEnabled(pinned) &&
+          !await custody.manualSetupPending(atomicOwner) &&
+          await atomicCatalogEmpty(custody),
+    );
+  } else if (phase == 'empty-complete') {
     await custody.beginManualSetup(atomicOwner, attempt);
     try {
       await custody.completeEmptyManualSetup(pinned, attempt);
@@ -673,8 +695,10 @@ Future<void> run() async {
   final sync = SeedSyncChannel(channel);
   final id = await SeedInstallId(SeedInstallIdChannelStore(channel)).get();
   await check('install_id_valid', RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(id));
-  if (phase == 'empty-complete' || phase == 'empty-reopen') {
-    await emptySetupCheck(phase!, id);
+  if (phase == 'empty-fresh' ||
+      phase == 'empty-complete' ||
+      phase == 'empty-reopen') {
+    await emptySetupCheck(phase!, sync, id);
     await check('phase_complete', true);
     return;
   }
