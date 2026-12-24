@@ -295,7 +295,7 @@ class OwnerHostBridge extends Bridge implements SharingManagementBridge {
   ) => transport.request(p, 'POST', b);
 }
 
-/// Returns the real online Pin receipt, then fails only the readback.
+/// Returns the real online Pin receipt, then controls only the readback.
 class PinReadbackBridge extends Bridge {
   PinReadbackBridge(this.readback, {this.hasReceipt = true});
   final String readback;
@@ -307,12 +307,21 @@ class PinReadbackBridge extends Bridge {
   Future<SessionResponse> organize(String method, String body) async {
     if (method == 'GET' && organizationWrites != 0) {
       readbackAttempts++;
+      if (readback == 'newer pin') return super.organize(method, body);
       if (readback == 'wait') return pendingReadback.future;
       if (readback == 'throw') throw StateError('readback transport failed');
       return SessionResponse(readback == 'denied' ? 401 : 503, '{}');
     }
     final response = await super.organize(method, body);
     if (method != 'PUT' || response.status != 200) return response;
+    if (readback == 'newer pin' && organizationWrites == 1) {
+      // A newer field winner keeps the opposite pin in the committed
+      // projection. The API omits an entry with no pins or tag memberships.
+      final row = (cloud['entries'] as List).single as Map;
+      cloud['entries'] = [
+        if (row['pinned'] == false) {...row, 'pinned': true},
+      ];
+    }
     return SessionResponse(
       200,
       jsonEncode({'ok': true, if (hasReceipt) 'revision': cloud['revision']}),
@@ -3458,6 +3467,92 @@ void main() {
     expect(find.byTooltip('Unpin'), findsOneWidget);
     expect(newer, findsOneWidget);
   });
+
+  for (final previouslyPinned in [false, true]) {
+    testWidgets(
+      'accepted pin write with a differing current pin: $previouslyPinned',
+      (t) async {
+        t.view.physicalSize = const Size(390, 820);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        final b = PinReadbackBridge('newer pin')
+          ..status = 'restored'
+          ..clockNow = 100000
+          ..entries = [
+            {
+              'entry_id': 'a',
+              'service_name': 'Example',
+              'capabilities': {'manage': true},
+            },
+          ]
+          ..cloud = {
+            'revision': 2,
+            'tags': [],
+            'entries': [
+              {'entryId': 'a', 'pinned': previouslyPinned, 'tagIds': []},
+            ],
+            'ranking': [],
+          };
+        await t.pumpWidget(
+          RepaintBoundary(
+            key: const Key('shot-root'),
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: otpandaTheme(),
+              home: BrowserAccountPage(
+                bridge: b,
+                clock: () => 100000,
+                accountOnly: true,
+                workspaceEnabled: true,
+                loginEnabled: true,
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.longPress(find.text('Example'));
+        await t.pumpAndSettle();
+        final action = previouslyPinned ? 'Unpin' : 'Pin';
+        final after = previouslyPinned ? 'Pin' : 'Unpin';
+        await t.tap(find.byTooltip(action));
+        await t.pumpAndSettle();
+        expect(b.organizationWrites, 1);
+        expect(b.attemptedOrganizationWrites, 1, reason: 'no automatic retry');
+        expect(b.readbackAttempts, greaterThan(0));
+        expect(
+          find.byTooltip(action),
+          findsOneWidget,
+          reason: 'show the current pin',
+        );
+        expect(find.byTooltip(after), findsNothing);
+        final notice = find.text(
+          "Couldn't keep your pin change. The current pins are shown.",
+        );
+        expect(notice, findsOneWidget);
+        final card = find.byKey(const Key('organization-message'));
+        final dismiss = find.descendant(
+          of: card,
+          matching: find.byTooltip('Dismiss'),
+        );
+        expect(dismiss, findsOneWidget);
+        if (!previouslyPinned) {
+          if (Platform.environment['THEME_SHOTS'] != null) {
+            await shot(t, 'pin-current-value-not-kept');
+          }
+          await t.tap(dismiss);
+          await t.pumpAndSettle();
+          expect(notice, findsNothing);
+          expect(b.attemptedOrganizationWrites, 1);
+          expect(find.byTooltip(action), findsOneWidget);
+        }
+        await t.tap(find.byTooltip(action));
+        await t.pumpAndSettle();
+        expect(b.organizationWrites, 2);
+        expect(find.byTooltip(after), findsOneWidget);
+        expect(notice, findsNothing);
+      },
+    );
+  }
 
   for (final (readback, hasReceipt) in [
     ('unavailable', true),
