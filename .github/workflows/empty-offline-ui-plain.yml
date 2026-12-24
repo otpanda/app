@@ -1,6 +1,7 @@
 name: Empty offline setup Android UI qualification (ordinary build)
 on:
-  workflow_dispatch:
+  push:
+    branches: [test/otp655-empty-real-ui]
 permissions:
   contents: read
 jobs:
