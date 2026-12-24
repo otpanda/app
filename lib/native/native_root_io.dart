@@ -11,6 +11,7 @@ import '../transfer/android_import_picker.dart';
 import '../import_recovery_journal.dart';
 import '../transfer/verified_import_flow.dart';
 import 'native_rule.dart';
+import 'offline_setup_binding.dart';
 
 import 'dart:convert';
 
@@ -465,7 +466,18 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       if (result.outcome == SeedSyncOutcome.atomicTransferTooLarge) {
         return NativeOfflineSetupResult.tooLarge;
       }
-      if (result.exactlyEmpty && _canVerifyEmptySetup(owner)) {
+      // The durable confirmation for an empty account is written by the
+      // enrollment, while the owner projection that proves it is bound by its
+      // own asynchronous read. Wait for that existing read instead of calling
+      // a finished setup unconfirmed, and stay closed when it never arrives,
+      // goes stale or is superseded. Every verification term is unchanged.
+      if (result.exactlyEmpty &&
+          await OfflineSetupBinding(
+            verified: () => _canVerifyEmptySetup(owner),
+            observe: () =>
+                _readBoundOfflineAuthority(scope, stillCurrent: currentPull),
+            current: currentPull,
+          ).settle()) {
         transfer.finishSetupPreferences();
         await _manualSetupStore.completeEmptyManualSetup(
           _setupNativeScope(scope, device),
