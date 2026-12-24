@@ -40,7 +40,12 @@ object GoogleFlavor {
                                 val c = r.credential
                                 if (c is CustomCredential &&
                                     c.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                                    result.success(GoogleIdTokenCredential.createFrom(c.data).idToken)
+                                    val credential = GoogleIdTokenCredential.createFrom(c.data)
+                                    result.success(mapOf(
+                                        "idToken" to credential.idToken,
+                                        "displayName" to (credential.displayName?.takeIf { it.isNotBlank() }
+                                            ?: credential.givenName),
+                                    ))
                                 } else {
                                     result.error("unexpected", "credential type", null)
                                 }

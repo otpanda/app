@@ -179,7 +179,7 @@ class CustomTabHandoff with WidgetsBindingObserver implements BrowserHandoff {
 
 /// Google flavor: native ID token via Credential Manager. On F-Droid the
 /// native side does not exist, [probe] stays false and the button is hidden.
-class AndroidGoogleSource implements GoogleIdTokenSource {
+class AndroidGoogleSource implements GooglePickerSource {
   AndroidGoogleSource({
     MethodChannel channel = googleChannel,
     this.probeTimeout = const Duration(seconds: 3),
@@ -214,12 +214,26 @@ class AndroidGoogleSource implements GoogleIdTokenSource {
   }
 
   @override
-  Future<String?> idToken({required String nonce}) async {
+  Future<String?> idToken({required String nonce}) async =>
+      (await credential(nonce: nonce))?.idToken;
+
+  @override
+  Future<GooglePickerCredential?> credential({required String nonce}) async {
     try {
-      return await _c.invokeMethod<String>('idToken', {
+      final response = await _c.invokeMethod<Object?>('idToken', {
         'nonce': nonce,
         'serverClientId': serverClientId,
       });
+      if (response == null) return null;
+      if (response is String) return (idToken: response, displayName: null);
+      if (response is Map) {
+        final token = response['idToken'];
+        final name = response['displayName'];
+        if (token is String) {
+          return (idToken: token, displayName: name is String ? name : null);
+        }
+      }
+      throw const NativeAuthException('google_provider_failed');
     } on PlatformException catch (e) {
       final reason = switch (e.code) {
         'bad_args' => 'invalid request',
