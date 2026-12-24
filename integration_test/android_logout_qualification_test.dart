@@ -483,6 +483,30 @@ void main() {
           }
           return null;
         }, 'an atomic setup outcome');
+        // Terminal-state evidence, test only: which gate behind the visible
+        // outcome refused. Product code and the assertion are untouched.
+        final dynamic setupBoot = t.state(
+          find.byWidget(t.widget<RepaintBoundary>(find.byKey(_picture)).child!),
+        );
+        final dynamic setupEnrollment = setupBoot.offlineEnrollment;
+        final String? setupOwner = setupEnrollment.owner as String?;
+        final dynamic setupRuntime = setupBoot.offlineRuntime;
+        // ignore: avoid_print
+        print('SETUP_TERMINAL ${jsonEncode({
+          'visible_outcome': outcome == expected ? 'empty_enabled' : 'other',
+          'owner_present': setupOwner != null,
+          'local_authority': setupOwner == null
+              ? false
+              : setupEnrollment.hasLocalAuthority?.call(setupOwner) == true,
+          'enrollment_confirmed': setupEnrollment.confirmed,
+          'enrollment_enabled': setupEnrollment.enabled,
+          'enrollment_busy': setupEnrollment.busy,
+          'erase_unknown': setupEnrollment.eraseUnknown,
+          'managed_entries_zero': setupOwner == null
+              ? false
+              : (setupRuntime as NativeOfflineWorkspaceRuntime)
+                  .hasNoManagedTotpEntries(setupOwner),
+        })}');
         expect(outcome, expected);
         await appEvidence(t, 'empty-setup-outcome');
         final overlay = find.widgetWithText(TextButton, 'Close');
