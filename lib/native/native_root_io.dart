@@ -644,6 +644,16 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     int epoch, {
     required bool automatic,
   }) async {
+    // Allowlisted observation of the fixture's own successor step: booleans
+    // only, no identifiers, no exception text. Silent in ordinary builds.
+    void note(String stage, [Map<String, Object?> more = const {}]) {
+      if (!_usesProtectedLogoutFixture) return;
+      debugPrint(
+        'SUCCESSOR_STEP ${jsonEncode({'stage': stage, 'automatic': automatic, ...more})}',
+      );
+    }
+
+    note('entry');
     final identity = controller.identityEpoch,
         device = controller.session?.deviceId;
     Future<bool> current() async =>
@@ -678,21 +688,65 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             serverSession: session,
             stage: stage,
           );
-    if (id == null || !await check(id, stage: false) || !await current()) {
+    final prestaged = id == null ? false : await check(id, stage: false);
+    note('prestage', {
+      'session': id != null,
+      'fresh_grant': controller.session?.hasFreshSeedGrant == true,
+      'staged': prestaged,
+    });
+    if (id == null || !prestaged || !await current()) {
+      note('abandoned');
       return null;
     }
     return () async {
-      if (automatic && widget.holdFixtureGrantedSuccessorStage) return false;
-      if (id != await verifiedSession() ||
-          (await offlineEnrollment.custody.readOwnerState(owner)).epoch !=
-              epoch ||
-          !await current()) {
+      if (automatic && widget.holdFixtureGrantedSuccessorStage) {
+        note('run', {'held': true});
         return false;
       }
-      if (!await check(id, stage: true) || !await current()) {
+      if (id != await verifiedSession()) {
+        note('run', {'same_session': false});
         return false;
       }
-      return workspaceSync.resumeForExplicitLogoutSuccessor();
+      if ((await offlineEnrollment.custody.readOwnerState(owner)).epoch !=
+          epoch) {
+        note('run', {'same_session': true, 'same_epoch': false});
+        return false;
+      }
+      if (!await current()) {
+        note('run', {
+          'same_session': true,
+          'same_epoch': true,
+          'current': false,
+        });
+        return false;
+      }
+      if (!await check(id, stage: true)) {
+        note('run', {
+          'same_session': true,
+          'same_epoch': true,
+          'current': true,
+          'staged': false,
+        });
+        return false;
+      }
+      if (!await current()) {
+        note('run', {
+          'same_session': true,
+          'same_epoch': true,
+          'staged': true,
+          'current_after': false,
+        });
+        return false;
+      }
+      final resumed = workspaceSync.resumeForExplicitLogoutSuccessor();
+      note('run', {
+        'same_session': true,
+        'same_epoch': true,
+        'staged': true,
+        'current_after': true,
+        'resumed': resumed,
+      });
+      return resumed;
     };
   }
 

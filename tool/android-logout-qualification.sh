@@ -23,16 +23,12 @@ check_guest_isolation >> "$OUT/guest-isolation.log" 2>&1
 printf '%s\n' 'Verified top-priority IPv4/IPv6 guest egress rules; loopback only' >> "$OUT/guest-isolation.log"
 mode="${MODE:-ordinary}"
 empty=false
-plain=false
 extra=()
 app_defines=()
 case "$mode" in
   ordinary) interrupted=false; phases=(cleanup restart) ;;
   interrupted) interrupted=true; phases=(cleanup recover restart resume) ;;
   empty-setup) interrupted=false; empty=true; phases=(cleanup); extra=(--empty-setup-qualification); app_defines=(--dart-define=OTPANDA_ATOMIC_OFFLINE_SETUP=true) ;;
-  # Same isolated synthetic account and the same intended setup, but without the
-  # protected-logout fixture: the app runs with ordinary-build wiring.
-  empty-setup-plain) interrupted=false; empty=true; plain=true; phases=(cleanup); extra=(--empty-setup-qualification); app_defines=(--dart-define=OTPANDA_ATOMIC_OFFLINE_SETUP=true --dart-define=OTPANDA_EMPTY_SETUP_PLAIN=true) ;;
   *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
 esac
 ( cd "$API_DIR" && npm ci --no-audit --no-fund )
@@ -80,7 +76,7 @@ for phase in "${phases[@]}"; do
   { date -u '+host epoch=%s'; adb_target shell date -u '+emulator epoch=%s'; } > "$OUT/$phase-clock.txt"
   if ! flutter test --no-pub --no-uninstall integration_test/android_logout_qualification_test.dart --flavor google -d "$DEVICE" \
     --dart-define="OTPANDA_API_ORIGIN=$origin" --dart-define="HARNESS=$origin" \
-    --dart-define=OTPANDA_LOGOUT_NETWORK_ISOLATED=true --dart-define="OTPANDA_LOGOUT_QUALIFICATION=$([[ "$plain" = true ]] && echo false || echo true)" --dart-define="OTPANDA_LOGOUT_PHASE=$phase" \
+    --dart-define=OTPANDA_LOGOUT_NETWORK_ISOLATED=true --dart-define=OTPANDA_LOGOUT_QUALIFICATION=true --dart-define="OTPANDA_LOGOUT_PHASE=$phase" \
     --dart-define="OTPANDA_LOGOUT_TEST_INTERRUPT=$interrupted" --dart-define="OTPANDA_EMPTY_SETUP_QUALIFICATION=$empty" "${app_defines[@]}" \
     --reporter expanded 2>&1 | tee "$OUT/$phase.log"; then
     printf '%s\n' 'Fixture test failed; rechecking guest egress' >> "$OUT/guest-isolation.log"
