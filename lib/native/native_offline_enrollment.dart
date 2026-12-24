@@ -102,8 +102,8 @@ final class NativeOfflineEnrollment extends ChangeNotifier {
   }
 
   /// Already enrolled: spend the sign-in's grant to link this session to the
-  /// install's active key, so Devices & sessions marks it Works offline at
-  /// sign-in time. True only on a confirmed link; the caller keeps a fresh
+  /// install's active key. The Devices & sessions marker also needs local
+  /// generation proof. True only on a confirmed link; the caller keeps a fresh
   /// grant for a later admission retry, and the next seed sync is the fallback.
   Future<bool> linkSession({required SeedEnrollGrant grant}) async {
     final who = owner;

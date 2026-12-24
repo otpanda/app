@@ -1025,7 +1025,7 @@ void main() {
                 'passkeys': [],
                 'sessions': [
                   {
-                    'id': 'synthetic-device',
+                    'id': 'DEV',
                     'clientKind': 'android',
                     'createdAt': 1700000000000,
                     'current': true,
@@ -1373,7 +1373,12 @@ void main() {
           expect(staleOffBindingReads, 1);
           expect(checkedBinding, isTrue);
           expect(t.widget<SwitchListTile>(tile).value, isTrue);
-          expect(find.text('Works offline'), findsOneWidget);
+          await workspace.runtime.refreshLocalCodes();
+          await settle();
+          expect(
+            find.text('Works offline'),
+            postBindDenied ? findsNothing : findsOneWidget,
+          );
           expect(
             t.widget<SwitchListTile>(tile).onChanged,
             postBindDenied ? isNull : isNotNull,
@@ -2464,7 +2469,11 @@ void main() {
           expect(erases, hasLength(1));
           expect(sent, hasLength(1));
           expect(reportAccepted, isFalse);
-          expect(find.text('Works offline'), findsOneWidget);
+          expect(
+            find.text('Works offline'),
+            findsNothing,
+            reason: 'local Off removes the marker before the server ack',
+          );
           final beforeAck = recoveryReads;
           expect(retiredReads, overlappedOff ? 0 : 1);
           expect(t.widget<SwitchListTile>(tile).value, isFalse);

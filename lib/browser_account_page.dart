@@ -171,6 +171,7 @@ class BrowserAccountPage extends StatefulWidget {
   /// Reports catalog readiness for the current owner's managed TOTP entries.
   /// False shows one clear offline-readiness card; null means no signal.
   final Future<bool?> Function(String owner)? offlineReadiness;
+  final OfflineDeviceProof? offlineDeviceProof;
 
   /// Fires when account state the recovery panel shows changed elsewhere on
   /// the page (for example offline setup completing from a setting above the
@@ -224,6 +225,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.organizationAdmissionChanges,
     this.organizationAdmission,
     this.offlineReadiness,
+    this.offlineDeviceProof,
     this.initialCodesFrequency,
     this.pendingSignIns,
     this.statusRefreshListenable,
@@ -3299,10 +3301,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               RecoverySection.devices,
             },
             beforeEmailRecovery: items.isEmpty ? null : Column(children: items),
-            currentDeviceOfflineNotReady:
-                binding.owner != null &&
-                binding.owner == _offlineReadyOwner &&
-                _offlineCodesDefinitelyNotReady,
+            offlineDeviceProof: widget.offlineDeviceProof,
+            offlineDeviceOwner: binding.owner,
             // Returning to this page shows the last known state, disabled,
             // while the live read runs, never a spinner in place of a switch.
             identity: identity,

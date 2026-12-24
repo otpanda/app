@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'account_security/listenable_projection.dart';
 import 'account_security/modal_draft.dart';
 import 'account_security/scoped_read.dart';
 import 'offline_gate.dart';
@@ -42,6 +43,21 @@ String recoveryDate(int ms) {
 /// passkey check through the bridge; nothing here approves from another device.
 enum RecoverySection { passkeys, devices, emailRecovery }
 
+typedef OfflineDeviceProof = ({
+  Listenable changes,
+  bool Function(String owner, String device) read,
+});
+
+final _offlineDeviceReadable = Provider.autoDispose
+    .family<bool, (OfflineDeviceProof, String, String)>((ref, input) {
+      final (proof, owner, device) = input;
+      return watchProjection(
+        ref,
+        proof.changes,
+        () => proof.read(owner, device),
+      );
+    });
+
 class RecoveryPanel extends StatelessWidget {
   final RecoveryBridge bridge;
   final bool extraVerificationEnabled;
@@ -74,10 +90,10 @@ class RecoveryPanel extends StatelessWidget {
   /// offline. The host dims and blocks the section on top of this.
   final bool offline;
 
-  /// The same scoped local negative that drives the Codes readiness notice.
-  /// Only suppresses the current row's badge; unknown and remote rows still
-  /// show the server-reported setup, and local readiness cannot add a badge.
-  final bool currentDeviceOfflineNotReady;
+  /// Evidence from the current local workspace; never inferred from which
+  /// sessions the server reports as registered for offline setup.
+  final OfflineDeviceProof? offlineDeviceProof;
+  final String? offlineDeviceOwner;
 
   const RecoveryPanel({
     super.key,
@@ -96,7 +112,8 @@ class RecoveryPanel extends StatelessWidget {
     this.identity,
     this.refreshListenable,
     this.offline = false,
-    this.currentDeviceOfflineNotReady = false,
+    this.offlineDeviceProof,
+    this.offlineDeviceOwner,
   });
   bool get _all => sections.length == RecoverySection.values.length;
 
@@ -584,16 +601,26 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
                 ? Icons.phone_android
                 : Icons.language,
           ),
-          title: Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(d.title),
-              if (d.worksOffline &&
-                  !(d.current && config.currentDeviceOfflineNotReady))
-                const _OfflineTag(),
-            ],
+          title: Consumer(
+            builder: (context, ref, _) {
+              final proof = config.offlineDeviceProof;
+              final owner = config.offlineDeviceOwner;
+              final worksOffline =
+                  d.current &&
+                  d.worksOffline &&
+                  proof != null &&
+                  owner != null &&
+                  ref.watch(_offlineDeviceReadable((proof, owner, d.id)));
+              return Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(d.title),
+                  if (worksOffline) const _OfflineTag(),
+                ],
+              );
+            },
           ),
           subtitle: Text(
             [
@@ -852,7 +879,7 @@ class _OfflineTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
-      message: 'This device is set up to work offline',
+      message: 'Authenticator codes work offline on this device',
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: BoxDecoration(

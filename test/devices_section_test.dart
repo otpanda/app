@@ -11,6 +11,7 @@ import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/native/native_devices.dart';
 import 'package:otpanda_client/native/native_app_lock.dart';
 import 'package:otpanda_client/recovery_contract.dart';
+import 'package:otpanda_client/recovery_panel.dart' show OfflineDeviceProof;
 
 import 'recovery_ui_test.dart' show FakeRecovery, st;
 import 'settings_hub_test.dart' show AccountBridge;
@@ -97,6 +98,7 @@ Widget _app(
   bool entry = true,
   _Bridge? bridge,
   double? textScale,
+  OfflineDeviceProof? deviceProof,
 }) => MaterialApp(
   debugShowCheckedModeBanner: false,
   theme: buildOtpandaTheme(b),
@@ -118,6 +120,8 @@ Widget _app(
       clock: () => 100000,
       navigation: route,
       localDeviceUnlockSetting: LocalLockSetting(controller: lock),
+      workspaceEnabled: deviceProof != null,
+      offlineDeviceProof: deviceProof,
       phoneSignIn: entry ? PhoneSignInEntry(onOpen: () {}) : null,
     ),
   ),
@@ -211,9 +215,7 @@ void main() {
     });
   }
 
-  testWidgets('only definitive local unreadiness hides this device badge', (
-    t,
-  ) async {
+  testWidgets('only local proof shows the current offline badge', (t) async {
     t.view.physicalSize = const Size(390, 1500);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -250,6 +252,12 @@ void main() {
     final changes = ValueNotifier<int>(0);
     addTearDown(changes.dispose);
     bool? readiness;
+    var hasProof = false;
+    final OfflineDeviceProof proof = (
+      changes: changes,
+      read: (owner, device) =>
+          hasProof && owner == 'synthetic' && device == 'here',
+    );
     Completer<bool?>? held;
     var reads = 0;
     Future<bool?> read(String owner) {
@@ -272,6 +280,7 @@ void main() {
           navigation: route,
           cachedOrganizationChanges: changes,
           offlineReadiness: read,
+          offlineDeviceProof: proof,
         ),
       ),
     );
@@ -289,10 +298,10 @@ void main() {
     await t.pumpAndSettle();
     expect(
       here,
-      findsOneWidget,
-      reason: 'unknown leaves the server badge alone',
+      findsNothing,
+      reason: 'server enrollment cannot prove local operation',
     );
-    expect(there, findsOneWidget);
+    expect(there, findsNothing);
     readiness = false;
     changes.value++;
     await t.pumpAndSettle();
@@ -301,7 +310,7 @@ void main() {
       findsNothing,
       reason: 'current capability is definitively absent',
     );
-    expect(there, findsOneWidget);
+    expect(there, findsNothing);
     expect(find.byTooltip('Sign out this device'), findsOneWidget);
     await t.pumpWidget(screen('codes'));
     await t.pumpAndSettle();
@@ -309,14 +318,14 @@ void main() {
     await t.pumpWidget(screen('settings/account-security'));
     await t.pumpAndSettle();
     expect(here, findsNothing);
-    expect(there, findsOneWidget);
+    expect(there, findsNothing);
     final staleRead = held = Completer<bool?>();
     changes.value++;
     await t.pump();
     expect(
       here,
-      findsOneWidget,
-      reason: 'a read in flight is not a new negative',
+      findsNothing,
+      reason: 'a pending catalog read does not prove local operation',
     );
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -324,12 +333,16 @@ void main() {
     held = null;
     staleRead.complete(false);
     await t.pumpAndSettle();
-    expect(
-      here,
-      findsOneWidget,
-      reason: 'a pre-focus negative cannot hide the current badge',
-    );
-    expect(there, findsOneWidget);
+    expect(here, findsNothing, reason: 'even a complete catalog is not proof');
+    hasProof = true;
+    changes.value++;
+    await t.pumpAndSettle();
+    expect(here, findsOneWidget);
+    hasProof = false;
+    changes.value++;
+    await t.pumpAndSettle();
+    expect(here, findsNothing, reason: 'lost local proof hides the badge');
+    expect(there, findsNothing);
     expect(t.takeException(), isNull);
   });
 
@@ -368,11 +381,14 @@ void main() {
           ],
           request: null,
         );
+        final signal = ChangeNotifier();
+        addTearDown(signal.dispose);
         await t.pumpWidget(
           _app(
             Brightness.light,
             'settings/account-security',
             bridge: b,
+            deviceProof: (changes: signal, read: (_, id) => id == 'this'),
             textScale: scale,
           ),
         );
@@ -381,7 +397,8 @@ void main() {
         final signOut = find.byTooltip('Sign out this device');
         await t.ensureVisible(signOut);
         await t.pumpAndSettle();
-        final tile = find.ancestor(of: other, matching: find.byType(ListTile));
+        final here = find.text('Pixel 8a');
+        final tile = find.ancestor(of: here, matching: find.byType(ListTile));
         final badge = find.descendant(
           of: tile,
           matching: find.text('Works offline'),
@@ -395,22 +412,29 @@ void main() {
           reason: 'the word Samsung must not split to make room for the badge',
         );
         expect(t.getRect(tile).contains(t.getCenter(badge)), isTrue);
-        if (scale == 2) {
-          expect(t.getTopLeft(badge).dy, greaterThan(t.getTopLeft(other).dy));
-        } else {
-          final here = find.text('Pixel 8a');
-          final currentTile = find.ancestor(
-            of: here,
-            matching: find.byType(ListTile),
-          );
-          final currentBadge = find.descendant(
-            of: currentTile,
-            matching: find.text('Works offline'),
-          );
+        if (scale == 1) {
           expect(
-            (t.getCenter(currentBadge).dy - t.getCenter(here).dy).abs(),
+            (t.getCenter(badge).dy - t.getCenter(here).dy).abs(),
             lessThan(4),
           );
+        } else {
+          expect(
+            t.getTopLeft(badge).dy,
+            greaterThanOrEqualTo(t.getTopLeft(here).dy),
+          );
+        }
+        final shotDir = Platform.environment['OFFLINE_BADGE_SHOTS'];
+        if (shotDir != null) {
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.byKey(const Key('shot')),
+          );
+          await t.runAsync(() async {
+            final image = await boundary.toImage();
+            final png = await image.toByteData(format: ui.ImageByteFormat.png);
+            File('$shotDir/devices-$width-$scale.png')
+                .writeAsBytesSync(png!.buffer.asUint8List());
+            image.dispose();
+          });
         }
         expect(signOut.hitTestable(), findsOneWidget);
         expect(t.takeException(), isNull);
