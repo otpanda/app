@@ -2216,6 +2216,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 },
                 cachedOrganizationChanges: offlineRuntime,
                 offlineReadiness: workspace.offlineReadiness,
+                // Positive-only tag: real local generation, never a catalog
+                // row, an enrollment or a server session flag.
+                offlineCodesGenerated: workspace.offlineGeneratedReadiness,
                 organizationRollbacks: _organizationRollbacks,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
