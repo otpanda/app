@@ -108,7 +108,8 @@ class RecoverySession {
   final int? lastUsedAt;
   final bool current;
 
-  /// An offline-code key belongs to this session, so its codes work offline.
+  /// The server associates an active offline key with this session. That
+  /// association alone does not prove that this device can generate codes.
   final bool worksOffline;
 
   /// Self-reported by the session, closed lists, null until it describes

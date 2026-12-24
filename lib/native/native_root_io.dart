@@ -48,6 +48,7 @@ import 'native_platform_browser.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../browser_account_page.dart';
+import '../recovery_panel.dart' show OfflineDeviceProof;
 import '../local_codes_display.dart';
 import '../browser_session_contract.dart' show ScopedSignOutResult;
 import '../phone_signin_requester_page.dart';
@@ -661,6 +662,25 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
             path: scope.path,
           );
   }
+
+  late final OfflineDeviceProof _offlineDeviceProof = (
+    changes: Listenable.merge([
+      controller,
+      localLock,
+      workspace,
+      offlineRuntime,
+      offlineEnrollment,
+    ]),
+    read: (owner, device) =>
+        controller.session?.deviceId == device &&
+        localLock.foreground &&
+        _hasLocalOfflineAuthority(owner) &&
+        offlineEnrollment.owner == owner &&
+        offlineEnrollment.confirmed &&
+        offlineEnrollment.enabled &&
+        !offlineEnrollment.eraseUnknown &&
+        offlineRuntime.hasGeneratedOfflineCodes(owner),
+  );
 
   // Catalog arrival refreshes the runtime even when the mounted workspace
   // itself has not changed. Settings must re-read its exact readiness proof.
@@ -2216,6 +2236,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 },
                 cachedOrganizationChanges: offlineRuntime,
                 offlineReadiness: workspace.offlineReadiness,
+                offlineDeviceProof: _offlineDeviceProof,
                 organizationRollbacks: _organizationRollbacks,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
