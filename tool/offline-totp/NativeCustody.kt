@@ -372,7 +372,13 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
      * recorded this exact complete snapshot, including any immediate denials.
      * An interrupted import leaves the previous logical set intact. No channel
      * exposes this operation before its authenticated receiver is wired. */
-    internal fun publishCompleteDownload(owner: String, snapshot: Snapshot, downloaded: List<DownloadedSeed>) = synchronized(lock) {
+    internal fun publishCompleteDownload(
+        owner: String, snapshot: Snapshot, downloaded: List<DownloadedSeed>,
+        // A host may durably seal an attempt-specific expected image before
+        // the one custody write. This callback does not grant authority and
+        // must not reenter custody, admission, or the seed-sync core.
+        recordExpectedImage: ((String) -> Unit)? = null,
+    ) = synchronized(lock) {
         val staged = ArrayList<String>()
         val fileKey = ownerKey(owner)
         var commitAttempted = false
@@ -421,6 +427,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
                 state.marksOf(seed.entry).floor = seed.version
             }
             if (staged.isNotEmpty()) {
+                recordExpectedImage?.invoke(hex(sha256(state.encode().toByteArray(Charsets.UTF_8))))
                 commitAttempted = true
                 save(state)
                 // A store may return without making a new primary visible.
@@ -442,6 +449,19 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
                 if (referenced != null) for (alias in staged) if (alias !in referenced) runCatching { vault.delete(alias) }
             }
         }
+    }
+
+    /** Does the exact expected output of an earlier admitted operation now
+     * exist as an enabled, settled owner document? Never creates, opens an
+     * AtomicFile for recovery, acts on aliases, or claims generation works.
+     * The host separately checks the current scope and local generation. */
+    internal fun matchesSettledDownloadImage(owner: String, epoch: Long, expected: String): Boolean = synchronized(lock) {
+        checkIds(owner); checkEpoch(epoch)
+        if (!expected.matches(Regex("[0-9a-f]{64}"))) fail(CustodyError.INVALID_INPUT)
+        val state = load(owner, settledOnly = true)
+        state.epoch == epoch && !state.disabled && state.logoutToken == null &&
+            state.records.isNotEmpty() && state.pending.isEmpty() &&
+            hex(sha256(state.encode().toByteArray(Charsets.UTF_8))) == expected
     }
 
     fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String =

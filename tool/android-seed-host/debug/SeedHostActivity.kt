@@ -24,6 +24,16 @@ class SeedHostActivity : MainActivity() {
                         call.argument<String>("owner") ?: "fixture-owner", call.argument<String>("entry") ?: "sealed-entry")) }
                     catch (_: Throwable) { result.error("FIXTURE_SEAL",null,null) }
                 }
+                "writeSyntheticDevice" -> {
+                    val device = "device"
+                    if (!getSharedPreferences("otpanda_native", MODE_PRIVATE).edit().putString("device_id", device).commit()) {
+                        result.error("FIXTURE_DEVICE", null, null)
+                    } else {
+                        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(
+                            "otpanda-session-id-v1\nfixture-atomic-owner\n$device".toByteArray(Charsets.UTF_8))
+                        result.success(bytes.joinToString("") { "%02x".format(it) })
+                    }
+                }
                 "atomicEnrollmentDigest" -> {
                     try { result.success(SeedSyncWire.enrollActionDigest("fixture-atomic-owner", call.argument<String>("install")!!,
                         call.argument<String>("key")!!, call.argument<ByteArray>("public")!!, 1L)) }

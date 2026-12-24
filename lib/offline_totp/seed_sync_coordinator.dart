@@ -213,10 +213,12 @@ final class SeedSyncTransfer {
   bool _cancelled = false, _saving = false;
   bool get cancelled => _cancelled;
   bool Function()? _current;
+  String? _manualAttempt;
 
-  void bindLifetime(bool Function() current) {
+  void bindLifetime(bool Function() current, {String? manualAttempt}) {
     if (_current != null || _saving) throw StateError('transfer already bound');
     _current = current;
+    _manualAttempt = manualAttempt;
   }
 
   bool cancel() {
@@ -273,6 +275,7 @@ abstract interface class SeedSyncAtomicNative implements SeedSyncNative {
     required int generation,
     required SeedSyncSnapshot snapshot,
     required List<SeedSyncBufferedBatch> batches,
+    String? manualAttempt,
   });
 }
 
@@ -373,12 +376,14 @@ final class SeedSyncAtomicNativeAdapter extends SeedSyncNativeAdapter
     required int generation,
     required SeedSyncSnapshot snapshot,
     required List<SeedSyncBufferedBatch> batches,
+    String? manualAttempt,
   }) => channel.commitCompleteDownload({
     'owner': scope.owner,
     'installId': scope.installId,
     'deviceId': deviceId,
     'keyId': keyId,
     'generation': generation,
+    'manualAttempt': ?manualAttempt,
     'snapshot': {
       'epoch': scope.epoch,
       'revision': snapshot.revision,
@@ -688,6 +693,7 @@ final class SeedSyncCoordinator {
             generation: pinned.generation,
             snapshot: snapshot,
             batches: List.unmodifiable(buffered),
+            manualAttempt: transfer?._manualAttempt,
           );
         } on SeedSyncFailure catch (f) {
           stopped = f.kind == SeedSyncFailureKind.unknownOutcome

@@ -112,6 +112,7 @@ void main() {
     'binding-after-enrollment',
     'binding-after-enrollment-atomic-cancel',
     'binding-after-enrollment-atomic-success',
+    'binding-after-enrollment-atomic-recover-committed',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
     'binding-after-enrollment-refused',
@@ -178,7 +179,10 @@ void main() {
       final cachedOrder = action == 'frequency-cached';
       final lateBinding = action.startsWith('binding-after-enrollment');
       final atomicCancel = action == 'binding-after-enrollment-atomic-cancel';
-      final atomicSuccess = action == 'binding-after-enrollment-atomic-success';
+      final atomicRecovery =
+          action == 'binding-after-enrollment-atomic-recover-committed';
+      final atomicSuccess =
+          atomicRecovery || action == 'binding-after-enrollment-atomic-success';
       final atomicSetup = atomicSuccess || atomicCancel;
       final committedReplyGate = Completer<void>();
       final fictitiousPointBytes = [4, ...List.filled(64, 1)];
@@ -190,7 +194,9 @@ void main() {
       var manualPending = false,
           pendingReads = 0,
           setupCompletes = 0,
+          recoveryCompletes = 0,
           snapshotRequests = 0;
+      String? markerAttempt, stagedAttempt;
       final staleLocalProof = action.contains('-stale-local-proof');
       final postBindDenied = action.endsWith('-local-proof-denied');
       final staleOffBinding = Completer<void>();
@@ -688,8 +694,26 @@ void main() {
             final args = call.arguments as Map;
             expectSync(args['owner'], owner);
             expect(args['attempt'], matches(r'^[0-9a-f]{32}$'));
+            markerAttempt = args['attempt'] as String;
             manualPending = true;
             if (atomicCancel) await setupBeginGate.future;
+            return true;
+          case 'manualSetupRecover' when atomicSetup:
+          case 'manualSetupRecoverComplete' when atomicSetup:
+            final args = call.arguments as Map;
+            expectSync(args['owner'], owner);
+            expectSync(args['install'], install);
+            expectSync(args['epoch'], 0);
+            expectSync(args['device'], 'DEV');
+            expectSync(args['namespace'], scope()['namespace']);
+            if (call.method == 'manualSetupRecover') {
+              return manualPending ? stagedAttempt : null;
+            }
+            expect(stagedAttempt, isNotNull);
+            expectSync(args['attempt'], stagedAttempt);
+            expect(nativeGenerations, greaterThan(0));
+            recoveryCompletes++;
+            manualPending = false;
             return true;
           case 'manualSetupComplete' when atomicSetup:
             setupCompletes++;
@@ -707,13 +731,15 @@ void main() {
             return {
               'removed': [],
               'superseded': [],
-              'needsProvision': [entry],
+              'needsProvision': [if (stagedAttempt == null) entry],
               'pendingPurge': [],
             };
           case 'syncCommitCompleteDownload' when atomicSuccess:
             finalWrites++;
             expectSync((call.arguments as Map)['deviceId'], 'DEV');
             expectSync((call.arguments as Map)['keyId'], nextKey);
+            expectSync((call.arguments as Map)['manualAttempt'], markerAttempt);
+            if (atomicRecovery) stagedAttempt = markerAttempt;
             final batches = (call.arguments as Map)['batches'] as List;
             expectSync(batches.length, 1);
             await committedReplyGate.future;
@@ -1502,6 +1528,21 @@ void main() {
                 .onPressed,
             isNull,
           );
+          if (atomicRecovery) {
+            expect(recoveryCompletes, 0);
+            await t.pumpWidget(const SizedBox.shrink());
+            committedReplyGate.complete();
+            await settle();
+            expect(manualPending, isTrue, reason: 'old Dart root is gone');
+            await t.pumpWidget(root());
+            await settle();
+            expect(setupCompletes, 0);
+            expect(recoveryCompletes, 1);
+            expect(manualPending, isFalse);
+            expect(finalWrites, 1);
+            await t.pumpWidget(const SizedBox.shrink());
+            return;
+          }
           committedReplyGate.complete();
           await settle();
           expect(

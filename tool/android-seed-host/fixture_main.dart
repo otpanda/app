@@ -143,7 +143,23 @@ Future<void> workspaceCheck(bool create) async {
     'workspace_local_code',
     localRuntime.visibleCodes.single.value == '94287082',
   );
-  runApp(const MaterialApp(home: Scaffold()));
+  if (create) {
+    runApp(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(localRuntime.snapshot!.entries.single.service),
+                Text(localRuntime.visibleCodes.single.value),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 Future<T?> call<T>(String method, [Map<String, Object?> args = const {}]) =>
@@ -304,6 +320,7 @@ Future<void> atomicTransfer(
   String key, {
   required bool abandon,
   bool badLastBatch = false,
+  String? attempt,
 }) async {
   final batches = <Map<String, Object>>[];
   try {
@@ -352,6 +369,7 @@ Future<void> atomicTransfer(
       'deviceId': 'device',
       'generation': 1,
       'keyId': key,
+      'manualAttempt': ?attempt,
       'snapshot': {
         'epoch': 0,
         'revision': 1,
@@ -389,32 +407,13 @@ Future<void> atomicCheck(
       'manual_marker_written',
       await custody.manualSetupPending(atomicOwner),
     );
-    final enroll = await sync.prepareEnrollment(
-      owner: atomicOwner,
-      installId: install,
-      generation: 1,
-    );
-    final digest = (await driver.invokeMethod<String>(
-      'atomicEnrollmentDigest',
-      {'install': install, 'key': enroll.keyId, 'public': enroll.publicKey},
-    ))!;
-    await sync.enrollProof(
-      owner: atomicOwner,
-      keyId: enroll.keyId,
-      challenge: 'A' * 43,
-      actionDigest: digest,
-      expiresAt: DateTime.now().millisecondsSinceEpoch + 60000,
-    );
-    await check(
+    final key = await enrollAtomicFixture(
+      sync,
+      install,
       'atomic_confirmed_enrollment',
-      await sync.confirmEnrollment(
-        owner: atomicOwner,
-        keyId: enroll.keyId,
-        actionDigest: digest,
-      ),
     );
     await custody.reconcile(atomicOwner, atomicSnapshot);
-    await atomicTransfer(sync, install, enroll.keyId, abandon: true);
+    await atomicTransfer(sync, install, key, abandon: true);
     await check('buffered_keys_not_visible', await atomicCatalogEmpty(custody));
   } else if (phase == 'restart') {
     await check(
@@ -482,11 +481,149 @@ Future<void> atomicCheck(
   }
 }
 
+Future<String> enrollAtomicFixture(
+  SeedSyncChannel sync,
+  String install,
+  String label,
+) async {
+  final enroll = await sync.prepareEnrollment(
+    owner: atomicOwner,
+    installId: install,
+    generation: 1,
+  );
+  final digest = (await driver.invokeMethod<String>('atomicEnrollmentDigest', {
+    'install': install,
+    'key': enroll.keyId,
+    'public': enroll.publicKey,
+  }))!;
+  await sync.enrollProof(
+    owner: atomicOwner,
+    keyId: enroll.keyId,
+    challenge: 'A' * 43,
+    actionDigest: digest,
+    expiresAt: DateTime.now().millisecondsSinceEpoch + 60000,
+  );
+  await check(
+    label,
+    await sync.confirmEnrollment(
+      owner: atomicOwner,
+      keyId: enroll.keyId,
+      actionDigest: digest,
+    ),
+  );
+  return enroll.keyId;
+}
+
+Future<void> receiptCheck(
+  String phase,
+  SeedSyncChannel sync,
+  String install,
+) async {
+  final custody = AndroidSeedCustody(channel: channel);
+  final attempt = 'c' * 32;
+  if (phase == 'receipt-create') {
+    final serverId = (await driver.invokeMethod<String>(
+      'writeSyntheticDevice',
+    ))!;
+    final admitted = await workspaceAdmission.admit(atomicOwner, 0);
+    final scope = admitted.scope;
+    await check('receipt_one_create', admitted.create);
+    await localRuntime.open(
+      keys: AndroidWrappingKeyStore(),
+      custody: custody,
+      namespace: scope.namespace,
+      path: scope.path,
+      owner: atomicOwner,
+      install: install,
+      epoch: 0,
+      admittedFreshWorkspace: true,
+      stillLocallyUnlocked: () => true,
+    );
+    await check(
+      'receipt_workspace_opened',
+      localRuntime.phase == NativeOfflineWorkspacePhase.ready,
+    );
+    await workspaceAdmission.confirm(scope);
+    await workspaceAdmission.bindSession(scope, serverId);
+    final pinned = <String, Object>{
+      'owner': atomicOwner,
+      'install': install,
+      'epoch': 0,
+      'device': 'device',
+      'namespace': scope.namespace,
+    };
+    await custody.beginManualSetup(atomicOwner, attempt);
+    final key = await enrollAtomicFixture(
+      sync,
+      install,
+      'receipt_enrollment_confirmed',
+    );
+    await custody.reconcile(atomicOwner, atomicSnapshot);
+    await check(
+      'receipt_pending_not_complete',
+      await custody.recoverableManualSetup(pinned) == null,
+    );
+    await atomicTransfer(sync, install, key, abandon: false, attempt: attempt);
+    await check(
+      'receipt_write_does_not_clear_marker',
+      await custody.manualSetupPending(atomicOwner),
+    );
+    // No complete call. The emulator force-stops the exact app after native
+    // publication and before any Dart-side local generation check.
+  } else if (phase == 'receipt-recover') {
+    final scope = (await workspaceAdmission.discover())!;
+    final pinned = <String, Object>{
+      'owner': atomicOwner,
+      'install': install,
+      'epoch': 0,
+      'device': 'device',
+      'namespace': scope.namespace,
+    };
+    await check(
+      'receipt_namespace_mismatch_refused',
+      await custody.recoverableManualSetup({...pinned, 'namespace': 'wrong'}) ==
+          null,
+    );
+    await check(
+      'receipt_device_mismatch_refused',
+      await custody.recoverableManualSetup({...pinned, 'device': 'wrong'}) ==
+          null,
+    );
+    final found = await custody.recoverableManualSetup(pinned);
+    await check(
+      'receipt_matches_after_process_death',
+      found == attempt && await custody.manualSetupPending(atomicOwner),
+    );
+    await check('receipt_actual_local_codes', await atomicCodesUsable(custody));
+    await custody.completeRecoveredManualSetup(pinned, found!);
+    await check(
+      'receipt_marker_cleared_after_proof',
+      !await custody.manualSetupPending(atomicOwner),
+    );
+  } else {
+    await check(
+      'recovered_marker_stays_clear',
+      !await custody.manualSetupPending(atomicOwner),
+    );
+    await check(
+      'recovered_local_codes_remain',
+      await atomicCodesUsable(custody),
+    );
+  }
+}
+
 Future<void> run() async {
   final phase = await driver.invokeMethod<String>('config');
   final sync = SeedSyncChannel(channel);
   final id = await SeedInstallId(SeedInstallIdChannelStore(channel)).get();
   await check('install_id_valid', RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(id));
+  if (phase == 'receipt-create' ||
+      phase == 'receipt-recover' ||
+      phase == 'receipt-final') {
+    await receiptCheck(phase!, sync, id);
+    await check('phase_complete', true);
+    return;
+  }
   if (phase == 'atomic-reopen') {
     await atomicCheck(phase!, sync, id);
     await check('phase_complete', true);

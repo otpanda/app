@@ -225,6 +225,7 @@ class FakeAtomicNative extends FakeNative implements SeedSyncAtomicNative {
     required int generation,
     required SeedSyncSnapshot snapshot,
     required List<SeedSyncBufferedBatch> batches,
+    String? manualAttempt,
   }) async {
     expect(scope.owner, 'owner');
     expect(scope.epoch, 4);

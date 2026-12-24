@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.AtomicFile
+import java.io.File
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import org.otpanda.totp.*
@@ -206,33 +208,99 @@ object SeedCustodyHost {
                 try { admissionCore.requireBoundSession(owner, install, epoch); true }
                 catch (_: AdmissionFailure) { false }
             },
+            manualDownloadImageRecorder = ManualDownloadImageRecorder(::recordManualDownloadImage),
         )
+        private val manualSetupDir by lazy { File(context.noBackupFilesDir, "otpanda-manual-offline-setup-v1") }
+        private val attemptFormat = Regex("[0-9a-f]{32}")
+        private val digestFormat = Regex("[0-9a-f]{64}")
+        private data class ManualSetup(val attempt: String, val binding: String? = null, val image: String? = null) {
+            fun text() = if (image == null) "pending $attempt\n" else "writing $attempt $binding $image\n"
+        }
+        private fun manualSetupName(owner: String) = "${ownerKey(owner)}.setup"
+        private fun manualRead(owner: String): ManualSetup? {
+            val raw = CustodyStateFiles.readSettledAtomicPrimary(manualSetupDir, manualSetupName(owner), 256) ?: return null
+            val text = raw.toString(Charsets.UTF_8)
+            if (text == "complete\n") return null
+            val parts = text.removeSuffix("\n").split(' ')
+            val pending = when {
+                parts.size == 2 && parts[0] == "pending" -> ManualSetup(parts[1])
+                parts.size == 4 && parts[0] == "writing" && digestFormat.matches(parts[2]) && digestFormat.matches(parts[3]) ->
+                    ManualSetup(parts[1], parts[2], parts[3])
+                else -> throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
+            }
+            if (!attemptFormat.matches(pending.attempt) || pending.text() != text) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
+            return pending
+        }
+        private fun manualWrite(owner: String, state: ManualSetup?) {
+            if (!(manualSetupDir.isDirectory || manualSetupDir.mkdirs())) throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
+            val file = AtomicFile(File(manualSetupDir, manualSetupName(owner)))
+            val bytes = (state?.text() ?: "complete\n").toByteArray(Charsets.UTF_8)
+            val writer = file.startWrite()
+            try { writer.write(bytes); file.finishWrite(writer) }
+            catch (e: Exception) { file.failWrite(writer); throw e }
+            if (CustodyStateFiles.readSettledAtomicPrimary(manualSetupDir, manualSetupName(owner), 256)?.contentEquals(bytes) != true)
+                throw CustodyFailure(CustodyError.METADATA_UNAVAILABLE)
+        }
+        private fun bindingDigest(b: OfflineDownloadBinding): String = ownerKey(
+            listOf("manual-offline-setup-v1", b.owner, b.install, b.device, b.key, b.generation.toString(), b.epoch.toString())
+                .joinToString("") { "${it.length}:$it" }
+        )
+        // Invoked inside native custody's save fence. Access only this
+        // separate metadata file, never reenter admission or either core.
+        private fun recordManualDownloadImage(binding: OfflineDownloadBinding, attempt: String, image: String) {
+            val marker = manualRead(binding.owner)
+            if (marker?.attempt != attempt || marker.image != null) throw CustodyFailure(CustodyError.DENIED)
+            manualWrite(binding.owner, ManualSetup(attempt, bindingDigest(binding), image))
+        }
+        private fun recoverableSetup(owner: String, args: Map<*, *>): ManualSetup? {
+            val pending = manualRead(owner) ?: return null
+            val image = pending.image ?: return null
+            val install = args["install"] as? String ?: throw CustodyFailure(CustodyError.INVALID_INPUT)
+            val device = args["device"] as? String ?: throw CustodyFailure(CustodyError.INVALID_INPUT)
+            val epoch = when (val v = args["epoch"]) { is Int -> v.toLong(); is Long -> v; else -> throw CustodyFailure(CustodyError.INVALID_INPUT) }
+            if (!ordinaryMutationAllowed(owner) || !localUseAllowed(owner, true)) return null
+            val scope = try { admissionCore.requireRenewalBinding(owner, install, epoch, device) }
+                catch (_: AdmissionFailure) { return null }
+            if (scope.namespace != args["namespace"]) return null
+            val journal = syncCore.settledEnrollmentJournal(owner) ?: return null
+            if (journal.phase != "confirmed" || journal.installId != install) return null
+            if (pending.binding != bindingDigest(OfflineDownloadBinding(owner, install, device, journal.keyId, journal.generation, epoch))) return null
+            return pending.takeIf { custody.matchesSettledDownloadImage(owner, epoch, image) }
+        }
         private fun manualSetup(method: String, raw: Any?): ChannelReply {
             val args = raw as? Map<*, *> ?: return ChannelReply.Err("INVALID_INPUT")
             val owner = (args["owner"] as? String)?.takeIf(::validCustodyId) ?: return ChannelReply.Err("INVALID_INPUT")
-            val k = ownerKey(owner)
-            val cell = context.getSharedPreferences("otpanda_manual_offline_setup", Context.MODE_PRIVATE)
             if (method == "manualSetupPending") {
                 if (args.keys != setOf("owner")) return ChannelReply.Err("INVALID_INPUT")
-                return ChannelReply.Ok(cell.contains(k))
+                return ChannelReply.Ok(manualRead(owner) != null)
             }
-            if (args.keys != setOf("owner", "attempt")) return ChannelReply.Err("INVALID_INPUT")
-            val attempt = args["attempt"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
-            if (!attempt.matches(Regex("[0-9a-f]{32}"))) return ChannelReply.Err("INVALID_INPUT")
             if (!ordinaryMutationAllowed(owner)) return ChannelReply.Err("DENIED")
-            val ok = if (method == "manualSetupBegin") {
-                // Write before enrollment can prepare anything. An interrupted
-                // attempt stays manual across process death and epoch changes.
-                cell.edit().putString(k, attempt).commit() && cell.getString(k, null) == attempt
-            } else {
-                // An older completion never clears a replacement attempt.
-                cell.getString(k, null) == attempt && cell.edit().remove(k).commit() && !cell.contains(k)
+            val scopeFields = setOf("owner", "install", "device", "epoch", "namespace")
+            if (method == "manualSetupRecover") {
+                if (args.keys != scopeFields) return ChannelReply.Err("INVALID_INPUT")
+                return ChannelReply.Ok(recoverableSetup(owner, args)?.attempt)
             }
-            return if (ok) ChannelReply.Ok(true) else ChannelReply.Err("METADATA_UNAVAILABLE")
+            if (args.keys != (if (method == "manualSetupRecoverComplete") scopeFields + "attempt" else setOf("owner", "attempt")))
+                return ChannelReply.Err("INVALID_INPUT")
+            val attempt = (args["attempt"] as? String)?.takeIf(attemptFormat::matches) ?: return ChannelReply.Err("INVALID_INPUT")
+            when (method) {
+                "manualSetupBegin" -> {
+                    // An explicit retry may replace an interrupted marker,
+                    // including an unreadable one. It only denies passive
+                    // work. A passive read may never repair or replace it.
+                    manualWrite(owner, ManualSetup(attempt))
+                }
+                "manualSetupComplete", "manualSetupRecoverComplete" -> {
+                    val pending = if (method == "manualSetupRecoverComplete") recoverableSetup(owner, args) else manualRead(owner)
+                    if (pending?.attempt != attempt) return ChannelReply.Err("METADATA_UNAVAILABLE")
+                    manualWrite(owner, null)
+                }
+            }
+            return ChannelReply.Ok(true)
         }
 
         fun handle(method: String, args: Any?): ChannelReply = when (method) {
-            "manualSetupPending", "manualSetupBegin", "manualSetupComplete" -> manualSetup(method, args)
+            "manualSetupPending", "manualSetupBegin", "manualSetupComplete", "manualSetupRecover", "manualSetupRecoverComplete" -> manualSetup(method, args)
             else -> if (method.startsWith("sync")) sync.handle(method, args) else custodyChannel.handle(method, args)
         }
     }

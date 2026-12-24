@@ -355,10 +355,12 @@ class SeedSyncKeyCore(
     }
 
     data class EnrollmentJournal(val keyId: String, val publicKey: ByteArray, val installId: String, val generation: Long, val phase: String, val actionDigest: String?)
-    fun enrollmentJournal(owner: String): EnrollmentJournal? = synchronized(lock) {
+    fun enrollmentJournal(owner: String): EnrollmentJournal? = enrollmentJournal(owner, false)
+    internal fun settledEnrollmentJournal(owner: String): EnrollmentJournal? = enrollmentJournal(owner, true)
+    private fun enrollmentJournal(owner: String, settledOnly: Boolean): EnrollmentJournal? = synchronized(lock) {
         checkOwner(owner)
         if (owner in intents) fail(SyncKeyError.ERASE_INCOMPLETE)
-        val s = load(owner)
+        val s = load(owner, settledOnly)
         if (s.owed != Owed.NONE) fail(SyncKeyError.ERASE_INCOMPLETE)
         val a = s.active ?: return null
         val point = s.publicPoint ?: fail(SyncKeyError.METADATA_UNAVAILABLE) // old state is never adopted

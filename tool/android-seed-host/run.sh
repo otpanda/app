@@ -25,7 +25,11 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell input keyevent KEYCODE_HOME
 sleep 5
-for phase in create restart atomic-reopen; do
+for phase in create restart atomic-reopen receipt-create receipt-recover receipt-final; do
+  if [[ $phase == receipt-create ]]; then
+    adb shell pm clear app.otpanda > "$out/clear-for-receipt.txt"
+    tr -d '\r' < "$out/clear-for-receipt.txt" | grep -qx 'Success'
+  fi
   adb shell am force-stop app.otpanda
   test -z "$(adb shell pidof app.otpanda | tr -d '\r\n')"
   adb logcat -c
@@ -43,4 +47,4 @@ for phase in create restart atomic-reopen; do
   adb exec-out screencap -p > "$out/$phase.png"
   adb logcat -d -b crash > "$out/crash-$phase.txt"
 done
-python3 tool/android-seed-host/verify.py "$out"
+python3 tool/android-seed-host/verify.py "$out" "${GITHUB_SHA:-$(git rev-parse HEAD)}" "$flavor"

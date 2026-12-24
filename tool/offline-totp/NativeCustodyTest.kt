@@ -88,10 +88,27 @@ fun main() {
         t.store.writeDown = fault == "before-write"
         t.store.afterWriteError = fault == "after-write"
         t.store.dropWrite = fault == "drop-write"
-        val failure = err { t.c.publishCompleteDownload("o", snap, downloads) }
+        var savedIntent: String? = null
+        val failure = err {
+            t.c.publishCompleteDownload("o", snap, downloads) { image ->
+                check(t.store.docs == old) // recorded before native publication
+                check(savedIntent == null)
+                savedIntent = image
+            }
+        }
         check(failure == when (fault) { "import" -> CustodyError.UNAVAILABLE; "success" -> null; else -> CustodyError.METADATA_UNAVAILABLE })
         check(downloads.all { it.bytes.all { byte -> byte == 0.toByte() } })
         val restarted = NativeSeedCustodyCore(t.vault, t.store)
+        check((savedIntent == null) == (fault == "import"))
+        savedIntent?.let { image ->
+            check(restarted.matchesSettledDownloadImage("o", 0, image) == (fault in listOf("after-write", "success")))
+            check(!restarted.matchesSettledDownloadImage("other", 0, image))
+            check(!restarted.matchesSettledDownloadImage("o", 1, image))
+            check(!restarted.matchesSettledDownloadImage("o", 0, "0".repeat(64)))
+            t.store.down = true
+            want(CustodyError.METADATA_UNAVAILABLE) { restarted.matchesSettledDownloadImage("o", 0, image) }
+            t.store.down = false
+        }
         if (fault in listOf("import", "before-write", "drop-write")) {
             check(t.store.docs == old && t.vault.keys.isEmpty())
             check(restarted.readCatalog("o").entries.isEmpty())
@@ -99,6 +116,17 @@ fun main() {
             check(restarted.readCatalog("o").entries.map { it.entry } == ids)
             check(ids.all { restarted.generate("o", it, 1, 59) == "94287082" })
         }
+    }
+
+    // Refused intent persistence is before the write and cannot leave keys.
+    run {
+        val t = Env(); val snap = Snapshot(0, 1, true, mapOf("a" to 1, "b" to 1))
+        t.c.reconcile("o", snap)
+        val before = t.store.docs.toMap()
+        val staged = snap.versions.map { (e, v) -> NativeSeedCustodyCore.DownloadedSeed(e, v, SHA1, 8, 30, s1()) }
+        val result = runCatching { t.c.publishCompleteDownload("o", snap, staged) { error("intent unavailable") } }
+        check(result.isFailure && t.store.docs == before && t.vault.keys.isEmpty())
+        check(staged.all { it.bytes.all { byte -> byte == 0.toByte() } })
     }
 
     // A scoped refresh cannot move backward or replace a valid earlier key

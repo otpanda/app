@@ -314,6 +314,42 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
   }
 
+  Future<bool> _recoverAbandonedSetupAfterPublication(
+    NativeWorkspaceScope scope,
+    bool Function() isCurrent,
+  ) async {
+    final device = controller.session?.deviceId;
+    final foreground = _foregroundLease();
+    final lock = localLock.lockGeneration;
+    bool current() =>
+        isCurrent() &&
+        foreground() &&
+        !localLock.locked &&
+        localLock.lockGeneration == lock &&
+        controller.session?.deviceId == device &&
+        _hasLocalOfflineAuthority(scope.owner);
+    if (device == null || !current()) return false;
+    final pinned = <String, Object>{
+      'owner': scope.owner,
+      'install': scope.install,
+      'device': device,
+      'epoch': scope.epoch,
+      'namespace': scope.namespace,
+    };
+    try {
+      final attempt = await _manualSetupStore.recoverableManualSetup(pinned);
+      if (attempt == null || !current()) return false;
+      await offlineRuntime.refreshLocalCodes(isCurrent: current);
+      if (!current() || !_hasGeneratedExactOfflineCodes(scope.owner)) {
+        return false;
+      }
+      await _manualSetupStore.completeRecoveredManualSetup(pinned, attempt);
+      return current();
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope,
         fence = NativeAdmissionSessionFence(controller);
@@ -325,15 +361,22 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
     _pulling = true;
     try {
-      if (!await _passiveOfflineSetupAllowed(scope.owner) ||
-          !fence.current ||
-          !identical(scope, workspace.scope) ||
+      bool current() =>
+          mounted &&
+          _manualSetup == null &&
+          fence.current &&
+          !workspace.uploadOnly &&
+          identical(scope, workspace.scope);
+      if (!current() ||
           !await _currentOfflineOwner(scope.owner) ||
-          _manualSetup != null ||
-          !fence.current ||
-          !identical(scope, workspace.scope)) {
+          !current()) {
         return;
       }
+      if (!await _passiveOfflineSetupAllowed(scope.owner) &&
+          !await _recoverAbandonedSetupAfterPublication(scope, current)) {
+        return;
+      }
+      if (!current()) return;
       await offlinePull.sync(
         SeedSyncScope(
           owner: scope.owner,
@@ -405,7 +448,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       if (scope == null || scope.owner != owner) return unconfirmed;
       pinned = scope;
       if (!currentPull()) return unconfirmed;
-      transfer.bindLifetime(currentPull);
+      transfer.bindLifetime(currentPull, manualAttempt: attempt);
       final result = await offlinePull.sync(
         SeedSyncScope(
           owner: owner,

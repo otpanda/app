@@ -110,6 +110,30 @@ final class AndroidSeedCustody implements NativeSeedCustody {
     }
   }
 
+  Future<String?> recoverableManualSetup(
+    Map<String, Object> pinnedScope,
+  ) async {
+    final value = await _call('manualSetupRecover', pinnedScope);
+    if (value == null) return null;
+    if (value is! String || !RegExp(r'^[0-9a-f]{32}$').hasMatch(value)) {
+      _invalid();
+    }
+    return value;
+  }
+
+  Future<void> completeRecoveredManualSetup(
+    Map<String, Object> pinnedScope,
+    String attempt,
+  ) async {
+    if (await _call('manualSetupRecoverComplete', {
+          ...pinnedScope,
+          'attempt': attempt,
+        }) !=
+        true) {
+      _invalid();
+    }
+  }
+
   int _number(Object? v, {int min = 0, int max = custodyMaxSafeInt}) {
     if (v is! int || v < min || v > max) _invalid();
     return v;

@@ -56,7 +56,14 @@ import java.security.SecureRandom
 // lock, so a concurrent erase through the handler waits for an open in progress and then purges what it provisioned; an erase straight on the core waits on the core
 // lock the same way. The provision callback must not call back into the handler or the core.
 
-class SeedSyncChannelHandler(
+internal data class OfflineDownloadBinding(val owner: String, val install: String, val device: String,
+    val key: String, val generation: Long, val epoch: Long)
+
+internal fun interface ManualDownloadImageRecorder {
+    fun record(binding: OfflineDownloadBinding, attempt: String, expectedImage: String)
+}
+
+class SeedSyncChannelHandler internal constructor(
     private val core: SeedSyncKeyCore,
     private val custody: NativeSeedCustodyCore,
     private val clockMs: () -> Long,
@@ -71,6 +78,7 @@ class SeedSyncChannelHandler(
     private val authorizeDisable: ((String, String, Long) -> Boolean)? = null,
     /** Independent protected logout reservation. It is not erase authority. */
     private val allowOwnerMutation: (String) -> Boolean = { true },
+    private val manualDownloadImageRecorder: ManualDownloadImageRecorder? = null,
 ) {
     companion object { const val MAX_HANDLES = 4; const val HANDLE_TTL_MS = 150_000L }
 
@@ -131,7 +139,12 @@ class SeedSyncChannelHandler(
     }
 
     private fun commitCompleteDownload(a: Map<*, *>): ChannelReply = synchronized(lock) {
-        a.exact("owner", "installId", "deviceId", "generation", "keyId", "snapshot", "batches")
+        val fields = arrayOf("owner", "installId", "deviceId", "generation", "keyId", "snapshot", "batches")
+        val attempt = if (a.containsKey("manualAttempt")) {
+            a.exact(*fields, "manualAttempt")
+            a.str("manualAttempt").takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: throw Bad()
+        } else { a.exact(*fields); null }
+        val recorder = if (attempt != null) manualDownloadImageRecorder ?: throw WireException("state") else null
         val owner = a.str("owner"); val install = a.str("installId"); val device = a.str("deviceId")
         val generation = a.long("generation"); val keyId = a.str("keyId")
         val raw = a["snapshot"] as? Map<*, *> ?: throw Bad()
@@ -176,7 +189,13 @@ class SeedSyncChannelHandler(
                 }
             }
             if (!allowOwnerMutation(owner)) throw SyncKeyFailure(SyncKeyError.ERASE_INCOMPLETE)
-            val refused = core.runIfActive(owner, keyId, snapshot.epoch) { custody.publishCompleteDownload(owner, snapshot, staged) }
+            val binding = OfflineDownloadBinding(owner, install, device, keyId, generation, snapshot.epoch)
+            val record: ((String) -> Unit)? = if (attempt != null && recorder != null) {
+                { image -> recorder.record(binding, attempt, image) }
+            } else null
+            val refused = core.runIfActive(owner, keyId, snapshot.epoch) {
+                custody.publishCompleteDownload(owner, snapshot, staged, record)
+            }
             if (refused != null) throw WireException(refused)
             ChannelReply.Ok(null)
         } finally {
