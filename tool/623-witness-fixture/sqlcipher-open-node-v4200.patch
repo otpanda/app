@@ -1,0 +1,24 @@
+--- a/src/os_unix.c
++++ b/src/os_unix.c
+@@ -4200,6 +4200,21 @@
+       }
+       return SQLITE_OK;
+     }
++#if defined(SQLITE_ENABLE_OTPANDA_OPEN_NODE) && !OS_VXWORKS && !defined(__DJGPP__)
++    /* Private OTPanda file control. The caller supplies two uint64_t slots.
++    ** Report the live file descriptor only. Never re-open or stat a path. */
++    case 0x4f545001: {
++      struct stat info;
++      uint64_t *node = (uint64_t *)pArg;
++      if( node==0 || pFile->h<0 || !pFile->pInode ||
++          osFstat(pFile->h, &info)!=0 || !S_ISREG(info.st_mode) ){
++        return SQLITE_NOTFOUND;
++      }
++      node[0] = (uint64_t)info.st_dev;
++      node[1] = (uint64_t)info.st_ino;
++      return SQLITE_OK;
++    }
++#endif
+     case SQLITE_FCNTL_HAS_MOVED: {
+       *(int*)pArg = fileHasMoved(pFile);
+       return SQLITE_OK;
