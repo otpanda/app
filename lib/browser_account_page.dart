@@ -4,6 +4,7 @@ import 'account_security/host_presentation.dart';
 import 'account_security/listenable_projection.dart';
 import 'account_security/settings_presentation.dart';
 import 'account_security/profile_presentation.dart';
+import 'account_security/workspace_presentation.dart';
 import 'codes_frequency.dart';
 import 'codes/workspace_presentation.dart';
 import 'local_codes_display.dart';
@@ -1364,10 +1365,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // Still react to scope, lifecycle, runtime and real workspace changes.
     if (!workspace.clockOnlyNotification) _offlineReadinessChanged();
     if (!mounted) return;
-    // Clear both snapshots before other host state reacts to this update.
-    // An already mounted sharing detail can rebuild before the host does.
-    _settingsProviders.invalidate(_workspaceCodesChrome);
-    _settingsProviders.invalidate(_workspaceShareEntries);
     final owner = workspace.store.ownerId;
     if (seenWorkspaceOwner != null && seenWorkspaceOwner != owner) {
       retireOrganizationScope();
@@ -1396,6 +1393,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         !organizationBusy) {
       unawaited(loadOrganizationSection());
     }
+    // This also paints organization/admission and route-builder inputs that
+    // still belong to the host. The two workspace views invalidate themselves.
     _scheduleAccountFrame(null, 0);
   }
 
@@ -3300,26 +3299,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         watchProjection(ref, workspace, () => workspace.settingsOfflineView),
   );
 
-  // Project only the workspace metadata the browser host renders. These
-  // providers never hold digits, transport credentials or write authority.
-  late final _workspaceCodesChrome =
-      Provider<({bool offline, Map<String, double>? frequency})>((ref) {
-        ref.watch(accountHost.select((view) => view.phase));
-        return (
-          offline: workspace.offlineView,
-          frequency: workspace.signedIn ? workspace.codesFrequency : null,
-        );
-      });
-
-  late final _workspaceShareEntries = Provider<List<ManagedEntry>>((ref) {
-    ref.watch(accountHost.select((view) => view.phase));
-    return workspace.signedIn
-        ? List.unmodifiable(
-            workspace.store.entries.where((entry) => entry.manage),
-          )
-        : const [];
-  });
-
   bool get settingsOffline =>
       status == 'session-paused' ||
       _settingsProviders.read(_workspaceSettingsOffline);
@@ -3672,7 +3651,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                                   ? ChannelContactEmails()
                                   : const UnavailableContactEmails(),
                               entries: _settingsProviders.read(
-                                _workspaceShareEntries,
+                                accountSharingEntries(workspace),
                               ),
                             ),
                     SettingsCategory.transfer:
@@ -3780,7 +3759,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         !routeView.open) {
       final client = sharingClient;
       final shownSharingScope = client == null ? null : sharingIdentity;
-      final codesChrome = _settingsProviders.read(_workspaceCodesChrome);
+      final codesChrome = _settingsProviders.read(accountCodesChrome(workspace));
       final usesDevice = _usesDeviceOrganization;
       final needsCached = usesDevice || !organizationView.ready;
       // Sample native admission on every host frame rather than keeping a
@@ -3853,7 +3832,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
                       ? ChannelContactEmails()
                       : const UnavailableContactEmails(),
-                  entries: _settingsProviders.read(_workspaceShareEntries),
+                  entries: _settingsProviders.read(
+                    accountSharingEntries(workspace),
+                  ),
                 ),
               ),
         importSaver: widget.importSaver ?? webImporter,

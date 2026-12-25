@@ -4,7 +4,10 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
+import 'package:otpanda_client/account_security/host_presentation.dart';
+import 'package:otpanda_client/account_security/workspace_presentation.dart';
 import 'package:otpanda_client/codes/workspace_presentation.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/session_contract.dart';
@@ -66,6 +69,135 @@ class Bridge implements BrowserSessionBridge {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'account workspace presentation follows confirmed rows without a host',
+    () async {
+      var now = 100;
+      var owner = 'original-owner';
+      var ownedId = 'owned';
+      final bridge = Bridge()
+        ..handler = (path) async => SessionResponse(
+          200,
+          jsonEncode(switch (path) {
+            '/v1/manage/session' => {'ownerId': owner, 'expiresAt': 1000000},
+            '/v1/manage/entries' => {
+              'entries': [
+                {
+                  'entry_id': ownedId,
+                  'service_name': 'Fictional',
+                  'capabilities': {'manage': true},
+                },
+                {
+                  'entry_id': 'received',
+                  'service_name': 'Received',
+                  'capabilities': {'manage': false},
+                },
+              ],
+            },
+            '/v1/manage/sources' => {'sources': []},
+            _ => {'records': []},
+          }),
+        );
+      final workspace = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => now,
+      );
+      addTearDown(workspace.dispose);
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final rows = accountSharingEntries(workspace);
+      final observations = <List<ManagedEntry>>[];
+      container.listen(rows, (_, next) => observations.add(next));
+      expect(container.read(rows), isEmpty);
+      await workspace.refresh();
+      await container.pump();
+      final loaded = container.read(rows);
+      expect(loaded.map((entry) => entry.id), ['owned']);
+      expect(loaded.clear, throwsUnsupportedError);
+      final reads = bridge.paths.length;
+      workspace.applyEntryEdit('owned', service: 'Renamed');
+      expect(container.read(rows).single.service, 'Renamed');
+      expect(loaded.single.service, 'Fictional');
+      await container.pump();
+      expect(observations.last.single.service, 'Renamed');
+      workspace.applyEntryRemoval('owned');
+      expect(container.read(rows), isEmpty);
+      expect(bridge.paths, hasLength(reads));
+
+      // A replacement workspace must not reintroduce the old owner's list.
+      workspace.clear();
+      owner = 'replacement-owner';
+      ownedId = 'replacement-row';
+      now += 15001;
+      await workspace.refresh();
+      expect(container.read(rows).single.id, 'replacement-row');
+      // Some bridge transitions only notify via the host phase, not the workspace.
+      bridge.state = 'idle';
+      container.read(accountHost.notifier).phase('sign-in-required');
+      expect(container.read(rows), isEmpty);
+    },
+  );
+
+  test(
+    'account Codes chrome follows frequency and connection readback',
+    () async {
+      var now = 100;
+      const scope = (owner: 'owner', install: 'fixture', epoch: 1);
+      final bridge = Bridge();
+      final workspace = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => now,
+        initialCodesFrequency: (_) async =>
+            (scope: scope, scores: {'entry': 8.0}, current: () => true),
+      )..setCodesFrequencyScope(scope);
+      addTearDown(workspace.dispose);
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final chrome = accountCodesChrome(workspace);
+      expect(container.read(chrome), (offline: false, frequency: null));
+      await workspace.refresh();
+      expect(container.read(chrome).frequency, {'entry': 8.0});
+      now += 15001;
+      bridge.handler = (_) async => const SessionResponse(503, '{}');
+      await workspace.refresh();
+      expect(container.read(chrome).offline, isTrue);
+      expect(container.read(chrome).frequency, {'entry': 8.0});
+      bridge.handler = null;
+      now += 15001;
+      await workspace.refresh();
+      expect(container.read(chrome).offline, isFalse);
+      bridge.state = 'idle';
+      container.read(accountHost.notifier).phase('sign-in-required');
+      expect(container.read(chrome).frequency, isNull);
+    },
+  );
+
+  testWidgets('an independent detail reads the confirmed row in that frame', (
+    tester,
+  ) async {
+    final workspace = ReadWorkspaceController(
+      bridge: Bridge(),
+      clock: () => 100,
+    );
+    addTearDown(workspace.dispose);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final rows = accountSharingEntries(workspace);
+    await workspace.refresh();
+    expect(container.read(rows).single.service, 'Fictional');
+    String? duringFrame;
+    await tester.pumpWidget(
+      Builder(
+        builder: (_) {
+          workspace.applyEntryEdit('entry', service: 'New label');
+          duringFrame = container.read(rows).single.service;
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    expect(duringFrame, 'New label');
+  });
+
   test('mounted Codes readers agree on the immutable frame and neither owns the controller', () async {
     var now = 100;
     final bridge = Bridge();

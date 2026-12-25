@@ -606,17 +606,30 @@ void main() {
         },
       ];
     late ReadWorkspaceController controller;
+    final duringBuild = ValueNotifier<VoidCallback?>(null);
+    addTearDown(duringBuild.dispose);
     Widget host(String? navigation) => RepaintBoundary(
       key: const Key('shot-root'),
       child: MaterialApp(
         theme: otpandaTheme(),
         debugShowCheckedModeBanner: false,
-        home: BrowserAccountPage(
-          bridge: bridge,
-          workspaceEnabled: true,
-          clock: () => 100000,
-          navigation: navigation,
-          onWorkspaceReady: (value) => controller = value,
+        home: Stack(
+          children: [
+            BrowserAccountPage(
+              bridge: bridge,
+              workspaceEnabled: true,
+              clock: () => 100000,
+              navigation: navigation,
+              onWorkspaceReady: (value) => controller = value,
+            ),
+            ValueListenableBuilder<VoidCallback?>(
+              valueListenable: duringBuild,
+              builder: (_, change, _) {
+                change?.call();
+                return const SizedBox.shrink();
+              },
+            ),
+          ],
         ),
       ),
     );
@@ -643,10 +656,8 @@ void main() {
     await t.pumpAndSettle();
     final dialog = find.byKey(const Key('terms-dialog'));
     expect(dialog, findsOneWidget);
-    Finder option(String label) => find.descendant(
-      of: dialog,
-      matching: find.text(label),
-    );
+    Finder option(String label) =>
+        find.descendant(of: dialog, matching: find.text(label));
     expect(option('Renamed'), findsOneWidget);
     expect(option('Shared to me'), findsNothing);
     if (Platform.environment['THEME_SHOTS'] != null) {
@@ -659,9 +670,13 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(const Key('sharing-panel')), findsNothing);
     expect(rows(), ['a:Alpha', 'b:Renamed']);
-    controller.applyEntryRemoval('a');
+    final settingsReads = bridge.transport.paths.length;
+    duringBuild.value = () => controller.applyEntryRemoval('a');
+    await t.pump();
     await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
     expect(rows(), ['b:Renamed']);
+    expect(bridge.transport.paths, hasLength(settingsReads));
     await t.pumpWidget(const SizedBox.shrink());
   });
 
