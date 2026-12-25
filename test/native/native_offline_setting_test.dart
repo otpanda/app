@@ -93,6 +93,78 @@ void main() {
 
   bool switchValue(WidgetTester t) => t.widget<SwitchListTile>(toggle).value;
 
+  testWidgets(
+    'root affordance notices update a mounted row without a parent rebuild',
+    (t) async {
+      final c = make()..bindOwner('owner');
+      final source = ValueNotifier<NativeOfflineSettingAffordances>((
+        canSetUp: false,
+        canDisable: false,
+      ));
+      addTearDown(c.dispose);
+      addTearDown(source.dispose);
+      final sibling = ValueNotifier(false);
+      addTearDown(sibling.dispose);
+      var parentBuilds = 0;
+      var reads = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (_) {
+                parentBuilds++;
+                return Column(
+                  children: [
+                    ValueListenableBuilder<bool>(
+                      valueListenable: sibling,
+                      builder: (_, withdraw, child) {
+                        if (withdraw) {
+                          source.value = (canSetUp: false, canDisable: true);
+                        }
+                        return const SizedBox.shrink();
+                      },
+                    ),
+                    NativeOfflineSetting(
+                      enrollment: c,
+                      affordances: (
+                        changes: source,
+                        read: () {
+                          reads++;
+                          return source.value;
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final builds = parentBuilds;
+      bool interactive() => t.widget<SwitchListTile>(toggle).onChanged != null;
+      expect(interactive(), isFalse);
+      expect(switchValue(t), isFalse);
+      source.value = (canSetUp: true, canDisable: false);
+      await t.pumpAndSettle();
+      expect(interactive(), isTrue);
+      expect(switchValue(t), isFalse);
+      expect(parentBuilds, builds);
+      sibling.value = true;
+      await t.pumpAndSettle();
+      expect(interactive(), isFalse);
+      expect(switchValue(t), isFalse);
+      expect(parentBuilds, builds);
+      await t.pumpWidget(const SizedBox());
+      final before = reads;
+      source.value = (canSetUp: true, canDisable: true);
+      await t.pumpAndSettle();
+      expect(reads, before);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('aligns with Protection rows at narrow width and large text', (
     t,
   ) async {

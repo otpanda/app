@@ -243,8 +243,6 @@ final class _AndroidBootReady extends Notifier<bool> {
 }
 
 typedef _AndroidWorkspaceChrome = ({
-  bool canSetUpOffline,
-  bool canDisableOffline,
   bool hasSessionIdentity,
   (int, String) routeBinding,
   (int, String, String?) offlineSettingBinding,
@@ -587,7 +585,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     await offlineDisableReporter.drain(owner, current);
   }
 
-  String? _onlineOwner;
+  String? _admittedOnlineOwner;
+  String? get _onlineOwner => _admittedOnlineOwner;
+  set _onlineOwner(String? next) {
+    if (_admittedOnlineOwner == next) return;
+    _admittedOnlineOwner = next;
+    _publishOfflineAffordance();
+  }
+
   Future<bool> _currentOfflineOwner(String owner) async =>
       mounted &&
       _onlineOwner == owner &&
@@ -696,9 +701,31 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     return last?.scope == scope ? last?.ready : null;
   }
 
-  NativeWorkspaceScope? _boundOffScope;
+  // Root-owned fields are not necessarily accompanied by a workspace or
+  // enrollment event. Publish their transitions without moving ownership.
+  final _offlineAffordanceRevision = ValueNotifier(0);
+  bool _offlineAffordanceClosed = false;
+  void _publishOfflineAffordance() {
+    // A previously started sign-out may settle after root disposal.
+    if (!_offlineAffordanceClosed) _offlineAffordanceRevision.value++;
+  }
+
+  NativeWorkspaceScope? _storedBoundOffScope;
+  NativeWorkspaceScope? get _boundOffScope => _storedBoundOffScope;
+  set _boundOffScope(NativeWorkspaceScope? next) {
+    if (identical(_storedBoundOffScope, next)) return;
+    _storedBoundOffScope = next;
+    _publishOfflineAffordance();
+  }
+
   ({NativeWorkspaceScope scope, Object ticket})? _pendingOffCheck;
-  bool _signingOut = false;
+  bool _rootSigningOut = false;
+  bool get _signingOut => _rootSigningOut;
+  set _signingOut(bool next) {
+    if (_rootSigningOut == next) return;
+    _rootSigningOut = next;
+    _publishOfflineAffordance();
+  }
 
   bool _offScopeCurrent(NativeWorkspaceScope s) {
     final saved = offlineRuntime.snapshot;
@@ -1071,6 +1098,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                     : null;
                 if (next != _eligibleLogoutSuccessor) {
                   setState(() => _eligibleLogoutSuccessor = next);
+                  _publishOfflineAffordance();
                 }
               }
               if (scope != null &&
@@ -1354,8 +1382,19 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     ],
   );
 
-  _AndroidWorkspaceChrome _readWorkspaceChrome() => (
-    canSetUpOffline:
+  late final NativeOfflineSettingAffordanceSource _offlineAffordances = (
+    changes: Listenable.merge([
+      controller,
+      workspace,
+      offlineRuntime,
+      offlineEnrollment,
+      _offlineAffordanceRevision,
+    ]),
+    read: _readOfflineAffordances,
+  );
+
+  NativeOfflineSettingAffordances _readOfflineAffordances() => (
+    canSetUp:
         controller.phase == NativeSessionPhase.signedIn &&
         _onlineOwner != null &&
         !workspace.offlineView &&
@@ -1364,7 +1403,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 _eligibleLogoutSuccessor?.owner == _onlineOwner) ||
             (workspace.uploadOnly && offlineRuntime.snapshot != null)) &&
         !_signingOut,
-    canDisableOffline: _boundOffScope != null,
+    canDisable: _boundOffScope != null,
+  );
+
+  _AndroidWorkspaceChrome _readWorkspaceChrome() => (
     hasSessionIdentity: controller.session != null,
     routeBinding: (controller.identityEpoch, localLock.lockGeneration),
     offlineSettingBinding: (
@@ -1938,6 +1980,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   @override
   void dispose() {
     _rootPresentation.dispose();
+    _offlineAffordanceClosed = true;
+    _offlineAffordanceRevision.dispose();
     _qualificationHttp?.close();
     WidgetsBinding.instance.removeObserver(this);
     controller.removeListener(_maybeRecover);
@@ -2298,8 +2342,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   key: ValueKey(chrome.offlineSettingBinding),
                   readinessIdentity: _offlineSettingScope,
                   enrollment: offlineEnrollment,
-                  canSetUp: chrome.canSetUpOffline,
-                  canDisable: chrome.canDisableOffline,
+                  affordances: _offlineAffordances,
                   captureDisable: _captureOfflineDisable,
                   readiness: _readOfflineSetting,
                   readinessChanges: _offlineSettingChanges,
