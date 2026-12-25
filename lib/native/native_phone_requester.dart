@@ -489,7 +489,15 @@ class NativePhoneRequester {
       'verifier': p['verifier'],
       'claim_nonce': p['nonce'],
       'kind': clientKind,
-      'platform': ?report,
+      // A local metadata lookup failure must not omit the report or invent an
+      // OS. Android's client kind establishes its OS; desktop's does not.
+      'platform':
+          report ??
+          {
+            'browser': null,
+            'os': clientKind == 'android' ? 'android' : null,
+            'name': null,
+          },
     });
     final recv = _mono();
     if (b['serverNow'] != null && _validInstant(b['serverNow'])) {

@@ -187,6 +187,7 @@ void main() {
   for (final c in [
     (
       name: 'sends the platform report with the claim',
+      kind: 'android',
       provider: () async => <String, Object?>{
         'browser': null,
         'os': 'android',
@@ -199,9 +200,30 @@ void main() {
       },
     ),
     (
-      name: 'a platform report that fails to build is left out of the claim',
+      name: 'keeps the Android platform report if the label source fails',
+      kind: 'android',
       provider: () async => throw StateError('no label'),
-      expected: null,
+      expected: <String, Object?>{
+        'browser': null,
+        'os': 'android',
+        'name': null,
+      },
+    ),
+    (
+      name: 'keeps a platform report when no optional Android source is wired',
+      kind: 'android',
+      provider: null,
+      expected: <String, Object?>{
+        'browser': null,
+        'os': 'android',
+        'name': null,
+      },
+    ),
+    (
+      name: 'reports unknown desktop OS if its platform source fails',
+      kind: 'desktop',
+      provider: () async => throw StateError('no platform'),
+      expected: <String, Object?>{'browser': null, 'os': null, 'name': null},
     ),
   ]) {
     test(c.name, () async {
@@ -229,7 +251,7 @@ void main() {
           status: 200,
           body: {
             'outcome': 'claimed',
-            'kind': 'android',
+            'kind': c.kind,
             'deviceId': 'mnopqrstuvwx',
             'access': 'otpda_${'B' * 55}',
             'accessExpiresAt': 600000,
@@ -242,6 +264,7 @@ void main() {
         key: key,
         custody: custody,
         deviceStore: device,
+        clientKind: c.kind,
         platform: c.provider,
         now: () => 1000,
       );
@@ -249,7 +272,7 @@ void main() {
       final session = await r.claim();
       expect(session.deviceId, 'mnopqrstuvwx');
       expect(claimBody!['platform'], c.expected);
-      expect(claimBody!.containsKey('platform'), c.expected != null);
+      expect(claimBody!.containsKey('platform'), isTrue);
     });
   }
 }
