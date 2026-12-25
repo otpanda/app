@@ -19,7 +19,7 @@ import '../offline_totp/seed_install_id_channel.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show Listenable, kDebugMode;
 
 import '../offline_totp/android_wrapping_key_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
@@ -1394,6 +1394,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final localLock =
       widget.localLockOverride ?? LocalLockController(ChannelLocalLock());
   late final lockNavigation = LockNavigationObserver(localLock);
+  late final NativeWorkspaceAvailability _localWorkspaceAvailability = (
+    changes: Listenable.merge([workspace, offlineRuntime, localLock]),
+    read: () => workspace.hasLocalView,
+  );
   bool _admissionWasUnlocked = false;
   void _lockChanged() {
     final unlocked = localLock.ready && !localLock.locked;
@@ -2025,7 +2029,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               ),
             );
           },
-          hasLocalView: () => workspace.hasLocalView,
+          localWorkspace: _localWorkspaceAvailability,
           signedInBuilder: (context) => NativeNavigation(
             history: navigationHistory,
             builder: (context, route, navigate) {

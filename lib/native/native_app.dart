@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +14,13 @@ import '../lost_access_page.dart';
 import '../recovery_contract.dart';
 import 'native_session.dart';
 
+/// A borrowed, display-only startup input. Notifications request a frame;
+/// [read] still checks the current workspace and foreground at render time.
+typedef NativeWorkspaceAvailability = ({
+  Listenable changes,
+  bool Function() read,
+});
+
 /// Native shell: renews at start, then shows sign-in, an honest signed-in
 /// page, or the offline / sign-in-required states. Account data screens are
 /// not native yet, so signed-in shows status and Sign out only.
@@ -23,7 +31,7 @@ class NativeApp extends StatelessWidget {
     required this.googleAvailable,
     this.version = '',
     this.signedInBuilder,
-    this.hasLocalView,
+    this.localWorkspace,
     this.authBridge,
     this.onPhoneSignIn,
     this.appWrapper,
@@ -45,11 +53,11 @@ class NativeApp extends StatelessWidget {
   /// Replaces the status page when signed in (the shared account UI).
   final WidgetBuilder? signedInBuilder;
 
-  /// True when this device holds a saved, unlocked copy of the account. The
-  /// regular screen then runs from it while the connection is down or the
-  /// session is still starting. Never changes phase, bearer or server
-  /// authority.
-  final bool Function()? hasLocalView;
+  /// Optional local-workspace support. During startup the workspace is shown
+  /// only while its live read confirms a saved, unlocked copy. During an
+  /// offline session the regular screen can show its own fallback. Neither
+  /// behavior changes the session or grants server access.
+  final NativeWorkspaceAvailability? localWorkspace;
 
   @override
   Widget build(BuildContext context) => ThemeScope(
@@ -67,7 +75,7 @@ class NativeApp extends StatelessWidget {
         googleAvailable: googleAvailable,
         version: version,
         signedInBuilder: signedInBuilder,
-        hasLocalView: hasLocalView,
+        localWorkspace: localWorkspace,
         authBridge: authBridge,
         onPhoneSignIn: onPhoneSignIn,
       ),
@@ -82,7 +90,7 @@ class NativeSessionPage extends StatefulWidget {
     required this.googleAvailable,
     this.version = '',
     this.signedInBuilder,
-    this.hasLocalView,
+    this.localWorkspace,
     this.authBridge,
     this.onPhoneSignIn,
   });
@@ -91,11 +99,11 @@ class NativeSessionPage extends StatefulWidget {
   final String version;
   final WidgetBuilder? signedInBuilder;
 
-  /// True when this device holds a saved, unlocked copy of the account. The
-  /// regular screen then runs from it while the connection is down or the
-  /// session is still starting. Never changes phase, bearer or server
-  /// authority.
-  final bool Function()? hasLocalView;
+  /// Optional local-workspace support. During startup the workspace is shown
+  /// only while its live read confirms a saved, unlocked copy. During an
+  /// offline session the regular screen can show its own fallback. Neither
+  /// behavior changes the session or grants server access.
+  final NativeWorkspaceAvailability? localWorkspace;
   final BrowserSessionBridge? authBridge;
   final void Function(BuildContext)? onPhoneSignIn;
   @override
@@ -112,14 +120,32 @@ typedef _NativeSessionView = ({
   bool canRecover,
 });
 
-final _nativeSessionRead = Provider<_NativeSessionView Function()>(
-  (ref) => throw StateError('Native session page scope required'),
+final _nativeSessionRead =
+    Provider<_NativeSessionView Function(NativeWorkspaceAvailability?)>(
+      (ref) => throw StateError('Native session page scope required'),
+      dependencies: const [],
+    );
+final _nativeWorkspaceSource = Provider<NativeWorkspaceAvailability?>(
+  (ref) => null,
   dependencies: const [],
 );
 final _nativeSessionView = Provider<_NativeSessionView>(
-  (ref) => ref.watch(_nativeSessionRead)(),
-  dependencies: [_nativeSessionRead],
+  (ref) => ref.watch(_nativeSessionRead)(ref.watch(_nativeWorkspaceSource)),
+  dependencies: [_nativeSessionRead, _nativeWorkspaceSource],
 );
+
+final _nativeWorkspaceNotice = Provider<Object?>((ref) {
+  final source = ref.watch(_nativeWorkspaceSource);
+  if (source == null) return null;
+  void changed() {
+    if (ref.mounted) ref.invalidateSelf();
+  }
+
+  source.changes.addListener(changed);
+  ref.onDispose(() => source.changes.removeListener(changed));
+  return Object();
+}, dependencies: [_nativeWorkspaceSource]);
+
 final _nativeSessionBusy = NotifierProvider<_NativeSessionBusy, bool>(
   _NativeSessionBusy.new,
 );
@@ -141,10 +167,33 @@ class _State extends State<NativeSessionPage> {
   late ProviderContainer _providers;
 
   ProviderContainer _newScope() => ProviderContainer(
-    overrides: [_nativeSessionRead.overrideWithValue(_readView)],
+    overrides: [
+      _nativeSessionRead.overrideWithValue(_readView),
+      _nativeWorkspaceSource.overrideWith((ref) => widget.localWorkspace),
+    ],
   );
 
-  _NativeSessionView _readView() {
+  void _observeWorkspace(ProviderContainer scope) {
+    scope.listen(_nativeWorkspaceNotice, (_, _) {
+      if (!mounted ||
+          !identical(scope, _providers) ||
+          widget.controller.phase != NativeSessionPhase.unknown ||
+          widget.controller.protectedLogoutBlocking ||
+          widget.signedInBuilder == null) {
+        return;
+      }
+      if (SchedulerBinding.instance.schedulerPhase !=
+          SchedulerPhase.persistentCallbacks) {
+        setState(() {});
+      } else {
+        scheduleMicrotask(() {
+          if (mounted && identical(scope, _providers)) setState(() {});
+        });
+      }
+    });
+  }
+
+  _NativeSessionView _readView(NativeWorkspaceAvailability? localWorkspace) {
     final c = widget.controller;
     final phase = c.phase;
     final shared = widget.authBridge;
@@ -159,10 +208,10 @@ class _State extends State<NativeSessionPage> {
           !blocked &&
           widget.signedInBuilder != null &&
           (phase == NativeSessionPhase.signedIn ||
-              (widget.hasLocalView != null &&
+              (localWorkspace != null &&
                   (phase == NativeSessionPhase.offline ||
                       (phase == NativeSessionPhase.unknown &&
-                          widget.hasLocalView!())))),
+                          localWorkspace.read())))),
       error: _error(c.lastError),
       errorVersion: c.errorVersion,
       authStatus: !blocked && canEnter && shared != null
@@ -180,6 +229,7 @@ class _State extends State<NativeSessionPage> {
   void initState() {
     super.initState();
     _providers = _newScope();
+    _observeWorkspace(_providers);
     widget.controller.addListener(_controllerChanged);
     unawaited(widget.controller.start());
   }
@@ -205,8 +255,12 @@ class _State extends State<NativeSessionPage> {
         !identical(oldWidget.authBridge, widget.authBridge)) {
       _providers.dispose();
       _providers = _newScope();
+      _observeWorkspace(_providers);
       if (controllerChanged) unawaited(widget.controller.start());
     } else {
+      if (oldWidget.localWorkspace != widget.localWorkspace) {
+        _providers.invalidate(_nativeWorkspaceSource);
+      }
       _providers.invalidate(_nativeSessionView);
     }
   }
@@ -284,8 +338,9 @@ class _State extends State<NativeSessionPage> {
 
   @override
   Widget build(BuildContext context) {
-    // External workspace proof can change without a controller notification,
-    // for example after local lock/unlock. Sample it from the current frame.
+    // A workspace notice requests a frame, not permission to show accounts.
+    // Foreground and denial fences can change without that notice. Recheck
+    // the live source inside the session projection for this render.
     _providers.invalidate(_nativeSessionView);
     final scope = _providers;
     final view = scope.read(_nativeSessionView);
