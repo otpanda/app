@@ -1386,6 +1386,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     changes: Listenable.merge([
       controller,
       workspace,
+      workspace.offlineViewChanges,
       offlineRuntime,
       offlineEnrollment,
       _offlineAffordanceRevision,
