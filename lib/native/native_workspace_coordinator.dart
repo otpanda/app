@@ -43,6 +43,18 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   int _issuedAuthorityCheck = 0, _settledAuthorityCheck = 0;
   Object? _hydrationFlight;
   ReadWorkspaceController? _controller;
+  final _offlineViewSource = ValueNotifier<(ReadWorkspaceController?, bool)>((
+    null,
+    false,
+  ));
+
+  /// The online view can change even when no snapshot is safe to persist.
+  /// Keep this presentation signal separate from admission notifications.
+  Listenable get offlineViewChanges => _offlineViewSource;
+  void _notifyOfflineView() {
+    if (!_disposed) _offlineViewSource.value = (_controller, offlineView);
+  }
+
   int _savedRevision = -1;
   CodesFrequencyScope? _frequencyScope;
   ({CodesFrequencyScope scope, Map<String, double> scores})? _savedFrequency;
@@ -799,6 +811,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     controller.removeListener(_published);
     _controller = null;
     _hydrationFlight = null;
+    _notifyOfflineView();
   }
 
   /// Shows the copy saved on this device on the regular screen until the
@@ -842,6 +855,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
   }
 
   void _published() {
+    _notifyOfflineView();
     if (!hasLocalView) {
       if (!hasPresentationView) _controller?.withdrawLocalHydration();
       if (uploadOnly) return;
@@ -985,6 +999,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     _disposed = true;
     runtime.removeListener(_runtimeProjectionChanged);
     _controller?.removeListener(_published);
+    _offlineViewSource.dispose();
     lock();
     super.dispose();
   }

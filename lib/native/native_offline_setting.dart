@@ -7,6 +7,12 @@ import '../account_security/scoped_read.dart';
 import '../otp_notice.dart';
 import 'native_offline_enrollment.dart';
 
+typedef NativeOfflineSettingAffordances = ({bool canSetUp, bool canDisable});
+typedef NativeOfflineSettingAffordanceSource = ({
+  Listenable changes,
+  NativeOfflineSettingAffordances Function() read,
+});
+
 /// One yes/no answer to "can this device genuinely generate codes offline?",
 /// and the control for it. On means the catalog check the Codes notice uses
 /// says every managed entry has a usable key on this device. Turning it on
@@ -26,6 +32,7 @@ class NativeOfflineSetting extends StatelessWidget {
     this.captureDisable,
     this.canSetUp = true,
     this.canDisable = true,
+    this.affordances,
   });
   final NativeOfflineEnrollment enrollment;
 
@@ -55,6 +62,10 @@ class NativeOfflineSetting extends StatelessWidget {
   final Future<LocalOfflineDisable?> Function()? captureDisable;
   final bool canSetUp, canDisable;
 
+  // A presentation-only projection. Setup, capture and confirmation keep
+  // their existing live owner, session, foreground and lock checks.
+  final NativeOfflineSettingAffordanceSource? affordances;
+
   @override
   Widget build(BuildContext context) =>
       ProviderScope(child: _NativeOfflineView(config: this));
@@ -82,6 +93,42 @@ final _offlineOffWarning = Provider.autoDispose
         retainsKeys: config.pendingOfflineKeys?.call() ?? false,
       );
     });
+
+final _offlineAffordances = NotifierProvider.autoDispose
+    .family<
+      _OfflineAffordances,
+      NativeOfflineSettingAffordances,
+      NativeOfflineSettingAffordanceSource
+    >(_OfflineAffordances.new);
+
+final class _OfflineAffordances
+    extends Notifier<NativeOfflineSettingAffordances> {
+  _OfflineAffordances(this.source);
+  final NativeOfflineSettingAffordanceSource source;
+
+  @override
+  NativeOfflineSettingAffordances build() {
+    var pending = false;
+    var disposed = false;
+    void changed() {
+      if (pending) return;
+      pending = true;
+      // A workspace or enrollment notification can arrive during a sibling
+      // build. Repaint afterward without changing the command fences.
+      scheduleMicrotask(() {
+        pending = false;
+        if (!disposed && ref.mounted) state = source.read();
+      });
+    }
+
+    source.changes.addListener(changed);
+    ref.onDispose(() {
+      disposed = true;
+      source.changes.removeListener(changed);
+    });
+    return source.read();
+  }
+}
 
 typedef _ReadinessProof = ({String owner, bool ready});
 
@@ -349,11 +396,15 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         ),
       ),
     );
+    final source = config.affordances;
+    final affordances = source == null
+        ? (canSetUp: config.canSetUp, canDisable: config.canDisable)
+        : ref.watch(_offlineAffordances(source));
     final ValueChanged<bool>? onChanged =
         enrollment.busy ||
             enrollment.owner == null ||
             enrollment.eraseUnknown ||
-            (on ? !config.canDisable : !config.canSetUp)
+            (on ? !affordances.canDisable : !affordances.canSetUp)
         ? null
         : (enable) => enable ? _turnOn() : _turnOff();
     return Column(

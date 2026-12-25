@@ -16,6 +16,7 @@ import 'package:otpanda_client/native/native_root_io.dart';
 import 'package:otpanda_client/native/native_offline_enrollment.dart';
 import 'package:otpanda_client/native/native_workspace_coordinator.dart';
 import 'package:otpanda_client/native/native_session.dart';
+import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/offline_totp/durable_organization_outbox.dart';
 import 'package:otpanda_client/offline_totp/durable_workspace_edits.dart';
 import 'package:otpanda_client/offline_totp/encrypted_workspace_database.dart';
@@ -108,6 +109,7 @@ void main() {
     'focus-refocus-held-rollover-repeated',
     'focus-refocus-held-rollover-revoked',
     'binding-after-enrollment',
+    'binding-after-enrollment-workspace-transport',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
     'binding-after-enrollment-refused',
@@ -173,6 +175,8 @@ void main() {
       const entry = 'synthetic-entry';
       final cachedOrder = action == 'frequency-cached';
       final lateBinding = action.startsWith('binding-after-enrollment');
+      final workspaceTransport = action.endsWith('-workspace-transport');
+      var failWorkspaceRead = false;
       final staleLocalProof = action.contains('-stale-local-proof');
       final postBindDenied = action.endsWith('-local-proof-denied');
       final staleOffBinding = Completer<void>();
@@ -922,6 +926,9 @@ void main() {
         localLock: lock,
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
+          if (failWorkspaceRead && path == '/v1/manage/entries') {
+            return const SessionResponse(503, '{}');
+          }
           if (online && path == '/v1/manage/session') {
             if (holdOlderAdmission) {
               holdOlderAdmission = false;
@@ -1307,6 +1314,51 @@ void main() {
         final tile = find.byKey(const Key('offline-setting-toggle'));
         expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
         expect(t.widget<SwitchListTile>(tile).value, isFalse);
+        if (workspaceTransport) {
+          final state = t.state(find.byType(BrowserAccountPage)) as dynamic;
+          final read = state.workspace as ReadWorkspaceController;
+          final dynamic boot = t.state(find.byWidget(liveRoot));
+          final native = boot.workspace as NativeWorkspaceCoordinator;
+          final identity = session.identityEpoch;
+          expect(read.hasLoaded, isTrue);
+          expect(read.offlineView, isFalse);
+          // Settings normally suspends automatic Codes polling. Drive its
+          // already-bound controller through one explicit transport read,
+          // without navigating away or changing the native session.
+          read.resume();
+          failWorkspaceRead = true;
+          steadyClock += 16000;
+          expect(read.canRefresh, isTrue);
+          await read.refresh();
+          await settle();
+          expect(read.offlineView, isTrue);
+          expect(read.message, isNotEmpty);
+          expect(session.phase, NativeSessionPhase.signedIn);
+          expect(session.identityEpoch, identity);
+          expect(t.widget<SwitchListTile>(tile).value, isFalse);
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNull);
+
+          // The projection also follows the coordinator's current binding,
+          // not alerts from a detached view or the prior lifetime's state.
+          native.unbind(read);
+          await settle();
+          expect(native.offlineView, isFalse);
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          native.bind(read);
+          await settle();
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNull);
+
+          failWorkspaceRead = false;
+          steadyClock += 16000;
+          await read.refresh();
+          await settle();
+          expect(read.offlineView, isFalse);
+          expect(session.phase, NativeSessionPhase.signedIn);
+          expect(session.identityEpoch, identity);
+          expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
         await t.tap(tile);
         await settle();
         expect(successorPhase, 'confirmed');
