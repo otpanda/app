@@ -1,13 +1,16 @@
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
+import 'dart:ui' show ImageByteFormat;
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:otpanda_client/native/android_adapters.dart';
 
 import 'package:material_ui/material_ui.dart'
     show Checkbox, FilledButton, MaterialApp, Scaffold, SelectableText;
 import 'package:otpanda_client/auth_entry.dart';
-import 'package:flutter/widgets.dart' show Key, Size, SizedBox;
+import 'package:flutter/widgets.dart' show Center, GlobalKey, Key, RepaintBoundary, Size, SizedBox, Text, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/otp_notice.dart';
 import 'package:otpanda_client/native/native_app.dart';
@@ -16,6 +19,18 @@ import 'package:otpanda_client/native/native_passkey.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/native/native_auth.dart';
 import 'package:otpanda_client/native/native_session.dart';
+
+class _LocalWorkspaceSignal extends ChangeNotifier {
+  bool available = false;
+  bool get observed => hasListeners;
+  bool read() => available;
+  void publish(bool available) {
+    this.available = available;
+    notifyListeners();
+  }
+
+  NativeWorkspaceAvailability get source => (changes: this, read: read);
+}
 
 class _Ks implements NativeKeystore {
   @override
@@ -38,8 +53,9 @@ class _Ks implements NativeKeystore {
 
 class _St implements NativeSecureStore {
   String? id;
+  Future<String?>? deviceRead;
   @override
-  Future<String?> readDeviceId() async => id;
+  Future<String?> readDeviceId() => deviceRead ?? Future.value(id);
   @override
   Future<void> writeDeviceId(String v) async => id = v;
   @override
@@ -123,11 +139,13 @@ void main() {
       st.id = 'DEV';
       renewStatus = 503;
       final c = ctl();
+      final local = _LocalWorkspaceSignal()..available = true;
+      addTearDown(local.dispose);
       await t.pumpWidget(
         NativeApp(
           controller: c,
           googleAvailable: false,
-          hasLocalView: () => true,
+          localWorkspace: local.source,
           signedInBuilder: (_) => const SizedBox(key: Key('local-codes')),
         ),
       );
@@ -136,6 +154,110 @@ void main() {
       expect(c.phase, NativeSessionPhase.offline);
       expect(c.session, isNull);
       await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'startup workspace follows proof notices without a parent frame',
+    (t) async {
+      final local = _LocalWorkspaceSignal();
+      addTearDown(local.dispose);
+      final c = ctl();
+      // Keep native renewal pending, so the UI cannot be repainted by a phase
+      // transition or accidentally receive a real session from this fixture.
+      final renewal = Completer<String?>();
+      st.deviceRead = renewal.future;
+      const codes = Key('startup-local-codes');
+      t.view.physicalSize = const Size(390, 820);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final screenshotDir = Platform.environment['OTP669_NATIVE_STARTUP_SHOTS'];
+      if (screenshotDir != null) {
+        await t.runAsync(() async {
+          for (final (family, file) in [
+            ('Figtree', 'Figtree-400.ttf'),
+            ('BricolageGrotesque', 'BricolageGrotesque-700.ttf'),
+          ]) {
+            await (FontLoader(family)..addFont(
+                  File('assets/fonts/$file')
+                      .readAsBytes()
+                      .then(ByteData.sublistView),
+                ))
+                .load();
+          }
+        });
+      }
+      final pixels = GlobalKey();
+      Future<void> shot(String name) async {
+        if (screenshotDir == null) return;
+        await t.runAsync(() async {
+          final boundary =
+              pixels.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = await boundary.toImage();
+          final png = await image.toByteData(format: ImageByteFormat.png);
+          await File('$screenshotDir/$name.png')
+              .writeAsBytes(png!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+
+      Widget host(_LocalWorkspaceSignal signal) => RepaintBoundary(
+        key: pixels,
+        child: NativeApp(
+          controller: c,
+          googleAvailable: false,
+          localWorkspace: signal.source,
+          signedInBuilder: (_) => const Scaffold(
+            key: codes,
+            body: Center(child: Text('Synthetic local workspace')),
+          ),
+        ),
+      );
+      await t.pumpWidget(host(local));
+      expect(c.phase, NativeSessionPhase.unknown);
+      expect(find.text('Checking your session...'), findsOneWidget);
+      expect(find.byKey(codes), findsNothing);
+      await shot('startup-waiting');
+
+      local.publish(true);
+      await t.pumpAndSettle();
+      expect(find.byKey(codes), findsOneWidget);
+      await shot('startup-local-view');
+      local.publish(false);
+      await t.pumpAndSettle();
+      expect(find.byKey(codes), findsNothing);
+      expect(find.text('Checking your session...'), findsOneWidget);
+      await shot('startup-withdrawn');
+      expect(c.session, isNull);
+
+      final successor = _LocalWorkspaceSignal();
+      addTearDown(successor.dispose);
+      await t.pumpWidget(host(successor));
+      await t.pumpAndSettle();
+      expect(local.observed, isFalse);
+      expect(successor.observed, isTrue);
+      local.publish(true);
+      await t.pumpAndSettle();
+      expect(find.byKey(codes), findsNothing);
+      successor.publish(true);
+      await t.pumpAndSettle();
+      expect(find.byKey(codes), findsOneWidget);
+
+      // A non-notifying withdrawal must be checked on the next render rather
+      // than treated as permission from the cached positive notice.
+      successor.available = false;
+      await t.pumpWidget(host(successor));
+      expect(find.byKey(codes), findsNothing);
+      successor.publish(true);
+      await t.pumpAndSettle();
+      expect(find.byKey(codes), findsOneWidget);
+      expect(c.session, isNull);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      expect(successor.observed, isFalse);
+      renewal.complete(null);
+      await t.pumpAndSettle();
     },
   );
 
