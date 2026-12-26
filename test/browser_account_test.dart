@@ -3556,13 +3556,17 @@ void main() {
           'ranking': [],
         };
       await t.pumpWidget(
-        MaterialApp(
-          home: BrowserAccountPage(
-            bridge: b,
-            clock: () => 100000,
-            accountOnly: true,
-            workspaceEnabled: true,
-            loginEnabled: true,
+        RepaintBoundary(
+          key: const Key('shot-root'),
+          child: MaterialApp(
+            theme: otpandaTheme(),
+            home: BrowserAccountPage(
+              bridge: b,
+              clock: () => 100000,
+              accountOnly: true,
+              workspaceEnabled: true,
+              loginEnabled: true,
+            ),
           ),
         ),
       );
@@ -3593,11 +3597,23 @@ void main() {
       expect(b.organizationWrites, 1);
       expect(find.byTooltip('Unpin'), findsOneWidget);
       expect(notice, findsOneWidget, reason: 'a new failure shows again');
+      final codesHost = t.widget<ProductShell>(find.byType(ProductShell));
+      if (Platform.environment['THEME_SHOTS'] != null) {
+        await shot(t, 'otp669-operation-notice-before-dismiss');
+      }
       await t.tap(
         find.descendant(of: notice, matching: find.byTooltip('Dismiss')),
       );
       await t.pumpAndSettle();
       expect(notice, findsNothing);
+      expect(
+        t.widget<ProductShell>(find.byType(ProductShell)),
+        same(codesHost),
+        reason: 'only the feedback view needs to rebuild on dismissal',
+      );
+      if (Platform.environment['THEME_SHOTS'] != null) {
+        await shot(t, 'otp669-operation-notice-after-dismiss');
+      }
     },
   );
   for (final unrelatedSave in ['different pin target', 'Details tags']) {
