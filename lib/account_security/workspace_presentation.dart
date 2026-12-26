@@ -1,8 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../browser_session_contract.dart';
 import '../read_workspace_controller.dart';
 import '../session_contract.dart';
 import 'host_presentation.dart';
+import 'listenable_projection.dart';
 
 /// The Codes host and the Sharing pickers borrow one workspace. Their
 /// snapshots are separate so opening Codes does not build a Sharing list.
@@ -17,10 +19,51 @@ final accountCodesChrome =
       workspace,
     ) {
       _observeWorkspace(ref, workspace);
-      return (
-        offline: workspace.offlineView,
-        frequency: workspace.signedIn ? workspace.codesFrequency : null,
-      );
+      return _readCodesChrome(workspace);
+    });
+
+AccountCodesChromeView _readCodesChrome(ReadWorkspaceController workspace) => (
+  offline: workspace.offlineView,
+  frequency: workspace.signedIn ? workspace.codesFrequency : null,
+);
+
+/// Only compares changes for scheduling Codes host paints. The route builds
+/// from live inputs, and the bridge's commands still check live authority.
+typedef AccountCodesRouteClockView = ({
+  AccountCodesChromeView chrome,
+  String? owner,
+  bool signedIn,
+  int? sharingEpoch,
+  int? importEpoch,
+});
+
+final accountCodesRouteClock =
+    Provider.family<AccountCodesRouteClockView, ReadWorkspaceController>((
+      ref,
+      workspace,
+    ) {
+      return watchProjection(ref, workspace, () {
+        final Object bridge = workspace.bridge;
+        final signedIn = workspace.signedIn;
+        final restored = signedIn && workspace.bridge.status == 'restored';
+        return (
+          chrome: _readCodesChrome(workspace),
+          owner: workspace.store.ownerId,
+          signedIn: signedIn,
+          sharingEpoch:
+              restored &&
+                  bridge is SharingManagementBridge &&
+                  bridge.sharingAvailable
+              ? bridge.sharingEpoch
+              : null,
+          importEpoch:
+              restored &&
+                  bridge is BrowserImportBridge &&
+                  bridge.importAvailable
+              ? bridge.importEpoch
+              : null,
+        );
+      });
     });
 
 final accountSharingEntries =

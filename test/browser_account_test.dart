@@ -283,10 +283,12 @@ class UsedInviteBridge extends InviteHostBridge {
 
 class OwnerHostBridge extends Bridge implements SharingManagementBridge {
   final transport = ShellSharingTransport();
+  var showSharing = true;
+  var shareEpoch = 1;
   @override
-  bool get sharingAvailable => true;
+  bool get sharingAvailable => showSharing;
   @override
-  int get sharingEpoch => 1;
+  int get sharingEpoch => shareEpoch;
   @override
   Future<SessionResponse> sharingPost(
     String p,
@@ -578,6 +580,89 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('Codes route rebuilds on real clock inputs, not equal ticks', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final bridge = OwnerHostBridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        {
+          'entry_id': 'a',
+          'service_name': 'Alpha',
+          'capabilities': {'manage': true},
+        },
+      ];
+    final navigations = <String>[];
+    late ReadWorkspaceController workspace;
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: const Key('shot-root'),
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: otpandaTheme(),
+          home: BrowserAccountPage(
+            bridge: bridge,
+            workspaceEnabled: true,
+            clock: () => bridge.clockNow!,
+            onNavigate: navigations.add,
+            onWorkspaceReady: (value) => workspace = value,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.longPress(find.text('Alpha'));
+    await t.pumpAndSettle();
+    final shareButton = find.byKey(const Key('selection-share'));
+    expect(t.widget<IconButton>(shareButton).onPressed, isNotNull);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'otp669-route-builder-sharing-on');
+    }
+    ProductShell codes() => t.widget<ProductShell>(find.byType(ProductShell));
+    final first = codes();
+    expect(first.sharePanelBuilder, isNotNull);
+    var ordinaryTicks = 0;
+    workspace.addListener(() {
+      if (workspace.clockOnlyNotification) ordinaryTicks++;
+    });
+    final firstReads = bridge.reads;
+    void tick() {
+      final count = ordinaryTicks;
+      workspace.tick();
+      expect(ordinaryTicks, count + 1);
+    }
+    tick();
+    await t.pumpAndSettle();
+    expect(codes(), same(first));
+
+    bridge.shareEpoch++;
+    tick();
+    await t.pumpAndSettle();
+    final replacement = codes();
+    expect(replacement, isNot(same(first)));
+    expect(replacement.sharePanelBuilder, isNotNull);
+    first.onShareEntries!({'a'});
+    expect(navigations, isEmpty, reason: 'an old route input is not authority');
+
+    bridge.showSharing = false;
+    tick();
+    await t.pumpAndSettle();
+    expect(codes().sharePanelBuilder, isNull);
+    expect(t.widget<IconButton>(shareButton).onPressed, isNull);
+    expect(find.text('Alpha'), findsOneWidget);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'otp669-route-builder-sharing-off');
+    }
+    expect(bridge.reads, firstReads);
+    expect(bridge.transport.paths, isEmpty);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+  });
 
   testWidgets('both Sharing surfaces follow confirmed owned workspace rows', (
     t,

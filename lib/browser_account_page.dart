@@ -1226,6 +1226,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 widget.initialCodesFrequency?.call(owner) ?? Future.value(null),
     );
     workspace.addListener(workspaceChanged);
+    // The extension's session never supplies website sharing/import methods.
+    // Do not start the observer there: listen evaluates its source eagerly.
+    if (!isExtensionPopup(bridge)) {
+      _scopeProviders.listen(accountCodesRouteClock(workspace), (
+        previous,
+        next,
+      ) {
+        if (previous != next && _hasCodesRouteShell) {
+          _scheduleAccountFrame(previous, next);
+        }
+      });
+    }
     widget.organizationAdmissionChanges?.addListener(
       _organizationAdmissionChanged,
     );
@@ -1402,6 +1414,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   bool _wasSettingsOffline = false;
 
+  bool get _hasCodesRouteShell =>
+      widget.workspaceEnabled &&
+      ['restored', 'session-paused', 'restoring'].contains(status) &&
+      !accountOpen &&
+      !isExtensionPopup(bridge) &&
+      widget.navigation != 'invite' &&
+      !_recoveryStages.containsKey(widget.navigation);
+
   String? seenWorkspaceOwner;
   void workspaceChanged() {
     // The regular expiry/paint tick doesn't change native catalog evidence.
@@ -1436,9 +1456,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         !organizationBusy) {
       unawaited(loadOrganizationSection());
     }
-    // This also paints organization/admission and route-builder inputs that
-    // still belong to the host. The two workspace views invalidate themselves.
-    _scheduleAccountFrame(null, 0);
+    // Codes chrome requests its own paint when an ordinary clock notice
+    // changes the route inputs. Tiles and timers still see every clock tick.
+    // Other routes and non-clock lifecycle/transport work keep their existing
+    // host paint until those paths have their own coverage.
+    if (!workspace.clockOnlyNotification || !_hasCodesRouteShell) {
+      _scheduleAccountFrame(null, 0);
+    }
   }
 
   /// Web phone sign-in. The requester keeps the pending request, its key and
