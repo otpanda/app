@@ -1,4 +1,5 @@
 // Debug-only synthetic entrypoint, no network and no production session.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,6 +23,55 @@ const driver = MethodChannel('seedfx/driver');
 const owner = 'fixture-owner';
 final localRuntime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
 final workspaceAdmission = NativeWorkspaceAdmission();
+
+// This debug frame reads the same in-scope snapshot that the fixture checked.
+Widget seedHostCreateFrame(
+  NativeWorkspaceSnapshot? snapshot,
+  String install, {
+  VoidCallback? onFixturePainted,
+}) {
+  final entries =
+      snapshot?.ownerId == owner &&
+          snapshot?.installId == install &&
+          snapshot?.epoch == 0
+      ? snapshot!.entries
+      : const <ManagedEntry>[];
+  final row = entries.length == 1 ? entries.single : null;
+  final service =
+      row != null && row.id == 'sealed-entry' && row.manage && row.totp
+      ? row.service
+      : null;
+  return MaterialApp(
+    home: Scaffold(
+      body: service == null
+          ? null
+          : Center(child: _CreateFixtureLabel(service, onFixturePainted)),
+    ),
+  );
+}
+
+class _CreateFixtureLabel extends StatefulWidget {
+  const _CreateFixtureLabel(this.service, this.onPainted);
+
+  final String service;
+  final VoidCallback? onPainted;
+
+  @override
+  State<_CreateFixtureLabel> createState() => _CreateFixtureLabelState();
+}
+
+class _CreateFixtureLabelState extends State<_CreateFixtureLabel> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onPainted?.call();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(widget.service);
+}
 
 Future<void> workspaceCheck(bool create) async {
   final NativeWorkspaceScope scope;
@@ -143,7 +193,21 @@ Future<void> workspaceCheck(bool create) async {
     'workspace_local_code',
     localRuntime.visibleCodes.single.value == '94287082',
   );
-  runApp(const MaterialApp(home: Scaffold()));
+  if (create) {
+    final painted = Completer<void>();
+    runApp(
+      seedHostCreateFrame(
+        localRuntime.snapshot,
+        scope.install,
+        onFixturePainted: () {
+          if (!painted.isCompleted) painted.complete();
+        },
+      ),
+    );
+    await painted.future.timeout(const Duration(seconds: 12));
+  } else {
+    runApp(const MaterialApp(home: Scaffold()));
+  }
 }
 
 Future<T?> call<T>(String method, [Map<String, Object?> args = const {}]) =>
