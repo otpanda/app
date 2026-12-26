@@ -1226,11 +1226,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                 widget.initialCodesFrequency?.call(owner) ?? Future.value(null),
     );
     workspace.addListener(workspaceChanged);
-    _scopeProviders.listen(accountCodesRouteClock(workspace), (previous, next) {
-      if (previous != next && _hasCodesRouteShell) {
-        _scheduleAccountFrame(previous, next);
-      }
-    });
+    // The extension's session never supplies website sharing/import methods.
+    // Do not start the observer there: listen evaluates its source eagerly.
+    if (!isExtensionPopup(bridge)) {
+      _scopeProviders.listen(accountCodesRouteClock(workspace), (
+        previous,
+        next,
+      ) {
+        if (previous != next && _hasCodesRouteShell) {
+          _scheduleAccountFrame(previous, next);
+        }
+      });
+    }
     widget.organizationAdmissionChanges?.addListener(
       _organizationAdmissionChanged,
     );

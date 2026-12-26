@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_popup.dart';
+import 'package:otpanda_client/read_workspace_controller.dart';
 import 'package:otpanda_client/session_contract.dart';
 
 class _Bridge
@@ -77,10 +78,18 @@ class _Bridge
 }
 
 // The Dart web wrapper advertises the interface, but the extension host JS
-// intentionally has no website sharing functions on its session object.
-class _PopupWithoutWebsiteSharing extends _Bridge
-    implements SharingManagementBridge {
-  _PopupWithoutWebsiteSharing(super.now);
+// intentionally has no website sharing or import functions on its session object.
+class _PopupWithoutWebsiteMethods extends _Bridge
+    implements SharingManagementBridge, BrowserImportBridge {
+  _PopupWithoutWebsiteMethods(super.now);
+  @override
+  bool get importAvailable =>
+      throw StateError('Website import is absent in the popup');
+  @override
+  int get importEpoch =>
+      throw StateError('Website import identity is absent in the popup');
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
   @override
   bool get sharingAvailable =>
       throw StateError('Website sharing is absent in the popup');
@@ -97,9 +106,10 @@ class _PopupWithoutWebsiteSharing extends _Bridge
 
 void main() {
   testWidgets(
-    'the mounted extension route never samples website-only sharing',
+    'the mounted extension route never samples website-only sharing or import',
     (t) async {
-      final b = _PopupWithoutWebsiteSharing(1800000000000);
+      final b = _PopupWithoutWebsiteMethods(1800000000000);
+      late ReadWorkspaceController workspace;
       await t.pumpWidget(
         MaterialApp(
           home: BrowserAccountPage(
@@ -109,6 +119,7 @@ void main() {
             workspaceEnabled: true,
             accountOnly: true,
             clock: () => b.now,
+            onWorkspaceReady: (value) => workspace = value,
           ),
         ),
       );
@@ -116,6 +127,16 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.byType(ExtensionPopupView), findsOneWidget);
       expect(find.text('Svc'), findsOneWidget);
+      final before = List.of(b.reads);
+      // Normally the popup ticks its own view, not the hidden host workspace.
+      // Even a workspace notice must not start using website-only methods.
+      workspace.tick();
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byType(ExtensionPopupView), findsOneWidget);
+      expect(find.text('Svc'), findsOneWidget);
+      expect(b.reads, before);
+      await t.pumpWidget(const SizedBox());
     },
   );
 
