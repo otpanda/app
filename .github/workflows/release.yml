@@ -140,23 +140,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - id: gradle_cache
-        uses: actions/setup-java@v4
+        uses: ./.github/actions/android-release-gradle
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
-      - uses: android-actions/setup-android@v3
-        with:
-          # Offline Gradle cannot install missing SDK packages itself.
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter --disable-analytics
-      - run: bash tool/bootstrap.sh
-      - run: python3 tool/check_supported_native.py
+          flavor: ${{ matrix.flavor }}
       - name: Configure persistent release signing
         shell: bash
         run: |

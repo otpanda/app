@@ -45,7 +45,10 @@ INIT
   code=0; run_logged "$work/offline.log" "$@" || code=$?
   rm -f -- "$init"; init=''
   if (( code == 0 )); then exit 0; fi
-  if ! grep -Eiq 'No cached version of .+ available for offline mode|No cached version listing for .+ available for offline mode|No cached resource .+ available for offline mode|not available in offline mode' "$work/offline.log"; then
+  # Gradle also reports an artifact-level miss after naming the missing JAR
+  # and its coordinates. Match that diagnostic, not the bare offline phrase.
+  if ! grep -Eiq 'No cached version of .+ available for offline mode|No cached version listing for .+ available for offline mode|No cached resource .+ available for offline mode|not available in offline mode' "$work/offline.log" &&
+     ! grep -Eq '^[[:space:]>]*Could not download [^[:space:]()]+[.]jar \([^[:space:]():]+:[^[:space:]():]+:[^[:space:]():]+\): No cached version available for offline mode[[:space:]]*$' "$work/offline.log"; then
     exit "$code"
   fi
   echo 'Restored Gradle cache is incomplete for this flavor; one bounded online fallback is allowed.'
