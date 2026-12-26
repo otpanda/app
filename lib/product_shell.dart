@@ -60,6 +60,33 @@ import 'session_contract.dart';
 
 final _tagDialogEligibility = Provider<bool>((ref) => false);
 
+/// Short-lived organization feedback, distinct from tag-recovery controls.
+class CodesOrganizationNotice extends StatelessWidget {
+  final String message;
+  final bool isError;
+  final VoidCallback? onDismiss;
+
+  const CodesOrganizationNotice({
+    super.key,
+    required this.message,
+    required this.isError,
+    this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) => message.isEmpty
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.all(12),
+          child: OtpError(
+            message,
+            key: const Key('organization-message'),
+            notice: !isError,
+            onDismiss: onDismiss,
+          ),
+        );
+}
+
 /// Read-only everyday shell for a signed-in account, backed by [CodeStore].
 /// Loading, failure and a successfully loaded empty account are distinct
 /// states. No fixture data is ever shown here. Mutations are not offered
@@ -95,6 +122,9 @@ class ProductShell extends StatefulWidget {
   final int Function()? readOrganizationEpoch;
   final bool tagCheckNeeded;
   final VoidCallback? onCheckTagChanges;
+
+  /// A scoped host may supply its own reactive feedback view.
+  final Widget? organizationNotice;
   final String organizationMessage;
 
   /// False for an outcome that is not a failure (shown as info).
@@ -167,6 +197,7 @@ class ProductShell extends StatefulWidget {
     this.readOrganizationEpoch,
     this.tagCheckNeeded = false,
     this.onCheckTagChanges,
+    this.organizationNotice,
     this.organizationMessage = '',
     this.organizationMessageIsError = true,
     this.onOrganizationMessageDismissed,
@@ -3141,16 +3172,12 @@ class _ProductShellState extends State<ProductShell>
               hasCopyableCard(workspace.data, generatedTiles, now))
             copyTutorial(),
           if (widget.tagCheckNeeded) tagRecoveryNotice(),
-          if (widget.organizationMessage.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: OtpError(
-                widget.organizationMessage,
-                key: const Key('organization-message'),
-                notice: !widget.organizationMessageIsError,
+          widget.organizationNotice ??
+              CodesOrganizationNotice(
+                message: widget.organizationMessage,
+                isError: widget.organizationMessageIsError,
                 onDismiss: widget.onOrganizationMessageDismissed,
               ),
-            ),
           body(workspace, organization, generatedTiles, now, showTileTags),
           const SizedBox(height: 20),
           if (workspace.connectionLost) ...[

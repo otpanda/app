@@ -16,6 +16,17 @@ final accountHost = NotifierProvider<AccountHost, AccountHostView>(
   AccountHost.new,
 );
 
+// Separate render inputs. Feedback never drives host routing or command state.
+final accountHostRouteState = accountHost.select(
+  (v) => (phase: v.phase, busy: v.busy),
+);
+
+typedef AccountOperationFeedback = ({String notice, bool error});
+
+final accountOperationFeedback = accountHost.select(
+  (v) => (notice: v.notice, error: v.error),
+);
+
 final class AccountHost extends Notifier<AccountHostView> {
   @override
   AccountHostView build() =>

@@ -475,7 +475,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   void _watchAccountFrame() {
-    _settingsProviders.listen(accountHost, _scheduleAccountFrame);
+    _settingsProviders.listen(accountHostRouteState, _scheduleAccountFrame);
     _settingsProviders.listen(accountRoute, _scheduleAccountFrame);
     _settingsProviders.listen(settingsProfile, _scheduleAccountFrame);
     _settingsProviders.listen(accountOfflineReadiness, _scheduleAccountFrame);
@@ -3919,9 +3919,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         readOrganizationEpoch: () => organizationEpoch,
         tagCheckNeeded: codesOrganization.checkNeeded,
         onCheckTagChanges: codesOrganization.canCheck ? checkTagChanges : null,
-        organizationMessage: hostView.notice,
-        organizationMessageIsError: hostView.error,
-        onOrganizationMessageDismissed: () => message = '',
+        organizationNotice: _OperationFeedbackScope(
+          container: _settingsProviders,
+          builder: (feedback) => CodesOrganizationNotice(
+            message: feedback.notice,
+            isError: feedback.error,
+            onDismiss: () => message = '',
+          ),
+        ),
         saveOrganization: saveOrganization,
         savePinOrganization: (editing, intent) =>
             saveOrganization(editing, pinIntent: intent),
@@ -4053,25 +4058,90 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             ),
           ],
         ),
-        body: AuthEntry(
-          bridge: bridge,
-          status: hostView.phase,
-          message: hostView.notice,
-          busy: hostView.busy,
-          onLostAccess: widget.onNavigate == null
-              ? null
-              : () => navigated('recovery'),
-          onPhoneSignIn: switch (bridge) {
-            final PhoneRequesterBridge b when b.phoneAvailable =>
-              openPhoneSignIn,
-            _ => null,
-          },
-          run: (action) => run(action),
+        body: _OperationFeedbackScope(
+          container: _settingsProviders,
+          builder: (feedback) => AuthEntry(
+            bridge: bridge,
+            status: hostView.phase,
+            message: feedback.notice,
+            busy: hostView.busy,
+            onLostAccess: widget.onNavigate == null
+                ? null
+                : () => navigated('recovery'),
+            onPhoneSignIn: switch (bridge) {
+              final PhoneRequesterBridge b when b.phoneAvailable =>
+                openPhoneSignIn,
+              _ => null,
+            },
+            run: (action) => run(action),
+          ),
         ),
       );
     }
     return settingsScaffold();
   }
+}
+
+/// Reads render feedback from the host without rebuilding its surrounding view.
+/// A sibling can publish during build; schedule its repaint after that frame
+/// without deferring or copying the command owner's synchronous state.
+class _OperationFeedbackScope extends StatefulWidget {
+  final ProviderContainer container;
+  final Widget Function(AccountOperationFeedback) builder;
+
+  const _OperationFeedbackScope({
+    required this.container,
+    required this.builder,
+  });
+
+  @override
+  State<_OperationFeedbackScope> createState() =>
+      _OperationFeedbackScopeState();
+}
+
+class _OperationFeedbackScopeState extends State<_OperationFeedbackScope> {
+  late ProviderSubscription<AccountOperationFeedback> _subscription;
+  bool _pending = false;
+
+  void _listen() {
+    _subscription = widget.container.listen(accountOperationFeedback, (_, _) {
+      if (!mounted) return;
+      if (SchedulerBinding.instance.schedulerPhase !=
+          SchedulerPhase.persistentCallbacks) {
+        setState(() {});
+      } else if (!_pending) {
+        _pending = true;
+        scheduleMicrotask(() {
+          _pending = false;
+          if (mounted) setState(() {});
+        });
+      }
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  @override
+  void didUpdateWidget(covariant _OperationFeedbackScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.container, widget.container)) {
+      _subscription.close();
+      _listen();
+    }
+  }
+
+  @override
+  void dispose() {
+    _subscription.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_subscription.read());
 }
 
 /// Calls [onShown] once when it enters the tree and [onHidden] when it leaves.
