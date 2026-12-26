@@ -522,7 +522,7 @@ void main() {
   });
 
   testWidgets(
-    'a confirmed workspace edit during another widget build repaints Codes',
+    'a confirmed edit during a sibling build updates the row without rebuilding the Codes host',
     (t) async {
       final bridge = Bridge()
         ..status = 'restored'
@@ -565,6 +565,7 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.text('Old service label'), findsOneWidget);
+      final route = t.widget<ProductShell>(find.byType(ProductShell));
       final reads = bridge.reads;
       didConfirm.value = true;
       await t.pump();
@@ -572,6 +573,7 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.text('New service label'), findsOneWidget);
       expect(find.text('Old service label'), findsNothing);
+      expect(t.widget<ProductShell>(find.byType(ProductShell)), same(route));
       expect(
         bridge.reads,
         reads,
@@ -636,6 +638,7 @@ void main() {
       workspace.tick();
       expect(ordinaryTicks, count + 1);
     }
+
     tick();
     await t.pumpAndSettle();
     expect(codes(), same(first));
@@ -658,6 +661,19 @@ void main() {
     if (Platform.environment['THEME_SHOTS'] != null) {
       await shot(t, 'otp669-route-builder-sharing-off');
     }
+    final shareUnavailable = codes();
+    bridge.showSharing = true;
+    bridge.shareEpoch++;
+    workspace.applyEntryEdit('a', service: 'Renamed Alpha');
+    await t.pumpAndSettle();
+    expect(codes(), isNot(same(shareUnavailable)));
+    expect(t.widget<IconButton>(shareButton).onPressed, isNotNull);
+    expect(find.text('Renamed Alpha'), findsOneWidget);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'otp669-confirmed-label-and-sharing-binding');
+    }
+    replacement.onShareEntries!({'a'});
+    expect(navigations, isEmpty);
     expect(bridge.reads, firstReads);
     expect(bridge.transport.paths, isEmpty);
     expect(t.takeException(), isNull);
@@ -733,9 +749,11 @@ void main() {
     expect(find.byKey(const Key('sharing-panel')), findsOneWidget);
     expect(rows(), ['a:Alpha', 'b:Beta']);
     final reads = bridge.transport.paths.length;
+    final route = t.widget<ProductShell>(find.byType(ProductShell));
     controller.applyEntryEdit('b', service: 'Renamed');
     await t.pumpAndSettle();
     expect(rows(), ['a:Alpha', 'b:Renamed']);
+    expect(t.widget<ProductShell>(find.byType(ProductShell)), same(route));
     expect(bridge.transport.paths, hasLength(reads));
     await t.tap(find.byKey(const Key('invite-button')));
     await t.pumpAndSettle();
@@ -756,11 +774,14 @@ void main() {
     expect(find.byKey(const Key('sharing-panel')), findsNothing);
     expect(rows(), ['a:Alpha', 'b:Renamed']);
     final settingsReads = bridge.transport.paths.length;
+    controller.applyEntryEdit('b', service: 'Settings rename');
+    await t.pumpAndSettle();
+    expect(rows(), ['a:Alpha', 'b:Settings rename']);
     duringBuild.value = () => controller.applyEntryRemoval('a');
     await t.pump();
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
-    expect(rows(), ['b:Renamed']);
+    expect(rows(), ['b:Settings rename']);
     expect(bridge.transport.paths, hasLength(settingsReads));
     await t.pumpWidget(const SizedBox.shrink());
   });
