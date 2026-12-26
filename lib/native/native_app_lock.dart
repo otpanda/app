@@ -60,13 +60,20 @@ class LocalLockController extends ChangeNotifier {
   bool get mayPresent => ready && !locked && (!enabled || !_graceExpired());
   final LocalLockPlatform platform;
   NativeLocalLockRecovery? recovery;
-  String lockGeneration = base64UrlEncode(
+  static String _newGeneration() => base64UrlEncode(
     List<int>.generate(32, (_) => Random.secure().nextInt(256)),
   ).replaceAll('=', '');
+  String _lockGeneration = _newGeneration();
+  String get lockGeneration => _lockGeneration;
+  final _generationChanges = ValueNotifier(0);
+
+  // The route projection cares about token rotation, not prompt progress or
+  // status text. Notify at the write even if an OS refresh is still pending.
+  Listenable get lockGenerationChanges => _generationChanges;
   void _rotate() {
-    lockGeneration = base64UrlEncode(
-      List<int>.generate(32, (_) => Random.secure().nextInt(256)),
-    ).replaceAll('=', '');
+    if (_disposed) return;
+    _lockGeneration = _newGeneration();
+    _generationChanges.value++;
   }
 
   Future<void> recover({required bool disable}) async {
@@ -207,6 +214,7 @@ class LocalLockController extends ChangeNotifier {
     _disposed = true;
     _clearGrace();
     recovery?.cancel().catchError((_) {});
+    _generationChanges.dispose();
     super.dispose();
   }
 
