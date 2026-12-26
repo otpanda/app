@@ -14,6 +14,7 @@ import 'package:otpanda_client/native/native_auth.dart';
 import 'package:otpanda_client/native/native_bridge.dart';
 import 'package:otpanda_client/native/native_root_io.dart';
 import 'package:otpanda_client/native/native_offline_enrollment.dart';
+import 'package:otpanda_client/native/native_offline_setting.dart';
 import 'package:otpanda_client/native/native_workspace_coordinator.dart';
 import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
@@ -110,6 +111,7 @@ void main() {
     'focus-refocus-held-rollover-revoked',
     'binding-after-enrollment',
     'binding-after-enrollment-workspace-transport',
+    'binding-after-enrollment-route-scope',
     'binding-after-enrollment-stale-local-proof',
     'binding-after-enrollment-stale-local-proof-denied',
     'binding-after-enrollment-refused',
@@ -176,7 +178,9 @@ void main() {
       final cachedOrder = action == 'frequency-cached';
       final lateBinding = action.startsWith('binding-after-enrollment');
       final workspaceTransport = action.endsWith('-workspace-transport');
-      var failWorkspaceRead = false;
+      final routeScope = action.endsWith('-route-scope');
+      var failWorkspaceRead = false, watchLockedReads = false;
+      final lockedWorkspaceReads = <String>[];
       final staleLocalProof = action.contains('-stale-local-proof');
       final postBindDenied = action.endsWith('-local-proof-denied');
       final staleOffBinding = Completer<void>();
@@ -248,7 +252,7 @@ void main() {
       var rolloverFloor = 9007199254740991;
       final lockPlatform = _FocusLockPlatform();
       var lockTime = Duration.zero;
-      final lock = lockingFocus
+      final lock = lockingFocus || routeScope
           ? LocalLockController(
               lockPlatform,
               monotonic: () => lockTime,
@@ -926,6 +930,15 @@ void main() {
         localLock: lock,
         request: (method, path, {body, query, required bearer}) async {
           bearerCalls++;
+          if (watchLockedReads &&
+              lock?.locked == true &&
+              const {
+                '/v1/manage/entries',
+                '/v1/manage/active-codes',
+                '/v1/manage/organization',
+              }.contains(path)) {
+            lockedWorkspaceReads.add(path);
+          }
           if (failWorkspaceRead && path == '/v1/manage/entries') {
             return const SessionResponse(503, '{}');
           }
@@ -1314,6 +1327,62 @@ void main() {
         final tile = find.byKey(const Key('offline-setting-toggle'));
         expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
         expect(t.widget<SwitchListTile>(tile).value, isFalse);
+        if (routeScope) {
+          final dynamic boot = t.state(find.byWidget(liveRoot));
+          final enrollment = boot.offlineEnrollment as NativeOfflineEnrollment;
+          final page = find.byType(BrowserAccountPage);
+          final row = find.byType(NativeOfflineSetting);
+          final identity = session.identityEpoch;
+          final generation = lock!.lockGeneration;
+          bool rowMatches(String? owner, String generation) =>
+              t.widget<NativeOfflineSetting>(row).key ==
+              ValueKey<(int, String, String?)>((identity, generation, owner));
+          expect(rowMatches(owner, generation), isTrue);
+          final oldPage = t.widget<BrowserAccountPage>(page);
+          // Enrollment owner is a Settings presentation input in its own
+          // right. No native session, workspace or navigation event follows.
+          enrollment.bindOwner(null);
+          await settle();
+          expect(session.identityEpoch, identity);
+          expect(rowMatches(null, generation), isTrue);
+          expect(
+            t.widget<BrowserAccountPage>(page).sharingIdentity,
+            oldPage.sharingIdentity,
+          );
+          enrollment.bindOwner(owner);
+          await settle();
+          expect(rowMatches(owner, generation), isTrue);
+
+          // Rotate the local lock lifetime without changing the online
+          // identity. The curtain must hide the Settings route immediately;
+          // after unlocking, the same route has fresh bindings.
+          lockPlatform.hold = true;
+          watchLockedReads = true;
+          lock.sessionChanged();
+          await t.pump();
+          expect(find.text('OTPanda is locked'), findsOneWidget);
+          expect(row, findsNothing);
+          expect(oldPage.mayRetainLocalDisplay!(), isFalse);
+          await settle();
+          expect(lock.lockGeneration != generation, isTrue);
+          // The existing shell may refresh organization once when its
+          // existing binding rotates. No additional Codes read is introduced.
+          expect(lockedWorkspaceReads, ['/v1/manage/organization']);
+          expect(session.phase, NativeSessionPhase.signedIn);
+          expect(session.identityEpoch, identity);
+          lockPlatform.hold = false;
+          await lock.unlock();
+          await settle();
+          expect(find.text('OTPanda is locked'), findsNothing);
+          expect(rowMatches(owner, lock.lockGeneration), isTrue);
+          expect(t.widget<BrowserAccountPage>(page).sharingIdentity, (
+            identity,
+            lock.lockGeneration,
+          ));
+          expect(oldPage.mayRetainLocalDisplay!(), isFalse);
+          await t.pumpWidget(const SizedBox.shrink());
+          return;
+        }
         if (workspaceTransport) {
           final state = t.state(find.byType(BrowserAccountPage)) as dynamic;
           final read = state.workspace as ReadWorkspaceController;

@@ -248,15 +248,26 @@ typedef _AndroidWorkspaceChrome = ({
   (int, String, String?) offlineSettingBinding,
 });
 
-final _androidReadWorkspaceChrome =
-    Provider<_AndroidWorkspaceChrome Function()>(
-      (ref) => throw StateError('Android root scope required'),
-      dependencies: const [],
-    );
-final _androidWorkspaceChrome = Provider<_AndroidWorkspaceChrome>(
-  (ref) => ref.watch(_androidReadWorkspaceChrome)(),
-  dependencies: [_androidReadWorkspaceChrome],
+typedef _AndroidRouteSource = ({
+  Listenable changes,
+  _AndroidWorkspaceChrome Function() read,
+});
+final _androidRouteSource = Provider<_AndroidRouteSource>(
+  (ref) => throw StateError('Android root scope required'),
+  dependencies: const [],
 );
+final _androidWorkspaceChrome = Provider<_AndroidWorkspaceChrome>((ref) {
+  final source = ref.watch(_androidRouteSource);
+  // Invalidate the private snapshot immediately; arrange widget paints
+  // separately. A parent render in this frame still reads the exact binding.
+  void changed() {
+    if (ref.mounted) ref.invalidateSelf();
+  }
+
+  source.changes.addListener(changed);
+  ref.onDispose(() => source.changes.removeListener(changed));
+  return source.read();
+}, dependencies: [_androidRouteSource]);
 
 class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final NativeSessionController controller;
@@ -1378,9 +1389,33 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final passkeys = AndroidPasskeySource();
   late final _rootPresentation = ProviderContainer(
     overrides: [
-      _androidReadWorkspaceChrome.overrideWithValue(_readWorkspaceChrome),
+      _androidRouteSource.overrideWithValue((
+        changes: Listenable.merge([
+          controller,
+          localLock.lockGenerationChanges,
+          offlineEnrollment,
+        ]),
+        read: _readWorkspaceChrome,
+      )),
     ],
   );
+  late final ProviderSubscription<_AndroidWorkspaceChrome> _routeChrome;
+  bool _routePaintPending = false;
+  void _watchRouteChrome() {
+    _routeChrome = _rootPresentation.listen(_androidWorkspaceChrome, (
+      prior,
+      next,
+    ) {
+      if (prior == next || _routePaintPending) return;
+      _routePaintPending = true;
+      // Sources may publish during a sibling frame. This requests only a
+      // paint. The existing lock curtain and every command stay live-fenced.
+      scheduleMicrotask(() {
+        _routePaintPending = false;
+        if (mounted) setState(() {});
+      });
+    });
+  }
 
   late final NativeOfflineSettingAffordanceSource _offlineAffordances = (
     changes: Listenable.merge([
@@ -1819,6 +1854,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     };
     bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
+    _watchRouteChrome();
     // A fresh process may first open offline. This retry is native-only;
     // it does not need an account session or enlarge a recorded erase.
     if (!_usesProtectedLogoutFixture) {
@@ -1980,6 +2016,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _routeChrome.close();
     _rootPresentation.dispose();
     _offlineAffordanceClosed = true;
     _offlineAffordanceRevision.dispose();
@@ -2144,11 +2181,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   },
                 );
               }
-              // Workspace proof can change without replacing this native
-              // route. Re-read the display projection in the current frame;
-              // mutations below still validate against live native authority.
-              _rootPresentation.invalidate(_androidWorkspaceChrome);
-              final chrome = _rootPresentation.read(_androidWorkspaceChrome);
+              // This view selects widget lifetimes only. Command captures
+              // above and their current checks still read the live controllers.
+              final chrome = _routeChrome.read();
               final transferDevice = session?.deviceId;
               final page = BrowserAccountPage(
                 clock: widget.workspaceClock,
