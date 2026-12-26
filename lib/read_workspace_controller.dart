@@ -591,7 +591,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     _confirmedCount++;
     store.replaceEntry(id, service: service, account: account);
     publishedRevision++;
-    _notify();
+    _notify(entryLabelsOnly: true);
   }
 
   /// Show a confirmed removal now, even while reads are throttled or in flight.
@@ -623,20 +623,28 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   bool _clockOnlyNotification = false;
+  bool _entryLabelsOnlyNotification = false;
   bool _continuityAccessExpired = false;
 
   /// True only while dispatching an ordinary clock tick. The clock still
   /// repaints time-sensitive UI; it provides no new native readiness evidence.
   bool get clockOnlyNotification => _clockOnlyNotification;
 
-  void _notify({bool clockOnly = false}) {
+  /// True only while publishing an immediate confirmed service/account edit.
+  /// Refreshes, removals and lifecycle changes still send general notices.
+  bool get entryLabelsOnlyNotification => _entryLabelsOnlyNotification;
+
+  void _notify({bool clockOnly = false, bool entryLabelsOnly = false}) {
     if (_disposed) return;
-    final previous = _clockOnlyNotification;
+    final previousClock = _clockOnlyNotification;
+    final previousLabels = _entryLabelsOnlyNotification;
     _clockOnlyNotification = clockOnly;
+    _entryLabelsOnlyNotification = entryLabelsOnly;
     try {
       notifyListeners();
     } finally {
-      _clockOnlyNotification = previous;
+      _clockOnlyNotification = previousClock;
+      _entryLabelsOnlyNotification = previousLabels;
     }
   }
 

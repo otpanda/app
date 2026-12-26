@@ -29,7 +29,7 @@ AccountCodesChromeView _readCodesChrome(ReadWorkspaceController workspace) => (
 
 /// Only compares changes for scheduling Codes host paints. The route builds
 /// from live inputs, and the bridge's commands still check live authority.
-typedef AccountCodesRouteClockView = ({
+typedef AccountCodesRouteInputsView = ({
   AccountCodesChromeView chrome,
   String? owner,
   bool signedIn,
@@ -37,8 +37,8 @@ typedef AccountCodesRouteClockView = ({
   int? importEpoch,
 });
 
-final accountCodesRouteClock =
-    Provider.family<AccountCodesRouteClockView, ReadWorkspaceController>((
+final accountCodesRouteInputs =
+    Provider.family<AccountCodesRouteInputsView, ReadWorkspaceController>((
       ref,
       workspace,
     ) {

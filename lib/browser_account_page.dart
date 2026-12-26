@@ -1229,7 +1229,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // The extension's session never supplies website sharing/import methods.
     // Do not start the observer there: listen evaluates its source eagerly.
     if (!isExtensionPopup(bridge)) {
-      _scopeProviders.listen(accountCodesRouteClock(workspace), (
+      _scopeProviders.listen(accountCodesRouteInputs(workspace), (
         previous,
         next,
       ) {
@@ -1456,11 +1456,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         !organizationBusy) {
       unawaited(loadOrganizationSection());
     }
-    // Codes chrome requests its own paint when an ordinary clock notice
-    // changes the route inputs. Tiles and timers still see every clock tick.
-    // Other routes and non-clock lifecycle/transport work keep their existing
-    // host paint until those paths have their own coverage.
-    if (!workspace.clockOnlyNotification || !_hasCodesRouteShell) {
+    // Codes chrome requests a host frame only when its route inputs change.
+    // Tiles see every tick, and the Codes list and Sharing picker already
+    // observe confirmed name edits. Refresh, removal, lifecycle and transport
+    // notices, and all other routes, retain the broader host paint.
+    if (!(workspace.clockOnlyNotification ||
+            workspace.entryLabelsOnlyNotification) ||
+        !_hasCodesRouteShell) {
       _scheduleAccountFrame(null, 0);
     }
   }

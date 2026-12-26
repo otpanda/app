@@ -194,7 +194,7 @@ void main() {
       final container = ProviderContainer();
       addTearDown(workspace.dispose);
       addTearDown(container.dispose);
-      final provider = accountCodesRouteClock(workspace);
+      final provider = accountCodesRouteInputs(workspace);
       final epochs = <int?>[];
       container.listen(provider, (_, next) => epochs.add(next.importEpoch));
       expect(container.read(provider).importEpoch, isNull);
