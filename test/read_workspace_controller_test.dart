@@ -67,6 +67,17 @@ class Bridge implements BrowserSessionBridge {
   }
 }
 
+class _ImportStateBridge extends Bridge implements BrowserImportBridge {
+  @override
+  bool importAvailable = false;
+  @override
+  int importEpoch = 1;
+
+  // A presentation source must not use any of the import operations.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
@@ -169,6 +180,42 @@ void main() {
       bridge.state = 'idle';
       container.read(accountHost.notifier).phase('sign-in-required');
       expect(container.read(chrome).frequency, isNull);
+    },
+  );
+
+  test(
+    'Codes route paint follows an available import binding without I/O',
+    () async {
+      final bridge = _ImportStateBridge();
+      final workspace = ReadWorkspaceController(
+        bridge: bridge,
+        clock: () => 100,
+      );
+      final container = ProviderContainer();
+      addTearDown(workspace.dispose);
+      addTearDown(container.dispose);
+      final provider = accountCodesRouteClock(workspace);
+      final epochs = <int?>[];
+      container.listen(provider, (_, next) => epochs.add(next.importEpoch));
+      expect(container.read(provider).importEpoch, isNull);
+      Future<void> tick() async {
+        workspace.tick();
+        await Future<void>.delayed(Duration.zero);
+        await container.pump();
+      }
+
+      await tick();
+      expect(epochs, isEmpty);
+      bridge.importAvailable = true;
+      await tick();
+      expect(epochs, [1]);
+      bridge.importEpoch++;
+      await tick();
+      expect(epochs, [1, 2]);
+      bridge.importAvailable = false;
+      await tick();
+      expect(epochs, [1, 2, null]);
+      expect(bridge.paths, isEmpty);
     },
   );
 
