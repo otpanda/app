@@ -1,0 +1,7 @@
+# Android release Gradle dependency cache
+
+The trusted `Warm Android release Gradle cache` workflow on `main` builds unsigned release-shaped APKs for both flavors. It caches Gradle and Flutter dependencies, not build outputs. The release jobs restore those same keys from the default branch. The key includes the flavor, the Flutter pin read from the release workflow, the shared toolchain setup, and the tracked dependency inputs. It does not include release tags or signing data.
+
+If the release cache is missing, check the warmer on `main`. It can be dispatched on `main` to fill an absent key. A reported exact hit followed by `Restored Gradle cache is incomplete for this flavor` is different: the cache is immutable and setup-java skips saving on exact hits. Redispatching at the same inputs cannot repair it. Confirm the missing dependencies in both logs, then review a change that increments `CACHE_SCHEMA` in `tool/android-release-gradle-cache-key.py`. The trusted warmer builds and saves the new keys before the next release uses them. Confirm both flavors save under the new schema and verify that fresh release-shaped consumers restore them and finish without fallback. Keep the old entries untouched; the workflow never deletes caches automatically.
+
+A release can still use the existing bounded online fallback if its cache is missing or incomplete. A successful fallback is not proof that the cache is complete.

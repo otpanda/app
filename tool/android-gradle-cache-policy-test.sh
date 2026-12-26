@@ -15,13 +15,19 @@ cat > "$root/bin/fixture" <<'MOCK'
 set -euo pipefail
 if compgen -G "$GRADLE_USER_HOME/init.d/otpanda-ordinary-*.gradle" >/dev/null; then
   echo offline >> "$RUNNER_TEMP/calls"
-  case "$CASE" in warm) exit 0;; partial) echo 'No cached version of kotlin-plugin available for offline mode.'; exit 8;; source) echo 'Compilation error'; exit 19;; esac
+  case "$CASE" in
+    warm) exit 0;;
+    partial) echo 'No cached version of kotlin-plugin available for offline mode.'; exit 8;;
+    missing_jar) echo '   > Could not download flutter_embedding_release-1.0.0-engine.jar (io.flutter:flutter_embedding_release:1.0.0-engine): No cached version available for offline mode'; exit 8;;
+    source_near_miss) echo 'lib/code.dart: Compilation error: No cached version available for offline mode'; exit 19;;
+    source) echo 'Compilation error'; exit 19;;
+  esac
   exit 99
 fi
 printf 'online\n' >> "$RUNNER_TEMP/calls"
 count=$(grep -cx online "$RUNNER_TEMP/calls")
 case "$CASE" in
- cold|partial|no_wrapper) exit 0;;
+ cold|partial|missing_jar|no_wrapper) exit 0;;
  throttled|always_429)
    if [[ "$CASE" == throttled && $count == 2 ]]; then exit 0; fi
    echo 'Could not GET https://repo.maven.apache.org/maven2/test.pom. Received status code 429 from server.'; exit 22;;
@@ -45,6 +51,8 @@ run_case() {
 }
 run_case warm true 0 offline
 run_case partial true 0 offline,online
+run_case missing_jar true 0 offline,online
+run_case source_near_miss true 19 offline
 run_case source true 19 offline
 run_case cold false 0 online
 run_case no_wrapper true 0 online

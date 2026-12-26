@@ -1,0 +1,55 @@
+name: Warm Android release Gradle cache
+# Tags can restore caches from the default branch, not from other tags. Seed
+# these flavor keys only from trusted main, using unsigned release-shaped APKs.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/actions/android-release-gradle/action.yml'
+      - '.github/workflows/android-release-gradle-warm.yml'
+      - '.github/workflows/release.yml'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'tool/bootstrap.sh'
+      - 'tool/android_native_overlay.py'
+      - 'tool/android_wrapping_key_overlay.py'
+      - 'tool/android-release-gradle-cache-key.py'
+      - '**/*.gradle*'
+      - '**/gradle-wrapper.properties'
+      - 'buildSrc/**/Versions.kt'
+      - 'buildSrc/**/Dependencies.kt'
+      - 'gradle/*.versions.toml'
+      - '**/versions.properties'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-release-gradle-warm-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  warm:
+    if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [google, fdroid]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: gradle_cache
+        uses: ./.github/actions/android-release-gradle
+        with:
+          flavor: ${{ matrix.flavor }}
+          warm-only: 'true'
+      - name: Prime missing release dependency cache without signing
+        if: steps.gradle_cache.outputs.cache-hit != 'true'
+        env:
+          OTPANDA_GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor "$FLAVOR" --build-name 0.0.0 --build-number 1 --dart-define=APP_VERSION=0.0.0
+          test -s "build/app/outputs/flutter-apk/app-$FLAVOR-release.apk"
