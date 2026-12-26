@@ -479,6 +479,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     _settingsProviders.listen(accountRoute, _scheduleAccountFrame);
     _settingsProviders.listen(settingsProfile, _scheduleAccountFrame);
     _settingsProviders.listen(accountOfflineReadiness, _scheduleAccountFrame);
+    _scopeProviders.listen(accountOrganizationNotice, _scheduleAccountFrame);
   }
 
   SettingsSecurity get _settingsSecurity =>
@@ -702,7 +703,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     _organizationBusy = busy ?? _organizationBusy;
     if (!changed) return;
     _scopeProviders.invalidate(accountOrganization);
-    _scheduleAccountFrame(null, 0);
+    _publishOrganizationAccess(organizationChanged: true);
   }
 
   set organizationReady(bool value) => _updateOrganizationFrame(ready: value);
@@ -734,7 +735,18 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         : null;
   }
 
+  AccountCachedOrganizationAccess? get _cachedOrganizationAccess {
+    final owner = workspace.store.ownerId;
+    final held = _offlineOrganization;
+    if (owner == null || held == null) return null;
+    return (
+      mayPresent: _canPresentCachedOrganization(owner),
+      mayEdit: _canShowCachedOrganization(owner),
+    );
+  }
+
   void _updateCachedOrganization() {
+    _publishOrganizationAccess();
     final owner = workspace.store.ownerId;
     final source = widget.cachedOrganizationRead;
     final version = ++_cachedOrganizationReadVersion;
@@ -1026,15 +1038,46 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
+  bool _organizationNoticePending = false;
+  bool _organizationViewChanged = false;
+
+  void _publishOrganizationAccess({bool organizationChanged = false}) {
+    if (!mounted || disposingOrganization) return;
+    _organizationViewChanged |= organizationChanged;
+    if (_organizationNoticePending) return;
+    void publish() {
+      _organizationNoticePending = false;
+      if (!mounted || disposingOrganization) return;
+      final changed = _organizationViewChanged;
+      _organizationViewChanged = false;
+      final notice = _scopeProviders.read(accountOrganizationNotice.notifier);
+      final access = _cachedOrganizationAccess;
+      if (changed) {
+        notice.changed(access);
+      } else {
+        notice.admission(access);
+      }
+    }
+
+    // didUpdateWidget and sibling builds can retire or admit a scope. Live
+    // reads still see the new scope immediately; only the notice must wait.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      _organizationNoticePending = true;
+      scheduleMicrotask(publish);
+    } else {
+      publish();
+    }
+  }
+
   void _organizationAdmissionChanged() {
-    if (mounted &&
-        status != 'restored' &&
-        widget.cachedOrganizationRead != null) {
+    if (!mounted || disposingOrganization) return;
+    _publishOrganizationAccess();
+    if (status != 'restored' && widget.cachedOrganizationRead != null) {
       _updateCachedOrganization();
       return;
     }
-    if (!mounted ||
-        _checkingOrganizationAdmission ||
+    if (_checkingOrganizationAdmission ||
         organizationBusy ||
         status != 'restored' ||
         bridge.status != 'restored') {

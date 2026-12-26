@@ -119,6 +119,33 @@ final accountOrganization = Provider<AccountOrganizationView>(
   (ref) => throw StateError('Missing account organization source'),
 );
 
+/// Scoped repaint input for changes to the account host's borrowed
+/// organization. The access sample only compares notices. The render path
+/// samples the live gates again, and commands never use this provider.
+typedef AccountCachedOrganizationAccess = ({bool mayPresent, bool mayEdit});
+typedef AccountOrganizationNoticeView = ({
+  int revision,
+  AccountCachedOrganizationAccess? cachedAccess,
+});
+
+final accountOrganizationNotice =
+    NotifierProvider<AccountOrganizationNotice, AccountOrganizationNoticeView>(
+      AccountOrganizationNotice.new,
+    );
+
+final class AccountOrganizationNotice
+    extends Notifier<AccountOrganizationNoticeView> {
+  @override
+  AccountOrganizationNoticeView build() => (revision: 0, cachedAccess: null);
+
+  void changed(AccountCachedOrganizationAccess? access) =>
+      state = (revision: state.revision + 1, cachedAccess: access);
+
+  void admission(AccountCachedOrganizationAccess? access) {
+    if (access != state.cachedAccess) changed(access);
+  }
+}
+
 /// The Codes shell borrows the chosen store for its existing read-only
 /// projection. The host samples admission live; an eligible visual state is
 /// never a grant to issue a command against the borrowed store.

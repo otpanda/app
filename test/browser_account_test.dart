@@ -2060,6 +2060,123 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('restored Codes repaints on an admission-only withdrawal', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final bridge = Bridge()
+      ..status = 'restored'
+      ..entries = [
+        {
+          'entry_id': 'z',
+          'service_name': 'Zulu',
+          'capabilities': {'manage': true},
+        },
+      ];
+    final admission = ValueNotifier(0);
+    final notifyInSibling = ValueNotifier(false);
+    addTearDown(admission.dispose);
+    addTearDown(notifyInSibling.dispose);
+    var mayEdit = true, mayPresent = true, queueWrites = 0, cacheReads = 0;
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: const Key('shot-root'),
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: otpandaTheme(),
+          home: Stack(
+            children: [
+              BrowserAccountPage(
+                bridge: bridge,
+                clock: () => 100000,
+                workspaceEnabled: true,
+                organizationAdmissionChanges: admission,
+                cachedOrganizationAllowed: (owner) =>
+                    mayEdit && owner == 'synthetic',
+                cachedOrganizationPresentationAllowed: (owner) =>
+                    mayPresent && owner == 'synthetic',
+                cachedOrganizationRead: (owner) {
+                  cacheReads++;
+                  return CachedOrganizationView(
+                    jsonEncode({
+                      'revision': 1,
+                      'tags': [],
+                      'ranking': [],
+                      'entries': [
+                        {'entryId': 'z', 'pinned': true, 'tagIds': []},
+                      ],
+                    }),
+                    ownedEntryIds: const {'z'},
+                    preferWhenRestored: true,
+                    enqueue: (_) async {
+                      queueWrites++;
+                      return true;
+                    },
+                  );
+                },
+              ),
+              ValueListenableBuilder<bool>(
+                valueListenable: notifyInSibling,
+                builder: (_, notify, _) {
+                  if (notify) admission.value++;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final held = t.widget<ProductShell>(find.byType(ProductShell));
+    final firstCacheReads = cacheReads;
+    final firstCloudReads = bridge.organizationReads;
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(held.organizationBusy, isFalse);
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'otp669-org-admitted');
+    }
+
+    mayEdit = false;
+    // This changes only admission, while a sibling is already building.
+    notifyInSibling.value = true;
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(
+      t.widget<ProductShell>(find.byType(ProductShell)).organizationBusy,
+      isTrue,
+    );
+    expect(t.takeException(), isNull);
+    expect(await held.saveOrganization!(held.organization!), isFalse);
+
+    mayPresent = false;
+    admission.value++;
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsNothing);
+    expect(
+      t.widget<ProductShell>(find.byType(ProductShell)).organization,
+      isNull,
+    );
+    if (Platform.environment['THEME_SHOTS'] != null) {
+      await shot(t, 'otp669-org-withdrawn');
+    }
+    mayEdit = true;
+    mayPresent = true;
+    admission.value++;
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(
+      t.widget<ProductShell>(find.byType(ProductShell)).organizationBusy,
+      isFalse,
+    );
+    expect(queueWrites, 0);
+    expect(bridge.attemptedOrganizationWrites, 0);
+    expect(cacheReads, firstCacheReads);
+    expect(bridge.organizationReads, firstCloudReads);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('native cache denial withdraws held and late organization', (
     t,
   ) async {
