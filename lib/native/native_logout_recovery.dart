@@ -201,6 +201,14 @@ abstract interface class NativeConfirmedLogoutCleanup {
 enum NativeLogoutRecoveryResult {
   noWork,
 
+  /// A stored request has no positive receipt. It may or may not have been
+  /// dispatched before the process died. Leave it intact without side effects.
+  preparedUnresolved,
+
+  /// This isolate still owns a live operation. Do not queue another action
+  /// behind it, dispatch, or treat it as canceled.
+  busy,
+
   /// Server did not return positive confirmation; no local erase was asked.
   unconfirmed,
 
@@ -216,48 +224,40 @@ enum NativeLogoutRecoveryResult {
 }
 
 final class NativeLogoutRecovery {
-  NativeLogoutRecovery({
-    required this.journal,
-    required this.cleanup,
-    required this.sendExact,
-    this.onConfirmed,
-  });
+  NativeLogoutRecovery({required this.journal, required this.cleanup});
 
   final NativeLogoutJournal journal;
   final NativeConfirmedLogoutCleanup cleanup;
 
-  /// Presentation only. Hide/fence the exact old mount on positive proof,
-  /// before any possibly slow local step. Repeated proof is idempotent.
-  final void Function(LogoutWorkspace exactOldWorkspace)? onConfirmed;
+  static bool _operationOwned = false;
 
-  void _signalConfirmed(LogoutWorkspace old) {
+  Future<NativeLogoutRecoveryResult> _serial(
+    Future<NativeLogoutRecoveryResult> Function() action,
+  ) async {
+    if (_operationOwned) return NativeLogoutRecoveryResult.busy;
+    _operationOwned = true;
     try {
-      onConfirmed?.call(old);
-    } catch (_) {
-      /* pending result remains visible */
+      return await action();
+    } finally {
+      _operationOwned = false;
     }
   }
 
-  /// The client submits only the exact stored operation to its own signed
-  /// logout endpoint. It must not fetch a new challenge or turn 401 into 204.
-  final Future<int> Function(LogoutWorkspace expected, String signedRequest)
-  sendExact;
-
-  static Future<void> _operations = Future.value();
-  Future<NativeLogoutRecoveryResult> _serial(
-    Future<NativeLogoutRecoveryResult> Function() action,
-  ) {
-    final run = _operations.then((_) => action());
-    _operations = run.then<void>((_) {}, onError: (Object _) {});
-    return run;
-  }
-
   /// Called only after explicit sign-out (and the counted warning if needed).
-  /// It never adopts another operation on a race or an uncertain write.
-  Future<NativeLogoutRecoveryResult> begin(LogoutJournalEntry prepared) =>
-      _serial(() => _begin(prepared));
-
-  Future<NativeLogoutRecoveryResult> _begin(LogoutJournalEntry prepared) async {
+  /// The live dispatch and credential effect belong to this call only. A
+  /// durable PREPARED record is not evidence that dispatch began or completed.
+  Future<NativeLogoutRecoveryResult> begin(
+    LogoutJournalEntry prepared, {
+    required Future<int> Function(
+      LogoutWorkspace expected,
+      String signedRequest,
+    )
+    dispatchLive,
+    Future<LogoutCleanupStep> Function(LogoutWorkspace expected)?
+    denyLiveStorage,
+    Future<LogoutCleanupStep> Function(LogoutWorkspace expected)?
+    finishLiveCredentials,
+  }) => _serial(() async {
     if (prepared.phase != LogoutJournalPhase.prepared) {
       return NativeLogoutRecoveryResult.unavailable;
     }
@@ -269,14 +269,35 @@ final class NativeLogoutRecovery {
       if (stored == null || !stored._same(prepared)) {
         return NativeLogoutRecoveryResult.unavailable;
       }
-      return await _continue(stored);
     } catch (_) {
       return NativeLogoutRecoveryResult.unavailable;
     }
-  }
+    try {
+      if (await dispatchLive(prepared.workspace, prepared.signedRequest) !=
+          204) {
+        return NativeLogoutRecoveryResult.unconfirmed;
+      }
+    } catch (_) {
+      return NativeLogoutRecoveryResult.unconfirmed;
+    }
+    final confirmed = prepared._confirmed();
+    try {
+      if (!await journal.replaceExact(prepared, confirmed)) {
+        return NativeLogoutRecoveryResult.cleanupPending;
+      }
+    } catch (_) {
+      // No native cleanup before durable positive proof is published and read back.
+      return NativeLogoutRecoveryResult.cleanupPending;
+    }
+    return _settleConfirmed(
+      confirmed,
+      deny: denyLiveStorage ?? cleanup.denyThenEraseExact,
+      finish: finishLiveCredentials ?? cleanup.finishCredentialsExact,
+    );
+  });
 
-  /// On restart, replay only the exact durable operation. A stored confirmed
-  /// entry can resume its local step without asking the server a second time.
+  /// Restart does not own network dispatch or live credential authority.
+  /// It may only settle an exact, already durably confirmed local record.
   Future<NativeLogoutRecoveryResult> resume() => _serial(_resume);
 
   Future<NativeLogoutRecoveryResult> _resume() async {
@@ -287,45 +308,36 @@ final class NativeLogoutRecovery {
       return NativeLogoutRecoveryResult.unavailable;
     }
     if (stored == null) return NativeLogoutRecoveryResult.noWork;
-    return await _continue(stored);
+    if (stored.phase == LogoutJournalPhase.prepared) {
+      return NativeLogoutRecoveryResult.preparedUnresolved;
+    }
+    return _settleConfirmed(
+      stored,
+      deny: cleanup.denyThenEraseExact,
+      finish: cleanup.finishCredentialsExact,
+    );
   }
 
-  Future<NativeLogoutRecoveryResult> _continue(LogoutJournalEntry entry) async {
-    var confirmed = entry;
-    if (entry.phase == LogoutJournalPhase.prepared) {
-      try {
-        if (await sendExact(entry.workspace, entry.signedRequest) != 204) {
-          return NativeLogoutRecoveryResult.unconfirmed;
-        }
-      } catch (_) {
-        return NativeLogoutRecoveryResult.unconfirmed;
-      }
-      _signalConfirmed(entry.workspace);
-      confirmed = entry._confirmed();
-      try {
-        if (!await journal.replaceExact(entry, confirmed)) {
-          return NativeLogoutRecoveryResult.cleanupPending;
-        }
-      } catch (_) {
-        // Positive remote result is still distinct from refusal, but no erase
-        // before durable positive proof is published and confirmed on readback.
-        return NativeLogoutRecoveryResult.cleanupPending;
-      }
-    } else {
-      _signalConfirmed(entry.workspace);
+  Future<NativeLogoutRecoveryResult> _settleConfirmed(
+    LogoutJournalEntry confirmed, {
+    required Future<LogoutCleanupStep> Function(LogoutWorkspace) deny,
+    required Future<LogoutCleanupStep> Function(LogoutWorkspace) finish,
+  }) async {
+    if (confirmed.phase != LogoutJournalPhase.confirmed) {
+      return NativeLogoutRecoveryResult.unavailable;
     }
     try {
       final durable = await journal.read();
       if (durable == null || !durable._same(confirmed)) {
         return NativeLogoutRecoveryResult.cleanupPending;
       }
-      switch (await cleanup.denyThenEraseExact(durable.workspace)) {
+      switch (await deny(durable.workspace)) {
         case LogoutCleanupStep.superseded:
           return NativeLogoutRecoveryResult.superseded;
         case LogoutCleanupStep.pending:
           return NativeLogoutRecoveryResult.cleanupPending;
         case LogoutCleanupStep.complete:
-          switch (await cleanup.finishCredentialsExact(durable.workspace)) {
+          switch (await finish(durable.workspace)) {
             case LogoutCleanupStep.superseded:
               return NativeLogoutRecoveryResult.superseded;
             case LogoutCleanupStep.pending:

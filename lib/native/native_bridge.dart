@@ -782,12 +782,17 @@ class NativeSessionBridge
     final run = protectedSignOut;
     if (run == null) return ScopedSignOutResult.unconfirmed;
     final outcome = await run();
-    if (outcome != ScopedSignOutResult.unconfirmed) {
-      assignment?.clear();
-      rules?.clear();
-      _resetDescribe();
+    if (outcome == ScopedSignOutResult.complete ||
+        outcome == ScopedSignOutResult.confirmedCleanupPending) {
+      clearConfirmedSignOutPresentation();
     }
     return outcome;
+  }
+
+  void clearConfirmedSignOutPresentation() {
+    assignment?.clear();
+    rules?.clear();
+    _resetDescribe();
   }
 
   @override

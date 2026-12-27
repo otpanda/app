@@ -18,14 +18,19 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('queue-edit-');
     final runtime = NativeOfflineWorkspaceRuntime(clock: () => 59000);
     var unlocked = true;
+    final keys = FakeSecretStore();
+    var failUnlockRead = false;
     final mount = NativeWorkspaceSyncMount(
       runtime: runtime,
       request: (path, body) async => const WorkspaceMetadataReply(503, '{}'),
     );
     try {
+      int? scopedCount() =>
+          runtime.pendingChangeCountForScope('owner', 'A' * 43, 0);
+      expect(scopedCount(), isNull);
       expect(mount.queueTextEdit('own', 'label', 'New'), isFalse);
       await runtime.open(
-        keys: FakeSecretStore(),
+        keys: keys,
         custody: FakeSeedCustody(),
         namespace: 'workspace',
         path: '${dir.path}/db',
@@ -33,9 +38,19 @@ void main() {
         install: 'A' * 43,
         epoch: 0,
         admittedFreshWorkspace: true,
-        stillLocallyUnlocked: () => unlocked,
+        stillLocallyUnlocked: () {
+          if (failUnlockRead) throw StateError('Unverified unlock');
+          return unlocked;
+        },
       );
       expect(runtime.phase, NativeOfflineWorkspacePhase.ready);
+      expect(runtime.snapshot, isNull);
+      expect(scopedCount(), 0);
+      runtime.suspendNativeAdmission('owner', 0, true);
+      expect(scopedCount(), isNull);
+      expect(mount.pendingCount(), 0); // Legacy non-authoritative count.
+      runtime.suspendNativeAdmission('owner', 0, false);
+      expect(scopedCount(), 0);
       runtime.publishAuthenticated(
         NativeWorkspaceSnapshot(
           ownerId: 'owner',
@@ -77,6 +92,7 @@ void main() {
           viewerId: 'owner',
         ),
       );
+      expect(scopedCount(), 0);
       expect(mount.queueTextEdit('shared', 'label', 'X'), isFalse);
       expect(mount.queueTextEdit('missing', 'label', 'X'), isFalse);
       expect(mount.queueTextEdit('own', 'pinned', 'X'), isFalse);
@@ -124,6 +140,17 @@ void main() {
       expect(mount.queuePinned('shared', true), isFalse);
       expect(mount.queuePinned('own', false), isTrue);
       expect(mount.pendingCount(), 2);
+      expect(scopedCount(), 2);
+      expect(runtime.pendingChangeCountForScope('other', 'A' * 43, 0), isNull);
+      expect(runtime.pendingChangeCountForScope('owner', 'B' * 43, 0), isNull);
+      expect(runtime.pendingChangeCountForScope('owner', 'A' * 43, 1), isNull);
+      failUnlockRead = true;
+      expect(scopedCount(), isNull);
+      failUnlockRead = false;
+      runtime.suspendNativeAdmission('owner', 0, true);
+      expect(scopedCount(), isNull);
+      runtime.suspendNativeAdmission('owner', 0, false);
+      expect(scopedCount(), 2);
       final pinRow =
           (outbox.projection({'own'})['entries'] as List).single as Map;
       expect(pinRow['pinned'], isFalse);
@@ -146,8 +173,30 @@ void main() {
         OfflineOrganizationAction.membership,
       });
       unlocked = false;
+      expect(scopedCount(), isNull);
       runtime.lock();
+      expect(scopedCount(), isNull);
       expect(mount.queueTextEdit('own', 'label', 'Again'), isFalse);
+      unlocked = true;
+      await runtime.open(
+        keys: keys,
+        custody: FakeSeedCustody(),
+        namespace: 'workspace',
+        path: '${dir.path}/db',
+        owner: 'owner',
+        install: 'A' * 43,
+        epoch: 0,
+        admittedFreshWorkspace: false,
+        uploadOnly: true,
+        stillLocallyUnlocked: () => unlocked,
+      );
+      expect(runtime.phase, NativeOfflineWorkspacePhase.ready);
+      expect(runtime.uploadOnly, isTrue);
+      expect(mount.pendingCount(), 3); // Replay still sees the old work.
+      expect(scopedCount(), isNull);
+      runtime.suspendNativeAdmission('owner', 0, true);
+      expect(mount.pendingCount(), 3);
+      expect(scopedCount(), isNull);
     } finally {
       mount.dispose();
       runtime.dispose();

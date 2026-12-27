@@ -31,6 +31,8 @@ final class _Journal implements NativeLogoutJournal {
   bool unavailable = false;
   bool withholdPublication = false;
   bool withholdClear = false;
+  Future<void> Function()? afterPrepared;
+  Future<void> Function()? beforeConfirmed;
 
   @override
   Future<LogoutJournalEntry?> read() async {
@@ -42,6 +44,7 @@ final class _Journal implements NativeLogoutJournal {
   Future<bool> prepareIfAbsent(LogoutJournalEntry prepared) async {
     if (durable != null) return false;
     durable = prepared;
+    await afterPrepared?.call();
     return true;
   }
 
@@ -50,6 +53,7 @@ final class _Journal implements NativeLogoutJournal {
     LogoutJournalEntry expected,
     LogoutJournalEntry confirmed,
   ) async {
+    await beforeConfirmed?.call();
     if (withholdPublication || durable != expected) return false;
     durable = confirmed;
     return true;
@@ -119,6 +123,35 @@ final class _Cleanup implements NativeConfirmedLogoutCleanup {
   }
 }
 
+// Cold cleanup can verify existing exact native proof, never invent it.
+final class _TicketlessColdCleanup implements NativeConfirmedLogoutCleanup {
+  _TicketlessColdCleanup({
+    this.nativeDeny = false,
+    this.nativeTerminal = false,
+  });
+  final bool nativeDeny;
+  final bool nativeTerminal;
+  final steps = <String>[];
+
+  @override
+  Future<LogoutCleanupStep> denyThenEraseExact(LogoutWorkspace expected) async {
+    expect(expected, old);
+    steps.add('verify old storage deny');
+    return nativeDeny ? LogoutCleanupStep.complete : LogoutCleanupStep.pending;
+  }
+
+  @override
+  Future<LogoutCleanupStep> finishCredentialsExact(
+    LogoutWorkspace expected,
+  ) async {
+    expect(expected, old);
+    steps.add('verify old credential terminal');
+    return nativeTerminal
+        ? LogoutCleanupStep.complete
+        : LogoutCleanupStep.pending;
+  }
+}
+
 void main() {
   late _Journal journal;
   late _Cleanup cleanup;
@@ -126,17 +159,16 @@ void main() {
   late int code;
   late bool droppedReply;
 
-  NativeLogoutRecovery fresh() => NativeLogoutRecovery(
-    journal: journal,
-    cleanup: cleanup,
-    sendExact: (scope, s) async {
-      expect(scope, journal.durable?.workspace);
-      expect(journal.durable?.signedRequest, s, reason: 'persist before send');
-      sent.add(s);
-      if (droppedReply) throw StateError('reply lost');
-      return code;
-    },
-  );
+  NativeLogoutRecovery fresh() =>
+      NativeLogoutRecovery(journal: journal, cleanup: cleanup);
+
+  Future<int> sendLive(LogoutWorkspace scope, String body) async {
+    expect(scope, journal.durable?.workspace);
+    expect(journal.durable?.signedRequest, body, reason: 'persist before send');
+    sent.add(body);
+    if (droppedReply) throw StateError('reply lost');
+    return code;
+  }
 
   setUp(() {
     journal = _Journal();
@@ -157,7 +189,7 @@ void main() {
   test('an explicit refusal does not authorize cleanup', () async {
     code = 401;
     expect(
-      await fresh().begin(prepared),
+      await fresh().begin(prepared, dispatchLive: sendLive),
       NativeLogoutRecoveryResult.unconfirmed,
     );
     expect(journal.durable?.phase, LogoutJournalPhase.prepared);
@@ -165,33 +197,41 @@ void main() {
   });
 
   test(
-    'after a lost reply a fresh coordinator submits the same operation',
+    'after a lost reply restart leaves PREPARED intact and does not send',
     () async {
       droppedReply = true;
       expect(
-        await fresh().begin(prepared),
+        await fresh().begin(prepared, dispatchLive: sendLive),
         NativeLogoutRecoveryResult.unconfirmed,
       );
       expect(cleanup.calls, isEmpty);
       droppedReply = false;
-      expect(await fresh().resume(), NativeLogoutRecoveryResult.complete);
-      expect(sent, [prepared.signedRequest, prepared.signedRequest]);
-      expect(cleanup.erased, {old});
-      expect(journal.durable, isNull);
+      expect(
+        await fresh().resume(),
+        NativeLogoutRecoveryResult.preparedUnresolved,
+      );
+      expect(sent, [prepared.signedRequest]);
+      expect(cleanup.calls, isEmpty);
+      expect(journal.durable?.phase, LogoutJournalPhase.prepared);
     },
   );
 
   test('an unpersisted 204 is not erase authority', () async {
     journal.withholdPublication = true;
     expect(
-      await fresh().begin(prepared),
+      await fresh().begin(prepared, dispatchLive: sendLive),
       NativeLogoutRecoveryResult.cleanupPending,
     );
     expect(journal.durable?.phase, LogoutJournalPhase.prepared);
     expect(cleanup.calls, isEmpty);
     journal.withholdPublication = false;
-    expect(await fresh().resume(), NativeLogoutRecoveryResult.complete);
-    expect(sent, hasLength(2));
+    expect(
+      await fresh().resume(),
+      NativeLogoutRecoveryResult.preparedUnresolved,
+    );
+    expect(sent, [prepared.signedRequest]);
+    expect(cleanup.calls, isEmpty);
+    expect(journal.durable?.phase, LogoutJournalPhase.prepared);
   });
 
   test(
@@ -199,7 +239,7 @@ void main() {
     () async {
       cleanup.finish = false;
       expect(
-        await fresh().begin(prepared),
+        await fresh().begin(prepared, dispatchLive: sendLive),
         NativeLogoutRecoveryResult.cleanupPending,
       );
       expect(journal.durable?.phase, LogoutJournalPhase.confirmed);
@@ -213,17 +253,47 @@ void main() {
   );
 
   test(
-    'a fresh incarnation of the same registration is never erased',
+    'restart before dispatch leaves the exact PREPARED file untouched',
     () async {
-      droppedReply = true;
-      await fresh().begin(prepared);
-      cleanup.current = newer;
-      droppedReply = false;
-      expect(await fresh().resume(), NativeLogoutRecoveryResult.superseded);
-      expect(cleanup.calls, [old]);
-      expect(cleanup.denied, isEmpty);
-      expect(cleanup.erased, isEmpty);
-      expect(journal.durable?.phase, LogoutJournalPhase.confirmed);
+      final dir = Directory.systemTemp.createTempSync(
+        'logout-prepared-fixture-',
+      );
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/test-record');
+      NativeLogoutJournal reopen() =>
+          ProtectedNativeLogoutJournal(_FixtureCell(file));
+      expect(await reopen().prepareIfAbsent(prepared), isTrue);
+      final before = file.readAsBytesSync();
+      for (var launches = 0; launches < 2; launches++) {
+        final restarted = NativeLogoutRecovery(
+          journal: reopen(),
+          cleanup: cleanup,
+        );
+        expect(
+          await restarted.resume(),
+          NativeLogoutRecoveryResult.preparedUnresolved,
+        );
+        expect(file.readAsBytesSync(), before);
+        expect(cleanup.calls, isEmpty);
+      }
+      final otherDecision = LogoutJournalEntry.prepared(
+        newer,
+        'different fixture request',
+      );
+      final newerAction = NativeLogoutRecovery(
+        journal: reopen(),
+        cleanup: cleanup,
+      );
+      expect(
+        await newerAction.begin(
+          otherDecision,
+          dispatchLive: (_, _) async {
+            fail('the unresolved journal cannot be adopted or dispatched');
+          },
+        ),
+        NativeLogoutRecoveryResult.unavailable,
+      );
+      expect(file.readAsBytesSync(), before);
     },
   );
 
@@ -238,15 +308,16 @@ void main() {
       NativeLogoutRecovery reopen() => NativeLogoutRecovery(
         journal: ProtectedNativeLogoutJournal(_FixtureCell(file)),
         cleanup: cleanup,
-        sendExact: (scope, value) async {
-          expect(scope, old);
-          sent.add(value);
-          return 204;
-        },
       );
+      Future<int> dispatch(LogoutWorkspace scope, String value) async {
+        expect(scope, old);
+        sent.add(value);
+        return 204;
+      }
+
       cleanup.finish = false;
       expect(
-        await reopen().begin(prepared),
+        await reopen().begin(prepared, dispatchLive: dispatch),
         NativeLogoutRecoveryResult.cleanupPending,
       );
       expect(file.existsSync(), isTrue);
@@ -269,38 +340,183 @@ void main() {
     final coord = NativeLogoutRecovery(
       journal: ProtectedNativeLogoutJournal(_FixtureCell(file)),
       cleanup: cleanup,
-      sendExact: (_, _) async => throw StateError('must not dispatch'),
     );
     expect(await coord.resume(), NativeLogoutRecoveryResult.unavailable);
-    expect(await coord.begin(prepared), NativeLogoutRecoveryResult.unavailable);
+    expect(
+      await coord.begin(prepared, dispatchLive: sendLive),
+      NativeLogoutRecoveryResult.unavailable,
+    );
     expect(cleanup.calls, isEmpty);
     expect(file.readAsStringSync(), 'incomplete synthetic record');
   });
 
-  test('presentation learns positive proof even if durable publication is withheld', () async {
-    final confirmed = <LogoutWorkspace>[];
+  test('an unpersisted positive receipt never calls live retirement', () async {
     journal.withholdPublication = true;
-    final flow = NativeLogoutRecovery(
-      journal: journal,
-      cleanup: cleanup,
-      sendExact: (_, _) async => 204,
-      onConfirmed: (scope) {
-        expect(journal.durable?.phase, LogoutJournalPhase.prepared);
-        confirmed.add(scope);
-      },
-    );
     expect(
-      await flow.begin(prepared),
+      await fresh().begin(
+        prepared,
+        dispatchLive: sendLive,
+        finishLiveCredentials: (_) async {
+          fail('an unpersisted receipt is not exact retirement authority');
+        },
+      ),
       NativeLogoutRecoveryResult.cleanupPending,
     );
-    expect(confirmed, [old]);
+    expect(journal.durable?.phase, LogoutJournalPhase.prepared);
     expect(cleanup.calls, isEmpty);
   });
+
+  test(
+    'replacement while PREPARED publication is held prevents live dispatch',
+    () async {
+      final publishing = Completer<void>(), release = Completer<void>();
+      journal.afterPrepared = () async {
+        publishing.complete();
+        await release.future;
+      };
+      var liveRegistration = Object();
+      final intended = liveRegistration;
+      final run = fresh().begin(
+        prepared,
+        dispatchLive: (scope, request) async {
+          if (!identical(liveRegistration, intended)) return 0;
+          sent.add(request);
+          return 204;
+        },
+      );
+      await publishing.future;
+      liveRegistration = Object();
+      release.complete();
+      expect(await run, NativeLogoutRecoveryResult.unconfirmed);
+      expect(sent, isEmpty);
+      expect(cleanup.calls, isEmpty);
+      expect(journal.durable?.phase, LogoutJournalPhase.prepared);
+    },
+  );
+
+  for (final heldPublication in [false, true]) {
+    test(
+      'same-id successor never receives old live effects: held publication $heldPublication',
+      () async {
+        final request = Completer<void>(), reply = Completer<void>();
+        final publishing = Completer<void>(), release = Completer<void>();
+        if (heldPublication) {
+          journal.beforeConfirmed = () async {
+            publishing.complete();
+            await release.future;
+          };
+        }
+        var liveRegistration = Object();
+        final intended = liveRegistration;
+        final effects = <LogoutWorkspace>[];
+        final run = fresh().begin(
+          prepared,
+          dispatchLive: (scope, body) async {
+            expect(scope, old);
+            sent.add(body);
+            request.complete();
+            await reply.future;
+            return 204;
+          },
+          denyLiveStorage: (scope) async {
+            if (!identical(liveRegistration, intended)) {
+              return LogoutCleanupStep.superseded;
+            }
+            effects.add(scope);
+            return LogoutCleanupStep.complete;
+          },
+          finishLiveCredentials: (scope) async {
+            effects.add(scope);
+            return LogoutCleanupStep.complete;
+          },
+        );
+        await request.future;
+        if (heldPublication) {
+          reply.complete();
+          await publishing.future;
+        }
+        expect(newer.device, old.device);
+        expect(newer.renewalFingerprint, old.renewalFingerprint);
+        liveRegistration = Object();
+        if (heldPublication) {
+          release.complete();
+        } else {
+          reply.complete();
+        }
+        expect(await run, NativeLogoutRecoveryResult.superseded);
+        expect(sent, [prepared.signedRequest]);
+        expect(journal.durable?.phase, LogoutJournalPhase.confirmed);
+        expect(journal.durable?.workspace, old);
+        expect(effects, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'cold confirmed boundaries never dispatch or invent new native proof',
+    () async {
+      final dir = Directory.systemTemp.createTempSync(
+        'logout-confirmed-boundaries-',
+      );
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/test-record');
+      NativeLogoutJournal reopen() =>
+          ProtectedNativeLogoutJournal(_FixtureCell(file));
+      final starter = NativeLogoutRecovery(journal: reopen(), cleanup: cleanup);
+      expect(
+        await starter.begin(
+          prepared,
+          dispatchLive: (scope, body) async {
+            expect(scope, old);
+            sent.add(body);
+            return 204;
+          },
+          denyLiveStorage: (_) async => LogoutCleanupStep.pending,
+        ),
+        NativeLogoutRecoveryResult.cleanupPending,
+      );
+      final confirmed = file.readAsBytesSync();
+      expect((await reopen().read())?.phase, LogoutJournalPhase.confirmed);
+
+      Future<NativeLogoutRecoveryResult> relaunch(
+        _TicketlessColdCleanup native,
+      ) => NativeLogoutRecovery(journal: reopen(), cleanup: native).resume();
+
+      final beforeDeny = _TicketlessColdCleanup();
+      expect(
+        await relaunch(beforeDeny),
+        NativeLogoutRecoveryResult.cleanupPending,
+      );
+      expect(beforeDeny.steps, ['verify old storage deny']);
+      expect(file.readAsBytesSync(), confirmed);
+      final afterDeny = _TicketlessColdCleanup(nativeDeny: true);
+      expect(
+        await relaunch(afterDeny),
+        NativeLogoutRecoveryResult.cleanupPending,
+      );
+      expect(afterDeny.steps, [
+        'verify old storage deny',
+        'verify old credential terminal',
+      ]);
+      expect(file.readAsBytesSync(), confirmed);
+      final afterTerminal = _TicketlessColdCleanup(
+        nativeDeny: true,
+        nativeTerminal: true,
+      );
+      expect(
+        await relaunch(afterTerminal),
+        NativeLogoutRecoveryResult.complete,
+      );
+      expect(afterTerminal.steps, afterDeny.steps);
+      expect(file.existsSync(), isFalse);
+      expect(sent, [prepared.signedRequest]);
+    },
+  );
 
   test('confirmed record survives until old credentials settle', () async {
     cleanup.credentialsFinished = false;
     expect(
-      await fresh().begin(prepared),
+      await fresh().begin(prepared, dispatchLive: sendLive),
       NativeLogoutRecoveryResult.cleanupPending,
     );
     expect(cleanup.erased, {old});
@@ -311,35 +527,58 @@ void main() {
     expect(sent, hasLength(1));
   });
 
-  test(
-    'overlapping begin and resume serialize the exact request and finish',
-    () async {
-      final sentOnce = Completer<void>(), allowReply = Completer<void>();
-      final coordinator = NativeLogoutRecovery(
-        journal: journal,
-        cleanup: cleanup,
-        sendExact: (scope, value) async {
-          sent.add(value);
-          sentOnce.complete();
-          await allowReply.future;
-          return 204;
-        },
+  test('same-isolate re-entry reports busy without queuing work or releasing the old action', () async {
+    final nativeEntered = Completer<void>(), nativeDone = Completer<void>();
+    final coordinator = fresh();
+    final start = coordinator.begin(
+      prepared,
+      dispatchLive: sendLive,
+      denyLiveStorage: (_) async {
+        nativeEntered.complete();
+        await nativeDone.future;
+        return LogoutCleanupStep.superseded;
+      },
+    );
+    await nativeEntered.future;
+    final viewStatus = await start.timeout(
+      const Duration(milliseconds: 10),
+      onTimeout: () => NativeLogoutRecoveryResult.busy,
+    );
+    expect(viewStatus, NativeLogoutRecoveryResult.busy);
+    final recreatedRoot = fresh();
+    try {
+      expect(await recreatedRoot.resume(), NativeLogoutRecoveryResult.busy);
+      expect(
+        await recreatedRoot.begin(
+          prepared,
+          dispatchLive: (_, _) async {
+            fail('a busy coordinator cannot dispatch or prepare');
+          },
+        ),
+        NativeLogoutRecoveryResult.busy,
       );
-      final start = coordinator.begin(prepared);
-      await sentOnce.future;
-      final recovering = coordinator.resume();
-      allowReply.complete();
-      expect(await start, NativeLogoutRecoveryResult.complete);
-      expect(await recovering, NativeLogoutRecoveryResult.noWork);
+      expect(journal.durable?.phase, LogoutJournalPhase.confirmed);
+      expect(cleanup.calls, isEmpty);
       expect(sent, hasLength(1));
-      expect(cleanup.calls, [old]);
-    },
-  );
+    } finally {
+      nativeDone.complete();
+    }
+    expect(await start, NativeLogoutRecoveryResult.superseded);
+    final coldProofOnly = NativeLogoutRecovery(
+      journal: journal,
+      cleanup: _TicketlessColdCleanup(),
+    );
+    expect(
+      await coldProofOnly.resume(),
+      NativeLogoutRecoveryResult.cleanupPending,
+    );
+    expect(sent, hasLength(1));
+  });
 
   test('cleanup with a lost journal clear is idempotent', () async {
     journal.withholdClear = true;
     expect(
-      await fresh().begin(prepared),
+      await fresh().begin(prepared, dispatchLive: sendLive),
       NativeLogoutRecoveryResult.cleanupPending,
     );
     expect(cleanup.erased, {old});

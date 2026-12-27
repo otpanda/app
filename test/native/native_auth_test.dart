@@ -25,6 +25,7 @@ class FakeKeystore implements NativeKeystore {
   bool pendingSigned = false;
   Uint8List? lastMessage;
   late Uint8List der;
+  Future<void> Function()? beforeSign;
   @override
   Future<Uint8List> ensureKey() async =>
       Uint8List.fromList([4, ...List.filled(32, 1), ...List.filled(32, 2)]);
@@ -43,6 +44,7 @@ class FakeKeystore implements NativeKeystore {
   @override
   Future<Uint8List> signDer(Uint8List m, {bool pending = false}) async {
     if (pending) pendingSigned = true;
+    await beforeSign?.call();
     lastMessage = m;
     return der;
   }
@@ -849,6 +851,35 @@ void main() {
       expect(ks.deleted, isFalse);
     },
   );
+
+  test('same-id replacement while logout signing is held never returns a dispatchable request', () async {
+    final auth = make();
+    st.id = 'AbCdEfGhIjKl';
+    routes['/auth/native/challenge'] = (
+      status: 200,
+      body: {'device_id': st.id, 'nonce': 'fake-nonce', 'expires_at': 7},
+    );
+    final signing = Completer<void>(), release = Completer<void>();
+    ks.beforeSign = () async {
+      signing.complete();
+      await release.future;
+    };
+    var current = true;
+    final prepared = auth.prepareLogoutReplay(st.id!, current: () => current);
+    final assertion = expectLater(
+      prepared,
+      throwsA(
+        isA<NativeAuthException>().having((e) => e.kind, 'kind', 'superseded'),
+      ),
+    );
+    await signing.future;
+    current = false;
+    release.complete();
+    await assertion;
+    expect(st.id, 'AbCdEfGhIjKl');
+    expect(ks.deleted, isFalse);
+    expect(calls.map((entry) => entry.$1), ['/auth/native/challenge']);
+  });
 
   test('journal replay uses the same signed request without signing again', () async {
     st.id = renew['device_id'] as String;

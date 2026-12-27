@@ -916,6 +916,25 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     }
   }
 
+  /// Let already-started workspace operations drain before native exact
+  /// ordinary retirement. New admission must be gated by the caller until
+  /// this returns. The native worker still owns comparison and readback.
+  Future<bool> settleOrdinarySignOut(
+    NativeWorkspaceScope? expected, {
+    required bool Function() currentSession,
+    required Future<bool> Function() settleExact,
+  }) async {
+    var moved = false;
+    await _serial(() async {
+      bool current() =>
+          !_disposed && identical(scope, expected) && currentSession();
+      if (!current()) return;
+      moved = await settleExact();
+      if (moved && current()) _admittedOwner = null;
+    });
+    return moved;
+  }
+
   /// Captures only the currently mounted in-memory instance. The native
   /// journal owns the durable identity, including its incarnation. Capture
   /// never changes scope, cancels a write or calls native invalidate.
@@ -941,6 +960,7 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
     ({NativeWorkspaceScope target, int generation}) writer, {
     required Future<bool> Function() verifyProtectedDenial,
     required Future<bool> Function() drainExactWriters,
+    bool Function()? originalSessionCurrent,
     Duration runtimeDrainTimeout = const Duration(seconds: 8),
   }) async {
     var closed = false;
@@ -948,7 +968,8 @@ class NativeWorkspaceCoordinator extends ChangeNotifier {
       bool sameWriter() =>
           !_disposed &&
           writer.generation == _generation &&
-          identical(scope, writer.target);
+          identical(scope, writer.target) &&
+          originalSessionCurrent?.call() != false;
       if (!sameWriter() || !await verifyProtectedDenial() || !sameWriter()) {
         return;
       }

@@ -311,6 +311,24 @@ class NativeWorkspaceAdmission {
     return result;
   }
 
+  Future<bool> captureOrdinarySignOutSelection(
+    String ticket,
+    String? owner,
+    NativeWorkspaceScope? scope,
+  ) async =>
+      await channel.invokeMethod<bool>('captureOrdinarySignOutSelection', {
+        'ticket': ticket,
+        'owner': owner,
+        'scope': scope == null
+            ? null
+            : {
+                'install': scope.install,
+                'epoch': scope.epoch,
+                'namespace': scope.namespace,
+              },
+      }) ==
+      true;
+
   Future<void> invalidate(String owner) async {
     final raw = await channel.invokeMapMethod<Object?, Object?>('invalidate', {
       'owner': owner,

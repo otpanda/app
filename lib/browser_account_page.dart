@@ -139,6 +139,8 @@ class BrowserAccountPage extends StatefulWidget {
   /// Separately expose sign-out for an already authenticated native host.
   /// Does not enable browser-only sign-in or account settings actions.
   final bool? signOutEnabled;
+  final Future<SettingsDeviceSignOutTarget?> Function()?
+  captureSettingsDeviceSignOut;
   final bool assignmentEnabled;
   final bool entryEditEnabled;
   final bool entryDomainsEnabled;
@@ -209,6 +211,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.loginEnabled = false,
     this.showManualSettingsRestore = true,
     this.signOutEnabled,
+    this.captureSettingsDeviceSignOut,
     this.assignmentEnabled = false,
     this.entryEditEnabled = false,
     this.entryDomainsEnabled = false,
@@ -2846,15 +2849,20 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   /// Asks before signing out when changes have not synced yet, because signing
   /// out throws them away. Returns true to go ahead.
-  Future<bool> confirmSignOutWithUnsynced() async {
-    final n = _settingsProviders.read(_signOutWarningCount((bridge, Object())));
-    if (n <= 0) return true;
+  Future<bool> confirmSignOutWithUnsynced(int? n) async {
+    if (n == 0) return true;
+    final unknown = n == null || n < 0;
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Some changes have not synced'),
+        scrollable: unknown,
+        title: Text(
+          unknown ? 'Unsynced changes?' : 'Some changes have not synced',
+        ),
         content: Text(
-          n == 1
+          unknown
+              ? 'Could not check this device. Signing out may lose unsynced changes.'
+              : n == 1
               ? '1 change made on this device has not reached the server yet. '
                     'If you sign out now it will be lost.'
               : '$n changes made on this device have not reached the server yet. '
@@ -2869,7 +2877,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           TextButton(
             key: const Key('signout-discard'),
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Sign out and lose them'),
+            child: Text(unknown ? 'Sign out anyway' : 'Sign out and lose them'),
           ),
         ],
       ),
@@ -2877,12 +2885,53 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     return go == true && mounted;
   }
 
+  bool _scopedSignOutDecisionInFlight = false;
+
   Future<void> signOutBrowser() async {
-    if (!await confirmSignOutWithUnsynced() || !mounted || busy) return;
+    if (busy) return;
+    final capture = widget.captureSettingsDeviceSignOut;
+    if (capture != null) {
+      if (_scopedSignOutDecisionInFlight) return;
+      _scopedSignOutDecisionInFlight = true;
+      try {
+        SettingsDeviceSignOutTarget? target;
+        try {
+          target = await capture();
+        } catch (_) {}
+        if (!mounted || busy) return;
+        if (target == null) {
+          setState(
+            () => message =
+                'Could not verify which session to sign out. Try again.',
+          );
+          return;
+        }
+        if (!target.current() ||
+            !await confirmSignOutWithUnsynced(target.pendingCount) ||
+            !mounted ||
+            busy ||
+            !target.current()) {
+          return;
+        }
+        await signOutScopedNative(
+          target.execute,
+          mayPresent: target.mayPresentResult,
+        );
+        return;
+      } finally {
+        _scopedSignOutDecisionInFlight = false;
+      }
+    }
+    final count = _settingsProviders.read(
+      _signOutWarningCount((bridge, Object())),
+    );
+    if (!await confirmSignOutWithUnsynced(count) || !mounted || busy) return;
     final scoped = bridge;
     if (scoped is ScopedNativeSignOutBridge &&
         (scoped as ScopedNativeSignOutBridge).canUseProtectedSignOut) {
-      await signOutScopedNative(scoped as ScopedNativeSignOutBridge);
+      await signOutScopedNative(
+        (scoped as ScopedNativeSignOutBridge).signOutWithProtectedReceipt,
+      );
       return;
     }
     revision++;
@@ -2916,20 +2965,31 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     });
   }
 
-  Future<void> signOutScopedNative(ScopedNativeSignOutBridge scoped) async {
+  Future<void> signOutScopedNative(
+    Future<ScopedSignOutResult> Function() run, {
+    bool Function()? mayPresent,
+  }) async {
     setState(() {
       busy = true;
       message = 'Signing out...';
     });
     var outcome = ScopedSignOutResult.unconfirmed;
     try {
-      outcome = await scoped.signOutWithProtectedReceipt();
+      outcome = await run();
     } catch (_) {
       // The bridge must return, not throw, after it positively observes 204.
       // It owns protected journaling and the old credential cleanup fence.
     }
     if (!mounted) return;
-    if (outcome != ScopedSignOutResult.unconfirmed) {
+    if (mayPresent?.call() == false) {
+      setState(() {
+        if (message == 'Signing out...') message = '';
+        busy = false;
+      });
+      return;
+    }
+    if (outcome == ScopedSignOutResult.complete ||
+        outcome == ScopedSignOutResult.confirmedCleanupPending) {
       revision++;
       clearOrganization();
       workspace.clear();
@@ -2941,6 +3001,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       message = switch (outcome) {
         ScopedSignOutResult.unconfirmed =>
           'Could not confirm sign-out. Your offline copy was kept.',
+        ScopedSignOutResult.confirmedWithoutLocalRetirement => 'The server confirmed sign-out, but this device could not finish cleanup.',
+        ScopedSignOutResult.confirmedRetirementInProgress => 'The server confirmed sign-out. This device is still finishing cleanup.',
         ScopedSignOutResult.confirmedCleanupPending =>
           'Signed out. Local cleanup is still pending.',
         ScopedSignOutResult.complete => 'Signed out.',
@@ -3825,7 +3887,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         !routeView.open) {
       final client = sharingClient;
       final shownSharingScope = client == null ? null : sharingIdentity;
-      final codesChrome = _settingsProviders.read(accountCodesChrome(workspace));
+      final codesChrome = _settingsProviders.read(
+        accountCodesChrome(workspace),
+      );
       final usesDevice = _usesDeviceOrganization;
       final needsCached = usesDevice || !organizationView.ready;
       // Sample native admission on every host frame rather than keeping a

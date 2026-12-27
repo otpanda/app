@@ -116,6 +116,157 @@ void main() {
     };
   });
 
+  test('a held native settle cannot acquire a Dart-only same-id successor underneath it', () async {
+    st.id = 'DEV';
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'access': 'original',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+    final c = make();
+    await c.start();
+    final original = c.session!;
+    final generation = c.signOutSessionGeneration;
+    final worker = Completer<bool>();
+    final entered = Completer<void>();
+    final settling = () async {
+      final lease = c.beginExactSignOutFinalization(generation, original)!;
+      try {
+        entered.complete();
+        return await worker.future &&
+            c.acceptProtectedLogout(
+              original.deviceId,
+              cleanupPending: false,
+              expectedSessionGeneration: generation,
+              finalization: lease,
+            );
+      } finally {
+        c.endExactSignOutFinalization(lease);
+      }
+    }();
+    await entered.future;
+    paths.clear();
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'access': 'same-device successor',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+    await c.forceRenew();
+    expect(await c.accessToken(), isNull);
+    expect(c.signOutSessionGeneration, generation);
+    expect(identical(c.session, original), isTrue);
+    expect(
+      paths,
+      isEmpty,
+      reason: 'a replacement cannot start on the held old registration',
+    );
+    expect(
+      c.acceptProtectedLogout(
+        original.deviceId,
+        cleanupPending: false,
+        expectedSessionGeneration: generation,
+      ),
+      isFalse,
+    );
+    worker.complete(false);
+    expect(await settling, isFalse);
+    await c.forceRenew();
+    expect(c.session?.deviceId, original.deviceId);
+    expect(c.session?.access, 'same-device successor');
+    expect(c.signOutSessionGeneration, isNot(generation));
+    expect(
+      c.acceptProtectedLogout(
+        original.deviceId,
+        cleanupPending: false,
+        expectedSessionGeneration: generation,
+      ),
+      isFalse,
+    );
+    expect(c.session?.access, 'same-device successor');
+    expect(ks.deleted, isFalse);
+  });
+
+  test('a pending same-device Dart transition outranks acquiring native settlement authority', () async {
+    st.id = 'DEV';
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'access': 'original',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+    final c = make();
+    await c.start();
+    final original = c.session!;
+    final generation = c.signOutSessionGeneration;
+    final release = Completer<void>();
+    renewalEntered = Completer<void>();
+    renewalGate = release.future;
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'access': 'same-device successor',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+    final refreshing = c.forceRenew();
+    await renewalEntered!.future;
+    expect(c.beginExactSignOutFinalization(generation, original), isNull);
+    release.complete();
+    await refreshing;
+    expect(c.session?.deviceId, original.deviceId);
+    expect(c.session?.access, 'same-device successor');
+    expect(c.beginExactSignOutFinalization(generation, original), isNull);
+  });
+
+  test('a replaced controller cannot start while the disposed owner still holds the exact native settle reservation', () async {
+    st.id = 'DEV';
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'access': 'before engine loss',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+    final first = make();
+    await first.start();
+    final oldNative = Completer<void>();
+    final reservation = first.beginExactSignOutFinalization(
+      first.signOutSessionGeneration,
+      first.session!,
+    )!;
+    final oldCompletion = oldNative.future.then(
+      (_) => first.endExactSignOutFinalization(reservation),
+    );
+    first.dispose();
+    routes['/auth/native/renew'] = (
+      status: 200,
+      body: {
+        'access': 'new engine generation',
+        'access_expires_at': now.millisecondsSinceEpoch + 300000,
+      },
+    );
+    final second = make();
+    addTearDown(second.dispose);
+    expect(oldNative.isCompleted, isFalse);
+    try {
+      await second.start();
+      expect(second.session, isNull);
+      expect(second.phase, NativeSessionPhase.unknown);
+      expect(first.exactSignOutFinalizing, isTrue);
+    } finally {
+      oldNative.complete();
+    }
+    await oldCompletion;
+    await second.start();
+    expect(second.session?.deviceId, 'DEV');
+    expect(second.session?.access, 'new engine generation');
+  });
+
   test('start: nothing stored is signedOut without any network call', () async {
     final c = make();
     await c.start();

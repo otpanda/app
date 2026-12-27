@@ -47,9 +47,12 @@ import 'native_platform_browser.dart';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../app_theme.dart';
+import '../theme_controller.dart';
 import '../browser_account_page.dart';
 import '../local_codes_display.dart';
-import '../browser_session_contract.dart' show ScopedSignOutResult;
+import '../browser_session_contract.dart'
+    show ScopedSignOutResult, SettingsDeviceSignOutTarget;
 import '../phone_signin_requester_page.dart';
 import '../phone_signin_instant_scanner.dart';
 import '../client_second_factor_pending.dart';
@@ -985,6 +988,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     if (!mounted ||
         !_importForeground ||
         _signingOut ||
+        _nativeSignOutBootPending ||
+        NativeSessionController.isolateSignOutPending ||
         (_usesProtectedLogoutFixture &&
             (!_protectedBootSettled || controller.protectedLogoutBlocking)) ||
         controller.phase != NativeSessionPhase.signedIn ||
@@ -1208,9 +1213,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   bool _protectedBootSettled = false;
   bool _protectedLogoutRunning = false;
-  LogoutWorkspace? _lastProtectedConfirmation;
-  ({NativeWorkspaceScope target, int generation})? _protectedLogoutWriter;
-  bool _protectedWriterClosed = false;
+  ({
+    LogoutWorkspace old,
+    NativeWorkspaceScope target,
+    int generation,
+    bool Function() sameSession,
+  })?
+  _protectedLogoutWriter;
+  LogoutWorkspace? _protectedClosedWriter;
   late final NativeLogoutRecovery _protectedLogout;
   late final AndroidLogoutRecoveryCleanup _protectedCleanup;
   static const _logoutCell = AndroidProtectedLogoutJournalCell();
@@ -1218,159 +1228,444 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   void _configureProtectedLogout() {
     _protectedCleanup = AndroidLogoutRecoveryCleanup(
       closeOldWriter: (old) async {
-        if (old != _lastProtectedConfirmation ||
-            widget.holdFixtureWriterClose) {
-          return false;
-        }
-        if (_protectedWriterClosed) return true;
+        if (widget.holdFixtureWriterClose) return false;
+        if (_protectedClosedWriter == old) return true;
         final writer = _protectedLogoutWriter;
         if (writer == null) {
-          // No Dart mount can start before this cold startup gate settles.
+          // This verifies the exact native deny and that the process has not
+          // yet opened workspace access. It is not a live session proof.
           if (_protectedBootSettled ||
               workspace.scope != null ||
               !await _protectedCleanup.coldWriterAbsent(old)) {
             return false;
           }
-          _protectedWriterClosed = true;
+          _protectedClosedWriter = old;
           return true;
         }
+        if (writer.old != old) return false;
         final done = await workspace.closeConfirmedLogoutWriter(
-          writer,
-          // The native worker has already read back the durable named deny.
-          verifyProtectedDenial: () async => old == _lastProtectedConfirmation,
+          (target: writer.target, generation: writer.generation),
+          verifyProtectedDenial: () async => _protectedLogoutWriter?.old == old,
+          originalSessionCurrent: writer.sameSession,
           drainExactWriters: () =>
               workspaceSync.suspendAndDrainForConfirmedLogout(
                 timeout: const Duration(seconds: 8),
               ),
         );
-        if (done) _protectedWriterClosed = true;
+        if (done) _protectedClosedWriter = old;
         return done;
       },
     );
     _protectedLogout = NativeLogoutRecovery(
       journal: const ProtectedNativeLogoutJournal(_logoutCell),
       cleanup: _protectedCleanup,
-      sendExact: (old, request) =>
-          controller.auth.replaySignedLogout(old.device, request),
-      onConfirmed: (old) {
-        if (controller.session != null &&
-            controller.session?.deviceId != old.device) {
-          return;
-        }
-        _lastProtectedConfirmation = old;
-        _signingOut = true;
-        offlineRuntime.suspendNativeAdmission(old.owner, old.epoch, true);
-        controller.acceptProtectedLogout(old.device, cleanupPending: true);
-      },
     );
-    bridge.protectedSignOut = _protectedSettingsSignOut;
   }
 
-  Future<void> _resumeProtectedLogout() async {
-    if (!_usesProtectedLogoutFixture || _protectedLogoutRunning) return;
+  /// False is a live, unresolved operation, not a corrupt or missing journal.
+  Future<bool> _resumeProtectedLogout() async {
+    if (!_usesProtectedLogoutFixture) return true;
+    if (_protectedLogoutRunning) return false;
     _protectedLogoutRunning = true;
     try {
       final result = await _protectedLogout.resume();
-      final prior = _lastProtectedConfirmation;
-      if (result == NativeLogoutRecoveryResult.complete && prior != null) {
-        controller.acceptProtectedLogout(prior.device, cleanupPending: false);
-        _signingOut = false;
-      }
-      controller.reportProtectedJournalUnreadable(
-        result == NativeLogoutRecoveryResult.unavailable && prior == null,
-      );
-      if (!controller.protectedLogoutBlocking && !_protectedBootSettled) {
-        try {
-          if (!await _protectedCleanup.beginWorkspaceAccess()) {
+      if (result == NativeLogoutRecoveryResult.busy) return false;
+      // Journal settlement never calls a live sign-out/presentation method.
+      // PREPARED proves no revocation or local denial and does not block an
+      // otherwise valid startup. The retained entry still bars a new protected
+      // sign-out attempt. Confirmed-but-unsettled or unreadable state keeps the
+      // existing protected boot hold; neither supplies live session authority.
+      if (!_protectedBootSettled && mounted) {
+        final unresolved = switch (result) {
+          NativeLogoutRecoveryResult.complete ||
+          NativeLogoutRecoveryResult.noWork ||
+          NativeLogoutRecoveryResult.preparedUnresolved => false,
+          _ => true,
+        };
+        if (unresolved) {
+          controller.reportProtectedJournalUnreadable(true);
+        } else {
+          try {
+            controller.reportProtectedJournalUnreadable(
+              !await _protectedCleanup.beginWorkspaceAccess(),
+            );
+          } catch (_) {
             controller.reportProtectedJournalUnreadable(true);
           }
-        } catch (_) {
-          controller.reportProtectedJournalUnreadable(true);
         }
       }
+      if (!controller.protectedLogoutBlocking) _protectedBootSettled = true;
+      return true;
     } finally {
       _protectedLogoutRunning = false;
-      if (!controller.protectedLogoutBlocking) _protectedBootSettled = true;
     }
   }
 
-  Future<ScopedSignOutResult> _protectedSettingsSignOut() async {
-    void marker(String step) {
-      if (widget.fixtureSeedPasskey != null) debugPrint('LOGOUT_FIXTURE $step');
-    }
+  late final SeedStatusChannel _statusNative;
+  bool _checkingNativeBoot = false;
+  bool _nativeSignOutBootPending = false;
+  bool _nativeSignOutStatusUnknown = false;
+  Future<bool> Function()? _requestNativeSignOutStop;
 
-    marker('Settings sign-out callback entered');
-    if (_protectedLogoutRunning) {
-      marker('Settings sign-out unavailable: another recovery is active');
-      return ScopedSignOutResult.unconfirmed;
+  Future<void> _finishNativeBoot() async {
+    if (!mounted || _checkingNativeBoot) return;
+    _checkingNativeBoot = true;
+    var ready = false;
+    var statusUnknown = false;
+    try {
+      final oldReservation = NativeSessionController.disposedSignOutReservation;
+      final nativePending = await const AndroidKeystoreAdapter()
+          .nativeSignOutPending()
+          .timeout(const Duration(seconds: 3));
+      if (!nativePending) {
+        NativeSessionController.acceptDisposedNativeSettlement(oldReservation);
+      }
+      if (!nativePending &&
+          !NativeSessionController.isolateSignOutPending &&
+          mounted) {
+        // A hung ticketless cold step must not leave the startup view blank.
+        // The same-isolate owner survives this view timeout and returns busy
+        // to another caller until the original operation actually returns.
+        ready = await _resumeProtectedLogout().timeout(
+          const Duration(seconds: 8),
+          onTimeout: () {
+            statusUnknown = true;
+            return false;
+          },
+        );
+      }
+    } catch (_) {
+      // No pending-state readback means we cannot start a replacement.
+      statusUnknown = true;
+    } finally {
+      _checkingNativeBoot = false;
+      if (mounted) {
+        _nativeSignOutBootPending = !ready;
+        _nativeSignOutStatusUnknown = statusUnknown;
+        if (ready) {
+          if (!_usesProtectedLogoutFixture ||
+              !controller.protectedLogoutBlocking) {
+            // An already-recorded native erase does not need an online session,
+            // but it must not start ahead of the process sign-out readiness check.
+            unawaited(_statusNative.retryPending().catchError((Object _) {}));
+            if (_usesProtectedLogoutFixture) _lockChanged();
+          }
+          _rootPresentation.read(_androidBootReady.notifier).reveal();
+        }
+        setState(() {});
+      }
     }
+  }
+
+  Future<SettingsDeviceSignOutTarget?> _captureSettingsDeviceSignOut() async {
     final session = controller.session;
     final scope = workspace.scope;
-    if (session == null || scope == null || scope.owner != _onlineOwner) {
-      marker(
-        'Settings sign-out unavailable: no exact mounted owner and session',
+    final owner = _onlineOwner;
+    final generation = controller.signOutSessionGeneration;
+    final lock = localLock.lockGeneration;
+    final auth = controller.auth;
+    final android = AndroidKeystoreAdapter();
+    if (session == null ||
+        (scope != null && scope.owner != owner) ||
+        !auth.canCaptureSignOutRegistration ||
+        NativeSessionController.isolateSignOutPending ||
+        _signingOut) {
+      return null;
+    }
+    bool sameSession() =>
+        mounted &&
+        generation == controller.signOutSessionGeneration &&
+        identical(session, controller.session);
+    bool sameScope() =>
+        sameSession() &&
+        owner == _onlineOwner &&
+        identical(scope, workspace.scope) &&
+        lock == localLock.lockGeneration;
+    bool current() =>
+        sameScope() &&
+        !_signingOut &&
+        !NativeSessionController.isolateSignOutPending &&
+        auth.canCaptureSignOutRegistration;
+    if (!current()) return null;
+    final ticket = await android.captureSignOutRegistration(session.deviceId);
+    if (ticket == null ||
+        !current() ||
+        !await android.isSignOutRegistrationCurrent(ticket) ||
+        !current()) {
+      return null;
+    }
+    if (!_usesProtectedLogoutFixture &&
+        (!await workspace.admission.captureOrdinarySignOutSelection(
+              ticket,
+              owner,
+              scope,
+            ) ||
+            !current())) {
+      return null;
+    }
+    final count = scope == null
+        ? null
+        : offlineRuntime.pendingChangeCountForScope(
+            scope.owner,
+            scope.install,
+            scope.epoch,
+          );
+    bool used = false;
+    int? retiredPresentation;
+    bool mayPresent() =>
+        (sameSession() && identical(scope, workspace.scope)) ||
+        (mounted &&
+            retiredPresentation != null &&
+            controller.signOutSessionGeneration == retiredPresentation &&
+            controller.session == null);
+    Future<bool> stillLive() async =>
+        current() &&
+        await android.isSignOutRegistrationCurrent(ticket) &&
+        current();
+    Object? finalization;
+    Timer? noticeTimer;
+    var nativeRefused = false;
+    final pendingNotice = Completer<ScopedSignOutResult>();
+    Future<bool> beginNativeFinalization() async {
+      if (!current()) return false;
+      finalization = controller.beginExactSignOutFinalization(
+        generation,
+        session,
       );
+      if (finalization == null) return false;
+      _admissionSessionBoundary++;
+      bool nativeStopRequested = false;
+      _requestNativeSignOutStop = () async {
+        if (nativeStopRequested) return false;
+        nativeStopRequested = true;
+        try {
+          final stopped = await android.finishExactNativeSignOut(ticket);
+          final held = finalization;
+          if (stopped && held != null) {
+            controller.endExactSignOutFinalization(held);
+          }
+          return stopped;
+        } catch (_) {
+          return false;
+        } finally {
+          nativeStopRequested = false;
+        }
+      };
+      // This only returns a status to Settings. It must not cancel work or
+      // release either lease, even if the native call never replies.
+      noticeTimer = Timer(const Duration(seconds: 12), () {
+        pendingNotice.complete(
+          ScopedSignOutResult.confirmedRetirementInProgress,
+        );
+      });
+      try {
+        nativeRefused = !await android.beginExactNativeSignOut(ticket);
+        return !nativeRefused && sameScope();
+      } catch (_) {
+        return false;
+      }
+    }
+
+    Future<ScopedSignOutResult> retireExact() async {
+      if (used) return ScopedSignOutResult.unconfirmed;
+      used = true;
+      try {
+        if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
+        final result = _usesProtectedLogoutFixture
+            ? await _protectedSettingsSignOut(
+                scope,
+                session.deviceId,
+                ticket,
+                current,
+                sameSession,
+                stillLive,
+                beginNativeFinalization,
+              )
+            : await _ordinarySettingsSignOut(
+                scope,
+                session.deviceId,
+                ticket,
+                current,
+                sameSession,
+                sameScope,
+                stillLive,
+                beginNativeFinalization,
+              );
+        if (result != ScopedSignOutResult.complete) return result;
+        if (finalization == null ||
+            !sameSession() ||
+            (!identical(scope, workspace.scope) &&
+                !(_usesProtectedLogoutFixture &&
+                    workspace.scope == null &&
+                    _protectedClosedWriter != null))) {
+          return ScopedSignOutResult.confirmedWithoutLocalRetirement;
+        }
+        // This is the same original reserved Dart session, not a newly
+        // presented session which happens to reuse the device ID.
+        if (scope != null && identical(scope, workspace.scope)) {
+          workspace.lock();
+        }
+        if (!controller.acceptProtectedLogout(
+          session.deviceId,
+          cleanupPending: false,
+          expectedSessionGeneration: generation,
+          finalization: finalization,
+        )) {
+          return ScopedSignOutResult.confirmedWithoutLocalRetirement;
+        }
+        retiredPresentation = controller.signOutSessionGeneration;
+        bridge.clearConfirmedSignOutPresentation();
+        return result;
+      } finally {
+        final held = finalization;
+        var terminal = nativeRefused;
+        if (held != null && !terminal) {
+          terminal = await _requestNativeSignOutStop?.call() == true;
+        }
+        _requestNativeSignOutStop = null;
+        noticeTimer?.cancel();
+        if (held != null && terminal) {
+          controller.endExactSignOutFinalization(held);
+          if (mounted &&
+              !sameSession() &&
+              controller.phase == NativeSessionPhase.signedIn) {
+            unawaited(_admitWorkspace(retryIfBusy: true));
+          }
+        }
+      }
+    }
+
+    return (
+      pendingCount: count,
+      current: current,
+      execute: () => Future.any([retireExact(), pendingNotice.future]),
+      mayPresentResult: mayPresent,
+    );
+  }
+
+  Future<ScopedSignOutResult> _ordinarySettingsSignOut(
+    NativeWorkspaceScope? scope,
+    String device,
+    String ticket,
+    bool Function() current,
+    bool Function() sameSession,
+    bool Function() sameScope,
+    Future<bool> Function() stillLive,
+    Future<bool> Function() beginNativeFinalization,
+  ) async {
+    final auth = controller.auth;
+    final request = await auth.prepareLogoutReplay(device, current: current);
+    if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
+    final code = await auth.replaySignedLogout(device, request);
+    if (code != 204) return ScopedSignOutResult.unconfirmed;
+    if (!await stillLive() || !await beginNativeFinalization()) {
+      return ScopedSignOutResult.confirmedWithoutLocalRetirement;
+    }
+    _signingOut = true;
+    try {
+      if (await workspace.settleOrdinarySignOut(
+            scope,
+            currentSession: () =>
+                sameScope() && auth.canCaptureSignOutRegistration,
+            settleExact: () =>
+                AndroidKeystoreAdapter().retireSignOutRegistration(ticket),
+          ) &&
+          sameSession()) {
+        return ScopedSignOutResult.complete;
+      }
+    } catch (_) {
+      // The positive server response is still known even if local readback failed.
+    } finally {
+      _signingOut = false;
+    }
+    return ScopedSignOutResult.confirmedWithoutLocalRetirement;
+  }
+
+  Future<ScopedSignOutResult> _protectedSettingsSignOut(
+    NativeWorkspaceScope? scope,
+    String device,
+    String ticket,
+    bool Function() current,
+    bool Function() sameSession,
+    Future<bool> Function() stillLive,
+    Future<bool> Function() beginNativeFinalization,
+  ) async {
+    if (_protectedLogoutRunning ||
+        scope == null ||
+        scope.owner != _onlineOwner) {
       return ScopedSignOutResult.unconfirmed;
     }
     _protectedLogoutRunning = true;
     try {
-      marker('Reading protected sign-out journal');
-      final stored = await const ProtectedNativeLogoutJournal(_logoutCell)
-          .read();
-      if (stored != null &&
-          stored.workspace !=
-              await _logoutCell.capture(scope, session.deviceId)) {
+      // A Settings decision never adopts a prior stored operation/ticket.
+      if (await const ProtectedNativeLogoutJournal(_logoutCell).read() !=
+              null ||
+          !await stillLive()) {
         return ScopedSignOutResult.unconfirmed;
       }
-      marker('Capturing the exact signed operation');
-      final prepared =
-          stored ??
-          await prepareAndroidLogoutJournalEntry(
-            auth: controller.auth,
-            cell: _logoutCell,
-            scope: scope,
-            expectedDevice: session.deviceId,
-            currentFingerprint:
-                AndroidKeystoreAdapter().readLogoutCredentialFingerprint,
-          );
-      if (!identical(workspace.scope, scope) ||
-          controller.session?.deviceId != session.deviceId) {
-        return ScopedSignOutResult.unconfirmed;
-      }
-      _protectedLogoutWriter = workspace.captureLogoutWriter(
-        prepared.workspace,
+      final prepared = await prepareAndroidLogoutJournalEntry(
+        auth: controller.auth,
+        cell: _logoutCell,
+        scope: scope,
+        expectedDevice: device,
+        current: current,
+        currentFingerprint:
+            AndroidKeystoreAdapter().readLogoutCredentialFingerprint,
       );
-      _protectedWriterClosed = false;
-      if (_protectedLogoutWriter == null) {
-        return ScopedSignOutResult.unconfirmed;
-      }
-      marker('Submitting the captured signed operation');
-      final outcome = stored == null
-          ? await _protectedLogout.begin(prepared)
-          : await _protectedLogout.resume();
-      final confirmed = _lastProtectedConfirmation == prepared.workspace;
-      if (!confirmed) return ScopedSignOutResult.unconfirmed;
-      if (outcome == NativeLogoutRecoveryResult.complete) {
-        controller.acceptProtectedLogout(
-          session.deviceId,
-          cleanupPending: false,
-        );
-        _signingOut = false;
-        return ScopedSignOutResult.complete;
-      }
-      return ScopedSignOutResult.confirmedCleanupPending;
-    } catch (e) {
-      marker('Protected Settings sign-out stopped (${e.runtimeType})');
-      return _lastProtectedConfirmation?.device == session.deviceId
-          ? ScopedSignOutResult.confirmedCleanupPending
-          : ScopedSignOutResult.unconfirmed;
+      if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
+      final writer = workspace.captureLogoutWriter(prepared.workspace);
+      if (writer == null) return ScopedSignOutResult.unconfirmed;
+      _protectedLogoutWriter = (
+        old: prepared.workspace,
+        target: writer.target,
+        generation: writer.generation,
+        sameSession: sameSession,
+      );
+      _protectedClosedWriter = null;
+      final live = NativeLogoutRecovery(
+        journal: ProtectedNativeLogoutJournal(
+          AndroidProtectedLogoutJournalCell.forLivePreparation(ticket),
+        ),
+        cleanup: _protectedCleanup,
+      );
+      final outcome = await live.begin(
+        prepared,
+        dispatchLive: (old, request) async {
+          // This runs after journal publication and exact readback. Replacing
+          // the registration while publication was held cannot dispatch it.
+          if (!await stillLive()) return 0;
+          return controller.auth.replaySignedLogout(old.device, request);
+        },
+        denyLiveStorage: (old) async {
+          if (!await stillLive() || !await beginNativeFinalization()) {
+            return LogoutCleanupStep.superseded;
+          }
+          return _protectedCleanup.denyThenEraseWithRegistration(old, ticket);
+        },
+        finishLiveCredentials: (old) async {
+          if (!sameSession()) return LogoutCleanupStep.superseded;
+          return _protectedCleanup.finishCredentialsWithRegistration(
+            old,
+            ticket,
+          );
+        },
+      );
+      return switch (outcome) {
+        NativeLogoutRecoveryResult.complete when sameSession() =>
+          ScopedSignOutResult.complete,
+        NativeLogoutRecoveryResult.complete ||
+        NativeLogoutRecoveryResult.cleanupPending ||
+        NativeLogoutRecoveryResult.superseded =>
+          ScopedSignOutResult.confirmedWithoutLocalRetirement,
+        _ => ScopedSignOutResult.unconfirmed,
+      };
     } finally {
       _protectedLogoutRunning = false;
     }
   }
 
   Future<void> _signOut() async {
-    if (_signingOut) return;
+    if (_signingOut || NativeSessionController.isolateSignOutPending) return;
     _signingOut = true;
     _boundOffScope = null;
     _pendingOffCheck = null;
@@ -1646,7 +1941,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       post: bridge.reportOfflineDisabled,
       onAcknowledged: (_) => _offlineReportAcknowledged.value++,
     );
-    final statusNative = SeedStatusChannel(seedChannel);
+    final statusNative = _statusNative = SeedStatusChannel(seedChannel);
     final statusTransport = _usesProtectedLogoutFixture
         ? SeedStatusHttp.loopbackFixture(Uri.parse(apiOrigin))
         : SeedStatusHttp();
@@ -1855,11 +2150,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.unsyncedWork = workspaceSync.pendingCount;
     _workspaceInitialized = true;
     _watchRouteChrome();
-    // A fresh process may first open offline. This retry is native-only;
-    // it does not need an account session or enlarge a recorded erase.
-    if (!_usesProtectedLogoutFixture) {
-      unawaited(statusNative.retryPending().catchError((Object _) {}));
-    }
     localLock.recovery = NativeLocalLockRecovery(
       platform: ChannelLocalRecovery(),
       bearer: controller.accessToken,
@@ -1903,21 +2193,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       ),
     );
     if (_usesProtectedLogoutFixture) _configureProtectedLogout();
-    Future.wait([
-      widget.google.probe(),
-      passkeys.probe(),
-      if (_usesProtectedLogoutFixture) _resumeProtectedLogout(),
-    ]).whenComplete(() {
-      if (mounted) {
-        if (_usesProtectedLogoutFixture &&
-            !controller.protectedLogoutBlocking) {
-          unawaited(statusNative.retryPending().catchError((Object _) {}));
-          _lockChanged();
-        }
-        _rootPresentation.read(_androidBootReady.notifier).reveal();
-        setState(() {});
-      }
-    });
+    Future.wait([widget.google.probe(), passkeys.probe()])
+        .whenComplete(_finishNativeBoot);
   }
 
   // Per session (see NativeStartupRecovery):
@@ -1968,6 +2245,29 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _resumeSeedStatus(bool Function() foreground) async {
+    bool ready() =>
+        mounted &&
+        foreground() &&
+        _rootPresentation.read(_androidBootReady) &&
+        !_nativeSignOutBootPending &&
+        !NativeSessionController.isolateSignOutPending &&
+        (!_usesProtectedLogoutFixture ||
+            (_protectedBootSettled && !controller.protectedLogoutBlocking));
+    if (!ready()) return;
+    try {
+      if (await const AndroidKeystoreAdapter().nativeSignOutPending() ||
+          !ready()) {
+        return;
+      }
+      // Native status actions also check the lease at worker claim. A sweep
+      // can have a network await between this check and a later status purge.
+      await offlineStatus.checkAll();
+    } catch (_) {
+      // Without current readiness, leave any existing settlement to a later sweep.
+    }
+  }
+
   // Foreground-only realtime: only a resumed app holds the socket.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -1978,20 +2278,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     }
     _foreground.update(state);
     if (state == AppLifecycleState.resumed) {
-      if (_usesProtectedLogoutFixture && _lastProtectedConfirmation != null) {
-        unawaited(_resumeProtectedLogout());
-      }
       bridge.realtimeSetForeground(true);
-      if (!_usesProtectedLogoutFixture ||
-          (_protectedBootSettled && !controller.protectedLogoutBlocking)) {
-        unawaited(offlineStatus.checkAll());
-      }
+      final foreground = _foregroundLease();
       // The lock widget receives the same lifecycle event. Read its current
       // foreground/lock state after that observer has had its turn, instead
       // of mistaking an inactive shade for a new locked workspace.
-      final foreground = _foregroundLease();
       scheduleMicrotask(() {
         if (!foreground()) return;
+        unawaited(_resumeSeedStatus(foreground));
         if (_usesProtectedLogoutFixture &&
             (!_protectedBootSettled ||
                 _signingOut ||
@@ -2027,6 +2321,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       controller.prepareColdRenewalView = null;
     }
     _preparedColdDisplay = null;
+    final stopSignOut = _requestNativeSignOutStop;
+    if (stopSignOut != null) unawaited(stopSignOut());
     if (_ownsController) controller.dispose();
     startup.dispose();
     devices.dispose();
@@ -2052,7 +2348,45 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) =>
+  Widget build(BuildContext context) => _nativeSignOutBootPending
+      ? ThemeScope(
+          controller: appThemeController,
+          builder: (context, light, dark, mode) => MaterialApp(
+            title: 'OTPanda',
+            debugShowCheckedModeBanner: false,
+            theme: light,
+            darkTheme: dark,
+            themeMode: mode,
+            home: Scaffold(
+              body: SafeArea(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _nativeSignOutStatusUnknown
+                              ? 'Could not check whether sign-out cleanup is finished.'
+                              : 'This device is still finishing sign-out.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        TextButton(
+                          onPressed: _finishNativeBoot,
+                          child: const Text('Check again'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        )
+      : _nativeAppView(context);
+
+  Widget _nativeAppView(BuildContext context) =>
       _rootPresentation.read(_androidBootReady)
       ? NativeApp(
           navigatorObservers: [lockNavigation],
@@ -2414,6 +2748,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 onNavigate: navigate,
                 accountOnly: true,
                 signOutEnabled: true,
+                captureSettingsDeviceSignOut: _captureSettingsDeviceSignOut,
                 workspaceEnabled: true,
                 // Runtime enrolled-device proof is still required.
                 assignmentEnabled: nativeAuthEnabled,

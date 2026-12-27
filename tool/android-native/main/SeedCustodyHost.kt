@@ -17,19 +17,40 @@ import java.util.concurrent.Executors
 object SeedCustodyHost {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val logoutLease = AndroidRegistrationWriters.logoutLease
     private class State(private val context: Context) {
         // Runs on the shared native worker. A sealed prepared record reserves
         // the exact older owner before network send, closing the gap between a
         // remotely committed logout and publication of the confirmed phase.
         private val qualification = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
             Build.HARDWARE in setOf("ranchu", "goldfish")
-        private fun ordinaryMutationAllowed(owner: String): Boolean = !qualification || logoutRecords.reserved()?.workspace?.owner != owner
+        private val liveLogoutReservation = AndroidLiveLogoutOperation<AndroidProtectedLogoutRecords.Exact> { a, b -> a.sameOperation(b) }
+        private var liveReservationTicket: String? = null // worker only; no restart authority
 
-        /** Same denies as ordinary local use, but do not recover speculative reads. */
+        private fun ordinaryMutationAllowed(owner: String): Boolean = try {
+            if (!qualification) true else {
+                val reserved = logoutRecords.reserved()
+                val ticket = liveReservationTicket
+                val held = if (reserved == null || reserved.workspace.owner != owner || ticket == null ||
+                    !liveLogoutReservation.stillOwns(reserved, ticket)) false else {
+                    AndroidRegistrationWriters.guard.withCurrent(ticket, { AndroidRegistrationWriters.identity(context) }) {
+                        admissionCore.matchesCapturedLogout(reserved.workspace)
+                    } == true
+                }
+                !held && !hasExactLogoutDeny(owner, false, reserved)
+            }
+        } catch (_: Exception) { false }
+
+        private fun hasExactLogoutDeny(owner: String, settledOnly: Boolean, record: AndroidProtectedLogoutRecords.Exact?): Boolean =
+            record?.phase == AndroidProtectedLogoutRecords.Phase.CONFIRMED && record.workspace.owner == owner &&
+                admissionCore.deniedLogoutNamespace(record.workspace, settledOnly) != null
+
+        /** Deny local use only for an exact native workspace denial. Reading
+         * a receipt for the same owner cannot fence a successor workspace. */
         private fun localUseAllowed(owner: String, settledOnly: Boolean): Boolean = try {
-            val protected = if (!qualification) false else
-                (if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed())?.workspace?.owner == owner
-            !protected && !(if (settledOnly) syncCore.erasePendingForColdRenewal(owner) else syncCore.erasePending(owner))
+            val current = if (!qualification) null else if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed()
+            !hasExactLogoutDeny(owner, settledOnly, current) &&
+                !(if (settledOnly) syncCore.erasePendingForColdRenewal(owner) else syncCore.erasePending(owner))
         } catch (_: Exception) { false }
 
         private fun coldRenewalDisplayAllowed(owner: String, install: String, epoch: Long, namespace: String, device: String): Boolean =
@@ -77,11 +98,13 @@ object SeedCustodyHost {
         private val logoutStorage by lazy { AndroidLogoutWorkspaceStorage(context, admissionCore) }
         private val logoutCredentials by lazy { AndroidDurableLogoutCredentials(context) }
 
-        fun logoutNamespace(incarnation: String): String? = logoutRecords.confirmed()
-            ?.takeIf { it.workspace.incarnation == incarnation }?.let { admissionCore.deniedLogoutNamespace(it.workspace) }
+        fun logoutNamespace(incarnation: String, ticket: String? = null): String? = logoutRecords.confirmed()
+            ?.takeIf { it.workspace.incarnation == incarnation && (ticket == null || liveLogoutReservation.stillOwns(it, ticket)) }
+            ?.let { admissionCore.deniedLogoutNamespace(it.workspace) }
 
-        fun terminalLogout(incarnation: String): AndroidProtectedLogoutRecords.Exact? = logoutRecords.confirmed()
+        fun terminalLogout(incarnation: String, ticket: String?): VerifiedLogoutTerminal? = logoutRecords.confirmed()
             ?.takeIf { it.workspace.incarnation == incarnation && admissionCore.logoutTerminal(it.workspace) }
+            ?.let { VerifiedLogoutTerminal(it, liveLogoutReservation.stillOwns(it, ticket)) }
 
 
         /** Preparation-only bridge. Registration waits for the separate
@@ -131,14 +154,31 @@ object SeedCustodyHost {
                         "incarnation" to binding.incarnation, "seedKeyId" to seeds.keyId, "renewalFingerprint" to fingerprint))
                 }
                 "logoutCompareAndSwap" -> {
-                    if (args.keys != setOf("expected", "replacement")) return ChannelReply.Err("INVALID_INPUT")
+                    val base = setOf("expected", "replacement")
+                    if (args.keys != base && args.keys != base + "ticket") return ChannelReply.Err("INVALID_INPUT")
                     val expected = args["expected"].let { if (it == null) null else it as? String ?: return ChannelReply.Err("INVALID_INPUT") }
                     val replacement = args["replacement"].let { if (it == null) null else it as? String ?: return ChannelReply.Err("INVALID_INPUT") }
-                    ChannelReply.Ok(logoutRecords.change(expected, replacement, canPrepare = { entry ->
-                        admissionCore.matchesCapturedLogout(entry.workspace) &&
-                            syncCore.captureLogoutSeedBinding(entry.workspace) == entry.seeds &&
-                            AndroidLogoutRenewalIdentity.fingerprint(context, entry.workspace.device) == entry.renewalFingerprint
-                    }, canClear = { entry -> admissionCore.logoutTerminal(entry.workspace) && logoutCredentials.terminal(entry) }))
+                    val ticket = args["ticket"] as? String
+                    var reservation: AndroidProtectedLogoutRecords.Exact? = null
+                    val changed = logoutRecords.change(expected, replacement, canPrepare = { entry ->
+                        if (ticket == null) false else AndroidRegistrationWriters.guard.withCurrent(ticket, { AndroidRegistrationWriters.identity(context) }) { original ->
+                            val allowed = original.device == entry.workspace.device && original.fingerprint == entry.renewalFingerprint &&
+                                admissionCore.matchesCapturedLogout(entry.workspace) && syncCore.captureLogoutSeedBinding(entry.workspace) == entry.seeds
+                            if (allowed) reservation = entry
+                            allowed
+                        } == true
+                    }, canClear = { entry -> admissionCore.logoutTerminal(entry.workspace) && logoutCredentials.terminal(entry) })
+                    if (changed) {
+                        if (ticket != null) reservation?.let {
+                            liveLogoutReservation.reserve(it, ticket)
+                            liveReservationTicket = ticket
+                        }
+                        if (replacement == null) {
+                            liveLogoutReservation.clear()
+                            liveReservationTicket = null
+                        }
+                    }
+                    ChannelReply.Ok(changed)
                 }
                 "logoutCanStartExplicitSuccessor", "logoutPreflightExplicitSuccessor", "logoutStageExplicitSuccessor" -> {
                     if (args.keys != setOf("owner", "session")) return ChannelReply.Err("INVALID_INPUT")
@@ -182,14 +222,27 @@ object SeedCustodyHost {
                     }
                 }
                 "logoutDeny" -> {
-                    if (args.keys != setOf("incarnation")) return ChannelReply.Err("INVALID_INPUT")
+                    if (args.keys != setOf("incarnation") && args.keys != setOf("incarnation", "ticket")) return ChannelReply.Err("INVALID_INPUT")
                     val token = args["incarnation"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
-                    ChannelReply.Ok(logoutStorage.denyFromConfirmedJournal(token, syncCore))
+                    val ticket = args["ticket"] as? String
+                    if (ticket == null) {
+                        // Recovery can continue an exact durable deny, never mint a new one
+                        // from a same-id live key after process restart.
+                        return ChannelReply.Ok(logoutNamespace(token) != null && logoutStorage.denyFromConfirmedJournal(token, syncCore))
+                    }
+                    val allowed = AndroidRegistrationWriters.guard.withCurrent(ticket, { AndroidRegistrationWriters.identity(context) }) { original ->
+                        val record = logoutRecords.confirmed() ?: return@withCurrent false
+                        liveLogoutReservation.stillOwns(record, ticket) && record.workspace.incarnation == token &&
+                            record.workspace.device == original.device &&
+                            record.renewalFingerprint == original.fingerprint && logoutStorage.denyFromConfirmedJournal(token, syncCore)
+                    }
+                    ChannelReply.Ok(allowed == true)
                 }
                 "logoutRemoveAfterWriterClose" -> {
-                    if (args.keys != setOf("incarnation")) return ChannelReply.Err("INVALID_INPUT")
+                    if (args.keys != setOf("incarnation") && args.keys != setOf("incarnation", "ticket")) return ChannelReply.Err("INVALID_INPUT")
                     val token = args["incarnation"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
-                    val namespace = logoutNamespace(token) ?: return ChannelReply.Ok(false)
+                    val ticket = args["ticket"] as? String
+                    val namespace = logoutNamespace(token, ticket) ?: return ChannelReply.Ok(false)
                     if (!WrappingKeyHost.isFencedForLogout(namespace, token)) return ChannelReply.Ok(false)
                     ChannelReply.Ok(logoutStorage.removeFromConfirmedJournalAfterClose(token, syncCore))
                 }
@@ -213,14 +266,95 @@ object SeedCustodyHost {
     }
     // Only worker accesses state. The application context never retains Activity.
     private var state: State? = null
+    private data class OrdinarySelection(val ticket: String, val binding: LogoutAdmissionBinding?)
+    private var ordinarySelection: OrdinarySelection? = null // worker only, never durable
 
-    fun register(context: Context, messenger: BinaryMessenger) {
+    private fun captureOrdinarySelection(app: Context, args: Any?, result: MethodChannel.Result) {
+        val map = args as? Map<*, *>
+        if (map?.keys != setOf("ticket", "owner", "scope")) { result.error("INVALID_INPUT", null, null); return }
+        val ticket = map["ticket"] as? String
+        val ownerValue = map["owner"]
+        val scopeValue = map["scope"]
+        val scope = scopeValue as? Map<*, *>
+        val expected = if (scope != null && scope.keys == setOf("install", "epoch", "namespace")) {
+            val install = scope["install"] as? String
+            val epoch = when (val value = scope["epoch"]) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> null
+            }
+            val namespace = scope["namespace"] as? String
+            if (install == null || epoch == null || namespace == null) null else Triple(install, epoch, namespace)
+        } else null
+        if (ticket == null || (ownerValue != null && ownerValue !is String) ||
+            (scopeValue != null && (expected == null || ownerValue == null))) { result.error("INVALID_INPUT", null, null); return }
+        worker.execute {
+            val captured = try {
+                AndroidRegistrationWriters.guard.withCurrent(ticket, { AndroidRegistrationWriters.identity(app) }) { original ->
+                    val binding = if (Build.VERSION.SDK_INT < 30) {
+                        if (expected != null || !AndroidWorkspaceAdmissionDocs(app).definitelyNoAdmissionDirectory()) return@withCurrent false
+                        null
+                    } else {
+                        val st = state ?: State(app).also { state = it }
+                        st.admissionCore.captureColdSignOutSelection(original.device, ownerValue as? String, expected)
+                    }
+                    ordinarySelection = OrdinarySelection(ticket, binding)
+                    true
+                } == true
+            } catch (_: Exception) { false }
+            main.post { result.success(captured) }
+        }
+    }
+
+    /** Keep admission release and exact credential retirement in the same
+     * native serialized operation. No blocking wait on the main looper. */
+    internal fun retireOrdinaryRegistration(context: Context, ticket: String, step: AndroidLogoutProcessLease.Step,
+                                            done: (AndroidRegistrationRetirement.Result) -> Unit) {
+        val app = context.applicationContext
+        worker.execute {
+            val outcome = withLogoutStep(step, AndroidRegistrationRetirement.Result.SUPERSEDED) {
+                AndroidRegistrationWriters.guard.retire(ticket, { AndroidRegistrationWriters.identity(app) }) { original ->
+                    val selection = ordinarySelection?.takeIf { it.ticket == ticket } ?: return@retire false
+                    ordinarySelection = null
+                    val released = if (Build.VERSION.SDK_INT < 30) {
+                        selection.binding == null && AndroidWorkspaceAdmissionDocs(app).definitelyNoAdmissionDirectory()
+                    } else {
+                        val st = state ?: return@retire false
+                        st.admissionCore.releaseColdSignOutSelection(original.device, selection.binding)
+                    }
+                    released && AndroidRegistrationWriters.removeMatchedRegistration(app, original)
+                }
+            }
+            main.post { done(outcome) }
+        }
+    }
+
+
+    // Sign can retire a missing key. Apply can purge. Discovery is included
+    // so a stale sweep stops before contacting the status endpoint again.
+    private val seedStatusMethods = setOf("syncRetryPending", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply")
+
+    internal fun register(context: Context, messenger: BinaryMessenger, currentEngine: () -> AndroidLogoutProcessLease.Engine?) {
         val app = context.applicationContext
         MethodChannel(messenger, "app.otpanda/seed-custody").setMethodCallHandler { call, result ->
-            dispatch(app, call.method, call.arguments(), result) { st, m, a -> st.handle(m, a) }
+            val engine = if (call.method in seedStatusMethods) {
+                val current = currentEngine()
+                if (current == null || logoutLease.policy(current) != AndroidLogoutProcessLease.Policy.OWNER_READY) {
+                    result.error("UNAVAILABLE", null, null)
+                    return@setMethodCallHandler
+                }
+                current
+            } else null
+            dispatch(app, call.method, call.arguments(), result, seedStatusEngine = engine) { st, m, a -> st.handle(m, a) }
         }
         MethodChannel(messenger, "app.otpanda/workspace-admission").setMethodCallHandler { call, result ->
-            dispatch(app, call.method, call.arguments(), result) { st, m, a -> st.admission.handle(m, a) }
+            val engine = currentEngine()
+            if (engine == null || logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY) {
+                result.error("UNAVAILABLE", null, null)
+                return@setMethodCallHandler
+            }
+            if (call.method == "captureOrdinarySignOutSelection") captureOrdinarySelection(app, call.arguments(), result)
+            else dispatch(app, call.method, call.arguments(), result) { st, m, a -> st.admission.handle(m, a) }
         }
     }
 
@@ -229,7 +363,7 @@ object SeedCustodyHost {
     private var qualificationEngineClaimed = false // Android main thread only
     private var qualificationWorkspaceStarted = false // Android main thread only
 
-    internal fun registerLogoutDraft(context: Context, messenger: BinaryMessenger) {
+    internal fun registerLogoutDraft(context: Context, messenger: BinaryMessenger, currentEngine: () -> AndroidLogoutProcessLease.Engine?) {
         val app = context.applicationContext
         val processOwner = !qualificationEngineClaimed
         qualificationEngineClaimed = true
@@ -238,8 +372,35 @@ object SeedCustodyHost {
                 result.error("UNAVAILABLE", null, null)
                 return@setMethodCallHandler
             }
+            val engine = currentEngine()
+            if (engine == null) { result.error("UNAVAILABLE", null, null); return@setMethodCallHandler }
+            val args = call.arguments() as? Map<*, *>
+            if (call.method.endsWith("Successor") && logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+            val mutatingStep = call.method in setOf("logoutDeny", "logoutFenceWrappingWorker", "logoutRemoveAfterWriterClose")
+            val ticket = if (mutatingStep) args?.get("ticket") as? String else null
+            val step = ticket?.let { logoutLease.enqueue(engine, it) }
+            if ((ticket != null && step == null) ||
+                (mutatingStep && ticket == null && logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY)) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+            if (args?.containsKey("ticket") == true && mutatingStep && ticket == null) {
+                result.error("INVALID_INPUT", null, null)
+                return@setMethodCallHandler
+            }
+            if (call.method == "logoutCompareAndSwap" && args != null && args["expected"] == null) {
+                val preparationTicket = args["ticket"] as? String
+                if (preparationTicket == null || !logoutLease.ownsCapture(engine, preparationTicket)) {
+                    result.success(false)
+                    return@setMethodCallHandler
+                }
+            }
             if (call.method == "logoutStartWorkspaceAccess") {
-                if ((call.arguments() as? Map<*, *>)?.isEmpty() != true) result.error("INVALID_INPUT", null, null)
+                if (args?.isEmpty() != true) result.error("INVALID_INPUT", null, null)
+                else if (logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY) result.success(false)
                 else { qualificationWorkspaceStarted = true; result.success(true) }
                 return@setMethodCallHandler
             }
@@ -256,19 +417,27 @@ object SeedCustodyHost {
                 return@setMethodCallHandler
             }
             if (call.method != "logoutFenceWrappingWorker") {
-                dispatch(app, call.method, call.arguments(), result) { st, m, a -> st.logoutDraft(m, a) }
+                dispatch(app, call.method, call.arguments(), result, step) { st, m, a -> st.logoutDraft(m, a) }
             } else {
-                val args = call.arguments() as? Map<*, *>
                 val token = args?.get("incarnation") as? String
-                if (args?.keys != setOf("incarnation") || token == null || Build.VERSION.SDK_INT < 30) {
+                if ((args?.keys != setOf("incarnation") && args?.keys != setOf("incarnation", "ticket")) ||
+                    token == null || Build.VERSION.SDK_INT < 30) {
                     result.error("INVALID_INPUT", null, null)
                 } else worker.execute {
+                    if (step != null && !logoutLease.claim(step)) {
+                        main.post { result.success(false) }
+                        return@execute
+                    }
+                    fun done(ok: Boolean) {
+                        if (step != null) logoutLease.complete(step)
+                        main.post { result.success(ok) }
+                    }
                     try {
                         val st = state ?: State(app).also { state = it }
-                        val ns = st.logoutNamespace(token)
-                        if (ns == null) main.post { result.success(false) }
-                        else WrappingKeyHost.fenceAndDrainForLogout(ns, token) { result.success(it) }
-                    } catch (_: Exception) { main.post { result.error("UNAVAILABLE", null, null) } }
+                        val ns = st.logoutNamespace(token, ticket)
+                        if (ns == null) done(false)
+                        else WrappingKeyHost.fenceAndDrainForLogout(ns, token, ::done)
+                    } catch (_: Exception) { done(false) }
                 }
             }
         }
@@ -276,30 +445,55 @@ object SeedCustodyHost {
 
     /** Return the exact verified terminal record asynchronously to the
      * credential thread. No confirmation tuple is accepted from Flutter. */
-    internal fun verifiedLogoutTerminal(context: Context, incarnation: String, done: (AndroidProtectedLogoutRecords.Exact?) -> Unit) {
+    internal data class VerifiedLogoutTerminal(val record: AndroidProtectedLogoutRecords.Exact, val originalTicket: Boolean)
+
+    internal fun verifiedLogoutTerminal(context: Context, incarnation: String, ticket: String?,
+                                        step: AndroidLogoutProcessLease.Step?, done: (String) -> Unit,
+                                        finish: (VerifiedLogoutTerminal?) -> String) {
         val app = context.applicationContext
         worker.execute {
-            val terminal = try {
-                val st = state ?: State(app).also { state = it }
-                st.terminalLogout(incarnation)
-            } catch (_: Exception) { null }
-            main.post { done(terminal) }
+            val result = withLogoutStep(step, "pending") {
+                val terminal = try {
+                    val st = state ?: State(app).also { state = it }
+                    st.terminalLogout(incarnation, ticket)
+                } catch (_: Exception) { null }
+                finish(terminal)
+            }
+            main.post { done(result) }
         }
     }
 
-    private fun dispatch(app: Context, method: String, arguments: Any?, result: MethodChannel.Result, run: (State, String, Any?) -> ChannelReply) {
+    private fun <T> withLogoutStep(step: AndroidLogoutProcessLease.Step?, canceled: T, action: () -> T): T {
+        if (step != null && !logoutLease.claim(step)) return canceled
+        return try { action() } finally { if (step != null) logoutLease.complete(step) }
+    }
+
+    private fun dispatch(app: Context, method: String, arguments: Any?, result: MethodChannel.Result,
+                         step: AndroidLogoutProcessLease.Step? = null, seedStatusEngine: AndroidLogoutProcessLease.Engine? = null,
+                         run: (State, String, Any?) -> ChannelReply) {
         if (Build.VERSION.SDK_INT < 30) {
             ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0)
             result.error("UNAVAILABLE", null, null)
             return
         }
         worker.execute {
+            val statusWork = seedStatusEngine?.let(logoutLease::claimSeedStatusWork)
+            if (seedStatusEngine != null && statusWork == null) {
+                main.post { result.error("UNAVAILABLE", null, null) }
+                return@execute
+            }
             val reply = try {
-                val current = state ?: State(app).also { state = it }
-                run(current, method, arguments)
-            } catch (_: Throwable) {
-                ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0)
-                ChannelReply.Err("UNAVAILABLE")
+                withLogoutStep<ChannelReply>(step, ChannelReply.Ok(false)) {
+                    try {
+                        val current = state ?: State(app).also { state = it }
+                        run(current, method, arguments)
+                    } catch (_: Throwable) {
+                        ((arguments as? Map<*, *>)?.get("seed") as? ByteArray)?.fill(0)
+                        ChannelReply.Err("UNAVAILABLE")
+                    }
+                }
+            } finally {
+                if (statusWork != null) logoutLease.completeSeedStatusWork(statusWork)
             }
             main.post {
                 when (reply) {

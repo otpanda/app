@@ -1278,12 +1278,22 @@ class NativeAuth {
     return NativeLogoutOutcome.confirmed;
   }
 
+  /// A new logout capture is not allowed between device-id publication and
+  /// the key commit, while renewal rotates a key, or during finalization.
+  bool get canCaptureSignOutRegistration =>
+      !_signingIn && _renewing == null && !_finalizingLogout;
+
   /// Prepare one signed request for the journal, with the device checked on
   /// both sides of the signing await. Does not submit it or clear anything.
-  Future<String> prepareLogoutReplay(String expectedDevice) async {
+  Future<String> prepareLogoutReplay(
+    String expectedDevice, {
+    bool Function()? current,
+  }) async {
     final epoch = _renewalEpoch;
     void requireCurrent() {
-      if (_renewalEpoch != epoch || _finalizingLogout || _signingIn) {
+      if (_renewalEpoch != epoch ||
+          !canCaptureSignOutRegistration ||
+          current?.call() == false) {
         throw const NativeAuthException('superseded');
       }
     }
@@ -1306,12 +1316,13 @@ class NativeAuth {
   Future<String> prepareLogoutReplayWithCredential(
     String device,
     String fingerprint,
-    Future<String> Function(String device) readFingerprint,
-  ) async {
+    Future<String> Function(String device) readFingerprint, {
+    bool Function()? current,
+  }) async {
     if (await readFingerprint(device) != fingerprint) {
       throw const NativeAuthException('superseded');
     }
-    final request = await prepareLogoutReplay(device);
+    final request = await prepareLogoutReplay(device, current: current);
     if (await readFingerprint(device) != fingerprint) {
       throw const NativeAuthException('superseded');
     }
