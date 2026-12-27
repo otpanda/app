@@ -286,16 +286,19 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
                       ? 'Waiting to sync'
                       : remainingText(entry.expiresAt, now),
                 ),
-                trailing: TextButton(
+                trailing: TextButton.icon(
                   key: Key('recently-deleted-restore-${entry.id}'),
                   onPressed: _busy == null ? () => _restore(entry) : null,
-                  child: _busy == entry.id
+                  // An undo arrow, because restoring puts the entry back where it
+                  // was rather than opening something new.
+                  icon: _busy == entry.id
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Restore'),
+                      : const Icon(Icons.undo, size: 18),
+                  label: const Text('Restore'),
                 ),
               ),
         ],

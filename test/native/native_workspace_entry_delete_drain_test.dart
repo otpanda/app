@@ -19,6 +19,7 @@ void main() {
   Future<(NativeOfflineWorkspaceRuntime, NativeWorkspaceSyncMount)> openMount({
     required WorkspaceMetadataRequest request,
     bool withPendingAdd = false,
+    bool Function()? unlocked,
   }) async {
     final dir = Directory.systemTemp.createTempSync('entry-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -39,7 +40,7 @@ void main() {
       install: 'A' * 43,
       epoch: 0,
       admittedFreshWorkspace: true,
-      stillLocallyUnlocked: () => true,
+      stillLocallyUnlocked: unlocked ?? () => true,
     );
     runtime.publishAuthenticated(
       NativeWorkspaceSnapshot(
@@ -427,5 +428,63 @@ void main() {
     // entry in the stored snapshot any more. It leaves the list when the next
     // authenticated read replaces the snapshot, which is the server's answer -
     // asserting it here would be asserting a local rule the app does not have.
+  });
+
+  // #715: a delete queued offline has to survive the app being closed and drain
+  // on the next admission, not only on a reconnect in the same session.
+  test('a queued delete survives a restart and drains on the next admission', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    expect(mount.queueDelete('own'), isTrue);
+    expect(runtime.entryDeletes!.pending(), hasLength(1));
+    mount.dispose();
+
+    // A fresh mount over the same workspace, which is what an app start builds.
+    final reopened = NativeWorkspaceSyncMount(
+      runtime: runtime,
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      upload: (path, body) async => (status: 200, body: null),
+    )..onOrganizationRollback = (_) {};
+    addTearDown(reopened.dispose);
+    var sent = 0;
+    reopened.deleteRemote = (_) async {
+      sent++;
+      return (status: 200, ok: true);
+    };
+    reopened.connectionRestored();
+    await settle();
+    expect(sent, 1, reason: 'the queued delete drains after a restart');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  // #715: the admission can run before the offline queue is ready (the workspace
+  // is still opening). That pass returns early, so a later trigger has to pick
+  // the queued delete up - otherwise it sits there until the next reconnect.
+  test('a queued delete is sent once the queue is ready, even if admission came first', () async {
+    var unlocked = false;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      unlocked: () => unlocked,
+    );
+    // Queue with the queue available, then make it unavailable as a locked or
+    // not-yet-ready workspace would be.
+    expect(mount.queueDelete('own'), isTrue);
+    unlocked = false;
+    var sent = 0;
+    mount.deleteRemote = (_) async {
+      sent++;
+      return (status: 200, ok: true);
+    };
+    mount.connectionRestored();
+    await settle();
+    expect(sent, 0, reason: 'nothing can be sent while the queue is not ready');
+    expect(runtime.entryDeletes!.pending(), hasLength(1), reason: 'the record is not lost');
+
+    unlocked = true;
+    mount.connectionRestored();
+    await settle();
+    expect(sent, 1, reason: 'the next admission after the queue is ready sends it');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
   });
 }
