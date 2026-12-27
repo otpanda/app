@@ -2164,7 +2164,7 @@ void main() {
       rollbacks.value = 1;
       await t.pumpAndSettle();
       expect(find.byIcon(Icons.push_pin), findsNothing);
-      expect(find.textContaining('could not be kept'), findsOneWidget);
+      expect(find.textContaining('could not be synced'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
     },
   );
@@ -2200,7 +2200,7 @@ void main() {
     final readsBefore = List<String>.of(bridge.readPaths);
     final notice = find.widgetWithText(
       OtpError,
-      'Some pin and tag changes made offline could not be kept: the server had conflicting changes. The current pins and tags are shown.',
+      'Some changes made offline could not be synced: the server refused them. What you see now is the current state.',
     );
     expect(notice, findsNothing);
     rollbacks.value++;
@@ -3830,7 +3830,7 @@ void main() {
     rollbacks.value++;
     await t.pump();
     final newer = find.textContaining(
-      'Some pin and tag changes made offline could not be kept',
+      'Some changes made offline could not be synced',
     );
     expect(newer, findsOneWidget);
     pending.complete();
@@ -4012,7 +4012,7 @@ void main() {
         expect(notice, findsNothing);
       } else if (readback == 'wait') {
         expect(
-          find.textContaining('Some pin and tag changes made offline'),
+          find.textContaining('Some changes made offline could not be synced'),
           findsOneWidget,
         );
         expect(notice, findsNothing);
