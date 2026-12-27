@@ -113,3 +113,15 @@ Verification status:
   Android build, emulator qualification lane. All of those are CI's job on the exact tree.
 - The tree is now coherent (both halves) but UNVERIFIED beyond analyze + the structural check. Do not
   push until the CI suite has run on it.
+
+### Open questions to settle before this goes to the reviewer
+1. Accounts with no native device registration (e.g. a session created on web and used on
+   Android): does `_protectedSettingsSignOut` still settle them? It captures through
+   `captureSignOutRegistration` and the protected journal, which need a native registration.
+   If it refuses, ungating would regress sign-out for those users. Check the capture/replay
+   paths and the `scope == null` branch at the post-erase site.
+2. `captureOrdinarySignOutSelection` (site 1401) still runs in regular builds and is skipped
+   only in the fixture. Confirm it is still wanted now that the protected path also captures,
+   or whether it should be removed from the regular path instead of left as-is.
+3. The fixture lane (`OTPANDA_LOGOUT_QUALIFICATION`) must keep passing unchanged - it is the
+   only installed-device evidence the erase path has.
