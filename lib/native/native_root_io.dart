@@ -342,7 +342,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         !offlineEnrollment.eraseUnknown &&
         offlineRuntime.canPresentOrEdit &&
         !identical(_boundOffScope, scope) &&
-        (!_usesProtectedLogoutFixture ||
+        (!_protectedLogoutActive ||
             (_protectedBootSettled && !controller.protectedLogoutBlocking)) &&
         _offScopeCurrent(scope);
   }
@@ -535,7 +535,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     String owner,
     bool Function() current,
   ) async {
-    if (!_usesProtectedLogoutFixture ||
+    if (!_protectedLogoutActive ||
         widget.holdFixtureGrantedSuccessorStage ||
         workspace.scope != null) {
       return false;
@@ -990,7 +990,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         _signingOut ||
         _nativeSignOutBootPending ||
         NativeSessionController.isolateSignOutPending ||
-        (_usesProtectedLogoutFixture &&
+        (_protectedLogoutActive &&
             (!_protectedBootSettled || controller.protectedLogoutBlocking)) ||
         controller.phase != NativeSessionPhase.signedIn ||
         !localLock.ready ||
@@ -1105,7 +1105,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
               authenticated,
             );
             if (id != null && authenticated()) {
-              if (_usesProtectedLogoutFixture && scope == null) {
+              if (_protectedLogoutActive && scope == null) {
                 final eligible = await _protectedCleanup
                     .canStartExplicitSuccessor(owner, id);
                 if (!authenticated()) return;
@@ -1211,6 +1211,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   bool get _usesProtectedLogoutFixture => _logoutQualificationEnabled();
 
+  /// The protected sign-out path is the real Android path. Other platforms keep
+  /// the ordinary flow until their own native storage boundary exists.
+  bool get _protectedLogoutActive => Platform.isAndroid;
+
   bool _protectedBootSettled = false;
   bool _protectedLogoutRunning = false;
   ({
@@ -1264,7 +1268,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   /// False is a live, unresolved operation, not a corrupt or missing journal.
   Future<bool> _resumeProtectedLogout() async {
-    if (!_usesProtectedLogoutFixture) return true;
+    if (!_protectedLogoutActive) return true;
     if (_protectedLogoutRunning) return false;
     _protectedLogoutRunning = true;
     try {
@@ -1343,12 +1347,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         _nativeSignOutBootPending = !ready;
         _nativeSignOutStatusUnknown = statusUnknown;
         if (ready) {
-          if (!_usesProtectedLogoutFixture ||
+          if (!_protectedLogoutActive ||
               !controller.protectedLogoutBlocking) {
             // An already-recorded native erase does not need an online session,
             // but it must not start ahead of the process sign-out readiness check.
             unawaited(_statusNative.retryPending().catchError((Object _) {}));
-            if (_usesProtectedLogoutFixture) _lockChanged();
+            if (_protectedLogoutActive) _lockChanged();
           }
           _rootPresentation.read(_androidBootReady.notifier).reveal();
         }
@@ -1471,7 +1475,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       used = true;
       try {
         if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
-        final result = _usesProtectedLogoutFixture
+        final result = _protectedLogoutActive
             ? await _protectedSettingsSignOut(
                 scope,
                 session.deviceId,
@@ -1495,7 +1499,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         if (finalization == null ||
             !sameSession() ||
             (!identical(scope, workspace.scope) &&
-                !(_usesProtectedLogoutFixture &&
+                !(_protectedLogoutActive &&
                     workspace.scope == null &&
                     _protectedClosedWriter != null))) {
           return ScopedSignOutResult.confirmedWithoutLocalRetirement;
@@ -1778,7 +1782,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _admissionWasUnlocked = unlocked;
     navigationHistory.blocked = !unlocked;
     if (_workspaceInitialized &&
-        (!_usesProtectedLogoutFixture ||
+        (!_protectedLogoutActive ||
             (_protectedBootSettled &&
                 !_signingOut &&
                 !controller.protectedLogoutBlocking))) {
@@ -1986,11 +1990,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       onEraseCheck: offlineRuntime.setEraseCheck,
       onLocalDisabled: _localOfflineDisabled,
       allowManualEnable: _manualEnableBound,
-      prepareExplicitLogoutSuccessor: _usesProtectedLogoutFixture
+      prepareExplicitLogoutSuccessor: _protectedLogoutActive
           ? (owner, epoch) =>
                 _prepareLogoutSuccessor(owner, epoch, automatic: false)
           : null,
-      prepareGrantedLogoutSuccessor: _usesProtectedLogoutFixture
+      prepareGrantedLogoutSuccessor: _protectedLogoutActive
           ? (owner, epoch) =>
                 _prepareLogoutSuccessor(owner, epoch, automatic: true)
           : null,
@@ -2192,7 +2196,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         post: bridge.deviceKeyPost,
       ),
     );
-    if (_usesProtectedLogoutFixture) _configureProtectedLogout();
+    if (_protectedLogoutActive) _configureProtectedLogout();
     Future.wait([widget.google.probe(), passkeys.probe()])
         .whenComplete(_finishNativeBoot);
   }
@@ -2252,7 +2256,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         _rootPresentation.read(_androidBootReady) &&
         !_nativeSignOutBootPending &&
         !NativeSessionController.isolateSignOutPending &&
-        (!_usesProtectedLogoutFixture ||
+        (!_protectedLogoutActive ||
             (_protectedBootSettled && !controller.protectedLogoutBlocking));
     if (!ready()) return;
     try {
@@ -2286,7 +2290,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       scheduleMicrotask(() {
         if (!foreground()) return;
         unawaited(_resumeSeedStatus(foreground));
-        if (_usesProtectedLogoutFixture &&
+        if (_protectedLogoutActive &&
             (!_protectedBootSettled ||
                 _signingOut ||
                 controller.protectedLogoutBlocking)) {
