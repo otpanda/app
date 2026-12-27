@@ -22,6 +22,7 @@ void main() {
     bool withPendingAdd = false,
     bool Function()? unlocked,
     List<Duration>? retryDelays,
+    bool Function()? foreground,
   }) async {
     final dir = Directory.systemTemp.createTempSync('entry-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -31,6 +32,7 @@ void main() {
       request: request,
       upload: (path, body) async => (status: 200, body: null),
       retryDelays: retryDelays,
+      captureForegroundAuthority: foreground == null ? null : () => foreground,
     )..onOrganizationRollback = (_) {};
     addTearDown(mount.dispose);
     addTearDown(runtime.dispose);
@@ -549,5 +551,40 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(attempts, afterBackground, reason: 'nothing is retried in the background');
+  });
+
+  // #720 review: the retry is foreground-only. It must not arm while the app is
+  // away, and it must pick the work back up when the app returns.
+  test('the retry waits while the app is not in the foreground', () async {
+    var foreground = true;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+      foreground: () => foreground,
+    );
+    var attempts = 0;
+    mount.deleteRemote = (_) async {
+      attempts++;
+      return (status: 503, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    for (var i = 0; i < 200 && attempts == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThanOrEqualTo(1));
+
+    foreground = false;
+    final whileAway = attempts;
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, whileAway, reason: 'no retry while the app is away');
+
+    foreground = true;
+    mount.connectionRestored();
+    for (var i = 0; i < 200 && attempts == whileAway; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThan(whileAway), reason: 'back in the foreground it tries again');
   });
 }
