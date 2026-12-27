@@ -764,6 +764,28 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
       let ok=false;try{ok=r.status===200&&JSON.parse(text)?.ok===true;}catch{}
       if(!ok)throw Error('Not confirmed');return 'ok';
     },
+    // Recently deleted: the owner's 48-hour bin, and the restore that puts an
+    // entry back. Both bearer-only and never retried; a read returns the raw JSON
+    // so the caller decides what a malformed body means.
+    entryBin:async()=>{
+      if(!await maintainSession(true))throw Error('Not available');
+      const attempt=generation,token=serverNow()<expires?access:undefined;if(!token)throw Error('Not available');
+      const r=await fetch(API+'/v1/manage/entry/bin',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}'});
+      const text=await readBounded(r,524288);if(attempt!==generation)throw Error('Not available');
+      if(r.status===401){await restoreAfterUnauthorized();throw Error('Not available');}
+      if(r.status!==200)throw Error('Not available');
+      return text;
+    },
+    entryRestore:async entryId=>{
+      if(typeof entryId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(entryId))throw Error('Entry change required');
+      if(!await maintainSession(true))throw Error('Not confirmed');
+      const attempt=generation,token=serverNow()<expires?access:undefined;if(!token)throw Error('Not confirmed');
+      const r=await fetch(API+'/v1/manage/entry/restore',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({entryId})});
+      const text=await readBounded(r,1024);if(attempt!==generation)throw Error('Not confirmed');
+      if(r.status===401){await restoreAfterUnauthorized();throw Error('Not confirmed');}
+      let ok=false;try{ok=r.status===200&&JSON.parse(text)?.ok===true;}catch{}
+      if(!ok)throw Error('Not confirmed');return 'ok';
+    },
     pendingLabel:()=>protectionPending?protectionNumber:'',
     // Waiting-browser completion. With a WebSocket the requester holds ONE content-free socket to its own per-attempt hub room
     // (ticket from the pending token, one use, closes by the attempt deadline) and re-reads status only on open, on a 'changed' hint, on close
