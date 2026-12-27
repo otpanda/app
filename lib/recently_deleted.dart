@@ -205,7 +205,9 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
             for (final entry in visible)
               ListTile(
                 key: Key('recently-deleted-${entry.id}'),
-                title: Text(entry.label),
+                title: Text(
+                  entry.label.trim().isEmpty ? 'Untitled entry' : entry.label,
+                ),
                 subtitle: Text(remainingText(entry.expiresAt, now)),
                 trailing: TextButton(
                   key: Key('recently-deleted-restore-${entry.id}'),
