@@ -839,6 +839,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       }
       _session = opened;
       _snapshot = saved;
+      _hiddenEntries = null;
       if (uploadOnly) {
         // Retired storage exists only to settle previous queue work. Avoid
         // creating code readers or provisioning from pending additions.
@@ -1263,6 +1264,7 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
 
   /// After a local edit was committed together with its pending intent, show it.
   void adoptLocalSnapshot(NativeWorkspaceSnapshot saved) {
+    _hiddenEntries = null;
     final database = _session?.database;
     if (_disposed ||
         database == null ||

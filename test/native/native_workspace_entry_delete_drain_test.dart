@@ -50,7 +50,7 @@ void main() {
         entries: [
           ManagedEntry('own', 'Mail', 'me', true, true, null, null, null),
           if (withPendingAdd)
-            ManagedEntry('local-fixture', 'Added offline', 'me', true, true),
+            ManagedEntry('local-fixturefixturefixture', 'Added offline', 'me', true, true),
         ],
         codes: [],
         sources: [],
@@ -84,7 +84,7 @@ void main() {
             accountName: 'Added offline',
             secret: Uint8List.fromList(List.filled(20, 5)),
           ),
-          localId: 'local-fixture',
+          localId: 'local-fixturefixturefixture',
           batchNonce: 'v2:BBBBBBBBBBBBBBBBBBBBBB',
           admissionId: 'AAAAAAAAAAAAAAAAAAAAAA',
           createdAtMs: 10,
@@ -247,15 +247,15 @@ void main() {
       request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
       withPendingAdd: true,
     );
-    expect(runtime.pendingAddIds, contains('local-fixture'));
+    expect(runtime.pendingAddIds, contains('local-fixturefixturefixture'));
     var sent = 0;
     mount.deleteRemote = (_) async {
       sent++;
       return (status: 200, ok: true);
     };
-    expect(mount.queueDelete('local-fixture'), isTrue);
-    expect(runtime.pendingAddIds, isNot(contains('local-fixture')));
-    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('local-fixture')));
+    expect(mount.queueDelete('local-fixturefixturefixture'), isTrue);
+    expect(runtime.pendingAddIds, isNot(contains('local-fixturefixturefixture')));
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('local-fixturefixturefixture')));
     expect(runtime.entryDeletes!.pending(), isEmpty);
     mount.connectionRestored();
     await settle();
