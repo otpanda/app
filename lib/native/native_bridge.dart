@@ -1007,6 +1007,12 @@ class NativeSessionBridge
     // The server caps the bin at 500 rows; 512 KiB leaves room for that without
     // turning a large bin into a failed load.
     if (r.status != 200 || r.body.length > 524288) {
+      // A refused or failed read is not proof that the bin is empty either: the
+      // rows this device queued are still real, so they are shown and the page
+      // says the server list was not reached (app#718 review).
+      if (queued.isNotEmpty) {
+        return DeletedEntries(queued, serverUnavailable: true);
+      }
       throw StateError('Not available');
     }
     Object? decoded;
@@ -1046,13 +1052,14 @@ class NativeSessionBridge
       // intent and undoes it there (app#715).
       return;
     }
-    await restoreEntryRemote(entryId);
+    final reply = await restoreEntryRemote(entryId);
+    if (!reply.ok) throw StateError('Not confirmed');
   }
 
   /// Puts a deleted entry back on the server. A 200 alone is not enough: the
   /// body has to say the entry is live again, so a refusal is never shown as a
   /// restore. Returns whether the server confirmed it.
-  Future<bool> restoreEntryRemote(String entryId) async {
+  Future<({int status, bool ok})> restoreEntryRemote(String entryId) async {
     final r = await _call(
       'POST',
       '/v1/manage/entry/restore',
@@ -1067,8 +1074,7 @@ class NativeSessionBridge
         ok = false;
       }
     }
-    if (!ok) throw StateError('Not confirmed');
-    return true;
+    return (status: r.status, ok: ok);
   }
 
   /// Confirms a queued deletion with the server. The status alone is not

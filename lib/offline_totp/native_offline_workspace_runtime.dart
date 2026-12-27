@@ -236,10 +236,13 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     if (cached != null) return cached;
     Set<String> hidden;
     try {
+      // A record whose restore was requested no longer hides its entry: the
+      // owner asked for it back, and the record stays only so the drain can
+      // resolve a delete that may already have been sent.
       hidden = {
         for (final record
             in entryDeletes?.pending() ?? const <PendingEntryDelete>[])
-          record.entryId,
+          if (!record.restoreRequested) record.entryId,
       };
     } catch (_) {
       hidden = const <String>{};
@@ -340,19 +343,6 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       return null;
     }
     return DurableOrganizationOutbox(session.database);
-  }
-
-  /// The restores asked for while their deletion was still queued, or null when
-  /// unavailable. Same durability gate as the delete queue.
-  DurableEntryRestoreIntents? get entryRestoreIntents {
-    final session = _session;
-    if (session == null ||
-        _queueBlocked ||
-        phase != NativeOfflineWorkspacePhase.ready ||
-        _unlocked?.call() != true) {
-      return null;
-    }
-    return DurableEntryRestoreIntents(session.database);
   }
 
   /// Entries a queued deletion is hiding, with the label to show and the moment

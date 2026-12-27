@@ -139,7 +139,6 @@ final class EncryptedWorkspaceDatabase {
     'syncState',
     'organizationIntent',
     'entryDelete',
-    'entryRestore',
     pendingAddKind,
   };
 

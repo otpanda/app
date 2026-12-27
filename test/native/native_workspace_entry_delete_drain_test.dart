@@ -261,4 +261,133 @@ void main() {
     await settle();
     expect(sent, 0, reason: 'nothing to delete on the server');
   });
+
+  // #715 / #718 review: restoring a queued delete is a local, durable act. The
+  // record is kept until the drain resolves it, so a crash between the restore
+  // and the sync cannot lose the entry or leave a delete in flight.
+  test('restoring a queued delete brings the entry back and keeps the record', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    expect(mount.queueDelete('own'), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+    final record = runtime.entryDeletes!.pending().single;
+    expect(record.restoreRequested, isTrue);
+    // A second restore is the same request, not a failure.
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    expect(runtime.entryDeletes!.pending().single.restoreRequested, isTrue);
+  });
+
+  test('a restore of a delete that never reached the server is dropped without sending', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var deletes = 0, restores = 0;
+    mount.deleteRemote = (_) async {
+      deletes++;
+      return (status: 200, ok: true);
+    };
+    // The server says the entry is live (restored:false) - nothing was deleted.
+    mount.restoreRemote = (_) async {
+      restores++;
+      return (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    mount.connectionRestored();
+    await settle();
+    expect(deletes, 0, reason: 'the queued delete was cancelled before it was sent');
+    expect(restores, 1);
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+  });
+
+  test('a restore whose undo fails is retried on the next pass, not stranded', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var restores = 0;
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    mount.restoreRemote = (_) async {
+      restores++;
+      // Unreachable the first time, confirmed the second.
+      return restores == 1 ? (status: 0, ok: false) : (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    mount.connectionRestored();
+    await settle();
+    expect(restores, 1);
+    expect(runtime.entryDeletes!.pending(), hasLength(1), reason: 'the undo has not been confirmed yet');
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+    mount.connectionRestored();
+    await settle();
+    expect(restores, 2);
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  test('an undo the server cannot find anything for still clears the record', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    mount.restoreRemote = (_) async => (status: 404, ok: false);
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    mount.connectionRestored();
+    await settle();
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+  });
+
+  test('deleting again after a restore stays deleted', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var deletes = 0, restores = 0;
+    mount.deleteRemote = (_) async {
+      deletes++;
+      return (status: 200, ok: true);
+    };
+    mount.restoreRemote = (_) async {
+      restores++;
+      return (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    // The owner changes their mind back before anything was sent.
+    expect(mount.queueDelete('own'), isTrue);
+    expect(runtime.entryDeletes!.pending().single.restoreRequested, isFalse);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    mount.connectionRestored();
+    await settle();
+    expect(deletes, 1, reason: 'the delete stands and is sent');
+    expect(restores, 0, reason: 'the restore was cancelled, so nothing is undone');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  test('a delete confirmed while a restore lands is undone on the server', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var restores = 0;
+    mount.deleteRemote = (_) async {
+      // The owner restores while this delete is in flight.
+      mount.restoreQueuedDelete('own');
+      return (status: 200, ok: true);
+    };
+    mount.restoreRemote = (_) async {
+      restores++;
+      return (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    mount.connectionRestored();
+    await settle();
+    expect(restores, 1, reason: 'the confirmed delete is undone');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+  });
 }

@@ -2123,7 +2123,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       try {
         return await bridge.restoreEntryRemote(entryId);
       } catch (_) {
-        return false;
+        return (status: 0, ok: false);
       }
     };
     // Queued deletions are shown in Recently deleted, with the label this device
