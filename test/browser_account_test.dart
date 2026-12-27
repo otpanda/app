@@ -20,6 +20,8 @@ import 'package:otpanda_client/google_link.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/product_shell.dart';
+import 'package:otpanda_client/otp_error.dart';
+import 'package:otpanda_client/settings_hub.dart';
 import 'package:otpanda_client/read_workspace_controller.dart';
 
 import 'theme_screens_test.dart' show fonts, shot;
@@ -2166,6 +2168,61 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('Settings presents rollback feedback without replacing its hub', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final bridge = Bridge()..status = 'session-paused';
+    final rollbacks = ValueNotifier<int>(0);
+    addTearDown(rollbacks.dispose);
+    final hasCapture = Platform.environment.containsKey('THEME_SHOTS');
+    if (hasCapture) await fonts(t);
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: const Key('shot-root'),
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: otpandaTheme(),
+          home: BrowserAccountPage(
+            bridge: bridge,
+            clock: () => 100000,
+            workspaceEnabled: false,
+            organizationRollbacks: rollbacks,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final hub = find.byType(SettingsHub);
+    final initial = t.widget<SettingsHub>(hub);
+    final readsBefore = List<String>.of(bridge.readPaths);
+    final notice = find.widgetWithText(
+      OtpError,
+      'Some pin and tag changes made offline could not be kept: the server had conflicting changes. The current pins and tags are shown.',
+    );
+    expect(notice, findsNothing);
+    rollbacks.value++;
+    await t.pumpAndSettle();
+    expect(notice, findsOneWidget);
+    expect(t.widget<OtpError>(notice).notice, isFalse);
+    expect(t.widget<SettingsHub>(hub), same(initial));
+    if (hasCapture) await shot(t, 'otp669-settings-feedback-present');
+    await t.tap(find.descendant(of: notice, matching: find.byTooltip('Dismiss')));
+    await t.pumpAndSettle();
+    expect(notice, findsNothing);
+    expect(t.widget<SettingsHub>(hub), same(initial));
+    if (hasCapture) await shot(t, 'otp669-settings-feedback-dismissed');
+    rollbacks.value++;
+    await t.pumpAndSettle();
+    expect(notice, findsOneWidget, reason: 'a new rollback can warn again');
+    expect(t.widget<SettingsHub>(hub), same(initial));
+    expect(bridge.readPaths, readsBefore);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('restored Codes repaints on an admission-only withdrawal', (
     t,
   ) async {
