@@ -3762,7 +3762,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       preference: tileDisplay,
                     ),
                     SettingsCategory.recentlyDeleted: bridge is EntryBinBridge
-                        ? RecentlyDeletedPage(bridge: bridge)
+                        ? RecentlyDeletedPage(bridge: bridge as EntryBinBridge)
                         : const Padding(
                             padding: EdgeInsets.all(16),
                             child: Text(
