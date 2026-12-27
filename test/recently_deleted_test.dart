@@ -1,0 +1,139 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/recently_deleted.dart';
+
+const _now = 1800000000000; // fixed wall clock for every case
+
+DeletedEntry _entry(String id, {String label = 'Mail', int hoursLeft = 47}) =>
+    DeletedEntry(
+      id: id,
+      label: label,
+      deletedAt: DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+      expiresAt: DateTime.fromMillisecondsSinceEpoch(
+        _now + hoursLeft * 3600000,
+        isUtc: true,
+      ),
+    );
+
+class _FakeBin implements EntryBinBridge {
+  _FakeBin({this.entries = const [], this.failRead = false, this.failRestore = false});
+  List<DeletedEntry> entries;
+  bool failRead;
+  bool failRestore;
+  final List<String> restored = [];
+
+  @override
+  Future<List<DeletedEntry>> fetchDeletedEntries() async {
+    if (failRead) throw StateError('offline');
+    return entries;
+  }
+
+  @override
+  Future<void> restoreEntry(String entryId) async {
+    if (failRestore) throw StateError('offline');
+    restored.add(entryId);
+    entries = [for (final row in entries) if (row.id != entryId) row];
+  }
+}
+
+Widget _page(EntryBinBridge bridge) => MaterialApp(
+      theme: otpandaTheme,
+      home: Scaffold(
+        body: RecentlyDeletedPage(
+          bridge: bridge,
+          now: () => DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+        ),
+      ),
+    );
+
+void main() {
+  test('the countdown rounds up, never says 0, and expires exactly at the end', () {
+    final end = DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true);
+    expect(
+      remainingText(end.add(const Duration(hours: 47)), end),
+      '47 hours left',
+    );
+    // 46 hours and one minute must not read as 46: a row with time left is never
+    // shown as more expired than it is.
+    expect(
+      remainingText(end.add(const Duration(hours: 46, minutes: 1)), end),
+      '47 hours left',
+    );
+    expect(remainingText(end.add(const Duration(hours: 1)), end), '1 hour left');
+    expect(
+      remainingText(end.add(const Duration(minutes: 59)), end),
+      'Less than an hour left',
+    );
+    expect(remainingText(end, end), 'Expired');
+    expect(remainingText(end.subtract(const Duration(minutes: 1)), end), 'Expired');
+  });
+
+  testWidgets('a deleted entry is listed with its countdown and a Restore action', (tester) async {
+    final bin = _FakeBin(entries: [_entry('e1', label: 'GitHub', hoursLeft: 5)]);
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    expect(find.text('GitHub'), findsOneWidget);
+    expect(find.text('5 hours left'), findsOneWidget);
+    expect(find.byKey(const Key('recently-deleted-restore-e1')), findsOneWidget);
+  });
+
+  testWidgets('restoring calls the bridge with that id and drops the row', (tester) async {
+    final bin = _FakeBin(entries: [_entry('e1'), _entry('e2', label: 'Bank')]);
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('recently-deleted-restore-e1')));
+    await tester.pumpAndSettle();
+    expect(bin.restored, ['e1']);
+    expect(find.byKey(const Key('recently-deleted-e1')), findsNothing);
+    expect(find.byKey(const Key('recently-deleted-e2')), findsOneWidget);
+  });
+
+  testWidgets('a failed restore keeps the row and says so', (tester) async {
+    final bin = _FakeBin(entries: [_entry('e1')], failRestore: true);
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('recently-deleted-restore-e1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('recently-deleted-e1')), findsOneWidget);
+    expect(find.text('Could not restore that entry. Try again.'), findsOneWidget);
+    expect(bin.restored, isEmpty);
+  });
+
+  testWidgets('an empty bin says so, and is not the same as a failed read', (tester) async {
+    await tester.pumpWidget(_page(_FakeBin()));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Nothing is waiting. Deleted entries stay here for 48 hours.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('recently-deleted-retry')), findsNothing);
+  });
+
+  testWidgets('a failed read offers Try again and never claims the bin is empty', (tester) async {
+    final bin = _FakeBin(failRead: true);
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load what you deleted. Try again.'), findsOneWidget);
+    expect(
+      find.text('Nothing is waiting. Deleted entries stay here for 48 hours.'),
+      findsNothing,
+    );
+    bin.failRead = false;
+    bin.entries = [_entry('e1', label: 'Work')];
+    await tester.tap(find.byKey(const Key('recently-deleted-retry')));
+    await tester.pumpAndSettle();
+    expect(find.text('Work'), findsOneWidget);
+  });
+
+  testWidgets('a row whose window ran out while the page was open is not shown', (tester) async {
+    final bin = _FakeBin(entries: [
+      _entry('gone', label: 'Old', hoursLeft: -1),
+      _entry('live', label: 'New'),
+    ]);
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('recently-deleted-gone')), findsNothing);
+    expect(find.byKey(const Key('recently-deleted-live')), findsOneWidget);
+  });
+}
