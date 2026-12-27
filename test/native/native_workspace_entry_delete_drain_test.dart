@@ -462,7 +462,10 @@ void main() {
   // is still opening). That pass returns early, so a later trigger has to pick
   // the queued delete up - otherwise it sits there until the next reconnect.
   test('a queued delete is sent once the queue is ready, even if admission came first', () async {
-    var unlocked = false;
+    // Open unlocked: the workspace has to be publishable to queue the delete in
+    // the first place. It goes unavailable afterwards, which is the state an
+    // admission can meet before the offline queue is ready.
+    var unlocked = true;
     final (runtime, mount) = await openMount(
       request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
       unlocked: () => unlocked,
