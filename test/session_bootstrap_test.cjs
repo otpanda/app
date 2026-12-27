@@ -919,6 +919,28 @@ test('existing-account signup outcome clears signup-only autoaccept flag',async(
 
 test('entry removal exact bodies and no ambiguous retry',async()=>{const e=await restoredEnv(),s=e.context.OTPandaSession,calls=[];e.context.fetch=async(url,o)=>{calls.push({url,o});return{status:200,text:async()=>JSON.stringify({ok:true})};};for(const kind of ['delete','remove']){assert.equal(await s.entryEdit(kind,'e1',''),'ok');const c=calls.at(-1);assert.equal(c.url,'https://otpanda-api.abrahammurciano.workers.dev/v1/manage/entry/'+kind);assert.deepEqual(JSON.parse(c.o.body),{entryId:'e1'});assert.equal(c.o.credentials,'omit');}e.context.fetch=async()=>{calls.push('ambiguous');throw Error('connection lost');};await assert.rejects(s.entryEdit('delete','e1',''));assert.equal(calls.length,3);});
 
+test('recently deleted read and restore use exact routes and never retry',async()=>{
+ const e=await restoredEnv(),s=e.context.OTPandaSession,calls=[];
+ e.context.fetch=async(url,o)=>{calls.push({url,o});return{status:200,text:async()=>JSON.stringify({entries:[],ok:true})};};
+ assert.equal(await s.entryBin(),'{"entries":[],"ok":true}');
+ const b=calls.at(-1);
+ assert.equal(b.url,'https://otpanda-api.abrahammurciano.workers.dev/v1/manage/entry/bin');
+ assert.equal(b.o.method,'POST');assert.equal(b.o.credentials,'omit');assert.equal(b.o.redirect,'error');assert.deepEqual(JSON.parse(b.o.body),{});
+ assert.equal(await s.entryRestore('e1'),'ok');
+ const r=calls.at(-1);
+ assert.equal(r.url,'https://otpanda-api.abrahammurciano.workers.dev/v1/manage/entry/restore');
+ assert.equal(r.o.method,'POST');assert.equal(r.o.credentials,'omit');assert.deepEqual(JSON.parse(r.o.body),{entryId:'e1'});
+ await assert.rejects(s.entryRestore('bad id'),'an id the route could not accept never reaches the network');
+ assert.equal(calls.length,2);
+ e.context.fetch=async()=>{calls.push('ambiguous');throw Error('connection lost');};
+ await assert.rejects(s.entryRestore('e1'));
+ assert.equal(calls.length,3,'no retry after an ambiguous answer');
+ e.context.fetch=async()=>({status:200,text:async()=>JSON.stringify({ok:false})});
+ await assert.rejects(s.entryRestore('e1'),'a 200 that does not say ok is not a restore');
+ e.context.fetch=async()=>({status:503,text:async()=>'{}'});
+ await assert.rejects(s.entryBin(),'a refused bin read is an error, never an empty bin');
+});
+
 const DKEY='otpanda.desktop.intent.v1',DR='http://127.0.0.1:49217/cb/'+'d'.repeat(32),DC='D'.repeat(43),DS='S'.repeat(43);
 const dHash='#'+new URLSearchParams({desktop:'1',challenge:DC,state:DS,redirect_uri:DR});
 async function dRestored(fetchImpl){const sv=new Map([[DKEY,JSON.stringify({challenge:DC,state:DS,redirect_uri:DR,created:NOW})]]);const e=env({hash:'#code='+token+'&state='+state,saved:JSON.stringify({state,verifier:'v'.repeat(43),created:NOW}),sessionValues:sv,lib:true});await e.context.OTPandaSession.ready;e.context.fetch=fetchImpl;return e;}
