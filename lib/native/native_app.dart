@@ -358,9 +358,37 @@ class _State extends State<NativeSessionPage> {
     }
 
     if (view.protectedLogoutBlocking) {
+      // A journal that is confirmed but not settled keeps the app closed until
+      // it finishes. Say so in words: a bare "pending" left the user with no
+      // idea whether the sign-out happened or what to do next.
       return Scaffold(
         appBar: AppBar(title: const Text('OTPanda')),
-        body: Center(child: Text(view.error ?? 'Local cleanup is pending.')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Finishing sign-out',
+                  style: Theme.of(context).textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  view.error ??
+                      'Your sign-out has been recorded but this device has not '
+                          'finished clearing your local copy yet, so the app '
+                          'stays closed until it does. Keep the app open and it '
+                          'will finish on its own. If it stays on this screen, '
+                          'close and reopen the app: it will finish the sign-out '
+                          'as it starts.',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
     if (view.showWorkspace) return widget.signedInBuilder!(context);

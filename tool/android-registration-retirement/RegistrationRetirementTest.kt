@@ -78,8 +78,28 @@ private fun processLeaseControls() {
     guard.completeSeedStatusWork(resumed)
 }
 
+private fun draftOwnershipFollowsTheProcessLease() {
+    val lease = AndroidLogoutProcessLease()
+    val ownership = LogoutDraftOwnership(lease)
+    val first = lease.attach()
+    check(ownership.claim(first)) // The first engine owns the writer lifecycle.
+    check(ownership.claim(first)) // And keeps it while it stays attached.
+
+    // A replacement engine cannot take the writer lifecycle from a live one.
+    check(!ownership.claim(AndroidLogoutProcessLease.Engine()))
+
+    // Once the owner is detached, the next engine claims it instead of every
+    // later engine being refused for the life of the process.
+    lease.detach(first)
+    val second = lease.attach()
+    check(ownership.claim(second))
+    check(ownership.claim(second))
+    println("PASS protected logout draft ownership follows the process lease")
+}
+
 fun main() {
     processLeaseControls()
+    draftOwnershipFollowsTheProcessLease()
     val prior = Identity("registration", "active", "same-fingerprint")
     val replacement = prior.copy(alias = "next-active", fingerprint = "next-fingerprint")
     val guard = AndroidRegistrationRetirement()

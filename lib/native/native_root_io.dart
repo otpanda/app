@@ -80,6 +80,17 @@ import 'native_handoff.dart';
 import 'native_passkey.dart';
 import 'native_session.dart';
 
+
+/// The protected journal path retires a mounted workspace registration. With no
+/// mounted offline workspace there is nothing for it to retire, and it answers
+/// unconfirmed without ever reaching the server, so a regular Android install
+/// keeps the ordinary sign-out it has always used.
+bool usesProtectedSettingsSignOut({
+  required bool protectedLogoutActive,
+  required bool hasWorkspaceScope,
+}) => protectedLogoutActive && hasWorkspaceScope;
+
+
 /// Native sign-in, entry editing and settings are supported product behavior.
 /// They do not depend on opt-in build flags. Device enrollment/step-up remains
 /// separately gated until its independent qualification is complete.
@@ -1475,12 +1486,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       used = true;
       try {
         if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
-        // The protected journal path needs a mounted workspace scope: without
-        // one there is no workspace registration to retire, and the protected
-        // path would return unconfirmed without ever reaching the server. A
-        // regular Android install with no offline workspace keeps the ordinary
-        // sign-out, exactly as it did before the protected path became live.
-        final result = _protectedLogoutActive && scope != null
+        final result = usesProtectedSettingsSignOut(
+          protectedLogoutActive: _protectedLogoutActive,
+          hasWorkspaceScope: scope != null,
+        )
             ? await _protectedSettingsSignOut(
                 scope,
                 session.deviceId,

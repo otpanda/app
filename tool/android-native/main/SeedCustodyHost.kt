@@ -288,6 +288,20 @@ object SeedCustodyHost {
         worker.execute {
             val captured = try {
                 AndroidRegistrationWriters.guard.withCurrent(ticket, { AndroidRegistrationWriters.identity(app) }) { original ->
+                    // A selection left behind by an abandoned attempt must not
+                    // reserve an admission binding for a ticket that will never
+                    // be retired, and must not stay matchable by a later call.
+                    ordinarySelection?.takeIf { it.ticket != ticket }?.let { stale ->
+                        ordinarySelection = null
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            // Releasing the abandoned reservation must never fail
+                            // the capture that replaces it.
+                            try {
+                                state?.let { it.admissionCore.releaseColdSignOutSelection(original.device, stale.binding) }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                     val binding = if (Build.VERSION.SDK_INT < 30) {
                         if (expected != null || !AndroidWorkspaceAdmissionDocs(app).definitelyNoAdmissionDirectory()) return@withCurrent false
                         null
@@ -355,22 +369,24 @@ object SeedCustodyHost {
         }
     }
 
-    // The first fixture engine owns the writer lifecycle for this process.
-    // Activity/engine recreation does not prove SQLite handles are gone.
-    private var qualificationEngineClaimed = false // Android main thread only
+    // One engine owns the writer lifecycle for this process at a time, and
+    // activity or engine recreation alone does not prove SQLite handles are
+    // gone. Ownership therefore follows the process lease: a registration takes
+    // the writer lifecycle when no engine owns it yet, or when the engine that
+    // owned it has been detached from the lease. A replacement engine (hot
+    // restart, new activity) can then claim it, instead of every later engine
+    // being refused for the life of the process.
+    private val qualificationOwnership = LogoutDraftOwnership(logoutLease)
     private var qualificationWorkspaceStarted = false // Android main thread only
 
     internal fun registerLogoutDraft(context: Context, messenger: BinaryMessenger, currentEngine: () -> AndroidLogoutProcessLease.Engine?) {
         val app = context.applicationContext
-        val processOwner = !qualificationEngineClaimed
-        qualificationEngineClaimed = true
         MethodChannel(messenger, "app.otpanda/logout-recovery").setMethodCallHandler { call, result ->
-            if (!processOwner) {
+            val engine = currentEngine()
+            if (engine == null || !qualificationOwnership.claim(engine)) {
                 result.error("UNAVAILABLE", null, null)
                 return@setMethodCallHandler
             }
-            val engine = currentEngine()
-            if (engine == null) { result.error("UNAVAILABLE", null, null); return@setMethodCallHandler }
             val args = call.arguments() as? Map<*, *>
             if (call.method.endsWith("Successor") && logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY) {
                 result.success(false)
