@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:js_interop';
 
 import 'browser_session_contract.dart';
+import 'recently_deleted.dart';
 import 'native/native_phone_requester.dart' show NativePhoneRequest;
 import 'extension_connect.dart';
 import 'desktop_connect.dart';
@@ -87,6 +88,8 @@ extension type _Session(JSObject _) implements JSObject {
     JSString value, [
     JSBoolean? clear,
   ]);
+  external JSPromise<JSString> entryBin();
+  external JSPromise<JSString> entryRestore(JSString entryId);
   external JSPromise<JSString> rulesCapabilities();
   external JSPromise<JSString> readRules();
   external JSPromise<JSAny?> deleteRule(JSString ruleId);
@@ -217,6 +220,7 @@ class _Browser
         EntryManagementBridge,
         EntryDeleteBridge,
         EntryRemovalBridge,
+        EntryBinBridge,
         AuthEntryBridge,
         FirstPasskeyBridge,
         AdditionalPasskeyBridge,
@@ -693,6 +697,28 @@ class _Browser
         'ok') {
       throw StateError('Not confirmed');
     }
+  }
+
+  @override
+  Future<List<DeletedEntry>> fetchDeletedEntries() async {
+    final raw = (await _session.entryBin().toDart).toDart;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      throw StateError('Not available');
+    }
+    final entries = decoded is Map ? decoded['entries'] : null;
+    if (entries is! List) throw StateError('Not available');
+    return [for (final item in entries) ?DeletedEntry.fromJson(item)];
+  }
+
+  @override
+  Future<void> restoreEntry(String entryId) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(entryId)) {
+      throw ArgumentError('Invalid entry');
+    }
+    await _session.entryRestore(entryId.toJS).toDart;
   }
 
   @override

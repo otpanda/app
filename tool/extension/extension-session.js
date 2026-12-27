@@ -176,7 +176,7 @@
       extensionCancel: () => {},
       extensionConnect: async () => 'expired',
       connectGoogle: async () => 'unavailable',
-      ...Object.fromEntries(['assignmentPrepare', 'assignmentConfirm', 'assignmentReconcile', 'entryEdit', 'entryDomains', 'addTotp', 'totpCode', 'connectGmail', 'disconnectGmail', 'gmailSourceStatus', 'signupEmail', 'firstPasskey', 'addPasskey', 'googleContinue', 'googleStart', 'protectionContinue', 'security'].map(n => [n, async () => { throw Error('unsupported'); }])),
+      ...Object.fromEntries(['assignmentPrepare', 'assignmentConfirm', 'assignmentReconcile', 'entryEdit', 'entryBin', 'entryRestore', 'entryDomains', 'addTotp', 'totpCode', 'connectGmail', 'disconnectGmail', 'gmailSourceStatus', 'signupEmail', 'firstPasskey', 'addPasskey', 'googleContinue', 'googleStart', 'protectionContinue', 'security'].map(n => [n, async () => { throw Error('unsupported'); }])),
     }),
   });
 })();
