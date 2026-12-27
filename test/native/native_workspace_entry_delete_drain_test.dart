@@ -482,9 +482,11 @@ void main() {
     mount.connectionRestored();
     await settle();
     expect(sent, 0, reason: 'nothing can be sent while the queue is not ready');
-    expect(runtime.entryDeletes!.pending(), hasLength(1), reason: 'the record is not lost');
 
     unlocked = true;
+    // The queue cannot even be read while the workspace is unavailable, so the
+    // record is checked once it is back - it must still be there.
+    expect(runtime.entryDeletes!.pending(), hasLength(1), reason: 'the record is not lost');
     mount.connectionRestored();
     await settle();
     expect(sent, 1, reason: 'the next admission after the queue is ready sends it');
