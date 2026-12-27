@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'otp_notice.dart';
 
 /// An entry waiting in Recently deleted.
 ///
@@ -169,14 +170,11 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
     }
   }
 
-  Widget _message(BuildContext context, String text, {Widget? action}) => Padding(
+  Widget _message(BuildContext context, String text) => Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(text, textAlign: TextAlign.center),
-            if (action != null) ...[const SizedBox(height: 12), action],
-          ],
+          children: [Text(text, textAlign: TextAlign.center)],
         ),
       );
 
@@ -202,21 +200,25 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
           if (_restoreError != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Text(
-                _restoreError!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              child: OtpNotice(
+                key: const Key('recently-deleted-restore-error'),
+                message: _restoreError!,
+                dismiss: OtpNoticeDismiss.persistent,
               ),
             ),
           if (_loading)
             _message(context, 'Loading what you deleted...')
           else if (_loadError != null)
-            _message(
-              context,
-              _loadError!,
-              action: TextButton(
-                key: const Key('recently-deleted-retry'),
-                onPressed: _load,
-                child: const Text('Try again'),
+            // The app's standard error notice, not a card of its own: this page had hand-rolled
+            // one, which is why it looked unlike every other error in the app (app#714).
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: OtpNotice(
+                key: const Key('recently-deleted-error'),
+                message: _loadError!,
+                dismiss: OtpNoticeDismiss.persistent,
+                actionLabel: 'Try again',
+                onAction: _load,
               ),
             )
           else if (visible.isEmpty)

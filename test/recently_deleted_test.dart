@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
 import 'package:otpanda_client/recently_deleted.dart';
+import 'package:otpanda_client/otp_notice.dart';
 
 const _now = 1800000000000; // fixed wall clock for every case
 
@@ -97,6 +98,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('recently-deleted-e1')), findsOneWidget);
     expect(find.text('Could not restore that entry. Try again.'), findsOneWidget);
+    expect(find.byType(OtpNotice), findsOneWidget);
     expect(bin.restored, isEmpty);
   });
 
@@ -107,7 +109,7 @@ void main() {
       find.text('Nothing is waiting. Deleted entries stay here for 48 hours.'),
       findsOneWidget,
     );
-    expect(find.byKey(const Key('recently-deleted-retry')), findsNothing);
+    expect(find.text('Try again'), findsNothing);
   });
 
   testWidgets('a failed read offers Try again and never claims the bin is empty', (tester) async {
@@ -115,13 +117,18 @@ void main() {
     await tester.pumpWidget(_page(bin));
     await tester.pumpAndSettle();
     expect(find.text('Could not load what you deleted. Try again.'), findsOneWidget);
+    // The app's standard error notice, not a card of this page's own (app#714).
+    expect(find.byType(OtpNotice), findsOneWidget);
     expect(
       find.text('Nothing is waiting. Deleted entries stay here for 48 hours.'),
       findsNothing,
     );
     bin.failRead = false;
     bin.entries = [_entry('e1', label: 'Work')];
-    await tester.tap(find.byKey(const Key('recently-deleted-retry')));
+    await tester.tap(find.descendant(
+      of: find.byKey(const Key('recently-deleted-error')),
+      matching: find.text('Try again'),
+    ));
     await tester.pumpAndSettle();
     expect(find.text('Work'), findsOneWidget);
   });
