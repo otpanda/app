@@ -79,14 +79,16 @@ void main() {
   // A record written before the count existed has six fields; it reads back as
   // a record that has not been refused yet.
   test('a record from before the refusal count reads back at zero', () {
-    db.put('entryDelete', 'entry', {
-      'entryId': 'entry',
-      'incarnation': 'inc-1',
-      'editedAtMs': 42,
-      'deviceId': 'install',
-      'operationId': 'op-1',
-      'restoreRequested': true,
-    });
+    db.transaction(
+      () => db.put('entryDelete', 'entry', {
+        'entryId': 'entry',
+        'incarnation': 'inc-1',
+        'editedAtMs': 42,
+        'deviceId': 'install',
+        'operationId': 'op-1',
+        'restoreRequested': true,
+      }),
+    );
     final record = DurableEntryDeletes(db).pending().single;
     expect(record.restoreRequested, isTrue);
     expect(record.refusals, 0);
