@@ -22,13 +22,11 @@ object SeedCustodyHost {
         // Runs on the shared native worker. A sealed prepared record reserves
         // the exact older owner before network send, closing the gap between a
         // remotely committed logout and publication of the confirmed phase.
-        private val qualification = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
-            Build.HARDWARE in setOf("ranchu", "goldfish")
         private val liveLogoutReservation = AndroidLiveLogoutOperation<AndroidProtectedLogoutRecords.Exact> { a, b -> a.sameOperation(b) }
         private var liveReservationTicket: String? = null // worker only; no restart authority
 
         private fun ordinaryMutationAllowed(owner: String): Boolean = try {
-            if (!qualification) true else {
+            run {
                 val reserved = logoutRecords.reserved()
                 val ticket = liveReservationTicket
                 val held = if (reserved == null || reserved.workspace.owner != owner || ticket == null ||
@@ -48,7 +46,7 @@ object SeedCustodyHost {
         /** Deny local use only for an exact native workspace denial. Reading
          * a receipt for the same owner cannot fence a successor workspace. */
         private fun localUseAllowed(owner: String, settledOnly: Boolean): Boolean = try {
-            val current = if (!qualification) null else if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed()
+            val current = if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed()
             !hasExactLogoutDeny(owner, settledOnly, current) &&
                 !(if (settledOnly) syncCore.erasePendingForColdRenewal(owner) else syncCore.erasePending(owner))
         } catch (_: Exception) { false }
@@ -116,7 +114,7 @@ object SeedCustodyHost {
         private fun authorizedLogoutGrant(owner: String, epoch: Long): String? {
             val attempt = grantSuccessorAttempt ?: return null
             return attempt.session.takeIf {
-                qualification && attempt.expiresAt > SystemClock.elapsedRealtime() &&
+                attempt.expiresAt > SystemClock.elapsedRealtime() &&
                     attempt.old.owner == owner && attempt.old.epoch + 1 == epoch &&
                     explicitSuccessorOld(owner, it, false) == attempt.old
             }
@@ -199,7 +197,6 @@ object SeedCustodyHost {
                     }
                 }
                 "logoutPreflightGrantSuccessor", "logoutStageGrantSuccessor" -> {
-                    if (!qualification) return ChannelReply.Ok(false)
                     if (args.keys != setOf("owner", "session")) return ChannelReply.Err("INVALID_INPUT")
                     val owner = args["owner"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
                     val session = args["session"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
@@ -291,6 +288,20 @@ object SeedCustodyHost {
         worker.execute {
             val captured = try {
                 AndroidRegistrationWriters.guard.withCurrent(ticket, { AndroidRegistrationWriters.identity(app) }) { original ->
+                    // A selection left behind by an abandoned attempt must not
+                    // reserve an admission binding for a ticket that will never
+                    // be retired, and must not stay matchable by a later call.
+                    ordinarySelection?.takeIf { it.ticket != ticket }?.let { stale ->
+                        ordinarySelection = null
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            // Releasing the abandoned reservation must never fail
+                            // the capture that replaces it.
+                            try {
+                                state?.let { it.admissionCore.releaseColdSignOutSelection(original.device, stale.binding) }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                     val binding = if (Build.VERSION.SDK_INT < 30) {
                         if (expected != null || !AndroidWorkspaceAdmissionDocs(app).definitelyNoAdmissionDirectory()) return@withCurrent false
                         null
@@ -358,22 +369,24 @@ object SeedCustodyHost {
         }
     }
 
-    // The first fixture engine owns the writer lifecycle for this process.
-    // Activity/engine recreation does not prove SQLite handles are gone.
-    private var qualificationEngineClaimed = false // Android main thread only
+    // One engine owns the writer lifecycle for this process at a time, and
+    // activity or engine recreation alone does not prove SQLite handles are
+    // gone. Ownership therefore follows the process lease: a registration takes
+    // the writer lifecycle when no engine owns it yet, or when the engine that
+    // owned it has been detached from the lease. A replacement engine (hot
+    // restart, new activity) can then claim it, instead of every later engine
+    // being refused for the life of the process.
+    private val qualificationOwnership = LogoutDraftOwnership(logoutLease)
     private var qualificationWorkspaceStarted = false // Android main thread only
 
     internal fun registerLogoutDraft(context: Context, messenger: BinaryMessenger, currentEngine: () -> AndroidLogoutProcessLease.Engine?) {
         val app = context.applicationContext
-        val processOwner = !qualificationEngineClaimed
-        qualificationEngineClaimed = true
         MethodChannel(messenger, "app.otpanda/logout-recovery").setMethodCallHandler { call, result ->
-            if (!processOwner) {
+            val engine = currentEngine()
+            if (engine == null || !qualificationOwnership.claim(engine)) {
                 result.error("UNAVAILABLE", null, null)
                 return@setMethodCallHandler
             }
-            val engine = currentEngine()
-            if (engine == null) { result.error("UNAVAILABLE", null, null); return@setMethodCallHandler }
             val args = call.arguments() as? Map<*, *>
             if (call.method.endsWith("Successor") && logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY) {
                 result.success(false)

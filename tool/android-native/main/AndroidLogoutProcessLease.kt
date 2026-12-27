@@ -100,3 +100,34 @@ internal class AndroidLogoutProcessLease {
         if (!op.claimed) operation = null
     }
 }
+
+/** Writer-lifecycle ownership for the protected logout draft channel. One
+ * engine holds it at a time, and a replacement engine may take it only once the
+ * engine that held it is gone from the process lease: activity or engine
+ * recreation on its own does not prove the previous SQLite handles are closed,
+ * but a detached engine must never lock every later engine out. */
+internal class LogoutDraftOwnership(private val lease: AndroidLogoutProcessLease) {
+    private var owner: AndroidLogoutProcessLease.Engine? = null
+    // An engine that has been detached from the lease never regains the writer
+    // lifecycle, even if it keeps asking: its SQLite handles were closed.
+    private val retired = mutableSetOf<AndroidLogoutProcessLease.Engine>()
+
+    @Synchronized fun claim(engine: AndroidLogoutProcessLease.Engine): Boolean {
+        if (retired.contains(engine)) return false
+        val current = owner
+        if (current === engine) {
+            // The fast path still has to answer to the lease: an engine that has
+            // since been detached no longer owns anything.
+            if (lease.policy(engine) != AndroidLogoutProcessLease.Policy.INACTIVE) return true
+            owner = null
+            retired.add(engine)
+            return false
+        }
+        if (current != null) {
+            if (lease.policy(current) != AndroidLogoutProcessLease.Policy.INACTIVE) return false
+            retired.add(current)
+        }
+        owner = engine
+        return true
+    }
+}

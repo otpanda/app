@@ -43,7 +43,7 @@ assert dispatch.index('worker.execute') < dispatch.index('logoutLease::claimSeed
 deny = worker.split('"logoutDeny" -> {', 1)[1].split('"logoutRemoveAfterWriterClose"', 1)[0]
 assert 'liveLogoutReservation.stillOwns(record, ticket)' in deny
 assert 'liveLogoutReservation.stillOwns(it, ticket)' in worker.split('fun terminalLogout', 1)[1].split('private var explicitSuccessorAttempt', 1)[0]
-gate = main.split('if (logoutQualification && call.method in credentialMutations)', 1)[1].split('when (call.method)', 1)[0]
+gate = main.split('if (call.method in credentialMutations)', 1)[1].split('when (call.method)', 1)[0]
 assert 'deniesExactLiveRegistration()' in gate and 'logoutRecords' not in gate
 credentials = (root / 'android-native/main/AndroidDurableLogoutCredentials.kt').read_text()
 exact_gate = credentials.split('fun deniesExactLiveRegistration()', 1)[1].split('fun activeDevice()', 1)[0]
