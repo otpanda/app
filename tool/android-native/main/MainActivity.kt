@@ -15,7 +15,11 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
 open class MainActivity : FlutterActivity() {
-    private companion object { const val STOP_RESET_MS = 60_000L }
+    private companion object {
+        const val STOP_RESET_MS = 60_000L
+        val registration = AndroidRegistrationWriters.guard
+        val logoutLease = AndroidRegistrationWriters.logoutLease
+    }
     private var channel: MethodChannel? = null
     private var pendingLink: String? = null
     // A page link (https://otpanda.github.io/app/#/route) carries only a route fragment; Dart re-validates it.
@@ -33,11 +37,12 @@ open class MainActivity : FlutterActivity() {
     private val credentialMutations = setOf("phonePendingWrite", "phonePendingClear", "phoneRequestBegin", "phoneRequestAdopt",
         "phoneRequestSign", "ensureKey", "beginNewKey", "commitNewKey", "discardNewKey", "sign", "deleteKey", "writeDeviceId", "clearDeviceId")
 
+    private val credentialReads = setOf("readDeviceId", "hasPendingKey", "readLogoutCredentialFingerprint",
+        "phonePendingRead", "phonePendingKey", "captureRegistrationForSignOut", "isSignOutRegistrationCurrent")
+
     private fun readCurrentDeviceForHost(): String? {
         if (!logoutQualification) return prefs.getString("device_id", null)
-        val device = logoutCredentials.activeDevice()
-        val proof = logoutRecords.confirmed()
-        return device?.takeUnless { it == proof?.workspace?.device }
+        return logoutCredentials.activeDevice()
     }
 
 
@@ -46,7 +51,20 @@ open class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
     }
 
-    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) { LocalLockRecoveryHost.dispose(); super.cleanUpFlutterEngine(flutterEngine) }
+    private var engineLeaseListener: FlutterEngine.EngineLifecycleListener? = null
+    private var engineLease: AndroidLogoutProcessLease.Engine? = null
+    private fun detachEngineLease() {
+        engineLease?.let(logoutLease::detach)
+        engineLease = null
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        detachEngineLease()
+        engineLeaseListener?.let(flutterEngine::removeEngineLifecycleListener)
+        engineLeaseListener = null
+        LocalLockRecoveryHost.dispose()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         ContactSuggestionsHost.onPermissionResult(this,requestCode,grantResults)
@@ -64,49 +82,121 @@ open class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        engineLease = logoutLease.attach()
+        val listener = object : FlutterEngine.EngineLifecycleListener {
+            override fun onPreEngineRestart() {
+                engineLease = engineLease?.let(logoutLease::restart)
+            }
+            override fun onEngineWillDestroy() = detachEngineLease()
+        }
+        engineLeaseListener = listener
+        flutterEngine.addEngineLifecycleListener(listener)
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.otpanda/native")
         channel = ch
         ch.setMethodCallHandler { call, result ->
             try {
+                val engine = engineLease ?: run { result.error("keystore", null, null); return@setMethodCallHandler }
+                val ordinaryCredentialAccess = call.method in credentialMutations || call.method in credentialReads
+                if (ordinaryCredentialAccess && logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY) {
+                    result.error("keystore", "logout operation pending", null)
+                    return@setMethodCallHandler
+                }
                 if (logoutQualification && call.method in credentialMutations) {
-                    val pending = logoutRecords.confirmed()?.let { !logoutCredentials.terminal(it) } == true
-                    if (pending || logoutCredentials.hasPending()) {
+                    if (registration.readRegistration { logoutCredentials.deniesExactLiveRegistration() }) {
                         result.error("keystore", "logout cleanup pending", null)
                         return@setMethodCallHandler
                     }
                 }
                 when (call.method) {
-                    "phonePendingRead" -> result.success(readPhonePending())
-                    "phonePendingWrite" -> { writePhonePending(call.argument<String>("value")!!); result.success(null) }
-                    "phonePendingClear" -> { clearPhonePending(); result.success(null) }
-                    "phonePendingKey" -> { require(store().containsAlias(phoneSigningAlias())); result.success(publicPoint(phoneSigningAlias())) }
-                    "phoneRequestBegin" -> result.success(beginPhoneRequest())
-                    "phoneRequestSign" -> result.success(signAlias(phoneSigningAlias(), call.argument<ByteArray>("message")!!))
-                    "phoneRequestAdopt" -> { adoptPhoneRequest(call.argument<String>("id")!!, call.argument<ByteArray>("public")!!); result.success(null) }
-                    "ensureKey" -> result.success(ensureActive())
-                    "beginNewKey" -> result.success(beginNew())
-                    "commitNewKey" -> { commitNew(); result.success(null) }
-                    "discardNewKey" -> { discardNew(); result.success(null) }
-                    "hasPendingKey" -> result.success(store().containsAlias(pendingAlias()))
-                    "readLogoutCredentialFingerprint" -> result.success(readLogoutCredentialFingerprint(call.argument<String>("device")!!))
-                    "sign" -> result.success(sign(call.argument<ByteArray>("message")!!, call.argument<Boolean>("pending") == true))
-                    "deleteKey" -> { clearPhonePending(); (aliases + phoneAliases).forEach { deleteKey(it) }; prefs.edit().remove("active").apply(); result.success(null) }
-                    "readDeviceId" -> result.success(readCurrentDeviceForHost())
+                    "phonePendingRead" -> result.success(registration.readRegistration { readPhonePending() })
+                    "phonePendingWrite" -> { registration.mutate { writePhonePending(call.argument<String>("value")!!) }; result.success(null) }
+                    "phonePendingClear" -> { registration.mutate { clearPhonePending() }; result.success(null) }
+                    "phonePendingKey" -> result.success(registration.readRegistration { val alias = phoneSigningAlias(); require(store().containsAlias(alias)); publicPoint(alias) })
+                    "phoneRequestBegin" -> result.success(registration.mutate { beginPhoneRequest() })
+                    "phoneRequestSign" -> result.success(registration.readRegistration { signAlias(phoneSigningAlias(), call.argument<ByteArray>("message")!!) })
+                    "phoneRequestAdopt" -> { registration.completeDevicePublication { adoptPhoneRequest(call.argument<String>("id")!!, call.argument<ByteArray>("public")!!) }; result.success(null) }
+                    "ensureKey" -> result.success(registration.mutate { ensureActive() })
+                    "beginNewKey" -> result.success(registration.mutate { beginNew() })
+                    "commitNewKey" -> { registration.completeDevicePublication { commitNew() }; result.success(null) }
+                    "discardNewKey" -> { registration.mutate { discardNew() }; result.success(null) }
+                    "hasPendingKey" -> result.success(registration.readRegistration { store().containsAlias(pendingAlias()) })
+                    "readLogoutCredentialFingerprint" -> result.success(registration.readRegistration { readLogoutCredentialFingerprint(call.argument<String>("device")!!) })
+                    "sign" -> result.success(registration.readRegistration { sign(call.argument<ByteArray>("message")!!, call.argument<Boolean>("pending") == true) })
+                    "deleteKey" -> { registration.mutate { clearPhonePending(); (aliases + phoneAliases).forEach { deleteKey(it) }; prefs.edit().remove("active").apply() }; result.success(null) }
+                    "readDeviceId" -> result.success(registration.readRegistration { readCurrentDeviceForHost() })
+                    "captureRegistrationForSignOut" -> {
+                        val device = call.argument<String>("device")!!
+                        val ticket = captureRegistrationForSignOut(device)
+                        result.success(ticket?.takeIf { logoutLease.captured(engine, it) })
+                    }
+                    "isSignOutRegistrationCurrent" -> {
+                        val ticket = call.argument<String>("ticket")!!
+                        result.success(logoutLease.ownsCapture(engine, ticket) && registration.isCurrent(ticket, ::readRegistrationIdentity))
+                    }
+                    "nativeSignOutPending" -> when (logoutLease.policy(engine)) {
+                        AndroidLogoutProcessLease.Policy.OWNER_READY -> result.success(false)
+                        AndroidLogoutProcessLease.Policy.PENDING -> result.success(true)
+                        AndroidLogoutProcessLease.Policy.INACTIVE -> result.error("keystore", null, null)
+                    }
+                    "beginExactNativeSignOut" -> {
+                        val ticket = call.argument<String>("ticket")!!
+                        // The worker still compares the registration under its guard.
+                        // Do not wait on that guard on the UI thread to open this lease.
+                        result.success(logoutLease.begin(engine, ticket))
+                    }
+                    "finishExactNativeSignOut" -> result.success(logoutLease.finish(engine, call.argument<String>("ticket")!!))
+                    "retireRegistrationAfterReceipt" -> {
+                        if (logoutQualification) { result.notImplemented(); return@setMethodCallHandler }
+                        val ticket = call.argument<String>("ticket")!!
+                        val step = logoutLease.enqueue(engine, ticket)
+                        if (step == null) { result.success("superseded"); return@setMethodCallHandler }
+                        SeedCustodyHost.retireOrdinaryRegistration(this, ticket, step) { outcome ->
+                            result.success(outcome.name.lowercase())
+                        }
+                    }
                     "logoutFinishCredentialAfterStorage" -> {
                         if (!logoutQualification) { result.notImplemented(); return@setMethodCallHandler }
                         val token = call.argument<String>("incarnation")
                         if (token == null) { result.error("keystore", null, null); return@setMethodCallHandler }
-                        SeedCustodyHost.verifiedLogoutTerminal(this, token) { terminal ->
+                        val ticket = call.argument<String>("ticket")
+                        val step = ticket?.let { logoutLease.enqueue(engine, it) }
+                        if ((ticket != null && step == null) ||
+                            (ticket == null && logoutLease.policy(engine) != AndroidLogoutProcessLease.Policy.OWNER_READY)) {
+                            result.success("pending")
+                            return@setMethodCallHandler
+                        }
+                        SeedCustodyHost.verifiedLogoutTerminal(this, token, ticket, step, done = { result.success(it) }) { terminal ->
                             try {
-                                // Re-read the same sealed record after the worker handoff.
+                                // Re-read the same sealed record after native storage readback.
                                 val current = logoutRecords.confirmed()
-                                if (terminal == null || current == null || !terminal.sameOperation(current)) result.success("pending")
-                                else result.success(AndroidLogoutCredentialRetirement(logoutCredentials).finish(current).name.lowercase())
-                            } catch (_: Exception) { result.success("pending") }
+                                if (terminal == null || current == null || !terminal.record.sameOperation(current)) {
+                                    "pending"
+                                } else if (logoutCredentials.terminal(current)) {
+                                    // Already-settled proof says nothing about current credentials.
+                                    "complete"
+                                } else if (ticket == null || !terminal.originalTicket) {
+                                    // The original operation and its ticket are a pair.
+                                    // Another current ticket, including after restart, cannot replace it.
+                                    "pending"
+                                } else {
+                                    val outcome = registration.retire(ticket, ::readRegistrationIdentity) { original ->
+                                        val exact = logoutRecords.confirmed() ?: return@retire false
+                                        exact.sameOperation(current) && original.device == exact.workspace.device &&
+                                            original.fingerprint == exact.renewalFingerprint &&
+                                            AndroidLogoutCredentialRetirement(logoutCredentials).finish(exact) ==
+                                                AndroidLogoutCredentialRetirement.Result.COMPLETE
+                                    }
+                                    when (outcome) {
+                                        AndroidRegistrationRetirement.Result.RETIRED -> "complete"
+                                        AndroidRegistrationRetirement.Result.SUPERSEDED -> "superseded"
+                                        AndroidRegistrationRetirement.Result.UNAVAILABLE -> "pending"
+                                    }
+                                }
+                            } catch (_: Exception) { "pending" }
                         }
                     }
-                    "writeDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().putString("device_id", call.argument<String>("id")).commit(); result.success(null) }
-                    "clearDeviceId" -> { LocalLockRecoveryHost.reset(); prefs.edit().remove("device_id").commit(); result.success(null) }
+                    "writeDeviceId" -> { registration.beginDevicePublication { LocalLockRecoveryHost.reset(); check(prefs.edit().putString("device_id", call.argument<String>("id")).commit()) }; result.success(null) }
+                    "clearDeviceId" -> { registration.completeDevicePublication { LocalLockRecoveryHost.reset(); check(prefs.edit().remove("device_id").commit()) }; result.success(null) }
                     "readRecognition" -> result.success(readRecognition())
                     "writeRecognition" -> { writeRecognition(call.argument<String>("value")!!); result.success(null) }
                     "clearRecognition" -> { clearRecognition(); result.success(null) }
@@ -136,8 +226,8 @@ open class MainActivity : FlutterActivity() {
         ImportJournalHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         ImportPickerHost.register(flutterEngine)
         ExportFileHost.register(flutterEngine)
-        SeedCustodyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
-        if (logoutQualification) SeedCustodyHost.registerLogoutDraft(this, flutterEngine.dartExecutor.binaryMessenger)
+        SeedCustodyHost.register(this, flutterEngine.dartExecutor.binaryMessenger) { engineLease }
+        if (logoutQualification) SeedCustodyHost.registerLogoutDraft(this, flutterEngine.dartExecutor.binaryMessenger) { engineLease }
         WrappingKeyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         captureLink(intent)
     }
@@ -332,6 +422,18 @@ open class MainActivity : FlutterActivity() {
     private fun readLogoutCredentialFingerprint(device: String): String =
         AndroidLogoutRenewalIdentity.fingerprint(this, device)
 
+    // The caller binds this volatile capture to its original mounted workspace
+    // and carries it through positive receipt. Capture is not receipt proof.
+    private fun captureRegistrationForSignOut(device: String): String? =
+        registration.capture(device, ::readRegistrationIdentity)
+
+    private fun readRegistrationIdentity(): AndroidRegistrationRetirement.Identity? {
+        // A new capture cannot bless the gap between two Flutter calls or a
+        // staged renewal. The old ticket was invalidated at the first write.
+        if (store().containsAlias(pendingAlias())) return null
+        return AndroidRegistrationWriters.identity(this)
+    }
+
     private fun publicPoint(alias: String): ByteArray {
         val pub = store().getCertificate(alias).publicKey as ECPublicKey
         fun fix(b: java.math.BigInteger): ByteArray {
@@ -376,7 +478,7 @@ open class MainActivity : FlutterActivity() {
         val old = activeAlias()
         val p = pendingAlias()
         require(store().containsAlias(p))
-        prefs.edit().putString("active", p).commit()
+        check(prefs.edit().putString("active", p).commit())
         if (old != null && old != p) deleteKey(old)
     }
 

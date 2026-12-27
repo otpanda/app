@@ -11,9 +11,14 @@ final class AndroidProtectedLogoutJournalCell
     implements ProtectedLogoutJournalCell {
   const AndroidProtectedLogoutJournalCell([
     this._channel = const MethodChannel('app.otpanda/logout-recovery'),
-  ]);
+  ]) : _preparationTicket = null;
+
+  const AndroidProtectedLogoutJournalCell.forLivePreparation(
+    this._preparationTicket,
+  ) : _channel = const MethodChannel('app.otpanda/logout-recovery');
 
   final MethodChannel _channel;
+  final String? _preparationTicket;
 
   Future<LogoutWorkspace> capture(
     NativeWorkspaceScope scope,
@@ -70,7 +75,12 @@ final class AndroidProtectedLogoutJournalCell
   Future<bool> compareAndSwap(String? expected, String? replacement) async {
     final result = await _channel.invokeMethod<Object?>(
       'logoutCompareAndSwap',
-      {'expected': expected, 'replacement': replacement},
+      {
+        'expected': expected,
+        'replacement': replacement,
+        if (expected == null && _preparationTicket != null)
+          'ticket': _preparationTicket,
+      },
     );
     if (result is bool) return result;
     throw const FormatException('Invalid native sign-out journal response');
@@ -86,12 +96,14 @@ Future<LogoutJournalEntry> prepareAndroidLogoutJournalEntry({
   required NativeWorkspaceScope scope,
   required String expectedDevice,
   required Future<String> Function(String device) currentFingerprint,
+  bool Function()? current,
 }) async {
   final captured = await cell.capture(scope, expectedDevice);
   final signed = await auth.prepareLogoutReplayWithCredential(
     captured.device,
     captured.renewalFingerprint,
     currentFingerprint,
+    current: current,
   );
   return LogoutJournalEntry.prepared(captured, signed);
 }
@@ -109,7 +121,7 @@ final class AndroidLogoutRecoveryCleanup
   final Future<bool> Function(LogoutWorkspace expected) closeOldWriter;
 
   Future<bool> coldWriterAbsent(LogoutWorkspace old) =>
-      _step('logoutColdWriterAbsent', old);
+      _step('logoutColdWriterAbsent', old, null);
 
   Future<bool> canStartExplicitSuccessor(
     String owner,
@@ -152,31 +164,46 @@ final class AndroidLogoutRecoveryCleanup
       ) ==
       true;
 
-  Future<bool> _step(String name, LogoutWorkspace old) async =>
+  Future<bool> _step(String name, LogoutWorkspace old, String? ticket) async =>
       await _recovery.invokeMethod<Object?>(name, {
         'incarnation': old.incarnation,
+        'ticket': ?ticket,
       }) ==
       true;
 
   @override
-  Future<LogoutCleanupStep> denyThenEraseExact(LogoutWorkspace expected) async {
-    if (!await _step('logoutDeny', expected)) return LogoutCleanupStep.pending;
-    if (!await _step('logoutFenceWrappingWorker', expected)) {
+  Future<LogoutCleanupStep> denyThenEraseExact(LogoutWorkspace expected) =>
+      denyThenEraseWithRegistration(expected, null);
+
+  Future<LogoutCleanupStep> denyThenEraseWithRegistration(
+    LogoutWorkspace expected,
+    String? ticket,
+  ) async {
+    final denied = await _recovery.invokeMethod<Object?>('logoutDeny', {
+      'incarnation': expected.incarnation,
+      'ticket': ?ticket,
+    });
+    if (denied != true) return LogoutCleanupStep.pending;
+    if (!await _step('logoutFenceWrappingWorker', expected, ticket)) {
       return LogoutCleanupStep.pending;
     }
     if (!await closeOldWriter(expected)) return LogoutCleanupStep.pending;
-    return await _step('logoutRemoveAfterWriterClose', expected)
+    return await _step('logoutRemoveAfterWriterClose', expected, ticket)
         ? LogoutCleanupStep.complete
         : LogoutCleanupStep.pending;
   }
 
   @override
-  Future<LogoutCleanupStep> finishCredentialsExact(
+  Future<LogoutCleanupStep> finishCredentialsExact(LogoutWorkspace expected) =>
+      finishCredentialsWithRegistration(expected, null);
+
+  Future<LogoutCleanupStep> finishCredentialsWithRegistration(
     LogoutWorkspace expected,
+    String? ticket,
   ) async {
     final answer = await _credentials.invokeMethod<Object?>(
       'logoutFinishCredentialAfterStorage',
-      {'incarnation': expected.incarnation},
+      {'incarnation': expected.incarnation, 'ticket': ?ticket},
     );
     return switch (answer) {
       'complete' => LogoutCleanupStep.complete,

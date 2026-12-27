@@ -315,6 +315,31 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     }
   }
 
+  /// Read only the currently open, exact workspace. A miss, unavailable
+  /// queue or read error is not proof that the queue is empty.
+  int? pendingChangeCountForScope(String owner, String install, int epoch) {
+    try {
+      final db = _session?.database;
+      if (db == null ||
+          (db.owner, db.install, db.epoch) != (owner, install, epoch)) {
+        return null;
+      }
+      // This is a live-workspace read, not a count of a retired replay queue.
+      // The database identity alone cannot prove live admission, even when
+      // it is ready but has no UI snapshot yet.
+      if (_uploadOnly || _localDenied(owner, epoch)) return null;
+      final edits = syncStore;
+      final adds = pendingAdds;
+      final organization = organizationOutbox;
+      if (edits == null || adds == null || organization == null) return null;
+      return edits.pending().length +
+          adds.count() +
+          organization.database.organizationIntentCount();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Keys added offline that the server has not confirmed yet.
   PendingAddStore? get pendingAdds {
     final session = _session;

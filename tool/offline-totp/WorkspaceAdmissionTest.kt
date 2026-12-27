@@ -340,6 +340,37 @@ fun main() {
         chk(r.core().finishAutomaticRecovery(A, 0, 1, "key_lost", id) == advanced)
         chk(!c.admit(A, 1).createAllowed)
     }
+    // Ordinary sign-out keeps the stored rows and files. A pending or
+    // successor selection cannot be released merely because the owner matches.
+    run {
+        val r = Rig(); val c = r.core(); r.localDevice = "device-a"
+        val id = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("otpanda-session-id-v1\n$A\ndevice-a".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        chk(c.captureColdSignOutSelection("device-a", null, null) == null)
+        c.admit(A, 0); val scope = c.confirm(A, 0); c.bindSession(A, 0, id)
+        val mounted = Triple(scope.install, scope.epoch, scope.namespace)
+        val old = c.captureColdSignOutSelection("device-a", A, mounted)!!
+        want(AdmissionError.SESSION_MISMATCH) {
+            c.captureColdSignOutSelection("device-a", A, mounted.copy(third = "wrong-namespace"))
+        }
+        chk(!c.releaseColdSignOutSelection("device-a", null), "absence cannot release a live pointer")
+        r.localDevice = "device-b"
+        chk(!c.releaseColdSignOutSelection("device-a", old), "replaced registration cannot release the old pointer")
+        r.localDevice = "device-a"
+        chk(c.releaseColdSignOutSelection("device-a", old))
+        chk(r.core().discover() === DiscoverResult.Absent)
+        chk(!c.admit(A, 0).createAllowed, "ordinary sign-out must retain original backing storage")
+        c.bindSession(A, 0, id)
+        val successor = c.captureColdSignOutSelection("device-a", A, mounted)!!
+        chk(successor.incarnation != old.incarnation)
+        chk(!c.releaseColdSignOutSelection("device-a", old) && c.discover() is DiscoverResult.Ready)
+        r.docs.forceDown = true
+        want(AdmissionError.UNAVAILABLE) { c.releaseColdSignOutSelection("device-a", successor) }
+        r.docs.forceDown = false
+        chk(r.core().discover() === DiscoverResult.Absent, "uncertain write is reported, not destructive retry authority")
+        chk(c.admit(B, 0).createAllowed, "another owner can mount after the original pointer is released")
+    }
     // Capture stays stable across reopen but a new incarnation is not the old binding,
     // even with the same owner/device/epoch and a reused DB namespace.
     run {

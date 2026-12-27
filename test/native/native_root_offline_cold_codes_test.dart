@@ -104,6 +104,10 @@ void main() {
     'warm-readiness-mismatch',
     'frequency-cached',
     'focus-inactive',
+    'focus-exact-signout-worker',
+    'focus-exact-signout-worker-timeout',
+    'focus-exact-signout-worker-disposed-root',
+    'focus-exact-signout-pending-new-root',
     'focus-refocus-connected',
     'focus-refocus-held-rollover',
     'focus-refocus-held-rollover-late',
@@ -175,6 +179,16 @@ void main() {
       const owner = 'synthetic-owner';
       const install = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       const entry = 'synthetic-entry';
+      final heldSignOut = action.startsWith('focus-exact-signout-worker');
+      final timedOutSignOut = action.endsWith('worker-timeout');
+      final disposeDuringSignOut = action.endsWith('worker-disposed-root');
+      final pendingBoot = action.endsWith('pending-new-root');
+      var nativePending = pendingBoot;
+      final nativeWorker = Completer<String>();
+      var signOutWorkerCalls = 0, signOutCaptures = 0, logoutPosts = 0;
+      var nativeFinishes = 0;
+      var cleanupRetries = 0, statusSweeps = 0;
+      var didRenew = false, trySuccessor = false;
       final cachedOrder = action == 'frequency-cached';
       final lateBinding = action.startsWith('binding-after-enrollment');
       final workspaceTransport = action.endsWith('-workspace-transport');
@@ -430,6 +444,40 @@ void main() {
       for (final name in ['google', 'native', 'app-lock']) {
         native(name, (_) async => false);
       }
+      if (heldSignOut || pendingBoot) {
+        native(
+          'native',
+          (call) async => switch (call.method) {
+            'nativeSignOutPending' => nativePending,
+            'beginExactNativeSignOut' => () {
+              expectSync(call.arguments['ticket'], 'original-ticket');
+              nativePending = true;
+              return true;
+            }(),
+            'finishExactNativeSignOut' => () {
+              expectSync(call.arguments['ticket'], 'original-ticket');
+              nativeFinishes++;
+              if (!nativeWorker.isCompleted) return false;
+              nativePending = false;
+              return true;
+            }(),
+            'captureRegistrationForSignOut' => () {
+              expectSync(call.arguments['device'], 'DEV');
+              signOutCaptures++;
+              return 'original-ticket';
+            }(),
+            'isSignOutRegistrationCurrent' =>
+              call.arguments['ticket'] == 'original-ticket',
+            'retireRegistrationAfterReceipt' => await () async {
+              expectSync(call.arguments['ticket'], 'original-ticket');
+              expectSync(logoutPosts, 1);
+              signOutWorkerCalls++;
+              return nativeWorker.future;
+            }(),
+            _ => false,
+          },
+        );
+      }
       var prompted = 0, published = false, manuallyEnabled = false;
       String? successorPhase;
       final steps = <String>[];
@@ -502,6 +550,14 @@ void main() {
       native(
         'workspace-admission',
         (call) async => switch (call.method) {
+          'captureOrdinarySignOutSelection' when heldSignOut => () {
+            expectSync(call.arguments, {
+              'ticket': 'original-ticket',
+              'owner': owner,
+              'scope': {'install': install, 'epoch': 0, 'namespace': 'fixture'},
+            });
+            return true;
+          }(),
           'automaticRecovery'
               when automatic &&
                   online &&
@@ -665,6 +721,16 @@ void main() {
       var heldCatalogReads = 0;
       native('seed-custody', (call) async {
         switch (call.method) {
+          case 'syncRetryPending' when pendingBoot:
+            cleanupRetries++;
+            return {
+              'keyDeletesPending': 0,
+              'purgesOwed': 0,
+              'unreadableOwners': 0,
+            };
+          case 'syncDiscoverOwners' when pendingBoot:
+            statusSweeps++;
+            return {'owners': [], 'unreadable': 0, 'complete': true};
           case 'syncInstallIdGet':
             return {'installId': install};
           case 'readOwnerState':
@@ -889,11 +955,16 @@ void main() {
                 'expires_at': 5,
               },
             ),
+            '/auth/native/logout' when heldSignOut => () {
+              logoutPosts++;
+              return (status: 204, body: null);
+            }(),
             '/auth/native/renew' when retiredBindingSession => (
               status: 401,
               body: null,
             ),
             '/auth/native/renew' when online => await () async {
+              if (heldSignOut && trySuccessor) didRenew = true;
               if (reconnectRenewal case final gate?) {
                 reconnectRenewals++;
                 await gate.future;
@@ -1281,7 +1352,17 @@ void main() {
         },
       );
       final liveRoot = root();
-      await t.pumpWidget(liveRoot);
+      final pendingScreenshot = GlobalKey();
+      if (pendingBoot) {
+        t.view.physicalSize = const Size(320, 640);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+      }
+      await t.pumpWidget(
+        pendingBoot
+            ? RepaintBoundary(key: pendingScreenshot, child: liveRoot)
+            : liveRoot,
+      );
       for (var i = 0; i < 15; i++) {
         await t.pump(const Duration(milliseconds: 100));
         if (cachedOrder &&
@@ -1295,6 +1376,187 @@ void main() {
             reason: 'the cached order applies in the same frame as the cached entries',
           );
         }
+      }
+      if (pendingBoot) {
+        expect(
+          find.text('This device is still finishing sign-out.'),
+          findsOneWidget,
+        );
+        expect(session.phase, NativeSessionPhase.unknown);
+        expect(find.byType(BrowserAccountPage), findsNothing);
+        expect(
+          cleanupRetries,
+          0,
+          reason: 'pending boot does not enqueue the startup retry',
+        );
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(
+          cleanupRetries,
+          0,
+          reason: 'resuming a pending root must not enqueue the sweep retry',
+        );
+        expect(statusSweeps, 0);
+        final previewPath =
+            Platform.environment['OTPANDA_SIGNOUT_PENDING_SCREENSHOT'];
+        if (previewPath != null) {
+          await t.runAsync(() async {
+            final boundary =
+                pendingScreenshot.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            final image = await boundary.toImage(pixelRatio: 2);
+            try {
+              final png = await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              await File(previewPath).writeAsBytes(png!.buffer.asUint8List());
+            } finally {
+              image.dispose();
+            }
+          });
+        }
+        nativePending = false;
+        await t.tap(find.text('Check again'));
+        for (var i = 0; i < 15; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(session.phase, NativeSessionPhase.signedIn);
+        expect(
+          find.text('This device is still finishing sign-out.'),
+          findsNothing,
+        );
+        expect(
+          cleanupRetries,
+          1,
+          reason: 'the startup retry is deferred, not discarded',
+        );
+        expect(statusSweeps, 0);
+        // Even a root that has finished boot must recheck the process lease
+        // before launching a lifecycle sweep.
+        nativePending = true;
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(cleanupRetries, 1);
+        expect(statusSweeps, 0);
+        nativePending = false;
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(cleanupRetries, 2);
+        expect(
+          statusSweeps,
+          1,
+          reason: 'a positively ready root still sweeps on resume',
+        );
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pump();
+        return;
+      }
+      if (heldSignOut) {
+        t.view.physicalSize = const Size(390, 1240);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        Future<void> frames() async {
+          for (var i = 0; i < 15; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        await frames();
+        expect(session.phase, NativeSessionPhase.signedIn);
+        final dynamic boot = t.state(find.byWidget(liveRoot));
+        final workspace = boot.workspace as NativeWorkspaceCoordinator;
+        final originalScope = workspace.scope;
+        final generation = session.signOutSessionGeneration;
+        expect(originalScope?.owner, owner);
+        await t.tap(find.byTooltip('Account & security'));
+        await frames();
+        final capture = t
+            .widget<BrowserAccountPage>(find.byType(BrowserAccountPage))
+            .captureSettingsDeviceSignOut!;
+        final target = await capture();
+        expect(target, isNotNull);
+        final settling = target!.execute();
+        await frames();
+        expect(signOutWorkerCalls, 1);
+        expect(session.exactSignOutFinalizing, isTrue);
+        trySuccessor = true;
+        await session.forceRenew();
+        expect(didRenew, isFalse);
+        expect(await capture(), isNull);
+        expect(signOutCaptures, 1);
+        expect(session.signOutSessionGeneration, generation);
+        expect(identical(workspace.scope, originalScope), isTrue);
+        if (timedOutSignOut) {
+          await t.pump(const Duration(seconds: 13));
+          expect((await settling).name, 'confirmedRetirementInProgress');
+          expect(session.exactSignOutFinalizing, isTrue);
+          expect(nativeFinishes, 0);
+          expect(await capture(), isNull);
+          expect(identical(workspace.scope, originalScope), isTrue);
+        }
+        if (disposeDuringSignOut) {
+          await t.pumpWidget(const SizedBox.shrink());
+          await frames();
+          expect(
+            nativeFinishes,
+            1,
+            reason: 'disposal asks, but cannot cancel the claimed worker',
+          );
+          expect(session.exactSignOutFinalizing, isTrue);
+          await t.pumpWidget(root());
+          await frames();
+          expect(
+            find.text('This device is still finishing sign-out.'),
+            findsOneWidget,
+          );
+          expect(didRenew, isFalse);
+          nativeWorker.complete('superseded');
+          await frames();
+          expect((await settling).name, 'confirmedWithoutLocalRetirement');
+          expect(nativeFinishes, 2);
+          expect(session.exactSignOutFinalizing, isFalse);
+          expect(
+            find.text('This device is still finishing sign-out.'),
+            findsOneWidget,
+          );
+          await t.tap(find.text('Check again'));
+          await frames();
+          expect(didRenew, isTrue);
+          expect(session.session?.deviceId, 'DEV');
+          expect(target.mayPresentResult(), isFalse);
+          await t.pumpWidget(const SizedBox.shrink());
+          await frames();
+          return;
+        }
+        nativeWorker.complete('superseded');
+        await frames();
+        if (!timedOutSignOut) {
+          expect((await settling).name, 'confirmedWithoutLocalRetirement');
+        }
+        expect(nativeFinishes, 1);
+        expect(session.exactSignOutFinalizing, isFalse);
+        await session.forceRenew();
+        await frames();
+        expect(didRenew, isTrue);
+        expect(session.session?.deviceId, 'DEV');
+        expect(session.signOutSessionGeneration, isNot(generation));
+        expect(workspace.scope?.owner, owner);
+        expect(target.mayPresentResult(), isFalse);
+        await t.pumpWidget(const SizedBox.shrink());
+        await frames();
+        return;
       }
       if (lateBinding) {
         t.view.physicalSize = const Size(390, 1240);
@@ -1749,7 +2011,11 @@ void main() {
             coldBindingGate!.complete();
           } else if (coldRetired) {
             expect(
-              session.acceptProtectedLogout('DEV', cleanupPending: false),
+              session.acceptProtectedLogout(
+                'DEV',
+                cleanupPending: false,
+                expectedSessionGeneration: session.signOutSessionGeneration,
+              ),
               isTrue,
             );
             coldBindingGate!.complete();

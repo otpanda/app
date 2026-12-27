@@ -42,6 +42,75 @@ class NativeSessionController extends ChangeNotifier {
   ({int epoch, int boundary, Completer<void> settled})? _coldView;
   int _sessionBoundary = 0;
   bool _disposed = false;
+  static final _sessionChanges = <NativeSessionController, int>{};
+  static Object? _isolateFinalization;
+  static NativeSessionController? _finalizationOwner;
+  Object? _exactSignOutFinalization;
+  static bool get isolateSignOutPending => _isolateFinalization != null;
+  static Object? get disposedSignOutReservation =>
+      _finalizationOwner?._disposed == true ? _isolateFinalization : null;
+
+  /// The caller observed the Android process idle after this owner disposed.
+  /// Do not retire a different reservation that started during that read.
+  static void acceptDisposedNativeSettlement(Object? expected) {
+    if (expected != null && identical(expected, disposedSignOutReservation)) {
+      _finalizationOwner?.endExactSignOutFinalization(expected);
+    }
+  }
+
+  bool _deferredEnrollConsume = false, _deferredSeedConsume = false;
+  bool? _deferredJournalState;
+
+  bool get exactSignOutFinalizing => _exactSignOutFinalization != null;
+
+  /// A Dart-only replacement cannot publish while its original native settle
+  /// is queued. Do not claim this reservation if a transition already started.
+  /// Android still compares its exact original registration independently.
+  Object? beginExactSignOutFinalization(
+    int generation,
+    NativeSession expected,
+  ) {
+    if (_disposed ||
+        isolateSignOutPending ||
+        _sessionChanges.isNotEmpty ||
+        generation != _sessionBoundary ||
+        !identical(expected, _session) ||
+        !auth.canCaptureSignOutRegistration) {
+      return null;
+    }
+    _finalizationOwner = this;
+    return _isolateFinalization = _exactSignOutFinalization = Object();
+  }
+
+  void endExactSignOutFinalization(Object token) {
+    if (!identical(_exactSignOutFinalization, token)) return;
+    _exactSignOutFinalization = null;
+    _isolateFinalization = null;
+    _finalizationOwner = null;
+    final enrollment = _deferredEnrollConsume, seed = _deferredSeedConsume;
+    final journal = _deferredJournalState;
+    _deferredEnrollConsume = _deferredSeedConsume = false;
+    _deferredJournalState = null;
+    if (_disposed || _session == null) return;
+    if (enrollment) consumeEnrollGrant();
+    if (seed) consumeSeedGrant();
+    if (journal != null) reportProtectedJournalUnreadable(journal);
+  }
+
+  Future<void> _whileChangingSession(Future<void> Function() operation) async {
+    if (_disposed || isolateSignOutPending) return;
+    _sessionChanges.update(this, (count) => count + 1, ifAbsent: () => 1);
+    try {
+      await operation();
+    } finally {
+      final count = _sessionChanges[this];
+      if (count != null && count > 1) {
+        _sessionChanges[this] = count - 1;
+      } else {
+        _sessionChanges.remove(this);
+      }
+    }
+  }
 
   /// Returns a cancel handle for the scheduled action. Injectable so tests
   /// drive the offline retry by hand instead of waiting on real timers.
@@ -61,6 +130,10 @@ class NativeSessionController extends ChangeNotifier {
   String? lastError;
 
   void reportProtectedJournalUnreadable(bool unavailable) {
+    if (exactSignOutFinalizing) {
+      _deferredJournalState = unavailable;
+      return;
+    }
     if (_protectedJournalUnreadable == unavailable) return;
     _protectedJournalUnreadable = unavailable;
     _sessionBoundary++;
@@ -92,10 +165,14 @@ class NativeSessionController extends ChangeNotifier {
   /// Stable across token renewal. Retires every signed-out/device boundary.
   int get identityEpoch => _identityEpoch;
 
+  /// A fresh Dart session for the same native device is a distinct decision.
+  int get signOutSessionGeneration => _sessionBoundary;
+
   NativeSessionPhase get phase => _phase;
   NativeSession? get session => _session;
 
   void _set(NativeSessionPhase p, [NativeSession? s, String? err]) {
+    if (_disposed) return;
     final retired =
         p == NativeSessionPhase.signedOut ||
         p == NativeSessionPhase.signInRequired;
@@ -139,6 +216,7 @@ class NativeSessionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _sessionChanges.remove(this);
     _cancelOfflineRetry();
     super.dispose();
   }
@@ -149,7 +227,9 @@ class NativeSessionController extends ChangeNotifier {
   /// Renews now (single-flight inside NativeAuth), e.g. after an API 401.
   Future<void> forceRenew() => _renew();
 
-  Future<void> _renew() async {
+  Future<void> _renew() => _whileChangingSession(_renewCurrentSession);
+
+  Future<void> _renewCurrentSession() async {
     if (_protectedCleanupPending || _protectedJournalUnreadable) return;
     final epoch = _identityEpoch;
     final preparing = _coldView;
@@ -252,11 +332,14 @@ class NativeSessionController extends ChangeNotifier {
   /// Returns a bearer valid for at least 60 s, renewing if needed. Null when
   /// there is none (caller shows sign-in or offline state).
   Future<String?> accessToken() async {
+    if (isolateSignOutPending) return null;
     final s = _session;
     final fresh =
         s != null && s.accessExpiresAt - _now().millisecondsSinceEpoch > 60000;
     if (!fresh) await _renew();
-    return _phase == NativeSessionPhase.signedIn ? _session?.access : null;
+    return !isolateSignOutPending && _phase == NativeSessionPhase.signedIn
+        ? _session?.access
+        : null;
   }
 
   Future<void> signInWithBrowser({String? provider, bool? remember}) => _signIn(
@@ -274,7 +357,10 @@ class NativeSessionController extends ChangeNotifier {
   Future<void> googleVerifyPasskey(PasskeyAssertionSource source) =>
       _step(() => auth.googleVerifyPasskey(source));
   Future<void> googleVerifyAbort() => _step(auth.googleVerifyAbort);
-  Future<void> googleVerifyCheck() async {
+  Future<void> googleVerifyCheck() =>
+      _whileChangingSession(_checkGoogleVerification);
+
+  Future<void> _checkGoogleVerification() async {
     try {
       final s = await auth.googleVerifyCheck();
       if (s != null) {
@@ -293,6 +379,7 @@ class NativeSessionController extends ChangeNotifier {
       _signIn(() => auth.googleLinkFinish(source));
 
   Future<void> _step(Future<void> Function() f) async {
+    if (exactSignOutFinalizing) return;
     try {
       lastError = null;
       await f();
@@ -304,6 +391,10 @@ class NativeSessionController extends ChangeNotifier {
 
   /// The first passkey or device key used the one-time grant: stop offering it.
   void consumeEnrollGrant() {
+    if (exactSignOutFinalizing) {
+      _deferredEnrollConsume = true;
+      return;
+    }
     final s = _session;
     if (s == null || s.enrollGrant == null) return;
     _session = NativeSession(
@@ -316,6 +407,10 @@ class NativeSessionController extends ChangeNotifier {
 
   /// The offline-key grant was spent or is stale: stop holding it.
   void consumeSeedGrant() {
+    if (exactSignOutFinalizing) {
+      _deferredSeedConsume = true;
+      return;
+    }
     final s = _session;
     if (s == null || s.seedGrant == null) return;
     _session = NativeSession(
@@ -330,8 +425,9 @@ class NativeSessionController extends ChangeNotifier {
   /// The requester has already committed the validated session to OS custody.
   /// Never replace an existing signed-in session through this entry point.
   void adoptPhoneSession(NativeSession session) {
-    if (_phase != NativeSessionPhase.signedOut &&
-        _phase != NativeSessionPhase.signInRequired) {
+    if (isolateSignOutPending ||
+        (_phase != NativeSessionPhase.signedOut &&
+            _phase != NativeSessionPhase.signInRequired)) {
       throw const NativeAuthException('already_signed_in');
     }
     _set(NativeSessionPhase.signedIn, session);
@@ -351,7 +447,9 @@ class NativeSessionController extends ChangeNotifier {
     }
   });
 
-  Future<void> _signIn(Future<NativeSession> Function() f) async {
+  Future<void> _signIn(
+    Future<NativeSession> Function() f,
+  ) => _whileChangingSession(() async {
     if (protectedLogoutBlocking) return;
     // A new attempt retires the previous failure before it starts, so an
     // error the user dismissed shows again when this attempt fails the same
@@ -369,12 +467,23 @@ class NativeSessionController extends ChangeNotifier {
       errorVersion++;
       notifyListeners();
     }
-  }
+  });
 
   /// A caller observed an exact protected result for this registration. The
   /// old session is no longer display/renewal authority; no OS key is erased
   /// here. Never let a late result sign out a different in-memory device.
-  bool acceptProtectedLogout(String device, {required bool cleanupPending}) {
+  bool acceptProtectedLogout(
+    String device, {
+    required bool cleanupPending,
+    required int expectedSessionGeneration,
+    Object? finalization,
+  }) {
+    if (_disposed ||
+        expectedSessionGeneration != _sessionBoundary ||
+        !identical(_exactSignOutFinalization, finalization) ||
+        !identical(_isolateFinalization, finalization)) {
+      return false;
+    }
     if (_identityDevice != null && _identityDevice != device) return false;
     auth.fenceProtectedLogoutRenewal();
     _protectedCleanupPending = cleanupPending;
@@ -388,7 +497,9 @@ class NativeSessionController extends ChangeNotifier {
   }
 
   /// Server-confirmed only: local material goes only after logout 204.
-  Future<void> signOut() async {
+  Future<void> signOut() => _whileChangingSession(_legacySignOut);
+
+  Future<void> _legacySignOut() async {
     try {
       await auth.logout();
       _set(NativeSessionPhase.signedOut);

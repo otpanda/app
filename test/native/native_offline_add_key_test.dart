@@ -72,8 +72,10 @@ void main() {
         runtime.publishAuthenticated(_snap());
         expect(await mount.addKeysFromText('nonsense'), isNotNull);
         expect(runtime.pendingChangeCount, 0);
+        expect(runtime.pendingChangeCountForScope('owner', 'A' * 43, 0), 0);
         expect(await mount.addKeysFromText(_uri), isNull);
         expect(runtime.pendingChangeCount, 1);
+        expect(runtime.pendingChangeCountForScope('owner', 'A' * 43, 0), 1);
         final local = runtime.snapshot!.entries.firstWhere(
           (e) => e.id.startsWith('local-'),
         );

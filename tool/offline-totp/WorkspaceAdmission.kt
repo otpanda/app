@@ -402,10 +402,10 @@ class WorkspaceAdmissionCore(
 
     /** Native-only readback of the exact protected denial. The namespace is
      * returned only to composed workers, never taken from Flutter. */
-    internal fun deniedLogoutNamespace(expected: LogoutAdmissionBinding): String? = synchronized(lock) {
+    internal fun deniedLogoutNamespace(expected: LogoutAdmissionBinding, settledOnly: Boolean = false): String? = synchronized(lock) {
         checkInput(expected.owner, expected.epoch)
         if (!validInstallId(expected.install) || !validInstallId(expected.incarnation)) fail(AdmissionError.INVALID_INPUT)
-        val doc = loadDoc() ?: return@synchronized null
+        val doc = loadDoc(settledOnly) ?: return@synchronized null
         checkCanary(doc, false)
         if (install() != expected.install) return@synchronized null
         val key = workspaceScopeKey(expected.owner, expected.install)
@@ -651,6 +651,45 @@ class WorkspaceAdmissionCore(
         if (old.epoch == next) return@synchronized scope(old)
         if (old.epoch != previous) fail(AdmissionError.EPOCH_MISMATCH)
         publishEpoch(doc, old, next, sessionId)
+    }
+
+    /** Exact active pointer for ordinary sign-out. A null binding attests no
+     * active pointer, independent of whether other retained scopes exist. */
+    internal fun captureColdSignOutSelection(device: String, expectedOwner: String?, expectedScope: Triple<String, Long, String>?): LogoutAdmissionBinding? = synchronized(lock) {
+        if (readDeviceId() != device) fail(AdmissionError.SESSION_MISMATCH)
+        val d = loadDoc()
+        if (d != null) checkCanary(d, false)
+        val active = d?.active?.let { key -> d.scopes.single { it.key == key } }
+        if (active == null) {
+            if (expectedScope != null) fail(AdmissionError.NOT_ADMITTED)
+            return@synchronized null
+        }
+        if ((expectedOwner != null && active.owner != expectedOwner) ||
+            (expectedScope != null && expectedScope != Triple(active.install, active.epoch, workspaceNamespace(active.physicalKey)))) {
+            fail(AdmissionError.SESSION_MISMATCH)
+        }
+        captureLogoutBinding(active.owner, active.install, active.epoch, device)
+    }
+
+    /** Ordinary sign-out keeps files, keys and scope rows. Only a match under
+     * the native admission lock can release its original cold pointer. */
+    internal fun releaseColdSignOutSelection(device: String, expected: LogoutAdmissionBinding?): Boolean = synchronized(lock) {
+        if (readDeviceId() != device) return@synchronized false
+        val d = loadDoc()
+        if (d != null) checkCanary(d, false)
+        if (expected == null) return@synchronized d?.active == null
+        if (d == null || expected.device != device || !matchesCapturedLogout(expected)) return@synchronized false
+        val key = workspaceScopeKey(expected.owner, expected.install)
+        val old = d.scopes.single { it.key == key }
+        d.active = null
+        old.sessionBinding = null
+        old.logoutIncarnation = null
+        saveDoc(d)
+        val published = loadDoc() ?: return@synchronized false
+        published.active == null && published.scopes.any {
+            it.key == key && it.epoch == expected.epoch &&
+                it.physicalKey == old.physicalKey && it.sessionBinding == null && it.logoutIncarnation == null
+        }
     }
 
     /** Logout, opt-out or owner switch: durably removes ONLY the cold selection when [owner] is the active one. Never touches the scope, canary, key or database. True when it changed. */

@@ -12,6 +12,17 @@ import java.security.SecureRandom
 class AndroidWorkspaceAdmissionDocs(context: Context, private val dirSync: DirSync = AndroidDirSync()) : AdmissionDocs {
     private val dir = File(context.noBackupFilesDir, "otpanda-workspace-admission-v1")
     private val file get() = AtomicFile(File(dir, "admission"))
+
+    /** For platforms predating offline admission: positive OS absence only.
+     * An existing, inaccessible or unfamiliar directory isn't absence. */
+    internal fun definitelyNoAdmissionDirectory(): Boolean = try {
+        android.system.Os.lstat(dir.path)
+        false
+    } catch (e: android.system.ErrnoException) {
+        if (e.errno != android.system.OsConstants.ENOENT) throw e
+        true
+    }
+
     /** Absent only when the file system definitely says so (admissionDocPresence). Any open failure, including FileNotFoundException on an existing unreadable file or directory, is thrown, never null. */
     override fun read(): String? {
         if (admissionDocPresence(dir) == DocPresence.ABSENT) return null

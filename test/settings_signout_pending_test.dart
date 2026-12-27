@@ -60,7 +60,7 @@ class _ScopedPendingBridge extends _PendingBridge
   }
 }
 
-Future<void> _signOut(WidgetTester t) async {
+Future<void> _signOut(WidgetTester t, {bool settle = true}) async {
   final button = find.byKey(const Key('browser-sign-out'));
   if (button.hitTestable().evaluate().isEmpty) {
     await t.scrollUntilVisible(
@@ -70,12 +70,94 @@ Future<void> _signOut(WidgetTester t) async {
     );
   }
   await t.tap(button);
-  await t.pumpAndSettle();
+  if (settle) {
+    await t.pumpAndSettle();
+  } else {
+    await t.pump();
+  }
 }
 
 void main() {
+  for (final count in <int?>[null, 2]) {
+    testWidgets(
+      'stale Android decision signs out neither scope, count $count',
+      (t) async {
+        final bridge = _PendingBridge(7);
+        var identity = Object();
+        final old = identity;
+        var attempts = 0;
+        await pump(
+          t,
+          bridge,
+          navigation: 'settings',
+          captureSignOut: () async => (
+            pendingCount: count,
+            current: () => identical(identity, old),
+            mayPresentResult: () => identical(identity, old),
+            execute: () async {
+              attempts++;
+              return ScopedSignOutResult.complete;
+            },
+          ),
+        );
+        await _signOut(t);
+        expect(
+          find.textContaining(
+            count == null
+                ? 'Could not check this device'
+                : '2 changes made on this device',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('7 changes'), findsNothing);
+        identity = Object();
+        await t.tap(find.byKey(const Key('signout-discard')));
+        await t.pumpAndSettle();
+        expect(attempts, 0);
+        expect(bridge.attempts, 0);
+        expect(bridge.status, 'restored');
+      },
+    );
+  }
+
+  testWidgets(
+    'late result does not clear or report sign-out to a replacement',
+    (t) async {
+      final bridge = _PendingBridge(7);
+      var identity = Object();
+      final old = identity;
+      final reply = Completer<ScopedSignOutResult>();
+      var attempts = 0;
+      await pump(
+        t,
+        bridge,
+        navigation: 'settings',
+        captureSignOut: () async => (
+          pendingCount: 0,
+          current: () => identical(identity, old),
+          mayPresentResult: () => identical(identity, old),
+          execute: () async {
+            attempts++;
+            return reply.future;
+          },
+        ),
+      );
+      await _signOut(t, settle: false);
+      expect(attempts, 1);
+      expect(find.byKey(const Key('signout-discard')), findsNothing);
+      identity = Object();
+      reply.complete(ScopedSignOutResult.complete);
+      await t.pumpAndSettle();
+      expect(find.text('Signed out.'), findsNothing);
+      expect(find.text('Signing out...'), findsNothing);
+      expect(bridge.attempts, 0);
+      expect(bridge.status, 'restored');
+    },
+  );
+
   for (final outcome in [
     ScopedSignOutResult.unconfirmed,
+    ScopedSignOutResult.confirmedRetirementInProgress,
     ScopedSignOutResult.confirmedCleanupPending,
   ]) {
     testWidgets(
@@ -103,6 +185,16 @@ void main() {
             ),
             findsOneWidget,
           );
+        } else if (outcome ==
+            ScopedSignOutResult.confirmedRetirementInProgress) {
+          expect(
+            find.text(
+              'The server confirmed sign-out. This device is still finishing cleanup.',
+            ),
+            findsOneWidget,
+          );
+          expect(bridge.status, 'restored');
+          expect(find.text('Signed out.'), findsNothing);
         } else {
           expect(
             find.text('Signed out. Local cleanup is still pending.'),

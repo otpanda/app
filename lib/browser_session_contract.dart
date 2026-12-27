@@ -255,7 +255,22 @@ abstract interface class ConfirmedLogoutBridge {
 
 /// A native receipt separates remote confirmation from local completion.
 /// The old workspace is never presented after a confirmed outcome.
-enum ScopedSignOutResult { unconfirmed, confirmedCleanupPending, complete }
+enum ScopedSignOutResult {
+  unconfirmed,
+  confirmedWithoutLocalRetirement,
+  confirmedRetirementInProgress,
+  confirmedCleanupPending,
+  complete,
+}
+
+/// One explicit Android Settings decision. The target is captured before the
+/// count and carried through the dialog and exact positive receipt.
+typedef SettingsDeviceSignOutTarget = ({
+  int? pendingCount,
+  bool Function() current,
+  bool Function() mayPresentResult,
+  Future<ScopedSignOutResult> Function() execute,
+});
 
 abstract interface class ScopedNativeSignOutBridge {
   bool get canUseProtectedSignOut;

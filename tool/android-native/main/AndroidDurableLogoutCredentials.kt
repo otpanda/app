@@ -7,8 +7,8 @@ import org.otpanda.totp.validInstallId
 
 /** Dedicated native credential denial. Preference cleanup is convenience,
  * not authority: once this protected record is durable, every native read or
- * mutation that could revive an old credential must obey it. No channel
- * registers this adapter yet. Calls must share MainActivity's method thread. */
+ * mutation that could revive the exact old credential must obey it. Live
+ * retirement and ordinary access share the process registration guard. */
 internal class AndroidDurableLogoutCredentials(context: Context) : AndroidLogoutCredentialRetirement.Store {
     private data class Record(val device: String, val alias: String, val fingerprint: String, val incarnation: String, val complete: Boolean) {
         fun encode() = JSONArray(listOf(1, device, alias, fingerprint, incarnation, complete)).toString()
@@ -32,21 +32,18 @@ internal class AndroidDurableLogoutCredentials(context: Context) : AndroidLogout
     private fun currentAlias() = prefs.getString("active", null)
     private fun fingerprint(alias: String) = AndroidLogoutRenewalIdentity.fingerprintForAlias(alias)
 
-    /** Used before ordinary writes. Errors are not absence. */
-    fun hasPending(): Boolean = cell.read()?.let(::decode)?.complete == false
-
-    /** Read filtered registration. A stale prefs commit must not revive an
-     * old registration even after its alias is gone and the journal cleared. */
-    fun activeDevice(): String? {
-        val dev = currentDevice() ?: return null
-        val r = cell.read()?.let(::decode) ?: return dev
-        val alias = currentAlias()
-        if (r.device != dev) return dev
-        if (alias == null) return null
-        if (alias != r.alias) return dev
-        val current = fingerprint(alias)
-        return if (current == null || current == r.fingerprint) null else dev
+    /** The receipt is not a credential deny. The separate marker is created
+     * only by a guarded finish of the original exact operation. An actual
+     * pending marker must still fence the compared key after process death. */
+    fun deniesExactLiveRegistration(): Boolean {
+        val r = cell.read()?.let(::decode) ?: return false
+        val denial = AndroidNativeCredentialDenial(
+            AndroidRegistrationRetirement.Identity(r.device, r.alias, r.fingerprint), r.complete,
+        )
+        return denial.denies(currentDevice(), currentAlias(), ::fingerprint)
     }
+
+    fun activeDevice(): String? = currentDevice()?.takeUnless { deniesExactLiveRegistration() }
 
     /** Returns the exact retired device only after the protected terminal
      * marker agrees with the seed/storage incarnation. Not a live identity. */

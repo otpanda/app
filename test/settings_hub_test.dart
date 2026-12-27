@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/settings_hub.dart';
 
@@ -73,6 +74,7 @@ Future<void> pump(
   List<String>? log,
   Size size = const Size(420, 800),
   bool workspace = false,
+  Future<SettingsDeviceSignOutTarget?> Function()? captureSignOut,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -84,6 +86,7 @@ Future<void> pump(
         accountOnly: true,
         workspaceEnabled: workspace,
         loginEnabled: true,
+        captureSettingsDeviceSignOut: captureSignOut,
         clock: () => 100000,
         navigation: navigation,
         onNavigate: log?.add,

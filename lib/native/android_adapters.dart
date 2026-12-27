@@ -55,7 +55,7 @@ class AndroidRecognitionStore implements RecognitionStore {
 }
 
 class AndroidKeystoreAdapter implements NativeKeystore {
-  AndroidKeystoreAdapter({MethodChannel channel = nativeChannel})
+  const AndroidKeystoreAdapter({MethodChannel channel = nativeChannel})
     : _c = channel;
   final MethodChannel _c;
 
@@ -82,6 +82,43 @@ class AndroidKeystoreAdapter implements NativeKeystore {
           'pending': pending,
         }))!,
       );
+  Future<String?> captureSignOutRegistration(String device) =>
+      _c.invokeMethod<String>('captureRegistrationForSignOut', {
+        'device': device,
+      });
+
+  Future<bool> isSignOutRegistrationCurrent(String ticket) async =>
+      await _c.invokeMethod<bool>('isSignOutRegistrationCurrent', {
+        'ticket': ticket,
+      }) ==
+      true;
+
+  Future<bool> nativeSignOutPending() async {
+    final pending = await _c.invokeMethod<bool>('nativeSignOutPending');
+    if (pending == null) throw const NativeAuthException('keystore');
+    return pending;
+  }
+
+  Future<bool> beginExactNativeSignOut(String ticket) async {
+    final accepted = await _c.invokeMethod<bool>('beginExactNativeSignOut', {
+      'ticket': ticket,
+    });
+    if (accepted == null) throw const NativeAuthException('keystore');
+    return accepted;
+  }
+
+  Future<bool> finishExactNativeSignOut(String ticket) async =>
+      await _c.invokeMethod<bool>('finishExactNativeSignOut', {
+        'ticket': ticket,
+      }) ==
+      true;
+
+  Future<bool> retireSignOutRegistration(String ticket) async =>
+      await _c.invokeMethod<String>('retireRegistrationAfterReceipt', {
+        'ticket': ticket,
+      }) ==
+      'retired';
+
   Future<String> readLogoutCredentialFingerprint(String device) =>
       _guard(() async {
         final result = await _c.invokeMethod<String>(
