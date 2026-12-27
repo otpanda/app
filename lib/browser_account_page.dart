@@ -44,6 +44,7 @@ import 'source_settings.dart';
 import 'tile_display_preference.dart';
 import 'tile_display_store.dart';
 import 'about_page.dart';
+import 'recently_deleted.dart';
 import 'auth_entry.dart';
 import 'phone_signin_requester_page.dart';
 import 'product_shell.dart';
@@ -3760,6 +3761,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.display: DisplaySettings(
                       preference: tileDisplay,
                     ),
+                    // Only where the client can actually list and restore. The hub
+                    // builds its list from this map, so a client that cannot restore
+                    // gets no row at all rather than a dead one.
+                    if (bridge is EntryBinBridge)
+                      SettingsCategory.recentlyDeleted: RecentlyDeletedPage(
+                        bridge: bridge as EntryBinBridge,
+                        onRestored: () => unawaited(workspace.refresh()),
+                      ),
                     SettingsCategory.about: const AboutPage(),
                     if (showSharingSettings)
                       SettingsCategory.sharing: offline

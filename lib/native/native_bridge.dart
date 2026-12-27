@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import '../browser_session_contract.dart';
+import '../recently_deleted.dart';
 import '../offline_totp/seed_sync_http.dart'
     show seedSyncPullBase, seedSyncPullRequestAllowed;
 import '../offline_totp/seed_sync_channel.dart' show SeedDisableNotice;
@@ -71,6 +72,7 @@ typedef LocalWorkspaceLease = ({
 
 class NativeSessionBridge
     implements
+        EntryBinBridge,
         UnsyncedWorkBridge,
         BrowserSessionBridge,
         SuccessorSnapshotReadBridge,
@@ -974,6 +976,48 @@ class NativeSessionBridge
         throw StateError('Not confirmed');
       }
     }
+  }
+
+  /// Recently deleted: what the server still holds for this owner. The 48-hour
+  /// window and the countdown both come from the server's own timestamps.
+  @override
+  Future<List<DeletedEntry>> fetchDeletedEntries() async {
+    final r = await _call('POST', '/v1/manage/entry/bin', body: '{}');
+    // The server caps the bin at 500 rows; 512 KiB leaves room for that without
+    // turning a large bin into a failed load.
+    if (r.status != 200 || r.body.length > 524288) {
+      throw StateError('Not available');
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(r.body);
+    } on FormatException {
+      throw StateError('Not available');
+    }
+    final raw = decoded is Map ? decoded['entries'] : null;
+    if (raw is! List) throw StateError('Not available');
+    return [for (final item in raw) ?DeletedEntry.fromJson(item)];
+  }
+
+  /// Puts a deleted entry back. A 200 alone is not enough: the body has to say
+  /// the entry is live again, so a refusal is never shown as a restore.
+  @override
+  Future<void> restoreEntry(String entryId) async {
+    final r = await _call(
+      'POST',
+      '/v1/manage/entry/restore',
+      body: jsonEncode({'entryId': entryId}),
+    );
+    var ok = false;
+    if (r.status == 200 && r.body.length <= 1024) {
+      try {
+        final v = jsonDecode(r.body);
+        ok = v is Map && v['ok'] == true;
+      } on FormatException {
+        ok = false;
+      }
+    }
+    if (!ok) throw StateError('Not confirmed');
   }
 
   /// Confirms a queued deletion with the server. The status alone is not

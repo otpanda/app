@@ -65,6 +65,12 @@ enum SettingsCategory {
     'Authenticator import and export',
     Icons.import_export,
   ),
+  recentlyDeleted(
+    'settings/recently-deleted',
+    'Recently deleted',
+    'Restore something you deleted',
+    Icons.restore_from_trash,
+  ),
   about(
     'settings/about',
     'About',
