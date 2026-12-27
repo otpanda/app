@@ -1475,7 +1475,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       used = true;
       try {
         if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
-        final result = _protectedLogoutActive
+        // The protected journal path needs a mounted workspace scope: without
+        // one there is no workspace registration to retire, and the protected
+        // path would return unconfirmed without ever reaching the server. A
+        // regular Android install with no offline workspace keeps the ordinary
+        // sign-out, exactly as it did before the protected path became live.
+        final result = _protectedLogoutActive && scope != null
             ? await _protectedSettingsSignOut(
                 scope,
                 session.deviceId,
