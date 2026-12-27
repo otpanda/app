@@ -642,8 +642,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       _settingsProviders.read(settingsProfile.notifier);
   AccountProfileView get _profileView =>
       _settingsProviders.read(settingsProfile);
-  Map<String, dynamic>? get overview => _profileView.overview;
-  set overview(Map<String, dynamic>? value) => _settingsProfile.overview(value);
+  AccountOverview? get overview => _profileView.overview;
+  set overview(AccountOverview? value) => _settingsProfile.overview(value);
   Map<String, dynamic>? get securityInfo => _securityView.status;
 
   // Display-only positions belong to the account host's scoped provider.
@@ -1600,7 +1600,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       // The account overview owns whether Google is connected. The notice
       // only reports, so it never claims more than the overview shows.
       'connected' =>
-        overview?['google'] == true
+        overview?.google == true
             // The Passkeys screen has nothing to do with Google.
             ? (passkeysOpen ? '' : 'Google connected.')
             : 'Could not confirm that Google is connected. Check below.',
@@ -1638,12 +1638,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       if (overview != null) overviewStale = true;
       return;
     }
-    final v = jsonDecode(info.body);
-    if (v is Map<String, dynamic> &&
-        v['email'] is String &&
-        v['passkeys'] is int &&
-        v['google'] is bool &&
-        v['recoveryDevices'] is int) {
+    final v = parseAccountOverview(jsonDecode(info.body));
+    if (v != null) {
       overview = v;
       overviewStale = false;
       overviewFetchedAt = DateTime.now();
@@ -1655,9 +1651,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         (bridge as ProfileCacheBridge).profileWrite(
           owner,
           key,
-          v['email'] as String,
-          v['picture'] is String ? v['picture'] as String : null,
-          name: v['name'] is String ? v['name'] as String : null,
+          v.email,
+          v.picture,
+          name: v.name,
         );
       }
     } else if (overview != null) {
@@ -1989,8 +1985,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       return;
     }
     try {
+      // Profile and host phase changes already schedule the frame.
       await fetchOverview(revision);
-      if (mounted) setState(() {});
     } catch (_) {
       // Keep the last view; the next hint or entry retries.
     }
@@ -2966,7 +2962,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       settingsCard(title, children);
 
   bool get _canFirstPasskey =>
-      overview?['passkeys'] == 0 &&
+      overview?.passkeys == 0 &&
       bridge is FirstPasskeyBridge &&
       (bridge as FirstPasskeyBridge).firstPasskeyAvailable;
 
@@ -2980,8 +2976,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   });
 
   bool get _hasPasskey {
-    final n = overview?['passkeys'];
-    return n is int && n >= 1;
+    final n = overview?.passkeys;
+    return n != null && n >= 1;
   }
 
   SignInMethodCapabilities _signInCapabilities(
@@ -2989,10 +2985,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     AccountProfileView profile,
   ) {
     final o = profile.overview;
-    final google = o?['google'] == true;
+    final google = o?.google == true;
     return (
       firstPasskey:
-          o?['passkeys'] == 0 &&
+          o?.passkeys == 0 &&
           host is FirstPasskeyBridge &&
           (host as FirstPasskeyBridge).firstPasskeyAvailable,
       additionalPasskey: host is AdditionalPasskeyBridge,
@@ -3009,8 +3005,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   Future<void> disconnectGoogle() async {
-    final passkeys = overview?['passkeys'];
-    if (passkeys is! int) return;
+    final passkeys = overview?.passkeys;
+    if (passkeys == null) return;
     // Never offered without a passkey (the button is disabled); a stale tap
     // does nothing either. The server enforces the same rule.
     if (passkeys < 1) return;
@@ -3053,7 +3049,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     if (refused) {
       // A refusal is generic (a cancelled passkey check, a stale change, or
       // nothing left to disconnect). The fresh account state says which.
-      result = overview?['google'] != true
+      result = overview?.google != true
           ? 'Google is already disconnected.'
           : !_hasPasskey
           ? 'Add a passkey first, then you can disconnect Google.'
@@ -3637,16 +3633,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.transfer,
                   },
                   footer: settingsFooter(),
-                  email: overview?['email'] as String? ?? cachedProfile?.email,
-                  name: overview?['name'] as String? ?? cachedProfile?.name,
+                  email: overview?.email ?? cachedProfile?.email,
+                  name: overview?.name ?? cachedProfile?.name,
                   emailLoading:
                       overview == null &&
                       cachedProfile == null &&
                       (busy || profile.loading),
                   googlePicture: overview != null
-                      ? (overview['picture'] is String
-                            ? overview['picture'] as String
-                            : null)
+                      ? overview.picture
                       : cachedProfile?.picture,
                   selected: settingsCategory,
                   onSelect: (c) {
@@ -3763,6 +3757,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     final hostView = _hostView;
     final routeView = _routeView;
     final profileView = _profileView;
+    final accountOverview = profileView.overview;
     final organizationView = _organizationView;
     // View-only lost-access routes. They work signed out and carry nothing
     // but the step: every send, verify and finish stays an explicit button
@@ -3934,13 +3929,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             saveOrganization(editing, pinIntent: intent),
         saveOrganizationQuietly: saveOrganizationQuietly,
         tileDisplayPreference: tileDisplay,
-        profileEmail:
-            profileView.overview?['email'] as String? ??
-            profileView.cached?.email,
-        profilePicture: profileView.overview != null
-            ? (profileView.overview!['picture'] is String
-                  ? profileView.overview!['picture'] as String
-                  : null)
+        profileEmail: accountOverview?.email ?? profileView.cached?.email,
+        profilePicture: accountOverview != null
+            ? accountOverview.picture
             : profileView.cached?.picture,
         assignmentEnabled: widget.assignmentEnabled,
         entryEditEnabled: widget.entryEditEnabled,
