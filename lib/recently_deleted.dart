@@ -170,14 +170,11 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
     }
   }
 
-  Widget _message(BuildContext context, String text, {Widget? action}) => Padding(
+  Widget _message(BuildContext context, String text) => Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(text, textAlign: TextAlign.center),
-            if (action != null) ...[const SizedBox(height: 12), action],
-          ],
+          children: [Text(text, textAlign: TextAlign.center)],
         ),
       );
 

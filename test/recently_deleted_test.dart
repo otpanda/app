@@ -125,7 +125,10 @@ void main() {
     );
     bin.failRead = false;
     bin.entries = [_entry('e1', label: 'Work')];
-    await tester.tap(find.text('Try again'));
+    await tester.tap(find.descendant(
+      of: find.byKey(const Key('recently-deleted-error')),
+      matching: find.text('Try again'),
+    ));
     await tester.pumpAndSettle();
     expect(find.text('Work'), findsOneWidget);
   });
