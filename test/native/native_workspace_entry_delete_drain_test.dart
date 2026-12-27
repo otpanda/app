@@ -20,6 +20,7 @@ void main() {
     required WorkspaceMetadataRequest request,
     bool withPendingAdd = false,
     bool Function()? unlocked,
+    List<Duration>? retryDelays,
   }) async {
     final dir = Directory.systemTemp.createTempSync('entry-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -28,6 +29,7 @@ void main() {
       runtime: runtime,
       request: request,
       upload: (path, body) async => (status: 200, body: null),
+      retryDelays: retryDelays,
     )..onOrganizationRollback = (_) {};
     addTearDown(mount.dispose);
     addTearDown(runtime.dispose);
@@ -490,6 +492,32 @@ void main() {
     mount.connectionRestored();
     await settle();
     expect(sent, 1, reason: 'the next admission after the queue is ready sends it');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  // #719: a pass that cannot send anything must keep trying on its own. The
+  // real case: a delete attempted while the session was paused got 503, kept its
+  // record, and nothing ever asked again while the app stayed open.
+  test('a delete the server cannot take is retried without another trigger', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    var attempts = 0;
+    mount.deleteRemote = (_) async {
+      attempts++;
+      return attempts < 3
+          ? (status: 503, ok: false)
+          : (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    // Nothing calls connectionRestored() or nudge() from here: only the mount's
+    // own retry can make this happen.
+    for (var i = 0; i < 200; i++) {
+      if (runtime.entryDeletes!.pending().isEmpty) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThanOrEqualTo(3));
     expect(runtime.entryDeletes!.pending(), isEmpty);
   });
 }
