@@ -976,18 +976,27 @@ class NativeSessionBridge
     }
   }
 
-  /// Confirms a queued deletion with the server and returns its status, or 0
-  /// when the server could not be reached.
-  Future<int> deleteEntryRemote(String entryId) async {
+  /// Confirms a queued deletion with the server. The status alone is not
+  /// enough: a 200 has to carry `{ok:true}` before the record is cleared.
+  Future<({int status, bool ok})> deleteEntryRemote(String entryId) async {
     try {
       final r = await _call(
         'POST',
         '/v1/manage/entry/delete',
         body: jsonEncode({'entryId': entryId}),
       );
-      return r.status;
+      var ok = false;
+      if (r.status == 200 && r.body.length <= 1024) {
+        try {
+          final v = jsonDecode(r.body);
+          ok = v is Map && v['ok'] == true;
+        } on FormatException {
+          ok = false;
+        }
+      }
+      return (status: r.status, ok: ok);
     } catch (_) {
-      return 0;
+      return (status: 0, ok: false);
     }
   }
 

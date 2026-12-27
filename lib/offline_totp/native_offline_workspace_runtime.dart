@@ -196,10 +196,56 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     notifyListeners();
   }
 
-  NativeWorkspaceSnapshot? get snapshot =>
-      phase == NativeOfflineWorkspacePhase.ready && _unlocked?.call() == true
-      ? _snapshot
-      : null;
+  NativeWorkspaceSnapshot? get snapshot {
+    if (phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return null;
+    }
+    final saved = _snapshot;
+    if (saved == null) return null;
+    final hidden = _hiddenByDelete;
+    if (hidden.isEmpty || !saved.entries.any((e) => hidden.contains(e.id))) {
+      return saved;
+    }
+    // A queued deletion hides its entry and codes at presentation. The stored
+    // snapshot keeps them, so dropping the record brings the entry back without
+    // a rebuild or a server round trip.
+    return NativeWorkspaceSnapshot(
+      ownerId: saved.ownerId,
+      installId: saved.installId,
+      epoch: saved.epoch,
+      savedAtMs: saved.savedAtMs,
+      entries: saved.entries.where((e) => !hidden.contains(e.id)),
+      codes: saved.codes.where((c) => !hidden.contains(c.entryId)),
+      sources: saved.sources,
+      unassigned: saved.unassigned,
+    );
+  }
+
+  Set<String>? _hiddenEntries;
+
+  /// Recomputes the entries hidden by a queued deletion. Call after a record is
+  /// written, confirmed or dropped.
+  void invalidateDeleteProjection() {
+    _hiddenEntries = null;
+    notifyListeners();
+  }
+
+  Set<String> get _hiddenByDelete {
+    final cached = _hiddenEntries;
+    if (cached != null) return cached;
+    Set<String> hidden;
+    try {
+      hidden = {
+        for (final record
+            in entryDeletes?.pending() ?? const <PendingEntryDelete>[])
+          record.entryId,
+      };
+    } catch (_) {
+      hidden = const <String>{};
+    }
+    return _hiddenEntries = hidden;
+  }
 
   // This exposes no rows and does not authorize a database or custody read.
   // A native host can use it to retain an already verified display.

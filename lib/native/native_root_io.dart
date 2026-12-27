@@ -2160,6 +2160,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.offlineOrganizationSave = workspaceSync.saveOrganizationOffline;
     workspaceSync.onOrganizationRollback = (count) =>
         _organizationRollbacks.value += count;
+    // A queued deletion the server refused is a lost offline change like any
+    // other: it uses the same warning surface, and the entry comes back.
+    workspaceSync.onDeleteDropped = (_) => _organizationRollbacks.value += 1;
     workspaceSync.onOrganizationReconciled = (body) {
       final scope = workspace.scope;
       if (mounted &&

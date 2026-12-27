@@ -191,44 +191,46 @@ final class NativeWorkspaceSyncMount {
           snap = runtime.snapshot,
           deletes = runtime.entryDeletes;
       if (store == null || snap == null || deletes == null) return false;
-      final incarnation = store.incarnations()[entryId];
-      if (incarnation == null) return false;
       final index = snap.entries.indexWhere((e) => e.id == entryId);
       if (index < 0 || !snap.entries[index].manage) return false;
+      // An entry added offline and not uploaded yet never reached the server, so
+      // there is nothing there to delete: drop the pending add instead.
+      if (runtime.pendingAddIds.contains(entryId)) {
+        final entries = [...snap.entries]..removeAt(index);
+        runtime.pendingAdds?.remove([entryId]);
+        runtime.adoptLocalSnapshot(
+          NativeWorkspaceSnapshot(
+            ownerId: snap.ownerId,
+            installId: snap.installId,
+            epoch: snap.epoch,
+            savedAtMs: snap.savedAtMs,
+            entries: entries,
+            codes: snap.codes.where((c) => c.entryId != entryId),
+            sources: snap.sources,
+            unassigned: snap.unassigned,
+          ),
+        );
+        return true;
+      }
+      final incarnation = store.incarnations()[entryId];
+      if (incarnation == null) return false;
       final random = Random.secure();
       final op = [
         for (var i = 0; i < 16; i++)
           random.nextInt(256).toRadixString(16).padLeft(2, '0'),
       ].join();
-      final entries = [...snap.entries]..removeAt(index);
-      final next = NativeWorkspaceSnapshot(
-        ownerId: snap.ownerId,
-        installId: snap.installId,
-        epoch: snap.epoch,
-        savedAtMs: snap.savedAtMs,
-        entries: entries,
-        codes: snap.codes.where((c) => c.entryId != entryId),
-        sources: snap.sources,
-        unassigned: snap.unassigned,
-      );
-      var queued = false;
-      store.applyLocal(
-        next,
-        const [],
-        alsoInTransaction: () {
-          queued = deletes.queueWithin(
-            entryId: entryId,
-            incarnation: incarnation,
-            stamp: EditStamp(
-              DateTime.now().millisecondsSinceEpoch,
-              snap.installId,
-              op,
-            ),
-          );
-        },
+      final queued = deletes.queue(
+        entryId: entryId,
+        incarnation: incarnation,
+        stamp: EditStamp(
+          DateTime.now().millisecondsSinceEpoch,
+          snap.installId,
+          op,
+        ),
       );
       if (!queued) return false;
-      runtime.adoptLocalSnapshot(next);
+      // The stored snapshot keeps the entry; the projection hides it from here.
+      runtime.invalidateDeleteProjection();
       nudge();
       return true;
     } catch (_) {
@@ -644,34 +646,46 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
-  /// Confirms a queued deletion with the server. Returns the HTTP status, or 0
-  /// when the server could not be reached. Null in builds without a bridge.
-  Future<int> Function(String entryId)? deleteRemote;
+  /// Confirms a queued deletion with the server. Returns the HTTP status and
+  /// whether the body confirmed it, or status 0 when the server could not be
+  /// reached. Null in builds without a bridge.
+  Future<({int status, bool ok})> Function(String entryId)? deleteRemote;
 
   /// Replays queued deletions. A confirmed delete clears its record; a 404 also
   /// confirms it because the owner delete is not idempotent; a 400 drops the
-  /// record and warns, because retrying cannot help; anything else keeps the
-  /// record and the entry hidden for the next pass.
+  /// record and warns, because retrying cannot help; a record whose entry no
+  /// longer exists, or now carries a different incarnation, is dropped so a
+  /// recreated key is never deleted by a stale intent. Anything else keeps the
+  /// record and moves on to the next one.
   Future<void> _drainDeletes(bool Function() allowed) async {
     final deletes = runtime.entryDeletes;
     final remote = deleteRemote;
     if (deletes == null || remote == null) return;
+    var changed = false;
     for (final record in deletes.pending()) {
-      if (!allowed() || _logoutSuspended) return;
-      final status = await remote(record.entryId);
-      if (status == 200 || status == 404) {
+      if (!allowed() || _logoutSuspended) break;
+      final current = runtime.syncStore?.incarnations()[record.entryId];
+      if (current != record.incarnation) {
         deletes.clear(record.entryId);
+        changed = true;
         continue;
       }
-      if (status == 400) {
+      final reply = await remote(record.entryId);
+      if ((reply.status == 200 && reply.ok) || reply.status == 404) {
         deletes.clear(record.entryId);
+        changed = true;
+        continue;
+      }
+      if (reply.status == 400) {
+        deletes.clear(record.entryId);
+        changed = true;
         onDeleteDropped?.call(record.entryId);
         continue;
       }
-      // 401, 429, 5xx and an unreachable server all keep the record: the next
-      // pass retries it, and the entry stays hidden in the meantime.
-      return;
+      // 401, 429, 5xx and an unreachable server keep this record for the next
+      // pass, and the remaining records still get their turn.
     }
+    if (changed) runtime.invalidateDeleteProjection();
   }
 
   /// Called when a queued deletion was dropped because the server refused it.
