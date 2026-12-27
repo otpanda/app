@@ -7,6 +7,7 @@ import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/google_link.dart';
+import 'package:otpanda_client/settings_hub.dart';
 
 import 'browser_account_test.dart' show Bridge;
 
@@ -93,11 +94,15 @@ class SignInMethodsBridge extends ActionSecurityBridge
     implements GoogleConnectBridge, GoogleLinkBridge {
   int passkeyCount = 0;
   bool linked = true;
+  Object? overviewName, overviewPicture;
+  SessionResponse? overviewResponse;
 
   @override
   Future<SessionResponse> read(String path) async {
     if (path == '/v1/manage/account') {
       overviewReads++;
+      final response = overviewResponse;
+      if (response != null) return response;
       return SessionResponse(
         200,
         jsonEncode({
@@ -105,6 +110,8 @@ class SignInMethodsBridge extends ActionSecurityBridge
           'passkeys': passkeyCount,
           'google': linked,
           'recoveryDevices': 0,
+          'name': overviewName,
+          'picture': overviewPicture,
         }),
       );
     }
@@ -156,6 +163,107 @@ Future<void> open(
 }
 
 void main() {
+  testWidgets('equal quiet account overview does not rebuild Settings', (
+    t,
+  ) async {
+    final b = SignInMethodsBridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..passkeyCount = 1
+      ..overviewName = 'Fixture Name';
+    await open(t, b);
+    final hub = find.byType(SettingsHub);
+    final before = t.widget<SettingsHub>(hub);
+    final reads = b.overviewReads;
+    final dynamic state = t.state(find.byType(BrowserAccountPage));
+    await (state.refreshOverviewQuietly() as Future<void>);
+    await t.pumpAndSettle();
+    expect(b.overviewReads, reads + 1);
+    expect(t.widget<SettingsHub>(hub), same(before));
+    b.overviewName = 'Updated Fixture';
+    await (state.refreshOverviewQuietly() as Future<void>);
+    await t.pumpAndSettle();
+    expect(t.widget<SettingsHub>(hub).name, 'Updated Fixture');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('malformed optional profile fields do not break Settings', (
+    t,
+  ) async {
+    final b = SignInMethodsBridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..passkeyCount = 1;
+    await open(t, b);
+    b.overviewName = 17;
+    b.overviewPicture = {'unexpected': true};
+    final dynamic state = t.state(find.byType(BrowserAccountPage));
+    await (state.refreshOverviewQuietly() as Future<void>);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final hub = t.widget<SettingsHub>(find.byType(SettingsHub));
+    expect(hub.email, 'fixture@example.test');
+    expect(hub.name, isNull);
+    expect(hub.googlePicture, isNull);
+    expect(find.text('1 registered'), findsOneWidget);
+    expect(find.text('Connected'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('quiet overview keeps stale data then marks it fresh again', (
+    t,
+  ) async {
+    final b = SignInMethodsBridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..passkeyCount = 1;
+    await open(t, b);
+    final dynamic state = t.state(find.byType(BrowserAccountPage));
+    final stale = find.byKey(const Key('overview-stale'));
+    expect(stale, findsNothing);
+
+    b.overviewResponse = SessionResponse(
+      200,
+      jsonEncode({
+        'email': 'not-the-current-view@example.test',
+        'passkeys': '1',
+        'google': false,
+        'recoveryDevices': 0,
+      }),
+    );
+    await (state.refreshOverviewQuietly() as Future<void>);
+    await t.pumpAndSettle();
+    expect(stale, findsOneWidget);
+    expect(
+      t.widget<SettingsHub>(find.byType(SettingsHub)).email,
+      'fixture@example.test',
+    );
+    expect(find.text('1 registered'), findsOneWidget);
+    expect(find.text('Connected'), findsOneWidget);
+
+    b.overviewResponse = null;
+    await (state.refreshOverviewQuietly() as Future<void>);
+    await t.pumpAndSettle();
+    expect(stale, findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('quiet overview expiration replaces mounted Settings', (t) async {
+    final b = SignInMethodsBridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..passkeyCount = 1;
+    await open(t, b);
+    expect(find.byType(SettingsHub), findsOneWidget);
+    final dynamic state = t.state(find.byType(BrowserAccountPage));
+    b.overviewResponse = SessionResponse(401, '{}');
+    await (state.refreshOverviewQuietly() as Future<void>);
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsHub), findsNothing);
+    expect(find.text('Browser access expired. Sign in again.'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('quiet read updates mounted Google and passkey presentation', (
     t,
   ) async {

@@ -2,10 +2,44 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../profile_cache.dart';
 
-/// Presentation only. Persistent profile cache and validation stay with the
-/// host and its existing sign-in fences.
+/// An accepted account read. Only typed fields cross into presentation.
+typedef AccountOverview = ({
+  String email,
+  int passkeys,
+  bool google,
+  int recoveryDevices,
+  String? name,
+  String? picture,
+});
+
+AccountOverview? parseAccountOverview(Object? response) {
+  if (response case {
+    'email': final String email,
+    'passkeys': final int passkeys,
+    'google': final bool google,
+    'recoveryDevices': final int recoveryDevices,
+  }) {
+    return (
+      email: email,
+      passkeys: passkeys,
+      google: google,
+      recoveryDevices: recoveryDevices,
+      name: switch (response['name']) {
+        final String value => value,
+        _ => null,
+      },
+      picture: switch (response['picture']) {
+        final String value => value,
+        _ => null,
+      },
+    );
+  }
+  return null;
+}
+
+/// Presentation only. Cache writes and session fences remain with the host.
 typedef AccountProfileView = ({
-  Map<String, dynamic>? overview,
+  AccountOverview? overview,
   CachedProfile? cached,
   bool loading,
   bool stale,
@@ -20,8 +54,8 @@ final class SettingsProfile extends Notifier<AccountProfileView> {
   AccountProfileView build() =>
       (overview: null, cached: null, loading: false, stale: false);
 
-  void overview(Map<String, dynamic>? value) => state = (
-    overview: value == null ? null : Map.unmodifiable(value),
+  void overview(AccountOverview? value) => state = (
+    overview: value,
     cached: state.cached,
     loading: state.loading,
     stale: state.stale,
@@ -72,8 +106,8 @@ typedef SignInMethodsView = ({
 final settingsSignInMethods = Provider.autoDispose
     .family<SignInMethodsView, SignInMethodCapabilities>((ref, capabilities) {
       final overview = ref.watch(settingsProfile.select((v) => v.overview));
-      final count = overview?['passkeys'] as int?;
-      final google = overview?['google'] == true;
+      final count = overview?.passkeys;
+      final google = overview?.google == true;
       return (
         loading: overview == null,
         passkeyCount: count,
