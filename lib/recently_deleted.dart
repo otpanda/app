@@ -15,11 +15,18 @@ class DeletedEntry {
   final DateTime deletedAt;
   final DateTime expiresAt;
 
+  /// True while the deletion is still queued on this device and has not
+  /// reached the server (app#715). Such a row has no server countdown: it is
+  /// waiting for the next sync, and restoring it only has to drop the queued
+  /// delete.
+  final bool pendingSync;
+
   const DeletedEntry({
     required this.id,
     required this.label,
     required this.deletedAt,
     required this.expiresAt,
+    this.pendingSync = false,
   });
 
   /// `deletedAt` and `expiresAt` arrive as epoch milliseconds, matching the
@@ -46,10 +53,27 @@ class DeletedEntry {
   }
 }
 
+/// What the page has to show, and whether the server list was actually read.
+///
+/// A device that cannot reach the server still knows about its own queued
+/// deletions, so being offline is not the same as a failed read (app#715): the
+/// page shows the rows it has and says the server list was not reached, instead
+/// of claiming nothing is waiting or showing the error card.
+@immutable
+class DeletedEntries {
+  final List<DeletedEntry> rows;
+
+  /// True when the server's bin could not be read on this attempt. The rows
+  /// then come from this device alone.
+  final bool serverUnavailable;
+
+  const DeletedEntries(this.rows, {this.serverUnavailable = false});
+}
+
 /// Separate on purpose, like delete and removal: the Recently deleted page is
 /// offered only where the bridge can actually list and restore.
 abstract interface class EntryBinBridge {
-  Future<List<DeletedEntry>> fetchDeletedEntries();
+  Future<DeletedEntries> fetchDeletedEntries();
   Future<void> restoreEntry(String entryId);
 }
 
@@ -101,6 +125,10 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
   String? _restoreError;
   bool _loading = true;
 
+  /// The server's bin could not be read on the last load. The rows shown are
+  /// then what this device knows, not what the server holds.
+  bool _serverUnavailable = false;
+
   @override
   void initState() {
     super.initState();
@@ -127,10 +155,11 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
       _loadError = null;
     });
     try {
-      final entries = await widget.bridge.fetchDeletedEntries();
+      final result = await widget.bridge.fetchDeletedEntries();
       if (!mounted) return;
       setState(() {
-        _entries = entries;
+        _entries = result.rows;
+        _serverUnavailable = result.serverUnavailable;
         _loading = false;
       });
     } catch (_) {
@@ -184,7 +213,9 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
     final entries = _entries ?? const <DeletedEntry>[];
     final visible = [
       for (final entry in entries)
-        if (entry.expiresAt.isAfter(now)) entry,
+        // A queued deletion has no server window yet, so it never expires here:
+        // it waits until it syncs, and until then it stays restorable offline.
+        if (entry.pendingSync || entry.expiresAt.isAfter(now)) entry,
     ];
     return Card(
       elevation: 0,
@@ -206,6 +237,20 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
                 dismiss: OtpNoticeDismiss.persistent,
               ),
             ),
+          if (_serverUnavailable && !_loading)
+            // Being offline is not a failure here: this device still knows what
+            // it deleted itself, so it says so plainly instead of showing the
+            // error card (app#715).
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: OtpNotice(
+                key: const Key('recently-deleted-offline'),
+                message:
+                    'No connection. Showing what this device knows; the rest '
+                    'appears when it reconnects.',
+                dismiss: OtpNoticeDismiss.persistent,
+              ),
+            ),
           if (_loading)
             _message(context, 'Loading what you deleted...')
           else if (_loadError != null)
@@ -224,7 +269,10 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
           else if (visible.isEmpty)
             _message(
               context,
-              'Nothing is waiting. Deleted entries stay here for 48 hours.',
+              _serverUnavailable
+                  ? 'Nothing is waiting on this device.'
+                  : 'Nothing is waiting. Deleted entries stay here for 48 '
+                        'hours.',
             )
           else
             for (final entry in visible)
@@ -233,17 +281,24 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
                 title: Text(
                   entry.label.trim().isEmpty ? 'Untitled entry' : entry.label,
                 ),
-                subtitle: Text(remainingText(entry.expiresAt, now)),
-                trailing: TextButton(
+                subtitle: Text(
+                  entry.pendingSync
+                      ? 'Waiting to sync'
+                      : remainingText(entry.expiresAt, now),
+                ),
+                trailing: TextButton.icon(
                   key: Key('recently-deleted-restore-${entry.id}'),
                   onPressed: _busy == null ? () => _restore(entry) : null,
-                  child: _busy == entry.id
+                  // An undo arrow, because restoring puts the entry back where it
+                  // was rather than opening something new.
+                  icon: _busy == entry.id
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Restore'),
+                      : const Icon(Icons.undo, size: 18),
+                  label: const Text('Restore'),
                 ),
               ),
         ],

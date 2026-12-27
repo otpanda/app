@@ -654,10 +654,42 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Restores an entry whose deletion is still queued on this device: the
+  /// record is marked as a restore the owner asked for and the projection brings
+  /// the entry back at once, with no network.
+  ///
+  /// The record is kept rather than dropped, because it is the only durable
+  /// proof that the delete might already have left the device. The drain
+  /// resolves it: a delete that never went is dropped, and one that did is undone
+  /// on the server (app#715, app#718 review). Returns false when there is no
+  /// queued delete for this entry, so the caller falls back to the server route.
+  bool restoreQueuedDelete(String entryId) {
+    if (_logoutSuspended || !runtime.canPresentOrEdit) return false;
+    try {
+      final deletes = runtime.entryDeletes;
+      if (deletes == null) return false;
+      if (deletes.forEntry(entryId) == null) return false;
+      if (!deletes.setRestoreRequested(entryId)) return false;
+      runtime.invalidateDeleteProjection();
+      unawaited(runtime.refreshLocalCodes());
+      nudge();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Confirms a queued deletion with the server. Returns the HTTP status and
   /// whether the body confirmed it, or status 0 when the server could not be
   /// reached. Null in builds without a bridge.
   Future<({int status, bool ok})> Function(String entryId)? deleteRemote;
+
+  /// Undoes a deletion on the server. Used when the owner restores an entry
+  /// while its queued delete was already on its way (app#715). The status is
+  /// kept because 404 means there is nothing to undo (the delete never reached
+  /// the server) while a network failure or a 5xx has to be retried. Null in
+  /// builds without a bridge.
+  Future<({int status, bool ok})> Function(String entryId)? restoreRemote;
 
   /// Replays queued deletions. A confirmed delete clears its record; a 404 also
   /// confirms it because the owner delete is not idempotent; a 400 drops the
@@ -672,6 +704,27 @@ final class NativeWorkspaceSyncMount {
     var changed = false;
     for (final record in deletes.pending()) {
       if (!allowed() || _logoutSuspended) break;
+      // The owner asked for this entry back. The delete may or may not have been
+      // sent, so the server is asked to restore either way: a live entry comes
+      // back as restored:false, a binned one is brought back, and a 404 means
+      // there was nothing to undo. Only a failure to reach the server keeps the
+      // record for the next pass, so a crash or a refusal cannot strand it.
+      if (record.restoreRequested) {
+        final undo = restoreRemote;
+        if (undo == null) break;
+        final reply = await undo(record.entryId);
+        if (reply.ok || reply.status == 404) {
+          // Re-read: the owner may have deleted the entry again while the undo
+          // was in flight, which clears the mark. That new delete must stand, so
+          // the record is only dropped when nothing asked to keep it.
+          final after = deletes.forEntry(record.entryId);
+          if (after == null || after.restoreRequested) {
+            deletes.clear(record.entryId);
+            changed = true;
+          }
+        }
+        continue;
+      }
       final store = runtime.syncStore;
       // An unreadable store proves nothing about the entry, so the pass stops
       // and every record stays. Only a readable store can drop one.
@@ -690,7 +743,24 @@ final class NativeWorkspaceSyncMount {
       }
       final reply = await remote(record.entryId);
       if ((reply.status == 200 && reply.ok) || reply.status == 404) {
-        deletes.clear(record.entryId);
+        // A restore that landed while this delete was in flight must win: the
+        // record is re-read, and if it now asks for a restore the server has to
+        // undo the delete it just confirmed.
+        final after = deletes.forEntry(record.entryId);
+        if (after != null && after.restoreRequested) {
+          final undo = restoreRemote;
+          final undoReply = undo == null
+              ? null
+              : await undo(record.entryId);
+          if (undoReply != null && (undoReply.ok || undoReply.status == 404)) {
+            final latest = deletes.forEntry(record.entryId);
+            if (latest == null || latest.restoreRequested) {
+              deletes.clear(record.entryId);
+            }
+          }
+        } else {
+          deletes.clear(record.entryId);
+        }
         changed = true;
         continue;
       }

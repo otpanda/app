@@ -12,6 +12,7 @@ import 'package:otpanda_client/native/native_session.dart';
 import 'package:otpanda_client/session_contract.dart';
 import 'package:otpanda_client/main_page_batch.dart';
 import 'package:otpanda_client/totp_batch_contract.dart';
+import 'package:otpanda_client/recently_deleted.dart';
 
 class _Ks implements NativeKeystore {
   @override
@@ -1076,6 +1077,54 @@ void main() {
     expect(got, ['connect']);
     b.disposeRealtime();
   });
+
+  // #715 / #718 review: the real bridge, not a fake, decides what Recently
+  // deleted shows. A queued delete the server already lists is shown once, and a
+  // refused or failed bin read still shows what this device knows.
+  test('the bin merges queued deletes once and keeps them when the read fails', () async {
+    final c = await signedIn();
+    var binStatus = 200;
+    final bridge = NativeSessionBridge(c, (m, p, {body, query, required bearer}) async {
+      if (p == '/v1/manage/entry/bin') {
+        if (binStatus != 200) return SessionResponse(binStatus, '{}');
+        return SessionResponse(200, jsonEncode({
+          'entries': [
+            {'entryId': 'own', 'label': 'Mail', 'deletedAt': 1000, 'expiresAt': 2000},
+          ],
+        }));
+      }
+      return SessionResponse(200, '{"ok":true}');
+    });
+    DeletedEntry queued(String id) => DeletedEntry(
+      id: id,
+      label: 'Queued',
+      deletedAt: DateTime.fromMillisecondsSinceEpoch(1000, isUtc: true),
+      expiresAt: DateTime.fromMillisecondsSinceEpoch(1000, isUtc: true),
+      pendingSync: true,
+    );
+    bridge.queuedDeletes = () => [queued('own'), queued('q2')];
+
+    var result = await bridge.fetchDeletedEntries();
+    expect(result.serverUnavailable, isFalse);
+    expect(result.rows.map((e) => e.id).toList(), ['q2', 'own'],
+        reason: 'own is queued and on the server: it is listed once, from the server');
+    expect(result.rows.last.pendingSync, isFalse);
+
+    for (final status in [500, 401, 429]) {
+      binStatus = status;
+      result = await bridge.fetchDeletedEntries();
+      expect(result.serverUnavailable, isTrue, reason: 'status $status');
+      expect(result.rows.map((e) => e.id).toList(), ['own', 'q2'],
+          reason: 'the queued rows survive a failed read at status $status');
+      expect(result.rows.every((e) => e.pendingSync), isTrue);
+    }
+
+    binStatus = 200;
+    bridge.queuedDeletes = () => const [];
+    result = await bridge.fetchDeletedEntries();
+    expect(result.rows.map((e) => e.id).toList(), ['own']);
+  });
+
 }
 
 class _NoSock implements RealtimeSocket {

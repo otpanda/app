@@ -13,11 +13,25 @@ final class PendingEntryDelete {
     required this.entryId,
     required this.incarnation,
     required this.stamp,
+    this.restoreRequested = false,
   });
 
   final String entryId;
   final String incarnation;
   final EditStamp stamp;
+
+  /// The owner asked for this entry back while its deletion was still queued.
+  /// The record stays until the drain has resolved it, so a crash cannot strand
+  /// the request: a delete that was never sent is dropped, and one that was sent
+  /// is undone on the server (app#718 review).
+  final bool restoreRequested;
+
+  PendingEntryDelete withRestoreRequested(bool value) => PendingEntryDelete(
+    entryId: entryId,
+    incarnation: incarnation,
+    stamp: stamp,
+    restoreRequested: value,
+  );
 
   Map<String, Object?> toJson() => {
     'entryId': entryId,
@@ -25,10 +39,13 @@ final class PendingEntryDelete {
     'editedAtMs': stamp.editedAtMs,
     'deviceId': stamp.deviceId,
     'operationId': stamp.operationId,
+    'restoreRequested': restoreRequested,
   };
 
   static PendingEntryDelete fromJson(Map<String, Object?> json) {
-    if (json.length != 5 ||
+    // Five fields is a record written before the restore flag existed; six is
+    // current. Anything else is a record this build does not understand.
+    if ((json.length != 5 && json.length != 6) ||
         !json.containsKey('entryId') ||
         !json.containsKey('incarnation') ||
         !json.containsKey('editedAtMs') ||
@@ -50,10 +67,15 @@ final class PendingEntryDelete {
         operationId is! String) {
       throw const FormatException('Invalid entry delete record');
     }
+    final restoreRequested = json['restoreRequested'] ?? false;
+    if (restoreRequested is! bool) {
+      throw const FormatException('Invalid entry delete record');
+    }
     return PendingEntryDelete(
       entryId: entryId,
       incarnation: incarnation,
       stamp: EditStamp(editedAtMs, deviceId, operationId),
+      restoreRequested: restoreRequested,
     );
   }
 }
@@ -111,7 +133,16 @@ final class DurableEntryDeletes {
     required EditStamp stamp,
   }) {
     if (entryId.isEmpty || incarnation.isEmpty) return false;
-    if (database.read(kind, entryId) != null) return false;
+    final existing = database.read(kind, entryId);
+    if (existing != null) {
+      // Deleting again while a restore was pending is the owner changing their
+      // mind back: the delete stands, and the drain must send it rather than
+      // undo it.
+      final record = PendingEntryDelete.fromJson(existing);
+      if (!record.restoreRequested) return false;
+      database.put(kind, entryId, record.withRestoreRequested(false).toJson());
+      return true;
+    }
     database.put(
       kind,
       entryId,
@@ -123,6 +154,19 @@ final class DurableEntryDeletes {
     );
     return true;
   }
+
+  /// Marks a queued deletion as one the owner wants back. The record is kept on
+  /// purpose: it is the only durable proof that a delete might already have left
+  /// the device, and the drain resolves it (drop it if it never went, undo it on
+  /// the server if it did). Returns false when there is no queued delete.
+  bool setRestoreRequested(String entryId) => database.transaction(() {
+    final stored = database.read(kind, entryId);
+    if (stored == null) return false;
+    final record = PendingEntryDelete.fromJson(stored);
+    if (record.restoreRequested) return true;
+    database.put(kind, entryId, record.withRestoreRequested(true).toJson());
+    return true;
+  });
 
   /// Removes the record once the server confirmed the deletion, or when it was
   /// dropped because it could not be applied.

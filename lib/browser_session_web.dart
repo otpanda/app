@@ -700,7 +700,7 @@ class _Browser
   }
 
   @override
-  Future<List<DeletedEntry>> fetchDeletedEntries() async {
+  Future<DeletedEntries> fetchDeletedEntries() async {
     final raw = (await _session.entryBin().toDart).toDart;
     final Object? decoded;
     try {
@@ -710,7 +710,11 @@ class _Browser
     }
     final entries = decoded is Map ? decoded['entries'] : null;
     if (entries is! List) throw StateError('Not available');
-    return [for (final item in entries) ?DeletedEntry.fromJson(item)];
+    // The browser has no local queue of its own: a failed read here really is a
+    // failed read, so it throws instead of reporting an offline list.
+    return DeletedEntries([
+      for (final item in entries) ?DeletedEntry.fromJson(item),
+    ]);
   }
 
   @override
