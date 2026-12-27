@@ -901,6 +901,10 @@ class NativeSessionBridge
   /// Keeps a rename offline when the server cannot be reached. Null in
   /// builds without an offline workspace.
   bool Function(String entryId, String field, String value)? offlineTextEdit;
+
+  /// Hides an entry and queues its deletion when the server cannot be reached.
+  /// Null in builds without an offline workspace.
+  bool Function(String entryId)? offlineDelete;
   LocalWorkspaceLease Function()? captureLocalWorkspace;
 
   Future<bool> _verifyLocalWorkspace(LocalWorkspaceLease? lease) async =>
@@ -956,7 +960,44 @@ class NativeSessionBridge
   @override
   Future<void> deleteEntry(String entryId) async {
     if (!_entryId.hasMatch(entryId)) throw ArgumentError('Invalid entry');
-    await _entryEdit('delete', {'entryId': entryId});
+    final local = captureLocalWorkspace?.call();
+    try {
+      await _entryEdit('delete', {
+        'entryId': entryId,
+      }, unreachableAsOffline: true);
+    } on _EntryEditUnreachable {
+      // Deleting is a soft delete: the entry leaves the list at once and the
+      // queued deletion replays on reconnect.
+      if (!await _verifyLocalWorkspace(local) ||
+          local?.current() == false ||
+          !(offlineDelete?.call(entryId) ?? false)) {
+        throw StateError('Not confirmed');
+      }
+    }
+  }
+
+  /// Confirms a queued deletion with the server. The status alone is not
+  /// enough: a 200 has to carry `{ok:true}` before the record is cleared.
+  Future<({int status, bool ok})> deleteEntryRemote(String entryId) async {
+    try {
+      final r = await _call(
+        'POST',
+        '/v1/manage/entry/delete',
+        body: jsonEncode({'entryId': entryId}),
+      );
+      var ok = false;
+      if (r.status == 200 && r.body.length <= 1024) {
+        try {
+          final v = jsonDecode(r.body);
+          ok = v is Map && v['ok'] == true;
+        } on FormatException {
+          ok = false;
+        }
+      }
+      return (status: r.status, ok: ok);
+    } catch (_) {
+      return (status: 0, ok: false);
+    }
   }
 
   @override

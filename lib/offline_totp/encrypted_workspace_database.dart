@@ -138,6 +138,7 @@ final class EncryptedWorkspaceDatabase {
     'profile',
     'syncState',
     'organizationIntent',
+    'entryDelete',
     pendingAddKind,
   };
 

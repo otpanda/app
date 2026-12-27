@@ -179,6 +179,73 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Hides an owned entry and queues its deletion when the server cannot be
+  /// reached. Deleting is a soft delete, so the entry leaves the list at once
+  /// and the record keeps the incarnation it was queued against. Returns false
+  /// when the deletion cannot be kept, so the caller reports the failure as
+  /// usual.
+  bool queueDelete(String entryId) {
+    if (_logoutSuspended || !runtime.canPresentOrEdit) return false;
+    try {
+      final store = runtime.syncStore,
+          snap = runtime.snapshot,
+          deletes = runtime.entryDeletes;
+      if (store == null || snap == null || deletes == null) return false;
+      final index = snap.entries.indexWhere((e) => e.id == entryId);
+      if (index < 0 || !snap.entries[index].manage) return false;
+      // An entry added offline and not uploaded yet never reached the server, so
+      // there is nothing there to delete: drop the pending add instead.
+      if (runtime.pendingAddIds.contains(entryId)) {
+        final entries = [...snap.entries]..removeAt(index);
+        // Dropping the add is the deletion; the entry's seed stays in custody
+        // and leaves through the same OFF discard as any other unsynced key.
+        runtime.pendingAdds?.remove([entryId]);
+        try {
+          runtime.adoptLocalSnapshot(
+            NativeWorkspaceSnapshot(
+              ownerId: snap.ownerId,
+              installId: snap.installId,
+              epoch: snap.epoch,
+              savedAtMs: snap.savedAtMs,
+              entries: entries,
+              codes: snap.codes.where((c) => c.entryId != entryId),
+              sources: snap.sources,
+              unassigned: snap.unassigned,
+            ),
+          );
+        } catch (_) {
+          // The add is already gone, so the entry cannot upload. A stale view
+          // is repaired by the next projection rather than reported as a
+          // failure the caller would read as "nothing happened".
+        }
+        return true;
+      }
+      final incarnation = store.incarnations()[entryId];
+      if (incarnation == null) return false;
+      final random = Random.secure();
+      final op = [
+        for (var i = 0; i < 16; i++)
+          random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ].join();
+      final queued = deletes.queue(
+        entryId: entryId,
+        incarnation: incarnation,
+        stamp: EditStamp(
+          DateTime.now().millisecondsSinceEpoch,
+          snap.installId,
+          op,
+        ),
+      );
+      if (!queued) return false;
+      // The stored snapshot keeps the entry; the projection hides it from here.
+      runtime.invalidateDeleteProjection();
+      nudge();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Pins or unpins an owned entry from the offline view. Queues the edit in
   /// the durable organization outbox with its original stamp; it replays when
   /// connectivity returns. Works with no prior server data (clean slate).
@@ -577,6 +644,7 @@ final class NativeWorkspaceSyncMount {
         } catch (_) {}
       }
       if (allowed()) await _drainOrganization(allowed);
+      if (allowed()) await _drainDeletes(allowed);
     } finally {
       _uploadingOrganizationPass = false;
       if (_organizationPassRequested) {
@@ -585,6 +653,61 @@ final class NativeWorkspaceSyncMount {
       }
     }
   }
+
+  /// Confirms a queued deletion with the server. Returns the HTTP status and
+  /// whether the body confirmed it, or status 0 when the server could not be
+  /// reached. Null in builds without a bridge.
+  Future<({int status, bool ok})> Function(String entryId)? deleteRemote;
+
+  /// Replays queued deletions. A confirmed delete clears its record; a 404 also
+  /// confirms it because the owner delete is not idempotent; a 400 drops the
+  /// record and warns, because retrying cannot help; a record whose entry no
+  /// longer exists, or now carries a different incarnation, is dropped so a
+  /// recreated key is never deleted by a stale intent. Anything else keeps the
+  /// record and moves on to the next one.
+  Future<void> _drainDeletes(bool Function() allowed) async {
+    final deletes = runtime.entryDeletes;
+    final remote = deleteRemote;
+    if (deletes == null || remote == null) return;
+    var changed = false;
+    for (final record in deletes.pending()) {
+      if (!allowed() || _logoutSuspended) break;
+      final store = runtime.syncStore;
+      // An unreadable store proves nothing about the entry, so the pass stops
+      // and every record stays. Only a readable store can drop one.
+      if (store == null) break;
+      final Map<String, String> incarnations;
+      try {
+        incarnations = store.incarnations();
+      } catch (_) {
+        break;
+      }
+      final current = incarnations[record.entryId];
+      if (current != record.incarnation) {
+        deletes.clear(record.entryId);
+        changed = true;
+        continue;
+      }
+      final reply = await remote(record.entryId);
+      if ((reply.status == 200 && reply.ok) || reply.status == 404) {
+        deletes.clear(record.entryId);
+        changed = true;
+        continue;
+      }
+      if (reply.status == 400) {
+        deletes.clear(record.entryId);
+        changed = true;
+        onDeleteDropped?.call(record.entryId);
+        continue;
+      }
+      // 401, 429, 5xx and an unreachable server keep this record for the next
+      // pass, and the remaining records still get their turn.
+    }
+    if (changed) runtime.invalidateDeleteProjection();
+  }
+
+  /// Called when a queued deletion was dropped because the server refused it.
+  void Function(String entryId)? onDeleteDropped;
 
   /// Replays queued pin/tag edits after key uploads, so uploaded entries are
   /// already rebound to their server IDs. Deferred edits stay queued; only
