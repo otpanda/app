@@ -95,7 +95,21 @@ final class DurableEntryDeletes {
     required String entryId,
     required String incarnation,
     required EditStamp stamp,
-  }) => database.transaction(() {
+  }) => database.transaction(
+    () => queueWithin(
+      entryId: entryId,
+      incarnation: incarnation,
+      stamp: stamp,
+    ),
+  );
+
+  /// Queues inside a transaction the caller already opened, so the record
+  /// commits with the local change that hid the entry.
+  bool queueWithin({
+    required String entryId,
+    required String incarnation,
+    required EditStamp stamp,
+  }) {
     if (entryId.isEmpty || incarnation.isEmpty) return false;
     if (database.read(kind, entryId) != null) return false;
     database.put(
@@ -108,7 +122,7 @@ final class DurableEntryDeletes {
       ).toJson(),
     );
     return true;
-  });
+  }
 
   /// Removes the record once the server confirmed the deletion, or when it was
   /// dropped because it could not be applied.

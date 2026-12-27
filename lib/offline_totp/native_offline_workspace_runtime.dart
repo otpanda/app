@@ -14,6 +14,7 @@ import 'native_workspace_code_reader.dart';
 import 'native_workspace_snapshot.dart';
 import 'native_workspace_unlock.dart';
 import 'otp_account.dart';
+import 'durable_entry_deletes.dart';
 import 'durable_organization_outbox.dart';
 import 'pending_add_store.dart';
 import 'secret_store.dart';
@@ -293,6 +294,19 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
       return null;
     }
     return DurableOrganizationOutbox(session.database);
+  }
+
+  /// Deletions queued while offline for this workspace, or null when
+  /// unavailable. Same durability gate as the organization outbox.
+  DurableEntryDeletes? get entryDeletes {
+    final session = _session;
+    if (session == null ||
+        _queueBlocked ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return null;
+    }
+    return DurableEntryDeletes(session.database);
   }
 
   /// Pins and tags last saved for owned entries, or null when unavailable.

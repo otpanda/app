@@ -2116,6 +2116,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       ),
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
+    bridge.offlineDelete = workspaceSync.queueDelete;
+    workspaceSync.deleteRemote = bridge.deleteEntryRemote;
     bridge.organizationReadScope = () {
       final identity = controller.identityEpoch;
       final foreground = _foregroundLease();

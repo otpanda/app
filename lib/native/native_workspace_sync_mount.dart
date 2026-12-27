@@ -179,6 +179,63 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Hides an owned entry and queues its deletion when the server cannot be
+  /// reached. Deleting is a soft delete, so the entry leaves the list at once
+  /// and the record keeps the incarnation it was queued against. Returns false
+  /// when the deletion cannot be kept, so the caller reports the failure as
+  /// usual.
+  bool queueDelete(String entryId) {
+    if (_logoutSuspended || !runtime.canPresentOrEdit) return false;
+    try {
+      final store = runtime.syncStore,
+          snap = runtime.snapshot,
+          deletes = runtime.entryDeletes;
+      if (store == null || snap == null || deletes == null) return false;
+      final incarnation = store.incarnations()[entryId];
+      if (incarnation == null) return false;
+      final index = snap.entries.indexWhere((e) => e.id == entryId);
+      if (index < 0 || !snap.entries[index].manage) return false;
+      final random = Random.secure();
+      final op = [
+        for (var i = 0; i < 16; i++)
+          random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ].join();
+      final entries = [...snap.entries]..removeAt(index);
+      final next = NativeWorkspaceSnapshot(
+        ownerId: snap.ownerId,
+        installId: snap.installId,
+        epoch: snap.epoch,
+        savedAtMs: snap.savedAtMs,
+        entries: entries,
+        codes: snap.codes.where((c) => c.entryId != entryId),
+        sources: snap.sources,
+        unassigned: snap.unassigned,
+      );
+      var queued = false;
+      store.applyLocal(
+        next,
+        const [],
+        alsoInTransaction: () {
+          queued = deletes.queueWithin(
+            entryId: entryId,
+            incarnation: incarnation,
+            stamp: EditStamp(
+              DateTime.now().millisecondsSinceEpoch,
+              snap.installId,
+              op,
+            ),
+          );
+        },
+      );
+      if (!queued) return false;
+      runtime.adoptLocalSnapshot(next);
+      nudge();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Pins or unpins an owned entry from the offline view. Queues the edit in
   /// the durable organization outbox with its original stamp; it replays when
   /// connectivity returns. Works with no prior server data (clean slate).
@@ -577,6 +634,7 @@ final class NativeWorkspaceSyncMount {
         } catch (_) {}
       }
       if (allowed()) await _drainOrganization(allowed);
+      if (allowed()) await _drainDeletes(allowed);
     } finally {
       _uploadingOrganizationPass = false;
       if (_organizationPassRequested) {
@@ -585,6 +643,39 @@ final class NativeWorkspaceSyncMount {
       }
     }
   }
+
+  /// Confirms a queued deletion with the server. Returns the HTTP status, or 0
+  /// when the server could not be reached. Null in builds without a bridge.
+  Future<int> Function(String entryId)? deleteRemote;
+
+  /// Replays queued deletions. A confirmed delete clears its record; a 404 also
+  /// confirms it because the owner delete is not idempotent; a 400 drops the
+  /// record and warns, because retrying cannot help; anything else keeps the
+  /// record and the entry hidden for the next pass.
+  Future<void> _drainDeletes(bool Function() allowed) async {
+    final deletes = runtime.entryDeletes;
+    final remote = deleteRemote;
+    if (deletes == null || remote == null) return;
+    for (final record in deletes.pending()) {
+      if (!allowed() || _logoutSuspended) return;
+      final status = await remote(record.entryId);
+      if (status == 200 || status == 404) {
+        deletes.clear(record.entryId);
+        continue;
+      }
+      if (status == 400) {
+        deletes.clear(record.entryId);
+        onDeleteDropped?.call(record.entryId);
+        continue;
+      }
+      // 401, 429, 5xx and an unreachable server all keep the record: the next
+      // pass retries it, and the entry stays hidden in the meantime.
+      return;
+    }
+  }
+
+  /// Called when a queued deletion was dropped because the server refused it.
+  void Function(String entryId)? onDeleteDropped;
 
   /// Replays queued pin/tag edits after key uploads, so uploaded entries are
   /// already rebound to their server IDs. Deferred edits stay queued; only
