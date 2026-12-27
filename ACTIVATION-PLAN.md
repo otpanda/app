@@ -89,3 +89,27 @@ attempt deleted at the parent's instruction; the dormant chain branches are unto
   real device Dart would drive the protected flow while the native steps still answer
   notImplemented/UNAVAILABLE. Do not build, push or open a PR from this state. Commit is
   marked WIP for that reason.
+
+### Run 1 continued (08:25)
+Native half applied on top of the Dart half:
+- MainActivity.kt: deleted the `logoutQualification` property (debuggable && ranchu/goldfish) and made
+  its five uses unconditional: readCurrentDeviceForHost -> logoutCredentials.activeDevice(), the
+  credential-mutation pending check, retireRegistrationAfterReceipt, logoutFinishCredentialAfterStorage,
+  and registering the `app.otpanda/logout-recovery` draft route.
+- SeedCustodyHost.kt: deleted the State `qualification` property and made its four behavioural uses
+  unconditional (ordinaryMutationAllowed deny-first check, localUseAllowed confirmed-record readback,
+  authorizedLogoutGrant, successor preflight/stage). The engine/workspace claim lifetime guards
+  (qualificationEngineClaimed, qualificationWorkspaceStarted) are untouched - they are process-lifetime
+  guards, not emulator gates.
+- tool/android-registration-retirement/check.py: the source-structure gate at line 46 split on
+  `if (logoutQualification && call.method in credentialMutations)`; it now splits on
+  `if (call.method in credentialMutations)`. Check still PASSES.
+
+Verification status:
+- flutter analyze: clean (before and after both halves).
+- tool/android-registration-retirement/check.py: PASS.
+- NOT RUN: Kotlin JVM compile (needs KOTLIN_LIB/KOTLIN_STDLIB), flutter tests (native-asset build
+  fails in this sandbox: clang present at /tmp/otp493-clang but the flutter_zxing hook build fails),
+  Android build, emulator qualification lane. All of those are CI's job on the exact tree.
+- The tree is now coherent (both halves) but UNVERIFIED beyond analyze + the structural check. Do not
+  push until the CI suite has run on it.

@@ -27,11 +27,6 @@ open class MainActivity : FlutterActivity() {
     private var pendingPageLink: String? = null
     private val prefs get() = getSharedPreferences("otpanda_native", Context.MODE_PRIVATE)
     private val aliases = arrayOf("otpanda_renewal_a", "otpanda_renewal_b")
-    // The installed qualification lane is debug-only. Production never
-    // registers this draft route, even if an external intent carries extras.
-    private val logoutQualification get() =
-        applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
-            android.os.Build.HARDWARE in setOf("ranchu", "goldfish")
     private val logoutRecords by lazy { AndroidProtectedLogoutRecords(this) }
     private val logoutCredentials by lazy { AndroidDurableLogoutCredentials(this) }
     private val credentialMutations = setOf("phonePendingWrite", "phonePendingClear", "phoneRequestBegin", "phoneRequestAdopt",
@@ -40,10 +35,7 @@ open class MainActivity : FlutterActivity() {
     private val credentialReads = setOf("readDeviceId", "hasPendingKey", "readLogoutCredentialFingerprint",
         "phonePendingRead", "phonePendingKey", "captureRegistrationForSignOut", "isSignOutRegistrationCurrent")
 
-    private fun readCurrentDeviceForHost(): String? {
-        if (!logoutQualification) return prefs.getString("device_id", null)
-        return logoutCredentials.activeDevice()
-    }
+    private fun readCurrentDeviceForHost(): String? = logoutCredentials.activeDevice()
 
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -101,7 +93,7 @@ open class MainActivity : FlutterActivity() {
                     result.error("keystore", "logout operation pending", null)
                     return@setMethodCallHandler
                 }
-                if (logoutQualification && call.method in credentialMutations) {
+                if (call.method in credentialMutations) {
                     if (registration.readRegistration { logoutCredentials.deniesExactLiveRegistration() }) {
                         result.error("keystore", "logout cleanup pending", null)
                         return@setMethodCallHandler
@@ -146,7 +138,6 @@ open class MainActivity : FlutterActivity() {
                     }
                     "finishExactNativeSignOut" -> result.success(logoutLease.finish(engine, call.argument<String>("ticket")!!))
                     "retireRegistrationAfterReceipt" -> {
-                        if (logoutQualification) { result.notImplemented(); return@setMethodCallHandler }
                         val ticket = call.argument<String>("ticket")!!
                         val step = logoutLease.enqueue(engine, ticket)
                         if (step == null) { result.success("superseded"); return@setMethodCallHandler }
@@ -155,7 +146,6 @@ open class MainActivity : FlutterActivity() {
                         }
                     }
                     "logoutFinishCredentialAfterStorage" -> {
-                        if (!logoutQualification) { result.notImplemented(); return@setMethodCallHandler }
                         val token = call.argument<String>("incarnation")
                         if (token == null) { result.error("keystore", null, null); return@setMethodCallHandler }
                         val ticket = call.argument<String>("ticket")
@@ -227,7 +217,7 @@ open class MainActivity : FlutterActivity() {
         ImportPickerHost.register(flutterEngine)
         ExportFileHost.register(flutterEngine)
         SeedCustodyHost.register(this, flutterEngine.dartExecutor.binaryMessenger) { engineLease }
-        if (logoutQualification) SeedCustodyHost.registerLogoutDraft(this, flutterEngine.dartExecutor.binaryMessenger) { engineLease }
+        SeedCustodyHost.registerLogoutDraft(this, flutterEngine.dartExecutor.binaryMessenger) { engineLease }
         WrappingKeyHost.register(this, flutterEngine.dartExecutor.binaryMessenger)
         captureLink(intent)
     }

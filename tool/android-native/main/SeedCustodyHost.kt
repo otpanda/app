@@ -22,13 +22,11 @@ object SeedCustodyHost {
         // Runs on the shared native worker. A sealed prepared record reserves
         // the exact older owner before network send, closing the gap between a
         // remotely committed logout and publication of the confirmed phase.
-        private val qualification = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
-            Build.HARDWARE in setOf("ranchu", "goldfish")
         private val liveLogoutReservation = AndroidLiveLogoutOperation<AndroidProtectedLogoutRecords.Exact> { a, b -> a.sameOperation(b) }
         private var liveReservationTicket: String? = null // worker only; no restart authority
 
         private fun ordinaryMutationAllowed(owner: String): Boolean = try {
-            if (!qualification) true else {
+            run {
                 val reserved = logoutRecords.reserved()
                 val ticket = liveReservationTicket
                 val held = if (reserved == null || reserved.workspace.owner != owner || ticket == null ||
@@ -48,7 +46,7 @@ object SeedCustodyHost {
         /** Deny local use only for an exact native workspace denial. Reading
          * a receipt for the same owner cannot fence a successor workspace. */
         private fun localUseAllowed(owner: String, settledOnly: Boolean): Boolean = try {
-            val current = if (!qualification) null else if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed()
+            val current = if (settledOnly) logoutRecords.confirmedForColdRenewal() else logoutRecords.confirmed()
             !hasExactLogoutDeny(owner, settledOnly, current) &&
                 !(if (settledOnly) syncCore.erasePendingForColdRenewal(owner) else syncCore.erasePending(owner))
         } catch (_: Exception) { false }
@@ -116,7 +114,7 @@ object SeedCustodyHost {
         private fun authorizedLogoutGrant(owner: String, epoch: Long): String? {
             val attempt = grantSuccessorAttempt ?: return null
             return attempt.session.takeIf {
-                qualification && attempt.expiresAt > SystemClock.elapsedRealtime() &&
+                attempt.expiresAt > SystemClock.elapsedRealtime() &&
                     attempt.old.owner == owner && attempt.old.epoch + 1 == epoch &&
                     explicitSuccessorOld(owner, it, false) == attempt.old
             }
@@ -199,7 +197,6 @@ object SeedCustodyHost {
                     }
                 }
                 "logoutPreflightGrantSuccessor", "logoutStageGrantSuccessor" -> {
-                    if (!qualification) return ChannelReply.Ok(false)
                     if (args.keys != setOf("owner", "session")) return ChannelReply.Err("INVALID_INPUT")
                     val owner = args["owner"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
                     val session = args["session"] as? String ?: return ChannelReply.Err("INVALID_INPUT")
