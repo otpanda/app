@@ -329,6 +329,29 @@ void main() {
     expect(find.textContaining('cannot be on together'), findsNothing);
   });
 
+  // #488: the guidance card explains how the two protections interact. It is
+  // not transient, so it must not offer a dismiss control that only hides it
+  // until the next page load.
+  testWidgets('the protection guidance card has no dismiss control', (t) async {
+    await panel(t, FakeRecovery(st(on: true)));
+    final notice = find.ancestor(
+      of: find.textContaining('If Email-only recovery is on'),
+      matching: find.byType(OtpNotice),
+    );
+    expect(notice, findsOneWidget);
+    expect(
+      find.descendant(
+        of: notice,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is CustomPaint &&
+              w.painter.runtimeType.toString() == '_NoticeClosePainter',
+        ),
+      ),
+      findsNothing,
+    );
+  });
+
   testWidgets(
     'enabled recovery has one plain notice about the seven-day path',
     (t) async {
