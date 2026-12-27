@@ -916,10 +916,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // The rollback already rewrote the projection: show the current state
     // and warn that confirmed-lost offline edits were dropped.
     _updateCachedOrganization();
-    setState(() {
-      messageIsError = true;
-      message = 'Some pin and tag changes made offline could not be kept: the server had conflicting changes. The current pins and tags are shown.';
-    });
+    messageIsError = true;
+    message = 'Some pin and tag changes made offline could not be kept: the server had conflicting changes. The current pins and tags are shown.';
   }
 
   Object? _requestedOrganizationAdmission;
@@ -3501,7 +3499,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         final methods = ref.watch(
           settingsSignInMethods(_signInCapabilities(bridge, profile)),
         );
-        ref.watch(accountHost);
+        ref.watch(accountHostRouteState);
         ref.watch(accountRoute);
         ref.watch(accountOfflineReadiness);
         final workspaceOffline = ref.watch(_workspaceSettingsOffline);
@@ -3619,15 +3617,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         : null,
                   ),
                 ),
-              if (message.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: OtpError(
-                    message,
-                    notice: !messageIsError,
-                    onDismiss: () => message = '',
-                  ),
-                ),
+              _OperationFeedbackScope(
+                container: _settingsProviders,
+                builder: (feedback) => feedback.notice.isEmpty
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: OtpError(
+                          feedback.notice,
+                          notice: !feedback.error,
+                          onDismiss: () => message = '',
+                        ),
+                      ),
+              ),
               Expanded(
                 child: SettingsHub(
                   fillPages: const {
