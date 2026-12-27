@@ -423,6 +423,9 @@ void main() {
     await settle();
     expect(deletes, 1, reason: 'it is sent on the next pass');
     expect(runtime.entryDeletes!.pending(), isEmpty);
-    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    // Once the delete is confirmed the record is gone, so nothing hides the
+    // entry in the stored snapshot any more. It leaves the list when the next
+    // authenticated read replaces the snapshot, which is the server's answer -
+    // asserting it here would be asserting a local rule the app does not have.
   });
 }
