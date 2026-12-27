@@ -1511,7 +1511,12 @@ class NativeSessionBridge
     String path, {
     Future<bool> Function()? verify,
   }) async {
-    if (path != WorkspaceBootstrap.path) {
+    // The bootstrap is the only read that carries a parameter: the revision the
+    // client holds, so an unchanged list costs a few bytes (app#725).
+    if (path != WorkspaceBootstrap.path &&
+        !RegExp(
+          '^${RegExp.escape(WorkspaceBootstrap.path)}\\?revision=[A-Za-z0-9_-]{43}\$',
+        ).hasMatch(path)) {
       throw StateError('Unsupported workspace request');
     }
     return _workspaceScopedGet(path, verify: verify);

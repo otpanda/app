@@ -622,6 +622,84 @@ void main() {
         reason: 'a rebuild that cannot run must not bring it back');
   });
 
+  // #725: the refresh asks with the revision it already holds, and an unchanged
+  // answer leaves the snapshot alone instead of transferring the list.
+  test('a refresh sends the held revision and does nothing when unchanged', () async {
+    final digest = 'A' * 43;
+    final paths = <String>[];
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (path) async {
+        paths.add(path);
+        if (path.contains('revision=')) {
+          return WorkspaceMetadataReply(
+            200,
+            '{"unchanged":true,"revision":"$digest"}',
+          );
+        }
+        return WorkspaceMetadataReply(
+          200,
+          jsonEncode({
+            'revision': digest,
+            'complete': true,
+            'entries': [
+              {
+                'entry': 'own',
+                'role': 'owner',
+                'incarnation': 'inc1',
+                'winners': <Object?>[],
+              },
+            ],
+          }),
+        );
+      },
+    );
+    // The fixture stored a revision that is not a digest, so the first read asks
+    // for the whole list.
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(paths.single, WorkspaceBootstrap.path);
+    // Now it holds the server's digest and the server says nothing changed.
+    expect(await mount.refreshFromServer(), isFalse);
+    expect(paths.last, '${WorkspaceBootstrap.path}?revision=$digest');
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'),
+        reason: 'an unchanged answer leaves the list as it was');
+  });
+
+  // An api that predates the parameter refuses it; the refresh falls back to the
+  // plain read instead of failing (app#725).
+  test('a refused revision parameter falls back to the whole list', () async {
+    final digest = 'B' * 43;
+    final paths = <String>[];
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (path) async {
+        paths.add(path);
+        if (path.contains('revision=')) {
+          return const WorkspaceMetadataReply(400, '{"error":"invalid_request"}');
+        }
+        return WorkspaceMetadataReply(
+          200,
+          jsonEncode({
+            'revision': digest,
+            'complete': true,
+            'entries': [
+              {
+                'entry': 'own',
+                'role': 'owner',
+                'incarnation': 'inc1',
+                'winners': <Object?>[],
+              },
+            ],
+          }),
+        );
+      },
+    );
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(paths.last, WorkspaceBootstrap.path);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+  });
+
   // #723 review: two rebuilds must not read at once, or an older answer can
   // land after a newer one.
   test('refreshes read the server one at a time', () async {

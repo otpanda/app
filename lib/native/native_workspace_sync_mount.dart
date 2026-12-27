@@ -1033,13 +1033,33 @@ final class NativeWorkspaceSyncMount {
 
   Future<void>? _bootstrapTail;
 
+  /// The revision the server sends is a base64url SHA-256 digest of the list.
+  static final _revisionShape = RegExp(r'^[A-Za-z0-9_-]{43}$');
+
   Future<bool> _bootstrapOnce(DurableWorkspaceSyncStore store) async {
     final allowed = _foregroundAuthority();
     final fetch = bootstrap;
     final outbox = runtime.organizationOutbox;
     if (!allowed() || fetch == null || outbox == null) return false;
     try {
-      final reply = await fetch(WorkspaceBootstrap.path);
+      // Ask with the revision already held. The revision is a digest of exactly
+      // the list the server would send, so an unchanged answer is a few bytes
+      // instead of the whole list - which is what makes checking on every resume
+      // and reconnect cheap (app#725). The digest has no order, so this is an
+      // equality check, never a comparison.
+      final held = store.edits.database.read('syncState', 'bootstrap')?['revision'];
+      final revision = held is String && _revisionShape.hasMatch(held) ? held : null;
+      var reply = await fetch(
+        revision == null
+            ? WorkspaceBootstrap.path
+            : '${WorkspaceBootstrap.path}?revision=$revision',
+      );
+      if (revision != null && reply.status == 400) {
+        // An api that predates the revision check refuses the parameter. Ask for
+        // the whole list rather than failing the refresh, so the app and the api
+        // can be updated in either order.
+        reply = await fetch(WorkspaceBootstrap.path);
+      }
       // Drop the answer if the workspace changed or locked meanwhile.
       if (!allowed() ||
           !identical(_store, store) ||
@@ -1049,6 +1069,9 @@ final class NativeWorkspaceSyncMount {
       if (reply.status != 200) return false;
       final owner = runtime.snapshot?.ownerId;
       if (owner == null) return false;
+      // The list this client holds is already current: nothing to apply.
+      final decoded = jsonDecode(reply.body);
+      if (decoded is Map && decoded['unchanged'] == true) return false;
       final parsed = WorkspaceBootstrap.parse(reply.body, viewerId: owner);
       store.applyBootstrap(parsed);
       if (!allowed() ||
