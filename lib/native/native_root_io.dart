@@ -1409,7 +1409,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         !current()) {
       return null;
     }
-    if (!_usesProtectedLogoutFixture &&
+    // The ordinary capture reserves an admission binding that only the ordinary
+    // sign-out retires. Take it for exactly the installs that ordinary path
+    // handles, or the protected journal would leave a selection nothing ever
+    // releases.
+    if (!usesProtectedSettingsSignOut(
+          protectedLogoutActive: _protectedLogoutActive,
+          hasWorkspaceScope: scope != null,
+        ) &&
         (!await workspace.admission.captureOrdinarySignOutSelection(
               ticket,
               owner,

@@ -91,9 +91,12 @@ private fun draftOwnershipFollowsTheProcessLease() {
     // Once the owner is detached, the next engine claims it instead of every
     // later engine being refused for the life of the process.
     lease.detach(first)
+    check(!ownership.claim(first)) // A detached engine cannot hold it again.
+    check(!ownership.claim(first)) // And cannot regain it by asking again.
     val second = lease.attach()
     check(ownership.claim(second))
     check(ownership.claim(second))
+    check(!ownership.claim(first))
     println("PASS protected logout draft ownership follows the process lease")
 }
 
