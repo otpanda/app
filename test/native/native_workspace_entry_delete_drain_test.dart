@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -20,6 +21,8 @@ void main() {
     required WorkspaceMetadataRequest request,
     bool withPendingAdd = false,
     bool Function()? unlocked,
+    List<Duration>? retryDelays,
+    bool Function()? foreground,
   }) async {
     final dir = Directory.systemTemp.createTempSync('entry-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -28,6 +31,8 @@ void main() {
       runtime: runtime,
       request: request,
       upload: (path, body) async => (status: 200, body: null),
+      retryDelays: retryDelays,
+      captureForegroundAuthority: foreground == null ? null : () => foreground,
     )..onOrganizationRollback = (_) {};
     addTearDown(mount.dispose);
     addTearDown(runtime.dispose);
@@ -491,5 +496,95 @@ void main() {
     await settle();
     expect(sent, 1, reason: 'the next admission after the queue is ready sends it');
     expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  // #719: a pass that cannot send anything must keep trying on its own. The
+  // real case: a delete attempted while the session was paused got 503, kept its
+  // record, and nothing ever asked again while the app stayed open.
+  test('a delete the server cannot take is retried without another trigger', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    var attempts = 0;
+    mount.deleteRemote = (_) async {
+      attempts++;
+      return attempts < 3
+          ? (status: 503, ok: false)
+          : (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    // Nothing calls connectionRestored() or nudge() from here: only the mount's
+    // own retry can make this happen.
+    for (var i = 0; i < 200; i++) {
+      if (runtime.entryDeletes!.pending().isEmpty) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThanOrEqualTo(3));
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  // #720 review: a pass in flight when the app goes away must not re-arm the
+  // retry after the mount stopped, or the chain keeps running in the background.
+  test('a pass that finishes after the app went away does not restart the retry', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    var attempts = 0;
+    final gate = Completer<void>();
+    mount.deleteRemote = (_) async {
+      attempts++;
+      await gate.future;
+      return (status: 503, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    for (var i = 0; i < 200 && attempts == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, 1, reason: 'the first pass is in flight');
+    // The app goes away while that pass is still inside deleteRemote.
+    mount.foregroundAway();
+    gate.complete();
+    final afterBackground = attempts;
+    for (var i = 0; i < 60; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, afterBackground, reason: 'nothing is retried in the background');
+  });
+
+  // #720 review: the retry is foreground-only. It must not arm while the app is
+  // away, and it must pick the work back up when the app returns.
+  test('the retry waits while the app is not in the foreground', () async {
+    var foreground = true;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+      foreground: () => foreground,
+    );
+    var attempts = 0;
+    mount.deleteRemote = (_) async {
+      attempts++;
+      return (status: 503, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    for (var i = 0; i < 200 && attempts == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThanOrEqualTo(1));
+
+    foreground = false;
+    final whileAway = attempts;
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, whileAway, reason: 'no retry while the app is away');
+
+    foreground = true;
+    mount.connectionRestored();
+    for (var i = 0; i < 200 && attempts == whileAway; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThan(whileAway), reason: 'back in the foreground it tries again');
   });
 }

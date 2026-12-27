@@ -30,7 +30,8 @@ final class NativeWorkspaceSyncMount {
     this.organizationRefresh,
     this.upload,
     this.captureForegroundAuthority,
-  }) {
+    List<Duration>? retryDelays,
+  }) : retryDelays = retryDelays ?? defaultRetryDelays {
     runtime.addListener(_changed);
     _changed();
   }
@@ -40,6 +41,63 @@ final class NativeWorkspaceSyncMount {
 
   bool _logoutSuspended = false;
   final _writesInFlight = <Future<void>>{};
+
+  /// How long to wait before trying the queue again while work is still pending.
+  /// The last value repeats, so a queue that cannot drain never gives up while
+  /// the app is in the foreground (app#719).
+  static const defaultRetryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 10),
+    Duration(seconds: 60),
+    Duration(minutes: 5),
+  ];
+  final List<Duration> retryDelays;
+  Timer? _pendingRetry;
+  int _retryAttempt = 0;
+
+  /// Set while the mount has no usable workspace. A pass already in flight when
+  /// the app goes away must not re-arm the retry after [_stop] cancelled it, or
+  /// the chain keeps running in the background (app#720 review).
+  bool _stopped = false;
+
+  /// True while anything this device owes the server is still queued: edits,
+  /// unsent adds, organization intents and queued deletions.
+  bool _hasPendingWork() {
+    try {
+      if (pendingCount() > 0) return true;
+      return runtime.entryDeletes?.pending().isNotEmpty ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// A pass can stop without sending anything - the workspace is not ready, the
+  /// session is paused, the server answered 429/5xx - and nothing else would
+  /// bring it back while the app stays open. Retry on a bounded backoff instead
+  /// of waiting for an event that may never come (app#719).
+  void _schedulePendingRetry() {
+    if (_pendingRetry != null || _logoutSuspended || _stopped) return;
+    // Only ever arm while the app is actually in the foreground with a usable
+    // workspace. A pass that finishes after the app went away must not restart
+    // the chain.
+    if (!_foregroundAuthority()()) return;
+    final delay = retryDelays[_retryAttempt.clamp(0, retryDelays.length - 1)];
+    _pendingRetry = Timer(delay, () {
+      _pendingRetry = null;
+      if (_logoutSuspended || _stopped) return;
+      if (!_foregroundAuthority()()) {
+        _retryAttempt = 0;
+        return;
+      }
+      if (!_hasPendingWork()) {
+        _retryAttempt = 0;
+        return;
+      }
+      _retryAttempt++;
+      nudge();
+      _schedulePendingRetry();
+    });
+  }
 
   bool Function() _foregroundAuthority() {
     final captured = captureForegroundAuthority?.call() ?? () => true;
@@ -88,6 +146,11 @@ final class NativeWorkspaceSyncMount {
 
   // Pause the operation pump without touching the mounted presentation.
   void foregroundAway() => _stop();
+
+  void _cancelPendingRetry() {
+    _pendingRetry?.cancel();
+    _pendingRetry = null;
+  }
   void foregroundRestored() {
     _changed();
     if (_uploadingOrganizationPass && _store != null) {
@@ -632,6 +695,8 @@ final class NativeWorkspaceSyncMount {
     if (!allowed() ||
         _uploadingOrganizationPass ||
         runtime.organizationOutbox == null) {
+      // Nothing was attempted. If there is still work, keep asking.
+      if (_hasPendingWork()) _schedulePendingRetry();
       return;
     }
     _uploadingOrganizationPass = true;
@@ -650,6 +715,11 @@ final class NativeWorkspaceSyncMount {
       if (_organizationPassRequested) {
         _organizationPassRequested = false;
         if (_store != null) nudge();
+      }
+      if (_hasPendingWork()) {
+        _schedulePendingRetry();
+      } else {
+        _retryAttempt = 0;
       }
     }
   }
@@ -883,6 +953,7 @@ final class NativeWorkspaceSyncMount {
           runtime.phase == NativeOfflineWorkspacePhase.ready,
     );
     _store = store;
+    _stopped = false;
     _nudger = WorkspaceSyncNudger(
       pump: pump,
       hasPending: () {
@@ -935,6 +1006,9 @@ final class NativeWorkspaceSyncMount {
   }
 
   void _stop() {
+    _stopped = true;
+    _cancelPendingRetry();
+    _retryAttempt = 0;
     _bootstrapHadSnapshot = false;
     final oldNudger = _nudger;
     if (oldNudger != null) unawaited(_trackWriter(oldNudger.stopAndDrain()));
