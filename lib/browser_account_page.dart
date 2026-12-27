@@ -44,6 +44,7 @@ import 'source_settings.dart';
 import 'tile_display_preference.dart';
 import 'tile_display_store.dart';
 import 'about_page.dart';
+import 'recently_deleted.dart';
 import 'auth_entry.dart';
 import 'phone_signin_requester_page.dart';
 import 'product_shell.dart';
@@ -3760,6 +3761,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.display: DisplaySettings(
                       preference: tileDisplay,
                     ),
+                    SettingsCategory.recentlyDeleted: bridge is EntryBinBridge
+                        ? RecentlyDeletedPage(bridge: bridge)
+                        : const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text(
+                              'Recently deleted is not available on this client yet.',
+                            ),
+                          ),
                     SettingsCategory.about: const AboutPage(),
                     if (showSharingSettings)
                       SettingsCategory.sharing: offline
