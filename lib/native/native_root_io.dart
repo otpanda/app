@@ -2123,6 +2123,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         await workspaceSync.refreshFromServer();
       } catch (_) {}
     };
+    bridge.entryDeleted = workspaceSync.confirmEntryDeleted;
     workspaceSync.deleteRemote = bridge.deleteEntryRemote;
     workspaceSync.restoreRemote = (entryId) async {
       try {
@@ -2358,6 +2359,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         }
         workspace.localLockChanged();
         workspaceSync.foregroundRestored();
+        // The app may have missed realtime hints while it was away, so the
+        // snapshot is rebuilt now instead of waiting for the admission handoff
+        // to finish - that wait is the delay he saw after switching back
+        // (app#723). Coalesced with any hint that lands at the same moment.
+        unawaited(bridge.catchUpEntryList());
         unawaited(_admitWorkspace(retryIfBusy: true));
       });
     } else if (state != AppLifecycleState.inactive) {

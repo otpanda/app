@@ -239,8 +239,47 @@ class NativeSessionBridge
   /// Foreground-only realtime hints. No connector (tests, other builds) means
   /// no realtime, and the listener is never called.
   @override
-  void Function() realtimeSubscribe(void Function(String reason) listener) =>
-      _realtime?.subscribe(listener) ?? () {};
+  /// Subscribes to realtime hints. Every hint that can mean the server's list
+  /// changed - a fresh socket (`connect`) and a change (`changed`) - also asks
+  /// for the offline snapshot to be rebuilt, because Codes are drawn from that
+  /// snapshot: refreshing only the live list left a restored or deleted entry
+  /// wrong on a second device until the next admission (app#723). The rebuild is
+  /// coalesced, so a burst of hints costs one read plus at most one trailing one.
+  void Function() realtimeSubscribe(void Function(String reason) listener) {
+    final stop = _realtime?.subscribe((reason) {
+      if (reason == 'connect' || reason == 'changed') {
+        unawaited(catchUpEntryList());
+      }
+      listener(reason);
+    });
+    return stop ?? () {};
+  }
+
+  bool _catchingUp = false;
+  bool _catchUpAgain = false;
+
+  /// Rebuilds the offline snapshot now, coalescing overlapping calls: a hint
+  /// that lands mid-read asks for one more pass instead of stacking requests.
+  Future<void> catchUpEntryList() async {
+    final run = refreshEntryList;
+    if (run == null) return;
+    if (_catchingUp) {
+      _catchUpAgain = true;
+      return;
+    }
+    _catchingUp = true;
+    try {
+      do {
+        _catchUpAgain = false;
+        try {
+          await run();
+        } catch (_) {}
+      } while (_catchUpAgain);
+    } finally {
+      _catchingUp = false;
+      _catchUpAgain = false;
+    }
+  }
 
   final PasskeyAssertionSource? passkeys;
   final int Function() _now;
@@ -909,10 +948,15 @@ class NativeSessionBridge
   bool Function(String entryId)? offlineDelete;
 
   /// Re-reads the server's entry list and rebuilds the offline snapshot, which
-  /// is what Codes are drawn from. Called after a restore or a confirmed delete
-  /// so the list matches the server without waiting for the next admission
-  /// (app#723). Null in builds without an offline workspace.
+  /// is what Codes are drawn from. Called after a restore, on a realtime hint and
+  /// on resume, so the list matches the server without waiting for the next
+  /// admission (app#723). Null in builds without an offline workspace.
   Future<void> Function()? refreshEntryList;
+
+  /// Records a delete the server confirmed: the entry leaves the stored
+  /// snapshot at once, then the snapshot is rebuilt. Null in builds without an
+  /// offline workspace.
+  Future<void> Function(String entryId)? entryDeleted;
 
   /// Deletions still queued on this device, as rows Recently deleted can show
   /// before they sync. Null in builds without an offline workspace.
@@ -982,10 +1026,11 @@ class NativeSessionBridge
       await _entryEdit('delete', {
         'entryId': entryId,
       }, unreachableAsOffline: true);
-      // The server took the delete, so the entry is gone from its list: rebuild
-      // the snapshot so Codes match it now (app#723).
+      // The server took the delete, so the entry is gone from its list: drop it
+      // from the stored snapshot first, then rebuild so Codes match it now
+      // (app#723).
       try {
-        await refreshEntryList?.call();
+        await entryDeleted?.call(entryId);
       } catch (_) {}
     } on _EntryEditUnreachable {
       // Deleting is a soft delete: the entry leaves the list at once and the

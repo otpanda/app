@@ -590,6 +590,77 @@ void main() {
     expect(attempts, greaterThan(whileAway), reason: 'back in the foreground it tries again');
   });
 
+  // #723 review: the record being cleared is not enough. The stored snapshot
+  // still lists the entry, and the rebuild that follows a confirmation can fail
+  // on a flaky link, so the entry must leave the snapshot itself.
+  test('a confirmed queued delete does not come back when the rebuild fails', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    expect(mount.queueDelete('own'), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    await settle();
+    mount.connectionRestored();
+    await settle();
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')),
+        reason: 'the stored snapshot dropped it with the record');
+  });
+
+  // The same for a delete the app sent while online: the server took it, so it
+  // is gone locally before the rebuild is even attempted.
+  test('a confirmed online delete drops the entry before the rebuild', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+    await mount.confirmEntryDeleted('own');
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')),
+        reason: 'a rebuild that cannot run must not bring it back');
+  });
+
+  // #723 review: two rebuilds must not read at once, or an older answer can
+  // land after a newer one.
+  test('refreshes read the server one at a time', () async {
+    var reads = 0, inFlight = 0, peak = 0;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async {
+        reads++;
+        inFlight++;
+        if (inFlight > peak) peak = inFlight;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        inFlight--;
+        return WorkspaceMetadataReply(
+          200,
+          jsonEncode({
+            'revision': 'r1',
+            'complete': true,
+            'entries': [
+              {
+                'entry': 'own',
+                'role': 'owner',
+                'incarnation': 'inc1',
+                'winners': <Object?>[],
+              },
+            ],
+          }),
+        );
+      },
+    );
+    final results = await Future.wait([
+      mount.refreshFromServer(),
+      mount.refreshFromServer(),
+    ]);
+    expect(reads, 2, reason: 'both reads happened');
+    expect(peak, 1, reason: 'never two at once');
+    expect(results, [true, true]);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+  });
+
   // #723: a restore has to show up in the list straight away. Codes come from
   // the offline snapshot, so a restore the server applied is invisible until
   // that snapshot is rebuilt - which used to wait for the next admission.

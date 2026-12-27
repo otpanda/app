@@ -520,6 +520,63 @@ void main() {
     },
   );
 
+  // #723: the delete and restore paths have to drive the offline snapshot, and
+  // a burst of hints must not stack rebuilds.
+  test('a confirmed delete and a restore drive the snapshot hooks', () async {
+    final c = await signedIn();
+    final sent = <String>[];
+    var res = const SessionResponse(200, '{"ok":true}');
+    final b = NativeSessionBridge(c, (
+      m,
+      p, {
+      body,
+      query,
+      required bearer,
+    }) async {
+      sent.add('$m $p');
+      return res;
+    });
+    final deleted = <String>[];
+    var rebuilt = 0;
+    b.entryDeleted = (entryId) async => deleted.add(entryId);
+    b.refreshEntryList = () async => rebuilt++;
+
+    await b.deleteEntry('E1');
+    expect(deleted, ['E1'], reason: 'the entry leaves the snapshot first');
+    expect(rebuilt, 0, reason: 'the delete hook owns the rebuild');
+
+    res = const SessionResponse(500, '{}');
+    await expectLater(b.deleteEntry('E2'), throwsStateError);
+    expect(deleted, ['E1'], reason: 'a delete the server refused records nothing');
+
+    res = const SessionResponse(200, '{"ok":true}');
+    await b.restoreEntry('E3');
+    expect(rebuilt, 1, reason: 'a restore asks for the list straight away');
+
+    // Coalescing: three calls during one read cost one trailing read.
+    final pending = <Completer<void>>[];
+    var reads = 0;
+    b.refreshEntryList = () async {
+      reads++;
+      final gate = Completer<void>();
+      pending.add(gate);
+      await gate.future;
+    };
+    final done = b.catchUpEntryList();
+    unawaited(b.catchUpEntryList());
+    unawaited(b.catchUpEntryList());
+    await Future<void>.delayed(Duration.zero);
+    expect(reads, 1, reason: 'one read at a time');
+    pending.single.complete();
+    for (var i = 0; i < 50 && reads < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    expect(reads, 2, reason: 'the calls that landed mid-read cost one more pass');
+    pending.last.complete();
+    await done;
+    expect(reads, 2);
+  });
+
   test('entry edit: exact bodies, typed ok only, no repeat on failure', () async {
     final c = await signedIn();
     final sent = <String>[];

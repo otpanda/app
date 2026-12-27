@@ -742,6 +742,29 @@ final class NativeWorkspaceSyncMount {
     return rebuilt;
   }
 
+  /// Records a deletion the server confirmed: the entry leaves the stored
+  /// snapshot at once, then the snapshot is rebuilt from the server.
+  ///
+  /// The local drop comes first on purpose. The rebuild is a network read that
+  /// can fail, and until it succeeds the stored snapshot would still list the
+  /// entry, so Codes would show a key the server no longer has (app#723
+  /// review). This is the same step the offline drain takes when the server
+  /// confirms a queued delete.
+  Future<void> confirmEntryDeleted(String entryId) async {
+    forgetDeletedEntry(entryId);
+    await refreshFromServer();
+  }
+
+  /// Drops one entry from the local snapshot and the delete projection, with no
+  /// network. Safe when nothing is mounted.
+  void forgetDeletedEntry(String entryId) {
+    try {
+      runtime.syncStore?.forgetEntry(entryId);
+    } catch (_) {}
+    runtime.invalidateDeleteProjection();
+    unawaited(runtime.refreshLocalCodes());
+  }
+
   /// Restores an entry whose deletion is still queued on this device: the
   /// record is marked as a restore the owner asked for and the projection brings
   /// the entry back at once, with no network.
@@ -831,6 +854,10 @@ final class NativeWorkspaceSyncMount {
       }
       final reply = await remote(record.entryId);
       if ((reply.status == 200 && reply.ok) || reply.status == 404) {
+        // The server took the delete. The stored snapshot still lists the entry
+        // and the rebuild that follows can fail on a flaky link, so it is
+        // dropped here rather than left to reappear (app#723 review).
+        forgetDeletedEntry(record.entryId);
         // A restore that landed while this delete was in flight must win: the
         // record is re-read, and if it now asks for a restore the server has to
         // undo the delete it just confirmed.
@@ -986,7 +1013,27 @@ final class NativeWorkspaceSyncMount {
     nudge();
   }
 
-  Future<bool> _bootstrap(DurableWorkspaceSyncStore store) async {
+  /// One bootstrap at a time, in order. An admission and a realtime hint can
+  /// both ask for a rebuild at once; running them side by side let an older
+  /// answer land after a newer one (app#723 review), so a second call waits for
+  /// the first and then reads again.
+  Future<bool> _bootstrap(DurableWorkspaceSyncStore store) {
+    final previous = _bootstrapTail;
+    final next = () async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {}
+      }
+      return _bootstrapOnce(store);
+    }();
+    _bootstrapTail = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  Future<void>? _bootstrapTail;
+
+  Future<bool> _bootstrapOnce(DurableWorkspaceSyncStore store) async {
     final allowed = _foregroundAuthority();
     final fetch = bootstrap;
     final outbox = runtime.organizationOutbox;
