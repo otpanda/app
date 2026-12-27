@@ -654,10 +654,40 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Restores an entry whose deletion is still queued on this device: the
+  /// delete leaves the queue in the same transaction that records the restore
+  /// intent, so the projection brings the entry back at once with no network.
+  ///
+  /// The intent is what keeps a restore that races the drain safe: if the delete
+  /// had already been sent, the drain sees the intent when the server confirms
+  /// and undoes it there. Returns false when there is no queued delete for this
+  /// entry, so the caller falls back to the server route (app#715).
+  bool restoreQueuedDelete(String entryId) {
+    if (_logoutSuspended || !runtime.canPresentOrEdit) return false;
+    try {
+      final deletes = runtime.entryDeletes, intents = runtime.entryRestoreIntents;
+      if (deletes == null || intents == null) return false;
+      if (deletes.forEntry(entryId) == null) return false;
+      final dropped = deletes.restoreWithin(entryId, intents);
+      if (!dropped) return false;
+      runtime.invalidateDeleteProjection();
+      unawaited(runtime.refreshLocalCodes());
+      nudge();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Confirms a queued deletion with the server. Returns the HTTP status and
   /// whether the body confirmed it, or status 0 when the server could not be
   /// reached. Null in builds without a bridge.
   Future<({int status, bool ok})> Function(String entryId)? deleteRemote;
+
+  /// Undoes a deletion on the server. Used when the owner restores an entry
+  /// while its queued delete was already on its way (app#715). Null in builds
+  /// without a bridge.
+  Future<bool> Function(String entryId)? restoreRemote;
 
   /// Replays queued deletions. A confirmed delete clears its record; a 404 also
   /// confirms it because the owner delete is not idempotent; a 400 drops the
@@ -685,6 +715,7 @@ final class NativeWorkspaceSyncMount {
       final current = incarnations[record.entryId];
       if (current != record.incarnation) {
         deletes.clear(record.entryId);
+        runtime.entryRestoreIntents?.clear(record.entryId);
         changed = true;
         continue;
       }
@@ -692,10 +723,30 @@ final class NativeWorkspaceSyncMount {
       if ((reply.status == 200 && reply.ok) || reply.status == 404) {
         deletes.clear(record.entryId);
         changed = true;
+        // The owner restored this entry while the delete was in flight. The
+        // record is already gone locally, so the server has to undo it too or
+        // the entry ends up missing here and deleted there (app#715).
+        final intents = runtime.entryRestoreIntents;
+        if (intents != null && intents.has(record.entryId)) {
+          final undo = restoreRemote;
+          var restored = false;
+          if (undo != null) {
+            try {
+              restored = await undo(record.entryId);
+            } catch (_) {
+              restored = false;
+            }
+          }
+          // Keep the intent until the server confirms, so a later pass retries.
+          if (restored) intents.clear(record.entryId);
+        }
         continue;
       }
       if (reply.status == 400) {
         deletes.clear(record.entryId);
+        // Nothing was deleted, so a restore asked for meanwhile has nothing to
+        // undo and the intent must not linger.
+        runtime.entryRestoreIntents?.clear(record.entryId);
         changed = true;
         onDeleteDropped?.call(record.entryId);
         continue;

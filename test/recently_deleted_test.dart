@@ -18,16 +18,24 @@ DeletedEntry _entry(String id, {String label = 'Mail', int hoursLeft = 47}) =>
     );
 
 class _FakeBin implements EntryBinBridge {
-  _FakeBin({this.entries = const [], this.failRead = false, this.failRestore = false});
+  _FakeBin({
+    this.entries = const [],
+    this.failRead = false,
+    this.failRestore = false,
+    this.serverUnavailable = false,
+  });
   List<DeletedEntry> entries;
   bool failRead;
   bool failRestore;
+
+  /// The read succeeded with local knowledge only, as an offline device does.
+  bool serverUnavailable;
   final List<String> restored = [];
 
   @override
-  Future<List<DeletedEntry>> fetchDeletedEntries() async {
+  Future<DeletedEntries> fetchDeletedEntries() async {
     if (failRead) throw StateError('offline');
-    return entries;
+    return DeletedEntries(entries, serverUnavailable: serverUnavailable);
   }
 
   @override
@@ -181,5 +189,84 @@ void main() {
     now = now.add(const Duration(hours: 1));
     await tester.pump(const Duration(minutes: 1));
     expect(find.text('2 hours left'), findsOneWidget);
+  });
+
+  testWidgets('a queued delete is listed as waiting to sync and restores offline', (
+    tester,
+  ) async {
+    final bin = _FakeBin(
+      serverUnavailable: true,
+      entries: [
+        DeletedEntry(
+          id: 'q1',
+          label: 'Mail',
+          deletedAt: DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+          expiresAt: DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+          pendingSync: true,
+        ),
+      ],
+    );
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    // No server window yet, so it says what it is waiting for rather than
+    // counting down a clock the server has not started (app#715).
+    expect(find.text('Waiting to sync'), findsOneWidget);
+    expect(find.byKey(const Key('recently-deleted-restore-q1')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('recently-deleted-restore-q1')));
+    await tester.pumpAndSettle();
+    expect(bin.restored, ['q1']);
+    expect(find.byKey(const Key('recently-deleted-q1')), findsNothing);
+  });
+
+  testWidgets('being offline shows what the device knows, not the error card', (
+    tester,
+  ) async {
+    final bin = _FakeBin(
+      serverUnavailable: true,
+      entries: [
+        DeletedEntry(
+          id: 'q1',
+          label: 'Mail',
+          deletedAt: DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+          expiresAt: DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+          pendingSync: true,
+        ),
+      ],
+    );
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('recently-deleted-offline')), findsOneWidget);
+    expect(find.byKey(const Key('recently-deleted-error')), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    expect(find.byKey(const Key('recently-deleted-q1')), findsOneWidget);
+  });
+
+  testWidgets('offline with nothing queued says so without claiming the bin is empty', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_page(_FakeBin(serverUnavailable: true)));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('recently-deleted-offline')), findsOneWidget);
+    expect(find.text('Nothing is waiting on this device.'), findsOneWidget);
+    expect(
+      find.text('Nothing is waiting. Deleted entries stay here for 48 hours.'),
+      findsNothing,
+    );
+    expect(find.byKey(const Key('recently-deleted-error')), findsNothing);
+  });
+
+  testWidgets('a queued delete the server already lists is not shown twice', (
+    tester,
+  ) async {
+    final bin = _FakeBin(
+      entries: [
+        _entry('q1', label: 'Mail'),
+        _entry('s2', label: 'Bank'),
+      ],
+    );
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('recently-deleted-q1')), findsOneWidget);
+    expect(find.byKey(const Key('recently-deleted-s2')), findsOneWidget);
   });
 }

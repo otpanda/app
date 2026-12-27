@@ -124,8 +124,59 @@ final class DurableEntryDeletes {
     return true;
   }
 
+  /// Drops the record and records the restore intent in one transaction, so a
+  /// restore that races the drain is never lost halfway: either the delete is
+  /// still queued, or the intent is there for the drain to undo the delete on
+  /// the server (app#715).
+  bool restoreWithin(String entryId, DurableEntryRestoreIntents intents) =>
+      database.transaction(() {
+        if (database.read(kind, entryId) == null) return false;
+        database.remove(kind, entryId);
+        intents.addWithin(entryId);
+        return true;
+      });
+
   /// Removes the record once the server confirmed the deletion, or when it was
   /// dropped because it could not be applied.
+  bool clear(String entryId) => database.transaction(() {
+    if (database.read(kind, entryId) == null) return false;
+    database.remove(kind, entryId);
+    return true;
+  });
+}
+
+/// A restore the owner asked for while its deletion was still queued.
+///
+/// It is written in the same transaction that drops the delete record, so the
+/// drain can tell two cases apart when it confirms a deletion: nothing was sent
+/// (the intent is the only record left, and it is dropped with the delete), or
+/// the deletion did reach the server and the intent has to undo it there. The
+/// entry is never left missing locally and deleted on the server (app#715).
+final class DurableEntryRestoreIntents {
+  const DurableEntryRestoreIntents(this.database);
+
+  final EncryptedWorkspaceDatabase database;
+
+  static const kind = 'entryRestore';
+
+  bool has(String entryId) => database.read(kind, entryId) != null;
+
+  Set<String> ids() {
+    final out = <String>{};
+    for (final row in database.records(kind).entries) {
+      out.add(row.key);
+    }
+    return out;
+  }
+
+  /// Records the intent inside a transaction the caller already opened.
+  bool addWithin(String entryId) {
+    if (entryId.isEmpty) return false;
+    if (database.read(kind, entryId) != null) return false;
+    database.put(kind, entryId, {'entryId': entryId});
+    return true;
+  }
+
   bool clear(String entryId) => database.transaction(() {
     if (database.read(kind, entryId) == null) return false;
     database.remove(kind, entryId);

@@ -907,6 +907,15 @@ class NativeSessionBridge
   /// Hides an entry and queues its deletion when the server cannot be reached.
   /// Null in builds without an offline workspace.
   bool Function(String entryId)? offlineDelete;
+
+  /// Deletions still queued on this device, as rows Recently deleted can show
+  /// before they sync. Null in builds without an offline workspace.
+  List<DeletedEntry> Function()? queuedDeletes;
+
+  /// Restores an entry whose deletion is still queued here: drops the queued
+  /// delete so the entry comes back with no network. False when there is no
+  /// queued delete for it. Null in builds without an offline workspace.
+  bool Function(String entryId)? restoreQueuedDelete;
   LocalWorkspaceLease Function()? captureLocalWorkspace;
 
   Future<bool> _verifyLocalWorkspace(LocalWorkspaceLease? lease) async =>
@@ -981,8 +990,20 @@ class NativeSessionBridge
   /// Recently deleted: what the server still holds for this owner. The 48-hour
   /// window and the countdown both come from the server's own timestamps.
   @override
-  Future<List<DeletedEntry>> fetchDeletedEntries() async {
-    final r = await _call('POST', '/v1/manage/entry/bin', body: '{}');
+  Future<DeletedEntries> fetchDeletedEntries() async {
+    final queued = _queuedDeletedEntries();
+    final SessionResponse r;
+    try {
+      r = await _call('POST', '/v1/manage/entry/bin', body: '{}');
+    } catch (_) {
+      // Being offline is not a failed read: this device still knows what it
+      // deleted itself (app#715).
+      if (queued.isEmpty) rethrow;
+      return DeletedEntries(queued, serverUnavailable: true);
+    }
+    if (identical(r, _paused) || r.status == 503) {
+      return DeletedEntries(queued, serverUnavailable: true);
+    }
     // The server caps the bin at 500 rows; 512 KiB leaves room for that without
     // turning a large bin into a failed load.
     if (r.status != 200 || r.body.length > 524288) {
@@ -996,13 +1017,42 @@ class NativeSessionBridge
     }
     final raw = decoded is Map ? decoded['entries'] : null;
     if (raw is! List) throw StateError('Not available');
-    return [for (final item in raw) ?DeletedEntry.fromJson(item)];
+    final server = [for (final item in raw) ?DeletedEntry.fromJson(item)];
+    // A queued deletion the server already lists has synced; the drain clears
+    // the record, so the server's row wins and the entry is not listed twice.
+    final onServer = {for (final entry in server) entry.id};
+    return DeletedEntries([
+      for (final entry in queued)
+        if (!onServer.contains(entry.id)) entry,
+      ...server,
+    ]);
+  }
+
+  List<DeletedEntry> _queuedDeletedEntries() {
+    try {
+      return queuedDeletes?.call() ?? const <DeletedEntry>[];
+    } catch (_) {
+      return const <DeletedEntry>[];
+    }
   }
 
   /// Puts a deleted entry back. A 200 alone is not enough: the body has to say
   /// the entry is live again, so a refusal is never shown as a restore.
   @override
   Future<void> restoreEntry(String entryId) async {
+    if (restoreQueuedDelete?.call(entryId) ?? false) {
+      // The delete had not reached the server: the entry is back, and there is
+      // nothing left to undo. If it was on its way, the drain sees the restore
+      // intent and undoes it there (app#715).
+      return;
+    }
+    await restoreEntryRemote(entryId);
+  }
+
+  /// Puts a deleted entry back on the server. A 200 alone is not enough: the
+  /// body has to say the entry is live again, so a refusal is never shown as a
+  /// restore. Returns whether the server confirmed it.
+  Future<bool> restoreEntryRemote(String entryId) async {
     final r = await _call(
       'POST',
       '/v1/manage/entry/restore',
@@ -1018,6 +1068,7 @@ class NativeSessionBridge
       }
     }
     if (!ok) throw StateError('Not confirmed');
+    return true;
   }
 
   /// Confirms a queued deletion with the server. The status alone is not

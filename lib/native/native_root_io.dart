@@ -10,6 +10,7 @@ import '../transfer/android_import_picker.dart';
 import '../import_recovery_journal.dart';
 import '../transfer/verified_import_flow.dart';
 import 'native_rule.dart';
+import '../recently_deleted.dart';
 
 import 'dart:convert';
 
@@ -2118,6 +2119,34 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.offlineDelete = workspaceSync.queueDelete;
     workspaceSync.deleteRemote = bridge.deleteEntryRemote;
+    workspaceSync.restoreRemote = (entryId) async {
+      try {
+        return await bridge.restoreEntryRemote(entryId);
+      } catch (_) {
+        return false;
+      }
+    };
+    // Queued deletions are shown in Recently deleted, with the label this device
+    // still holds, until the server takes them (app#715).
+    bridge.queuedDeletes = () => [
+      for (final row in offlineRuntime.queuedDeletedEntries())
+        DeletedEntry(
+          id: row.id,
+          label: row.label,
+          deletedAt: DateTime.fromMillisecondsSinceEpoch(
+            row.queuedAtMs,
+            isUtc: true,
+          ),
+          // The server's 48 hours start when it takes the delete, so this is
+          // only a placeholder the page never counts down while it is pending.
+          expiresAt: DateTime.fromMillisecondsSinceEpoch(
+            row.queuedAtMs + const Duration(hours: 48).inMilliseconds,
+            isUtc: true,
+          ),
+          pendingSync: true,
+        ),
+    ];
+    bridge.restoreQueuedDelete = workspaceSync.restoreQueuedDelete;
     bridge.organizationReadScope = () {
       final identity = controller.identityEpoch;
       final foreground = _foregroundLease();

@@ -342,6 +342,56 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
     return DurableOrganizationOutbox(session.database);
   }
 
+  /// The restores asked for while their deletion was still queued, or null when
+  /// unavailable. Same durability gate as the delete queue.
+  DurableEntryRestoreIntents? get entryRestoreIntents {
+    final session = _session;
+    if (session == null ||
+        _queueBlocked ||
+        phase != NativeOfflineWorkspacePhase.ready ||
+        _unlocked?.call() != true) {
+      return null;
+    }
+    return DurableEntryRestoreIntents(session.database);
+  }
+
+  /// Entries a queued deletion is hiding, with the label to show and the moment
+  /// the deletion was queued. Read from the stored snapshot, not the projection:
+  /// the projection is what hides them (app#715).
+  List<({String id, String label, int queuedAtMs})> queuedDeletedEntries() {
+    final saved = _snapshot;
+    if (saved == null) return const [];
+    final Set<String> hidden;
+    try {
+      hidden = _hiddenByDelete;
+    } catch (_) {
+      return const [];
+    }
+    if (hidden.isEmpty) return const [];
+    final out = <({String id, String label, int queuedAtMs})>[];
+    Map<String, int> queuedAt;
+    try {
+      queuedAt = {
+        for (final record
+            in entryDeletes?.pending() ?? const <PendingEntryDelete>[])
+          record.entryId: record.stamp.editedAtMs,
+      };
+    } catch (_) {
+      return const [];
+    }
+    for (final entry in saved.entries) {
+      if (!hidden.contains(entry.id)) continue;
+      out.add((
+        id: entry.id,
+        // What the entry is called: its service, or the account when the
+        // service says nothing. Same label the list shows for a live entry.
+        label: entry.service.trim().isEmpty ? entry.account : entry.service,
+        queuedAtMs: queuedAt[entry.id] ?? saved.savedAtMs,
+      ));
+    }
+    return out;
+  }
+
   /// Deletions queued while offline for this workspace, or null when
   /// unavailable. Same durability gate as the organization outbox.
   DurableEntryDeletes? get entryDeletes {
