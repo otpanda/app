@@ -498,4 +498,59 @@ void main() {
       db.close();
     }
   });
+
+  // Ref #569: an offline tag create, its assignment and a later rename are three
+  // separate queued operations, and all of them plus the newest local name
+  // survive a reopen before anything reconnects.
+  test('a rename queued after an offline tag create survives a reopen', () {
+    final renamed = <String, Object?>{
+      'tags': [
+        {'id': 'work', 'label': 'Job'},
+      ],
+      'entries': [
+        {
+          'entryId': 'entry',
+          'pinned': true,
+          'tagIds': ['work'],
+        },
+      ],
+    };
+    final db = openDb(path);
+    late List<Map<String, Object?>> queued;
+    try {
+      final outbox = DurableOrganizationOutbox(db);
+      outbox.applyDraft(
+        expected: empty,
+        draft: first,
+        owned: owned,
+        incarnations: {},
+        draftIncarnations: {},
+        stamp: stamp,
+      );
+      final planned = outbox.applyDraft(
+        expected: outbox.projection(owned),
+        draft: renamed,
+        owned: owned,
+        incarnations: {},
+        draftIncarnations: {},
+        stamp: stamp,
+      );
+      expect(planned.map((e) => e.action), [
+        OfflineOrganizationAction.renameTag,
+      ]);
+      expect(outbox.projection(owned), renamed);
+      queued = outbox.pending().map((e) => e.toJson()).toList();
+      expect(queued, hasLength(4));
+    } finally {
+      db.close();
+    }
+    final reopened = openDb(path, create: false);
+    try {
+      final restored = DurableOrganizationOutbox(reopened);
+      expect(restored.pending().map((e) => e.toJson()), queued);
+      expect(restored.projection(owned), renamed);
+    } finally {
+      reopened.close();
+    }
+  });
 }
