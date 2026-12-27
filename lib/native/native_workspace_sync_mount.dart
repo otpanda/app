@@ -714,8 +714,14 @@ final class NativeWorkspaceSyncMount {
         if (undo == null) break;
         final reply = await undo(record.entryId);
         if (reply.ok || reply.status == 404) {
-          deletes.clear(record.entryId);
-          changed = true;
+          // Re-read: the owner may have deleted the entry again while the undo
+          // was in flight, which clears the mark. That new delete must stand, so
+          // the record is only dropped when nothing asked to keep it.
+          final after = deletes.forEntry(record.entryId);
+          if (after == null || after.restoreRequested) {
+            deletes.clear(record.entryId);
+            changed = true;
+          }
         }
         continue;
       }
@@ -747,7 +753,10 @@ final class NativeWorkspaceSyncMount {
               ? null
               : await undo(record.entryId);
           if (undoReply != null && (undoReply.ok || undoReply.status == 404)) {
-            deletes.clear(record.entryId);
+            final latest = deletes.forEntry(record.entryId);
+            if (latest == null || latest.restoreRequested) {
+              deletes.clear(record.entryId);
+            }
           }
         } else {
           deletes.clear(record.entryId);

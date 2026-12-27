@@ -390,4 +390,39 @@ void main() {
     expect(runtime.entryDeletes!.pending(), isEmpty);
     expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
   });
+
+  // #718 review: the undo is a network call, so the owner can delete the entry
+  // again while it is in flight. That new delete must survive the undo and be
+  // sent, instead of being dropped by the record clearing underneath it.
+  test('a delete made while the undo is in flight is not dropped', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var deletes = 0, restores = 0;
+    mount.deleteRemote = (_) async {
+      deletes++;
+      return (status: 200, ok: true);
+    };
+    mount.restoreRemote = (_) async {
+      restores++;
+      if (restores == 1) {
+        // The owner changes their mind back while the undo is in flight.
+        expect(mount.queueDelete('own'), isTrue);
+      }
+      return (status: 200, ok: true);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    mount.connectionRestored();
+    await settle();
+    expect(restores, 1);
+    expect(runtime.entryDeletes!.pending(), hasLength(1),
+        reason: 'the delete made during the undo must survive');
+    expect(runtime.entryDeletes!.pending().single.restoreRequested, isFalse);
+    mount.connectionRestored();
+    await settle();
+    expect(deletes, 1, reason: 'it is sent on the next pass');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+  });
 }
