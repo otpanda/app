@@ -1,0 +1,88 @@
+name: a1.16 cached offline release build proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/a116-dependency-cache-proof.yml'
+      - 'tool/diagnostic-apk/a116_gradle_offline.init.gradle'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        mode: [status, clean]
+        flavor: [google, fdroid]
+    env:
+      MODE: ${{ matrix.mode }}
+      FLAVOR: ${{ matrix.flavor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: control
+          persist-credentials: false
+      - id: plan
+        name: Select the two project commits and test-only APK identities
+        run: |
+          set -euo pipefail
+          source=$(python3 control/tool/diagnostic-apk/a116_triplet.py --mode "$MODE" --floor 2026112700 \
+            --run 1 --attempt 1 | sed -n 's/^source=//p')
+          [[ $source =~ ^[a-f0-9]{40}$ ]]
+          case "$MODE" in
+            status) printf '%s\n' 'version=9.0.0-fixture-status' 'code=99001' 'flag=true' >> "$GITHUB_OUTPUT";;
+            clean) printf '%s\n' 'version=9.0.0-fixture-clean' 'code=99002' 'flag=false' >> "$GITHUB_OUTPUT";;
+            *) exit 1;;
+          esac
+          printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.plan.outputs.source }}
+          path: app
+          persist-credentials: false
+      - id: gradle-cache
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: app/pubspec.lock
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - name: Require the exact shared cache and set Gradle offline before settings
+        env:
+          EXACT_CACHE_HIT: ${{ steps.gradle-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [[ $EXACT_CACHE_HIT != true ]]; then
+            echo 'The exact Gradle dependency cache was not restored; no offline proof.' >&2
+            exit 1
+          fi
+          gradle_home=${GRADLE_USER_HOME:-$HOME/.gradle}
+          test -d "$gradle_home/wrapper/dists"
+          install -D -m 0644 control/tool/diagnostic-apk/a116_gradle_offline.init.gradle \
+            "$gradle_home/init.d/otpanda-fixture-offline.init.gradle"
+      - name: Build the exact source in normal release mode with Gradle offline
+        working-directory: app
+        env:
+          EXPECTED_SOURCE: ${{ steps.plan.outputs.source }}
+          DIAGNOSTIC_VERSION: ${{ steps.plan.outputs.version }}
+          DIAGNOSTIC_CODE: ${{ steps.plan.outputs.code }}
+          STATUS_FLAG: ${{ steps.plan.outputs.flag }}
+        run: bash ../control/tool/diagnostic-apk/a116_build_release.sh
+      - name: Check manifest, variant and disposable signature without retaining the APK
+        env:
+          DIAGNOSTIC_VERSION: ${{ steps.plan.outputs.version }}
+          DIAGNOSTIC_CODE: ${{ steps.plan.outputs.code }}
+        run: bash control/tool/diagnostic-apk/a116_prove_disposable_release.sh
