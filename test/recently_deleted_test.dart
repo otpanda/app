@@ -38,7 +38,7 @@ class _FakeBin implements EntryBinBridge {
 }
 
 Widget _page(EntryBinBridge bridge) => MaterialApp(
-      theme: otpandaTheme,
+      theme: otpandaTheme(),
       home: Scaffold(
         body: RecentlyDeletedPage(
           bridge: bridge,
