@@ -144,19 +144,60 @@ void main() {
     expect(runtime.entryDeletes!.pending(), isEmpty);
   });
 
-  test('a refused delete is dropped with a warning and the record cleared', () async {
+  // app#722 review: a single 400 can be an edge that truncated the body, so one
+  // refusal never throws the intent away. The record counts the run, and only a
+  // full run drops it.
+  test('a refused delete is dropped only after three refusals in a row', () async {
     final (runtime, mount) = await openMount(
       request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
     );
     final dropped = <String>[];
     mount.onDeleteDropped = dropped.add;
-    mount.deleteRemote = (_) async => (status: 400, ok: false);
+    var attempts = 0;
+    mount.deleteRemote = (_) async {
+      attempts++;
+      return (status: 400, ok: false);
+    };
     expect(mount.queueDelete('own'), isTrue);
-    await settle();
-    mount.connectionRestored();
-    await settle();
-    expect(dropped, ['own']);
+    for (var i = 0; i < 400 && dropped.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      if (dropped.isEmpty) {
+        expect(runtime.entryDeletes!.pending(), hasLength(1),
+            reason: 'the intent survives until the run is complete');
+        expect(runtime.entryDeletes!.pending().single.refusals, lessThan(3));
+      }
+    }
+    expect(dropped, ['own'], reason: 'the owner is told');
+    expect(attempts, 3, reason: 'the run is what drops it, not one reply');
     expect(runtime.entryDeletes!.pending(), isEmpty);
+    final after = attempts;
+    await settle();
+    expect(attempts, after, reason: 'a dropped delete is not retried');
+  });
+
+  // The run has to be consecutive: a transient reply in between means the
+  // server has not refused the request three times in a row.
+  test('a transient reply breaks the refusal run', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    final dropped = <String>[];
+    mount.onDeleteDropped = dropped.add;
+    var attempts = 0;
+    mount.deleteRemote = (_) async {
+      attempts++;
+      return attempts == 3
+          ? (status: 503, ok: false)
+          : (status: 400, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    for (var i = 0; i < 600 && dropped.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(dropped, ['own']);
+    expect(attempts, 6, reason: 'two refusals, one transient reply, then three');
   });
 
   test('a retryable failure keeps the record for the next pass', () async {
@@ -219,15 +260,16 @@ void main() {
   test('a refused delete warns and the entry returns', () async {
     final (runtime, mount) = await openMount(
       request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
     );
     final dropped = <String>[];
     mount.onDeleteDropped = dropped.add;
     mount.deleteRemote = (_) async => (status: 400, ok: false);
     expect(mount.queueDelete('own'), isTrue);
     expect(runtime.snapshot!.entries, isEmpty);
-    await settle();
-    mount.connectionRestored();
-    await settle();
+    for (var i = 0; i < 400 && dropped.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     expect(dropped, ['own']);
     expect(runtime.entryDeletes!.pending(), isEmpty);
     expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
@@ -586,5 +628,113 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(attempts, greaterThan(whileAway), reason: 'back in the foreground it tries again');
+  });
+
+  // Dec 7 decision: a change the server will never accept is dropped and the
+  // owner is told, instead of retrying it forever with no signal. A 403 is an
+  // edge block, so it takes a run like a 400 (app#722 review).
+  for (final status in [400, 403]) {
+    test('a run of $status refusals drops the delete and warns', () async {
+      final (runtime, mount) = await openMount(
+        request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+        retryDelays: const [Duration(milliseconds: 5)],
+      );
+      final dropped = <String>[];
+      mount.onDeleteDropped = dropped.add;
+      var attempts = 0;
+      mount.deleteRemote = (_) async {
+        attempts++;
+        return (status: status, ok: false);
+      };
+      expect(mount.queueDelete('own'), isTrue);
+      for (var i = 0; i < 400 && dropped.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(dropped, ['own'], reason: 'the owner is told');
+      expect(attempts, 3, reason: 'three in a row, not one');
+      expect(runtime.entryDeletes!.pending(), isEmpty, reason: 'the record is gone');
+      expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'),
+          reason: 'the entry comes back visibly');
+      final afterDrop = attempts;
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(attempts, afterDrop, reason: 'a dropped delete is not retried');
+    });
+  }
+
+  // app#722 review: 409 is what the route returns for a zero-change delete of a
+  // still-live entry - the caller lost a race - so a retry is exactly what
+  // resolves it. It is never a permanent refusal, and neither is 422, which the
+  // route never produces.
+  for (final status in [409, 422]) {
+    test('a $status reply keeps the record and is retried', () async {
+      final (runtime, mount) = await openMount(
+        request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+        retryDelays: const [Duration(milliseconds: 5)],
+      );
+      final dropped = <String>[];
+      mount.onDeleteDropped = dropped.add;
+      var attempts = 0;
+      mount.deleteRemote = (_) async {
+        attempts++;
+        return (status: status, ok: false);
+      };
+      expect(mount.queueDelete('own'), isTrue);
+      for (var i = 0; i < 100; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(attempts, greaterThan(2), reason: 'it keeps trying');
+      expect(dropped, isEmpty, reason: 'a lost race is not a permanent refusal');
+      expect(runtime.entryDeletes!.pending(), hasLength(1));
+      expect(runtime.entryDeletes!.pending().single.refusals, 0);
+    });
+  }
+
+  // app#722 review: one policy for the restore path too, with its own warning.
+  test('a restore refused three times in a row is dropped and the owner is told', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    final dropped = <String>[];
+    mount.onRestoreDropped = dropped.add;
+    var attempts = 0;
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    mount.restoreRemote = (_) async {
+      attempts++;
+      return (status: 400, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    for (var i = 0; i < 400 && dropped.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(dropped, ['own'], reason: 'the owner hears the restore did not land');
+    expect(attempts, 3, reason: 'the same run as a delete');
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  test('a restore refused with a 409 keeps retrying instead of dropping', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    final dropped = <String>[];
+    mount.onRestoreDropped = dropped.add;
+    var attempts = 0;
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    mount.restoreRemote = (_) async {
+      attempts++;
+      return (status: 409, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    for (var i = 0; i < 100; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, greaterThan(2));
+    expect(dropped, isEmpty);
+    expect(runtime.entryDeletes!.pending().single.restoreRequested, isTrue);
   });
 }

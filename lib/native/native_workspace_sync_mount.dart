@@ -761,12 +761,14 @@ final class NativeWorkspaceSyncMount {
   /// builds without a bridge.
   Future<({int status, bool ok})> Function(String entryId)? restoreRemote;
 
-  /// Replays queued deletions. A confirmed delete clears its record; a 404 also
-  /// confirms it because the owner delete is not idempotent; a 400 drops the
-  /// record and warns, because retrying cannot help; a record whose entry no
-  /// longer exists, or now carries a different incarnation, is dropped so a
-  /// recreated key is never deleted by a stale intent. Anything else keeps the
-  /// record and moves on to the next one.
+  /// Replays queued deletions and the restores that were asked for while they
+  /// were queued. A confirmed delete clears its record; a 404 also confirms it
+  /// because the owner delete is not idempotent; a record whose entry no longer
+  /// exists, or now carries a different incarnation, is dropped so a recreated
+  /// key is never deleted by a stale intent. A refusal (400, 403) drops the
+  /// record and warns only after [maxConsecutiveRefusals] in a row, on the
+  /// delete and on the restore alike. Anything else keeps the record and moves
+  /// on to the next one.
   Future<void> _drainDeletes(bool Function() allowed) async {
     final deletes = runtime.entryDeletes;
     final remote = deleteRemote;
@@ -792,6 +794,18 @@ final class NativeWorkspaceSyncMount {
             deletes.clear(record.entryId);
             changed = true;
           }
+        } else if (_refusal(reply.status)) {
+          // The same policy as the delete itself: a run of refusals means the
+          // undo will never be accepted, so the record is dropped and the owner
+          // is told the key could not be restored instead of this retrying for
+          // ever behind their back. The entry stays in Recently deleted.
+          if (deletes.countRefusal(record.entryId) >= maxConsecutiveRefusals) {
+            deletes.clear(record.entryId);
+            changed = true;
+            onRestoreDropped?.call(record.entryId);
+          }
+        } else {
+          deletes.resetRefusals(record.entryId);
         }
         continue;
       }
@@ -834,20 +848,47 @@ final class NativeWorkspaceSyncMount {
         changed = true;
         continue;
       }
-      if (reply.status == 400) {
-        deletes.clear(record.entryId);
-        changed = true;
-        onDeleteDropped?.call(record.entryId);
+      if (_refusal(reply.status)) {
+        // This status can mean the intent will never be accepted, and it can
+        // also be an edge block or a body the edge truncated. One reply is not
+        // enough to throw the owner's intent away, so the record counts the run
+        // and only a full run drops it - then the owner is told through the
+        // existing "some offline changes couldn't be synced" warning, and for a
+        // delete the entry visibly comes back (Dec 7 decision, app#719).
+        if (deletes.countRefusal(record.entryId) >= maxConsecutiveRefusals) {
+          deletes.clear(record.entryId);
+          changed = true;
+          onDeleteDropped?.call(record.entryId);
+        }
         continue;
       }
-      // 401, 429, 5xx and an unreachable server keep this record for the next
-      // pass, and the remaining records still get their turn.
+      // 401, 409, 422, 429, 5xx and an unreachable server keep this record for
+      // the next pass, and the remaining records still get their turn. The run
+      // of refusals ends here: this reply was not a refusal.
+      deletes.resetRefusals(record.entryId);
     }
     if (changed) runtime.invalidateDeleteProjection();
   }
 
+  /// How many refusals in a row drop a record. One refusal is not evidence: 400
+  /// is what the edge returns for a body it truncated, and 403 is what a WAF
+  /// block looks like, and both can pass on the next attempt (app#722 review).
+  static const maxConsecutiveRefusals = 3;
+
+  /// The statuses that can mean the request itself will never be accepted.
+  /// Deliberately not here: 409 is returned only for a zero-change delete of a
+  /// still-live entry, which means the caller lost a race and a retry is exactly
+  /// what resolves it (api `entry-manage-http.js`); 422 is never produced by the
+  /// route; 401, 429, 5xx and an unreachable server are plainly transient.
+  static bool _refusal(int status) => status == 400 || status == 403;
+
   /// Called when a queued deletion was dropped because the server refused it.
   void Function(String entryId)? onDeleteDropped;
+
+  /// Called when a queued restore was dropped because the server refused it.
+  /// The deletion stands, so the entry stays in Recently deleted and the owner
+  /// hears that their restore could not be applied.
+  void Function(String entryId)? onRestoreDropped;
 
   /// Replays queued pin/tag edits after key uploads, so uploaded entries are
   /// already rebound to their server IDs. Deferred edits stay queued; only

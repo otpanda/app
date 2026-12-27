@@ -14,11 +14,17 @@ final class PendingEntryDelete {
     required this.incarnation,
     required this.stamp,
     this.restoreRequested = false,
+    this.refusals = 0,
   });
 
   final String entryId;
   final String incarnation;
   final EditStamp stamp;
+
+  /// How many times in a row the server refused this intent. One refusal can be
+  /// an edge block or a truncated body, so only a run of them drops the record
+  /// (app#722 review); any reply that is not a refusal breaks the run.
+  final int refusals;
 
   /// The owner asked for this entry back while its deletion was still queued.
   /// The record stays until the drain has resolved it, so a crash cannot strand
@@ -31,6 +37,15 @@ final class PendingEntryDelete {
     incarnation: incarnation,
     stamp: stamp,
     restoreRequested: value,
+    refusals: refusals,
+  );
+
+  PendingEntryDelete withRefusals(int value) => PendingEntryDelete(
+    entryId: entryId,
+    incarnation: incarnation,
+    stamp: stamp,
+    restoreRequested: restoreRequested,
+    refusals: value,
   );
 
   Map<String, Object?> toJson() => {
@@ -40,12 +55,14 @@ final class PendingEntryDelete {
     'deviceId': stamp.deviceId,
     'operationId': stamp.operationId,
     'restoreRequested': restoreRequested,
+    'refusals': refusals,
   };
 
   static PendingEntryDelete fromJson(Map<String, Object?> json) {
-    // Five fields is a record written before the restore flag existed; six is
-    // current. Anything else is a record this build does not understand.
-    if ((json.length != 5 && json.length != 6) ||
+    // Five fields is a record written before the restore flag existed, six
+    // before the refusal count. Anything else is a record this build does not
+    // understand.
+    if ((json.length != 5 && json.length != 6 && json.length != 7) ||
         !json.containsKey('entryId') ||
         !json.containsKey('incarnation') ||
         !json.containsKey('editedAtMs') ||
@@ -71,11 +88,16 @@ final class PendingEntryDelete {
     if (restoreRequested is! bool) {
       throw const FormatException('Invalid entry delete record');
     }
+    final refusals = json['refusals'] ?? 0;
+    if (refusals is! int || refusals < 0) {
+      throw const FormatException('Invalid entry delete record');
+    }
     return PendingEntryDelete(
       entryId: entryId,
       incarnation: incarnation,
       stamp: EditStamp(editedAtMs, deviceId, operationId),
       restoreRequested: restoreRequested,
+      refusals: refusals,
     );
   }
 }
@@ -165,6 +187,29 @@ final class DurableEntryDeletes {
     final record = PendingEntryDelete.fromJson(stored);
     if (record.restoreRequested) return true;
     database.put(kind, entryId, record.withRestoreRequested(true).toJson());
+    return true;
+  });
+
+  /// Counts one more refusal in a row for this record and returns the run so far.
+  /// The count lives on the record, so a restart cannot turn a run into a single
+  /// reply and drop an intent the server might still accept.
+  int countRefusal(String entryId) => database.transaction(() {
+    final stored = database.read(kind, entryId);
+    if (stored == null) return 0;
+    final record = PendingEntryDelete.fromJson(stored);
+    final next = record.withRefusals(record.refusals + 1);
+    database.put(kind, entryId, next.toJson());
+    return next.refusals;
+  });
+
+  /// Breaks the refusal run: this reply was not a refusal, it was a transient
+  /// answer that asked for a later retry. A no-op when the run is already zero.
+  bool resetRefusals(String entryId) => database.transaction(() {
+    final stored = database.read(kind, entryId);
+    if (stored == null) return false;
+    final record = PendingEntryDelete.fromJson(stored);
+    if (record.refusals == 0) return false;
+    database.put(kind, entryId, record.withRefusals(0).toJson());
     return true;
   });
 
