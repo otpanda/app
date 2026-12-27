@@ -177,6 +177,33 @@ void main() {
     expect(runtime.entryDeletes!.pending(), isEmpty);
   });
 
+  // app#721: the api answers 401 session_inactive when the token outlived its
+  // device session, instead of the 404 that means "no such entry". A 401 must
+  // never be read as a confirmation, or a queued delete is dropped while the
+  // entry is still live on the server.
+  test('an inactive session keeps the queued delete and the queued restore', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    final dropped = <String>[];
+    mount.onDeleteDropped = dropped.add;
+    mount.deleteRemote = (_) async => (status: 401, ok: false);
+    expect(mount.queueDelete('own'), isTrue);
+    await settle();
+    mount.connectionRestored();
+    await settle();
+    expect(runtime.entryDeletes!.pending(), hasLength(1), reason: 'not confirmed, so it retries');
+    expect(dropped, isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+
+    // The owner asks for it back while the session is still inactive.
+    mount.restoreRemote = (_) async => (status: 401, ok: false);
+    expect(mount.restoreQueuedDelete('own'), isTrue);
+    mount.connectionRestored();
+    await settle();
+    expect(runtime.entryDeletes!.pending().single.restoreRequested, isTrue);
+  });
+
   // A recreated key must never be deleted by an intent queued for the old one.
   test('a changed incarnation drops the record and brings the entry back', () async {
     final (runtime, mount) = await openMount(
