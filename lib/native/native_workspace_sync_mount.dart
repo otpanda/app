@@ -55,6 +55,11 @@ final class NativeWorkspaceSyncMount {
   Timer? _pendingRetry;
   int _retryAttempt = 0;
 
+  /// Set while the mount has no usable workspace. A pass already in flight when
+  /// the app goes away must not re-arm the retry after [_stop] cancelled it, or
+  /// the chain keeps running in the background (app#720 review).
+  bool _stopped = false;
+
   /// True while anything this device owes the server is still queued: edits,
   /// unsent adds, organization intents and queued deletions.
   bool _hasPendingWork() {
@@ -71,11 +76,19 @@ final class NativeWorkspaceSyncMount {
   /// bring it back while the app stays open. Retry on a bounded backoff instead
   /// of waiting for an event that may never come (app#719).
   void _schedulePendingRetry() {
-    if (_pendingRetry != null || _logoutSuspended) return;
+    if (_pendingRetry != null || _logoutSuspended || _stopped) return;
+    // Only ever arm while the app is actually in the foreground with a usable
+    // workspace. A pass that finishes after the app went away must not restart
+    // the chain.
+    if (!_foregroundAuthority()()) return;
     final delay = retryDelays[_retryAttempt.clamp(0, retryDelays.length - 1)];
     _pendingRetry = Timer(delay, () {
       _pendingRetry = null;
-      if (_logoutSuspended) return;
+      if (_logoutSuspended || _stopped) return;
+      if (!_foregroundAuthority()()) {
+        _retryAttempt = 0;
+        return;
+      }
       if (!_hasPendingWork()) {
         _retryAttempt = 0;
         return;
@@ -940,6 +953,7 @@ final class NativeWorkspaceSyncMount {
           runtime.phase == NativeOfflineWorkspacePhase.ready,
     );
     _store = store;
+    _stopped = false;
     _nudger = WorkspaceSyncNudger(
       pump: pump,
       hasPending: () {
@@ -992,6 +1006,7 @@ final class NativeWorkspaceSyncMount {
   }
 
   void _stop() {
+    _stopped = true;
     _cancelPendingRetry();
     _retryAttempt = 0;
     _bootstrapHadSnapshot = false;

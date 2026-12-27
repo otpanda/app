@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -519,5 +520,34 @@ void main() {
     }
     expect(attempts, greaterThanOrEqualTo(3));
     expect(runtime.entryDeletes!.pending(), isEmpty);
+  });
+
+  // #720 review: a pass in flight when the app goes away must not re-arm the
+  // retry after the mount stopped, or the chain keeps running in the background.
+  test('a pass that finishes after the app went away does not restart the retry', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      retryDelays: const [Duration(milliseconds: 5)],
+    );
+    var attempts = 0;
+    final gate = Completer<void>();
+    mount.deleteRemote = (_) async {
+      attempts++;
+      await gate.future;
+      return (status: 503, ok: false);
+    };
+    expect(mount.queueDelete('own'), isTrue);
+    for (var i = 0; i < 200 && attempts == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, 1, reason: 'the first pass is in flight');
+    // The app goes away while that pass is still inside deleteRemote.
+    mount.foregroundAway();
+    gate.complete();
+    final afterBackground = attempts;
+    for (var i = 0; i < 60; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, afterBackground, reason: 'nothing is retried in the background');
   });
 }
