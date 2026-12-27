@@ -29,12 +29,14 @@ class DeletedEntry {
     final deletedAt = raw['deletedAt'];
     final expiresAt = raw['expiresAt'];
     if (id is! String || id.isEmpty || id.length > 256) return null;
-    if (label is! String || label.isEmpty || label.length > 120) return null;
+    // An empty label is still a real entry: show it rather than dropping a row
+    // the owner deleted and cannot then restore.
+    if (label is! String || label.length > 120) return null;
     if (deletedAt is! int || expiresAt is! int) return null;
     if (expiresAt <= deletedAt) return null;
     return DeletedEntry(
       id: id,
-      label: label,
+      label: label.trim().isEmpty ? 'Untitled entry' : label,
       deletedAt: DateTime.fromMillisecondsSinceEpoch(deletedAt, isUtc: true),
       expiresAt: DateTime.fromMillisecondsSinceEpoch(expiresAt, isUtc: true),
     );

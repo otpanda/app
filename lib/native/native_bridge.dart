@@ -983,7 +983,9 @@ class NativeSessionBridge
   @override
   Future<List<DeletedEntry>> fetchDeletedEntries() async {
     final r = await _call('POST', '/v1/manage/entry/bin', body: '{}');
-    if (r.status != 200 || r.body.length > 65536) {
+    // The server caps the bin at 500 rows; 512 KiB leaves room for that without
+    // turning a large bin into a failed load.
+    if (r.status != 200 || r.body.length > 524288) {
       throw StateError('Not available');
     }
     Object? decoded;

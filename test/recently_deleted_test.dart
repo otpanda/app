@@ -136,4 +136,19 @@ void main() {
     expect(find.byKey(const Key('recently-deleted-gone')), findsNothing);
     expect(find.byKey(const Key('recently-deleted-live')), findsOneWidget);
   });
+
+  testWidgets('an entry with no label still shows, so it can be restored', (tester) async {
+    final bin = _FakeBin(entries: [
+      DeletedEntry(
+        id: 'e1',
+        label: '   ',
+        deletedAt: DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true),
+        expiresAt: DateTime.fromMillisecondsSinceEpoch(_now + 3600000, isUtc: true),
+      ),
+    ]);
+    await tester.pumpWidget(_page(bin));
+    await tester.pumpAndSettle();
+    expect(find.text('Untitled entry'), findsOneWidget);
+    expect(find.byKey(const Key('recently-deleted-restore-e1')), findsOneWidget);
+  });
 }
