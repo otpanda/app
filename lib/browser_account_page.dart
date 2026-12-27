@@ -3761,14 +3761,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     SettingsCategory.display: DisplaySettings(
                       preference: tileDisplay,
                     ),
-                    SettingsCategory.recentlyDeleted: bridge is EntryBinBridge
-                        ? RecentlyDeletedPage(bridge: bridge as EntryBinBridge)
-                        : const Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text(
-                              'Recently deleted is not available on this client yet.',
-                            ),
-                          ),
+                    // Only where the client can actually list and restore. The hub
+                    // builds its list from this map, so a client that cannot restore
+                    // gets no row at all rather than a dead one.
+                    if (bridge is EntryBinBridge)
+                      SettingsCategory.recentlyDeleted: RecentlyDeletedPage(
+                        bridge: bridge as EntryBinBridge,
+                        onRestored: () => unawaited(workspace.refresh()),
+                      ),
                     SettingsCategory.about: const AboutPage(),
                     if (showSharingSettings)
                       SettingsCategory.sharing: offline

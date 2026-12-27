@@ -65,9 +65,14 @@ class RecentlyDeletedPage extends StatefulWidget {
   final EntryBinBridge bridge;
   final DateTime Function() now;
 
+  /// Called after a restore succeeds, so the entry is back in the list the owner
+  /// is looking at rather than only after the next pull.
+  final VoidCallback? onRestored;
+
   const RecentlyDeletedPage({
     required this.bridge,
     this.now = _wallClock,
+    this.onRestored,
     super.key,
   });
 
@@ -129,6 +134,7 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
         ];
         _busy = null;
       });
+      widget.onRestored?.call();
     } catch (_) {
       if (!mounted) return;
       setState(() {
