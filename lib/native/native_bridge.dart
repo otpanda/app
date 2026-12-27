@@ -980,6 +980,7 @@ class NativeSessionBridge
 
   /// Recently deleted: what the server still holds for this owner. The 48-hour
   /// window and the countdown both come from the server's own timestamps.
+  @override
   Future<List<DeletedEntry>> fetchDeletedEntries() async {
     final r = await _call('POST', '/v1/manage/entry/bin', body: '{}');
     if (r.status != 200 || r.body.length > 65536) {
@@ -993,14 +994,12 @@ class NativeSessionBridge
     }
     final raw = decoded is Map ? decoded['entries'] : null;
     if (raw is! List) throw StateError('Not available');
-    return [
-      for (final item in raw)
-        if (DeletedEntry.fromJson(item) case final entry?) entry,
-    ];
+    return [for (final item in raw) ?DeletedEntry.fromJson(item)];
   }
 
   /// Puts a deleted entry back. A 200 alone is not enough: the body has to say
   /// the entry is live again, so a refusal is never shown as a restore.
+  @override
   Future<void> restoreEntry(String entryId) async {
     final r = await _call(
       'POST',
