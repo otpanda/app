@@ -908,6 +908,12 @@ class NativeSessionBridge
   /// Null in builds without an offline workspace.
   bool Function(String entryId)? offlineDelete;
 
+  /// Re-reads the server's entry list and rebuilds the offline snapshot, which
+  /// is what Codes are drawn from. Called after a restore or a confirmed delete
+  /// so the list matches the server without waiting for the next admission
+  /// (app#723). Null in builds without an offline workspace.
+  Future<void> Function()? refreshEntryList;
+
   /// Deletions still queued on this device, as rows Recently deleted can show
   /// before they sync. Null in builds without an offline workspace.
   List<DeletedEntry> Function()? queuedDeletes;
@@ -976,6 +982,11 @@ class NativeSessionBridge
       await _entryEdit('delete', {
         'entryId': entryId,
       }, unreachableAsOffline: true);
+      // The server took the delete, so the entry is gone from its list: rebuild
+      // the snapshot so Codes match it now (app#723).
+      try {
+        await refreshEntryList?.call();
+      } catch (_) {}
     } on _EntryEditUnreachable {
       // Deleting is a soft delete: the entry leaves the list at once and the
       // queued deletion replays on reconnect.
@@ -1054,6 +1065,11 @@ class NativeSessionBridge
     }
     final reply = await restoreEntryRemote(entryId);
     if (!reply.ok) throw StateError('Not confirmed');
+    // The entry is live again on the server: rebuild the snapshot so it is in
+    // Codes immediately instead of on the next admission (app#723).
+    try {
+      await refreshEntryList?.call();
+    } catch (_) {}
   }
 
   /// Puts a deleted entry back on the server. A 200 alone is not enough: the

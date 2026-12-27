@@ -2118,6 +2118,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     );
     bridge.offlineTextEdit = workspaceSync.queueTextEdit;
     bridge.offlineDelete = workspaceSync.queueDelete;
+    bridge.refreshEntryList = () async {
+      try {
+        await workspaceSync.refreshFromServer();
+      } catch (_) {}
+    };
     workspaceSync.deleteRemote = bridge.deleteEntryRemote;
     workspaceSync.restoreRemote = (entryId) async {
       try {

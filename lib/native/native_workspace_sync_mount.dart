@@ -724,6 +724,24 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Re-reads the server's list now and rebuilds the offline snapshot from it.
+  ///
+  /// Codes come from that snapshot, so a change the server made - a restore, or
+  /// a delete that took effect - is invisible until the snapshot is rebuilt. That
+  /// used to happen only on the next admission, which is why a restored entry
+  /// stayed out of the list until the app was switched away and back
+  /// (app#723). Returns whether the snapshot was rebuilt.
+  Future<bool> refreshFromServer() async {
+    final store = _store;
+    if (store == null) return false;
+    final rebuilt = await _bootstrap(store);
+    if (rebuilt) {
+      runtime.invalidateDeleteProjection();
+      await runtime.refreshLocalCodes();
+    }
+    return rebuilt;
+  }
+
   /// Restores an entry whose deletion is still queued on this device: the
   /// record is marked as a restore the owner asked for and the projection brings
   /// the entry back at once, with no network.

@@ -23,6 +23,7 @@ void main() {
     bool Function()? unlocked,
     List<Duration>? retryDelays,
     bool Function()? foreground,
+    Future<WorkspaceMetadataReply> Function(String path)? bootstrap,
   }) async {
     final dir = Directory.systemTemp.createTempSync('entry-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -33,6 +34,7 @@ void main() {
       upload: (path, body) async => (status: 200, body: null),
       retryDelays: retryDelays,
       captureForegroundAuthority: foreground == null ? null : () => foreground,
+      bootstrap: bootstrap,
     )..onOrganizationRollback = (_) {};
     addTearDown(mount.dispose);
     addTearDown(runtime.dispose);
@@ -586,5 +588,48 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(attempts, greaterThan(whileAway), reason: 'back in the foreground it tries again');
+  });
+
+  // #723: a restore has to show up in the list straight away. Codes come from
+  // the offline snapshot, so a restore the server applied is invisible until
+  // that snapshot is rebuilt - which used to wait for the next admission.
+  test('a refresh after a restore puts the entry back in the list at once', () async {
+    var serverHasEntry = false;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async => WorkspaceMetadataReply(
+        200,
+        jsonEncode({
+          'revision': serverHasEntry ? 'r2' : 'r1',
+          'complete': true,
+          'entries': [
+            if (serverHasEntry)
+              {
+                'entry': 'own',
+                'role': 'owner',
+                'incarnation': 'inc1',
+                'winners': <Object?>[],
+              },
+          ],
+        }),
+      ),
+    );
+    // After the delete the server's list no longer has it.
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+
+    // The owner restores it; the server lists it again.
+    serverHasEntry = true;
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'),
+        reason: 'the restore is visible without a resume or a restart');
+
+    // And again, because he deletes and restores more than once.
+    serverHasEntry = false;
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    serverHasEntry = true;
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
   });
 }
