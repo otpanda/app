@@ -3768,6 +3768,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                       SettingsCategory.recentlyDeleted: RecentlyDeletedPage(
                         bridge: bridge as EntryBinBridge,
                         onRestored: () => unawaited(workspace.refresh()),
+                        tickInterval: const Duration(minutes: 1),
                       ),
                     SettingsCategory.about: const AboutPage(),
                     if (showSharingSettings)

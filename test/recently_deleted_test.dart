@@ -151,4 +151,28 @@ void main() {
     expect(find.text('Untitled entry'), findsOneWidget);
     expect(find.byKey(const Key('recently-deleted-restore-e1')), findsOneWidget);
   });
+
+  testWidgets('the countdown moves while the page is open when it is given a tick', (tester) async {
+    var now = DateTime.fromMillisecondsSinceEpoch(_now, isUtc: true);
+    final bin = _FakeBin(entries: [_entry('e1', hoursLeft: 3)]);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: otpandaTheme(),
+        home: Scaffold(
+          body: RecentlyDeletedPage(
+            bridge: bin,
+            now: () => now,
+            tickInterval: const Duration(minutes: 1),
+          ),
+        ),
+      ),
+    );
+    // pump(), not pumpAndSettle(): a periodic timer never settles.
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3 hours left'), findsOneWidget);
+    now = now.add(const Duration(hours: 1));
+    await tester.pump(const Duration(minutes: 1));
+    expect(find.text('2 hours left'), findsOneWidget);
+  });
 }

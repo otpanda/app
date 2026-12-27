@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 /// An entry waiting in Recently deleted.
@@ -71,10 +73,16 @@ class RecentlyDeletedPage extends StatefulWidget {
   /// is looking at rather than only after the next pull.
   final VoidCallback? onRestored;
 
+  /// How often the countdown redraws while the page is open. Null means never,
+  /// which keeps the widget tests deterministic: a periodic timer would make
+  /// every pumpAndSettle on this page wait for a clock that never stops moving.
+  final Duration? tickInterval;
+
   const RecentlyDeletedPage({
     required this.bridge,
     this.now = _wallClock,
     this.onRestored,
+    this.tickInterval,
     super.key,
   });
 
@@ -86,6 +94,7 @@ class RecentlyDeletedPage extends StatefulWidget {
 
 class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
   List<DeletedEntry>? _entries;
+  Timer? _tick;
   String? _loadError;
   String? _busy;
   String? _restoreError;
@@ -95,6 +104,20 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
   void initState() {
     super.initState();
     _load();
+    final interval = widget.tickInterval;
+    if (interval != null) {
+      // The countdown is the point of the page, so it moves while the page is
+      // open instead of only on the next read.
+      _tick = Timer.periodic(interval, (_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
