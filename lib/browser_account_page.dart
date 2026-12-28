@@ -1015,7 +1015,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       OfflineSetupPhase.verifying ||
       OfflineSetupPhase.listing ||
       OfflineSetupPhase.downloading ||
-      OfflineSetupPhase.saving => true,
+      OfflineSetupPhase.saving ||
+      OfflineSetupPhase.waiting => true,
       _ => false,
     };
     if (running) {
@@ -1030,6 +1031,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         OfflineSetupPhase.downloading => total == null
             ? 'Downloading your codes.'
             : 'Downloaded $codes of $total ${total == 1 ? 'code' : 'codes'}.',
+        OfflineSetupPhase.waiting =>
+          'The server asked us to slow down. Waiting a moment, then carrying on.',
         _ => 'Saving the whole set to this device in one go.',
       };
       return Padding(

@@ -955,8 +955,13 @@ private fun handleChecks() {
                 check(try { r.custody.provisionStage("o", ep, 11, 1, listOf(item("s5", 1, 4))); false } catch (_: CustodyFailure) { true })
                 check(try { r.custody.commitStage("o", ep, 11, 1); false } catch (_: CustodyFailure) { true })
                 check(r.custody.readCatalog("o").entries.none { it.entry == "s4" }) { "a refused commit published nothing" }
-                // Discard drops the staged pull and its keys, and leaves the live set untouched.
+                // A batch from another generation is refused too: a pull belongs to one enrolment.
+                check(try { r.custody.provisionStage("o", ep, 10, 2, listOf(item("s8", 1, 7))); false } catch (_: CustodyFailure) { true })
+                // Discard drops the staged pull and deletes the keys it imported, leaving the live set untouched.
+                val staged = r.cv.keys.keys.toSet()
                 check(r.custody.discardStage("o"))
+                val gone = staged - r.cv.keys.keys.toSet()
+                check(gone.isNotEmpty()) { "a discarded staged key must be deleted, not merely hidden" }
                 check(r.custody.readCatalog("o").entries.map { it.entry }.sorted() == listOf("s1", "s2", "s3"))
                 check(!r.custody.discardStage("o")) { "nothing staged: no-op" }
                 // A staged pull does not survive an erase: it can never commit after the epoch moves.

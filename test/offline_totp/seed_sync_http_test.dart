@@ -285,6 +285,16 @@ void main() {
     }
   });
 
+  test('a paced answer is its own failure, not an opaque one', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add((status: 429, body: {'error': 'rate_limited'}));
+    await expectLater(
+      h.snapshotFinish(challenge: c, signature: sig),
+      failsWith(SeedSyncPullFailure.rateLimited),
+    );
+  });
+
   test('paging: a moved snapshot is a typed refusal, not an opaque one', () async {
     final f = Fake(), h = SeedSyncHttp(post: f.post);
     final c = await challenge(h, f);
@@ -426,7 +436,8 @@ void main() {
         (status: 409, body: {'error': 'key-revoked', 'x': 1}),
         (status: 409, body: null),
         (status: 401, body: {'error': 'key-revoked'}),
-        (status: 429, body: {'error': 'rate_limited'}),
+        // A 429 is pacing, not an opaque failure: it has its own reason and its
+        // own test below.
         (status: 503, body: {'error': 'unavailable'}),
         (status: 404, body: null),
       ];

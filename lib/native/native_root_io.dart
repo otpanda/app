@@ -343,6 +343,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         offlineSetupProgress.downloading(count);
       case SeedSyncStage.saving:
         offlineSetupProgress.saving(count);
+      case SeedSyncStage.waiting:
+        offlineSetupProgress.waiting();
     }
   }
 
@@ -378,6 +380,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           offlineSetupProgress.finish();
         } else if (offlineSetupProgress.cancelRequested) {
           offlineSetupProgress.cancel();
+        } else if (result.outcome == SeedSyncOutcome.rateLimited) {
+          // Pacing, not a failure: the server asked us to slow down and the run
+          // ran out of its wait budget. Nothing was saved and nothing was lost.
+          offlineSetupProgress.fail(
+            'Offline setup paused: the server is asking us to slow down. '
+            'Try again in a minute.',
+          );
         } else {
           offlineSetupProgress.fail(
             'Offline setup did not finish. Try again when connected.',

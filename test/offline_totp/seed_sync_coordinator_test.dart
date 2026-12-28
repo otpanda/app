@@ -360,6 +360,9 @@ class FakeApi implements SeedSyncPullApi {
   /// returned, anything else is thrown. Empty falls back to [snapshot].
   final snapAnswers = <Object>[];
 
+  /// How many of the next pull answers the server paces (429) before it answers.
+  int rateLimitCalls = 0;
+
   @override
   Future<SeedSyncSnapshot> snapshotFinish({
     required SeedSyncChallenge challenge,
@@ -367,6 +370,10 @@ class FakeApi implements SeedSyncPullApi {
     bool page = false,
     String? after,
   }) async {
+    if (rateLimitCalls > 0) {
+      rateLimitCalls--;
+      throw const SeedSyncPullException(SeedSyncPullFailure.rateLimited);
+    }
     log.add('snapshot-finish');
     onCall?.call('snapshot-finish');
     afters.add(page ? after : null);
@@ -398,6 +405,10 @@ class FakeApi implements SeedSyncPullApi {
     required SeedSyncChallenge challenge,
     required String signature,
   }) async {
+    if (rateLimitCalls > 0) {
+      rateLimitCalls--;
+      throw const SeedSyncPullException(SeedSyncPullFailure.rateLimited);
+    }
     log.add('batch-finish');
     onCall?.call('batch-finish');
     if (batchFinishError != null) throw batchFinishError!;
@@ -440,8 +451,11 @@ class Rig {
       native: native,
       custody: custody,
       current: (o) async => signedIn,
+      // The pacing wait is a seam: a test never sleeps, it records.
+      wait: (d) async => waits.add(d),
     );
   }
+  final waits = <Duration>[];
   final log = Log();
   late FakeCustody custody;
   late FakeNative native;
@@ -568,6 +582,30 @@ void main() {
     expect(r.native.commits, 1);
     // One discard at run start, one when the commit failed: the staged pull from
     // this run is dropped, not left for a later run to commit.
+    expect(r.native.discards, 2);
+    expect(r.api.readyBegins, 0);
+  });
+
+  test('a paced answer is waited out and the same step is sent again', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    r.api.rateLimitCalls = 2;
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.synced);
+    expect(r.waits, const [Duration(seconds: 5), Duration(seconds: 15)]);
+    expect(r.native.commits, 1);
+  });
+
+  test('a run that spends its whole wait budget leaves the rest for later', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    r.api.rateLimitCalls = 10;
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.rateLimited);
+    expect(r.waits.length, 3);
+    expect(r.native.commits, 0);
+    // One discard at run start, one when the run gives up: exact, because
+    // `>= 1` would be satisfied by the start alone.
     expect(r.native.discards, 2);
     expect(r.api.readyBegins, 0);
   });
