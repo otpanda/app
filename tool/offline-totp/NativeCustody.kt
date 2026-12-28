@@ -212,6 +212,7 @@ internal class OwnerState(val owner: String) {
     val staged = LinkedHashMap<String, Rec>()
     var stageRevision = -1L // -1: no pull staged
     var stageGeneration = -1L
+    val marks = HashMap<String, Marks>()
     val pending = ArrayList<Pend>()
     var logoutEpoch: Long? = null
     var logoutToken: String? = null
