@@ -672,12 +672,15 @@ void main() {
         p.reset();
         p.begin(expectedByUser: expected);
         p.listing(3);
-        await t.pumpAndSettle();
+        // A running setup spins, so this frame never settles: pump the route in.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
         expect(find.byKey(dialog), findsOneWidget);
         expect(find.textContaining('3 codes'), findsOneWidget);
         // Closing the dialog leaves the setup running.
         Navigator.of(t.element(find.byKey(dialog))).pop();
-        await t.pumpAndSettle();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
         expect(find.byKey(dialog), findsNothing);
         expect(p.cancelRequested, isFalse);
         expect(p.running, isTrue);
@@ -705,7 +708,9 @@ void main() {
       p.reset();
       p.begin(expectedByUser: expected);
       p.downloading(2);
-      await t.pumpAndSettle();
+      // The dialog's spinner keeps the tree moving; pump it in by hand.
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
       expect(find.byKey(dialog), findsOneWidget);
       await t.tap(find.byKey(const Key('offline-setup-cancel')));
       await t.pumpAndSettle();

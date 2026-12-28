@@ -2606,12 +2606,15 @@ void main() {
     expect(find.byKey(const Key('offline-setup-card')), findsNothing);
     setup.begin(expectedByUser: true);
     setup.listing(4);
-    await t.pumpAndSettle();
+    // The card carries a progress indicator, so it never settles while it runs.
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
     expect(find.byKey(const Key('offline-setup-card')), findsOneWidget);
     expect(find.textContaining('4 codes'), findsOneWidget);
     expect(find.byKey(const Key('offline-setup-card-progress')), findsOneWidget);
     setup.saving(4);
-    await t.pumpAndSettle();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
     expect(find.textContaining('Saving the whole set'), findsOneWidget);
     setup.finish();
     await t.pumpAndSettle();
