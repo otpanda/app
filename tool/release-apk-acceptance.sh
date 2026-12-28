@@ -126,6 +126,68 @@ sign_in(){
  if grep -Eq 'Sign-in on this device is not ready|Open OTPanda in your browser|This development build cannot sign in' repair-out/current.xml;then return 1;fi
  grep -q 'Sign in with a passkey' repair-out/current.xml && grep -q 'Create account with a passkey' repair-out/current.xml
 }
+# The release that changes the Android signing key cannot be installed over a
+# build signed with the old one: Android refuses it. Every historical fixture in
+# the matrix below carries the retired signer, so the acceptance proves what is
+# true for each fixture instead of assuming one signer everywhere - an in-place
+# upgrade when the fixture matches the candidate's signer, and the refusal plus
+# a clean cutover install when it does not.
+signer_of(){
+ local sdk="${ANDROID_HOME:?}/build-tools/36.0.0"
+ "$sdk/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1
+}
+version_code_of(){ sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "$1" | head -1; }
+install_fixture_then_candidate(){
+ local name="$1" source="$2" apk="$3"
+ local fixture_signer candidate_signer before after old_code new_code
+ fixture_signer=$(signer_of "$source")
+ candidate_signer=$(signer_of "$apk")
+ if [ -z "$fixture_signer" ] || [ -z "$candidate_signer" ];then
+  echo "ERROR $name: no single signer for $source or $apk" >&2; return 1
+ fi
+ adb uninstall app.otpanda > "repair-out/$name-uninstall.txt" 2>&1 || true
+ adb install "$source" 2>&1 | tee "repair-out/$name-initial.txt"
+ grep -q '^Success' "repair-out/$name-initial.txt"
+ adb shell dumpsys package app.otpanda > "repair-out/$name-before.txt"
+ adb shell 'mkdir -p /data/user/0/app.otpanda/files; echo otpanda-synthetic-upgrade-sentinel > /data/user/0/app.otpanda/files/upgrade-proof'
+ before=$(adb shell dumpsys package app.otpanda | grep 'firstInstallTime=' | head -1)
+ if [ "$fixture_signer" = "$candidate_signer" ];then
+  adb install -r "$apk" 2>&1 | tee "repair-out/$name-upgrade.txt"
+  grep -q '^Success' "repair-out/$name-upgrade.txt"
+  adb shell dumpsys package app.otpanda > "repair-out/$name-after.txt"
+  old_code=$(version_code_of "repair-out/$name-before.txt")
+  new_code=$(version_code_of "repair-out/$name-after.txt")
+  test "$new_code" -gt "$old_code"
+  test "$new_code" -gt 2026112615
+  grep -Eq "^[[:space:]]*versionName=${GITHUB_REF_NAME#v}$" "repair-out/$name-after.txt"
+  after=$(adb shell dumpsys package app.otpanda | grep 'firstInstallTime=' | head -1)
+  test "$before" = "$after"
+  adb shell cat /data/user/0/app.otpanda/files/upgrade-proof | tee "repair-out/$name-preserved-data.txt"
+  grep -q 'otpanda-synthetic-upgrade-sentinel' "repair-out/$name-preserved-data.txt"
+  printf 'PASS %s in-place upgrade %s -> %s, data preserved\n' "$name" "$old_code" "$new_code" > "repair-out/$name-proof.txt"
+ else
+  if adb install -r "$apk" > "repair-out/$name-upgrade.txt" 2>&1;then
+   echo "ERROR $name: upgraded across a signer change" >&2; return 1
+  fi
+  grep -q 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' "repair-out/$name-upgrade.txt"
+  adb uninstall app.otpanda > "repair-out/$name-cutover-uninstall.txt" 2>&1
+  grep -q '^Success' "repair-out/$name-cutover-uninstall.txt"
+  adb install "$apk" > "repair-out/$name-cutover-install.txt" 2>&1
+  grep -q '^Success' "repair-out/$name-cutover-install.txt"
+  adb shell dumpsys package app.otpanda > "repair-out/$name-after.txt"
+  old_code=$(version_code_of "repair-out/$name-before.txt")
+  new_code=$(version_code_of "repair-out/$name-after.txt")
+  test "$new_code" -gt "$old_code"
+  test "$new_code" -gt 2026112615
+  grep -Eq "^[[:space:]]*versionName=${GITHUB_REF_NAME#v}$" "repair-out/$name-after.txt"
+  if adb shell cat /data/user/0/app.otpanda/files/upgrade-proof > "repair-out/$name-cutover-data.txt" 2>/dev/null;then
+   if grep -q 'otpanda-synthetic-upgrade-sentinel' "repair-out/$name-cutover-data.txt";then
+    echo "ERROR $name: kept the previous build's data across the signer cutover" >&2; return 1
+   fi
+  fi
+  printf 'PASS %s cutover: signer change, fresh install, no carried data\n' "$name" > "repair-out/$name-proof.txt"
+ fi
+}
 main(){
  adb root
  adb wait-for-device
@@ -148,24 +210,7 @@ main(){
   if [ "$flavor" = google ];then apk="candidate/otpanda-android-${GITHUB_REF_NAME}.apk";else apk="candidate/otpanda-android-nogoogle-${GITHUB_REF_NAME}.apk";fi
   for source in "original-alpha6/otpanda-android-$flavor-native-candidate.apk" broken-alpha7.apk "previous-alpha12/$flavor.apk" "previous-alpha13/$flavor.apk" "previous-alpha14/$flavor.apk" "previous-alpha15/$flavor.apk";do
    name="$flavor-$(dirname "$source" | tr / _)-$(basename "$source" .apk)"
-   adb uninstall app.otpanda || true
-   adb install "$source" 2>&1 | tee "repair-out/$name-initial.txt"
-   grep -q '^Success' "repair-out/$name-initial.txt"
-   adb shell dumpsys package app.otpanda > "repair-out/$name-before.txt"
-   adb shell 'mkdir -p /data/user/0/app.otpanda/files; echo otpanda-synthetic-upgrade-sentinel > /data/user/0/app.otpanda/files/upgrade-proof'
-   before=$(adb shell dumpsys package app.otpanda | grep 'firstInstallTime=' | head -1)
-   adb install -r "$apk" 2>&1 | tee "repair-out/$name-upgrade.txt"
-   grep -q '^Success' "repair-out/$name-upgrade.txt"
-   adb shell dumpsys package app.otpanda > "repair-out/$name-after.txt"
-   old_code=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/$name-before.txt" | head -1)
-   new_code=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/$name-after.txt" | head -1)
-   test "$new_code" -gt "$old_code"
-   test "$new_code" -gt 2026112615
-   grep -Eq "^[[:space:]]*versionName=${GITHUB_REF_NAME#v}$" "repair-out/$name-after.txt"
-   after=$(adb shell dumpsys package app.otpanda | grep 'firstInstallTime=' | head -1)
-   test "$before" = "$after"
-   adb shell cat /data/user/0/app.otpanda/files/upgrade-proof | tee "repair-out/$name-preserved-data.txt"
-   grep -q 'otpanda-synthetic-upgrade-sentinel' "repair-out/$name-preserved-data.txt"
+   install_fixture_then_candidate "$name" "$source" "$apk"
    sign_in "$name"
   done
   if [ "$flavor" = google ];then

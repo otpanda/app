@@ -11,6 +11,7 @@ sdk="${ANDROID_HOME:?}/build-tools/36.0.0"
 prior_signer='Signer #1 certificate SHA-256 digest: 05c62f2d61fbdc150fddda58e7fbc836650a65743ab53f1393ae08d55ca85999'
 pinned_signer='Signer #1 certificate SHA-256 digest: 0e9fae5941141346c28cebff7acecbb5b28f05703b093a6bd81ed456664918d6'
 prior_code=''
+prior_digest=''
 transition=no
 for suffix in '' -nogoogle; do
   old="immediate-base/otpanda-android${suffix}-$previous_tag.apk"
@@ -19,6 +20,10 @@ for suffix in '' -nogoogle; do
     signatures=$("$sdk/apksigner" verify --print-certs "$apk")
     [[ $(grep -c 'certificate SHA-256 digest:' <<<"$signatures") == 1 ]]
     if [[ $apk == "$old" ]]; then
+      # Record the digest the previous release actually carries: the constant
+      # below only says which key that is allowed to be, and reporting the
+      # constant as if it were the observed one has already misled a reader.
+      prior_digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$signatures")
       if grep -Fxq "$prior_signer" <<<"$signatures"; then
         transition=yes
       else
@@ -44,7 +49,7 @@ for suffix in '' -nogoogle; do
 done
 mkdir -p repair-out
 printf 'transition=%s\nprior=%s\ncandidate=%s\n' \
-  "$transition" "${prior_signer##*: }" "${pinned_signer##*: }" \
+  "$transition" "$prior_digest" "${pinned_signer##*: }" \
   > repair-out/signer-transition.txt
 for tag in "$previous_tag" "$current_tag"; do
   root=candidate
