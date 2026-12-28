@@ -799,6 +799,112 @@ void main() {
         reason: 'a rebuild that cannot run must not bring it back');
   });
 
+  // #724 review: a read that began before a local removal describes a moment
+  // when the server still had the entry. Adopting it would flash the entry back
+  // right after the delete was confirmed.
+  test('a read that began before a confirmed delete does not bring the entry back', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    final gate = Completer<void>();
+    mount.liveSnapshot = () async {
+      await gate.future;
+      return NativeWorkspaceSnapshot(
+        ownerId: 'owner',
+        installId: 'A' * 43,
+        epoch: 0,
+        savedAtMs: 60000,
+        entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      );
+    };
+    final pending = mount.refreshFromServer();
+    await Future<void>.delayed(Duration.zero);
+    mount.forgetDeletedEntry('own');
+    gate.complete();
+    expect(await pending, isFalse, reason: 'the read predates the removal');
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+  });
+
+  // #724 review: a rebuild that found nothing new must not rewrite the snapshot.
+  test('a rebuild with nothing new leaves the held snapshot alone', () async {
+    var reads = 0;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.liveSnapshot = () async => NativeWorkspaceSnapshot(
+      ownerId: 'owner',
+      installId: 'A' * 43,
+      epoch: 0,
+      savedAtMs: 60000 + reads++,
+      entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+    expect(await mount.refreshFromServer(), isTrue);
+    final first = runtime.syncStore!.edits.database.read('snapshot', 'ui')!['savedAt'];
+    expect(await mount.refreshFromServer(), isTrue);
+    final second = runtime.syncStore!.edits.database.read('snapshot', 'ui')!['savedAt'];
+    expect(second, first, reason: 'the same list was not written again');
+  });
+
+  // #724 review: the unchanged check has to look at the row the store holds, not
+  // the view - that view hides an entry with a queued delete, so a queued delete
+  // would make every rebuild look like a change.
+  test('a queued delete does not make an unchanged rebuild rewrite the snapshot', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.deleteRemote = (_) async => (status: 503, ok: false);
+    mount.liveSnapshot = () async => NativeWorkspaceSnapshot(
+      ownerId: 'owner',
+      installId: 'A' * 43,
+      epoch: 0,
+      savedAtMs: 60000,
+      entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+    expect(mount.queueDelete('own'), isTrue);
+    expect(await mount.refreshFromServer(), isTrue);
+    final first = runtime.syncStore!.edits.database.read('snapshot', 'ui')!['savedAt'];
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.syncStore!.edits.database.read('snapshot', 'ui')!['savedAt'], first,
+        reason: 'the same list was not written again while a delete waits');
+  });
+
+  // #724 review: two live reads must not overlap, or an older answer lands last.
+  test('overlapping live refreshes share one read', () async {
+    var reads = 0;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.liveSnapshot = () async {
+      reads++;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      return NativeWorkspaceSnapshot(
+        ownerId: 'owner',
+        installId: 'A' * 43,
+        epoch: 0,
+        savedAtMs: 60000,
+        entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      );
+    };
+    final results = await Future.wait([
+      mount.refreshFromServer(),
+      mount.refreshFromServer(),
+    ]);
+    expect(reads, 1, reason: 'the second caller shares the read in flight');
+    expect(results, [true, true]);
+  });
+
   // #723 review: two rebuilds must not read at once, or an older answer can
   // land after a newer one.
   test('refreshes read the server one at a time', () async {

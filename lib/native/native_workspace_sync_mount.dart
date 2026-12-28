@@ -735,12 +735,30 @@ final class NativeWorkspaceSyncMount {
   /// The live five-endpoint read is preferred: the bootstrap carries no entry
   /// fields and drops shared entries, so it can refresh winners but can never add
   /// or remove an entry. The bootstrap stays as the fallback.
-  Future<bool> refreshFromServer() async {
+  Future<bool> refreshFromServer() {
+    final running = _refreshRun;
+    if (running != null) return running;
+    final next = _refreshOnce();
+    _refreshRun = next;
+    return next.whenComplete(() {
+      if (identical(_refreshRun, next)) _refreshRun = null;
+    });
+  }
+
+  Future<bool>? _refreshRun;
+
+  Future<bool> _refreshOnce() async {
     final store = _store;
     if (store == null) return false;
     final live = liveSnapshot;
     if (live != null) {
+      final removals = _localRemovals;
       final next = await live();
+      // A read that started before a local removal describes a moment when the
+      // server still had the entry, so adopting it would flash the entry back
+      // into the list right after the delete was confirmed. Drop it; the next
+      // hint or refresh reads again (app#724 review).
+      if (next != null && removals != _localRemovals) return false;
       if (next != null && identical(_store, store)) {
         _adoptLiveSnapshot(store, next);
         return true;
@@ -784,8 +802,15 @@ final class NativeWorkspaceSyncMount {
         unassigned: next.unassigned,
       );
       final projected = store.project(merged);
-      store.commitProjection(projected.snapshot, projected.organization);
-      runtime.adoptLocalSnapshot(projected.snapshot);
+      // A rebuild that found nothing new must not rewrite the snapshot or churn
+      // the view: compare everything but the read's own timestamp, against the
+      // row the store holds rather than the runtime's view - that view hides
+      // entries with a queued delete, so comparing with it would rewrite on every
+      // pass while a delete waits (app#724 review).
+      if (_shape(storedSnapshot(store)) != _shape(projected.snapshot)) {
+        store.commitProjection(projected.snapshot, projected.organization);
+        runtime.adoptLocalSnapshot(projected.snapshot);
+      }
       runtime.invalidateDeleteProjection();
       unawaited(runtime.refreshLocalCodes());
     } catch (_) {
@@ -793,9 +818,42 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// The snapshot the store holds, or an empty one when the row is missing or
+  /// unreadable, so a missing row always looks different from a rebuilt list.
+  static NativeWorkspaceSnapshot storedSnapshot(DurableWorkspaceSyncStore store) {
+    final row = store.edits.database.read('snapshot', 'ui');
+    if (row != null) {
+      try {
+        return NativeWorkspaceSnapshot.fromJson(row);
+      } catch (_) {}
+    }
+    return NativeWorkspaceSnapshot(
+      ownerId: '',
+      installId: '',
+      epoch: -1,
+      savedAtMs: 0,
+      entries: const [],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+  }
+
+  /// The snapshot's content without the timestamp of the read that produced it,
+  /// so two reads of the same list compare equal.
+  static String _shape(NativeWorkspaceSnapshot snapshot) {
+    final json = Map<String, Object?>.from(snapshot.toJson())..remove('savedAt');
+    return jsonEncode(json);
+  }
+
   /// One live read of the server's five lists, as a workspace snapshot. Null in
   /// builds without a workspace read.
   Future<NativeWorkspaceSnapshot?> Function()? liveSnapshot;
+
+  /// How many entries this device has dropped locally after a confirmed delete.
+  /// A live read that began before one of them cannot be trusted to describe the
+  /// list afterwards.
+  int _localRemovals = 0;
 
   /// Records a deletion the server confirmed: the entry leaves the stored
   /// snapshot at once, then the snapshot is rebuilt from the server.
@@ -818,6 +876,7 @@ final class NativeWorkspaceSyncMount {
   /// rewrite fields of the entries it already holds. So the reduced snapshot is
   /// adopted here, or the entry comes straight back (app#724 review).
   void forgetDeletedEntry(String entryId) {
+    _localRemovals++;
     try {
       final store = runtime.syncStore;
       if (store != null && store.forgetEntry(entryId)) {
