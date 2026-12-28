@@ -23,6 +23,7 @@ void main() {
     bool Function()? unlocked,
     List<Duration>? retryDelays,
     bool Function()? foreground,
+    Future<WorkspaceMetadataReply> Function(String path)? bootstrap,
   }) async {
     final dir = Directory.systemTemp.createTempSync('entry-delete-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -32,6 +33,7 @@ void main() {
       request: request,
       upload: (path, body) async => (status: 200, body: null),
       retryDelays: retryDelays,
+      bootstrap: bootstrap,
       captureForegroundAuthority: foreground == null ? null : () => foreground,
     )..onOrganizationRollback = (_) {};
     addTearDown(mount.dispose);
@@ -763,5 +765,139 @@ void main() {
     expect(attempts, greaterThan(2));
     expect(dropped, isEmpty);
     expect(runtime.entryDeletes!.pending().single.restoreRequested, isTrue);
+  });
+
+  // #723 review: the record being cleared is not enough. The stored snapshot
+  // still lists the entry, and the rebuild that follows a confirmation can fail
+  // on a flaky link, so the entry must leave the snapshot itself.
+  test('a confirmed queued delete does not come back when the rebuild fails', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    expect(mount.queueDelete('own'), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    await settle();
+    mount.connectionRestored();
+    await settle();
+    expect(runtime.entryDeletes!.pending(), isEmpty);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')),
+        reason: 'the stored snapshot dropped it with the record');
+  });
+
+  // The same for a delete the app sent while online: the server took it, so it
+  // is gone locally before the rebuild is even attempted.
+  test('a confirmed online delete drops the entry before the rebuild', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+    await mount.confirmEntryDeleted('own');
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')),
+        reason: 'a rebuild that cannot run must not bring it back');
+  });
+
+  // #723 review: two rebuilds must not read at once, or an older answer can
+  // land after a newer one.
+  test('refreshes read the server one at a time', () async {
+    var reads = 0, inFlight = 0, peak = 0;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      bootstrap: (_) async {
+        reads++;
+        inFlight++;
+        if (inFlight > peak) peak = inFlight;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        inFlight--;
+        return WorkspaceMetadataReply(
+          200,
+          jsonEncode({
+            'revision': 'r1',
+            'complete': true,
+            'entries': [
+              {
+                'entry': 'own',
+                'role': 'owner',
+                'incarnation': 'inc1',
+                'winners': <Object?>[],
+              },
+            ],
+          }),
+        );
+      },
+    );
+    final results = await Future.wait([
+      mount.refreshFromServer(),
+      mount.refreshFromServer(),
+    ]);
+    expect(reads, 1, reason: 'the second caller shares the read in flight');
+    expect(peak, 1, reason: 'never two at once');
+    expect(results, [true, true]);
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('own'));
+  });
+
+  // #723: the snapshot is rebuilt from the live read, which is the only source
+  // that carries entry fields and shared entries. A delete, a restore and a key
+  // shared from another account all reach the list with no resume.
+  test('a live rebuild adds, drops and restores entries in the list', () async {
+    ManagedEntry entry(String id, {bool manage = true}) =>
+        ManagedEntry(id, 'Label $id', 'me', manage, manage, null, null, null);
+    var server = [entry('own')];
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.liveSnapshot = () async => NativeWorkspaceSnapshot(
+      ownerId: 'owner',
+      installId: 'A' * 43,
+      epoch: 0,
+      savedAtMs: 59000,
+      entries: server,
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+    server = [];
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')),
+        reason: 'a delete on the server leaves the list');
+
+    server = [entry('own'), entry('shared', manage: false)];
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), containsAll(['own', 'shared']),
+        reason: 'a restore and a share both arrive, no resume');
+
+    server = [entry('shared', manage: false)];
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('own')));
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('shared'));
+  });
+
+  // A rebuild must not lose what only this device has: a key added offline that
+  // the server does not know yet, or a delete that is still queued.
+  test('a live rebuild keeps an offline add and a queued delete', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+      withPendingAdd: true,
+    );
+    mount.deleteRemote = (_) async => (status: 503, ok: false);
+    mount.liveSnapshot = () async => NativeWorkspaceSnapshot(
+      ownerId: 'owner',
+      installId: 'A' * 43,
+      epoch: 0,
+      savedAtMs: 59000,
+      entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+    expect(mount.queueDelete('own'), isTrue);
+    expect(await mount.refreshFromServer(), isTrue);
+    final ids = runtime.snapshot!.entries.map((e) => e.id);
+    expect(ids, contains('local-fixturefixturefixture'),
+        reason: 'a key added offline is not on the server yet, so the rebuild keeps it');
+    expect(ids, isNot(contains('own')),
+        reason: 'a queued delete still hides its entry');
   });
 }

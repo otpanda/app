@@ -27,6 +27,7 @@ import '../offline_totp/native_offline_workspace_runtime.dart';
 import 'native_workspace_admission.dart';
 import 'native_admission_handoff.dart';
 import 'native_workspace_coordinator.dart';
+import '../read_workspace_controller.dart';
 import 'native_workspace_sync_mount.dart';
 import 'native_offline_enrollment.dart';
 import '../offline_totp/seed_disable_reporter.dart';
@@ -2195,6 +2196,45 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     // stands, so it warns the same way (app#722 review).
     workspaceSync.onDeleteDropped = (_) => _organizationRollbacks.value += 1;
     workspaceSync.onRestoreDropped = (_) => _organizationRollbacks.value += 1;
+    bridge.refreshEntryList = () async {
+      // A workspace retired for upload cannot read the account's lists; every
+      // read would be refused by the upload gate. The rebuild waits for a real
+      // admission instead (app#723).
+      if (workspace.uploadOnly) return;
+      try {
+        await workspaceSync.refreshFromServer();
+      } catch (_) {}
+    };
+    bridge.entryDeleted = workspaceSync.confirmEntryDeleted;
+    // The snapshot rebuild reads the live five endpoints: the bootstrap has no
+    // entry fields and no shared entries, so only this read can add a restored
+    // entry or drop a deleted one (app#723).
+    workspaceSync.liveSnapshot = () async {
+      final scope = workspace.scope;
+      if (scope == null) return null;
+      final foreground = _foregroundLease(),
+          identity = controller.identityEpoch,
+          generation = localLock.lockGeneration;
+      bool stillCurrent() =>
+          mounted &&
+          foreground() &&
+          controller.identityEpoch == identity &&
+          localLock.lockGeneration == generation &&
+          identical(workspace.scope, scope);
+      if (!stillCurrent()) return null;
+      try {
+        return await readLiveWorkspaceSnapshot(
+          bridge,
+          clock: () => DateTime.now().millisecondsSinceEpoch,
+          owner: scope.owner,
+          install: scope.install,
+          epoch: scope.epoch,
+          stillCurrent: stillCurrent,
+        );
+      } catch (_) {
+        return null;
+      }
+    };
     workspaceSync.onOrganizationReconciled = (body) {
       final scope = workspace.scope;
       if (mounted &&
