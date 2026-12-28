@@ -46,6 +46,8 @@ const OfflineSetupState offlineSetupIdle = (
 class OfflineSetupProgressSource extends ChangeNotifier {
   OfflineSetupState _state = offlineSetupIdle;
   bool _cancelRequested = false;
+  bool _expected = false;
+  bool _expectedByUser = false;
 
   OfflineSetupState get state => _state;
 
@@ -67,8 +69,17 @@ class OfflineSetupProgressSource extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The user asked for this device to be set up. The next setup that starts
+  /// consumes it, so only a setup they asked for opens the dialog.
+  void expectSetup() => _expected = true;
+
+  /// True while the running setup is one the user asked for.
+  bool get expectedByUser => _expectedByUser;
+
   void begin() {
     _cancelRequested = false;
+    _expectedByUser = _expected;
+    _expected = false;
     _set((phase: OfflineSetupPhase.verifying, codes: null, message: null));
   }
 
@@ -87,17 +98,25 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   void saving(int codes) =>
       _set((phase: OfflineSetupPhase.saving, codes: codes, message: null));
 
-  void finish() =>
-      _set((phase: OfflineSetupPhase.on, codes: _state.codes, message: null));
+  void _settle() => _expectedByUser = false;
 
-  void fail(String message) => _set((
-    phase: OfflineSetupPhase.failed,
-    codes: _state.codes,
-    message: message,
-  ));
+  void finish() {
+    _settle();
+    _set((phase: OfflineSetupPhase.on, codes: _state.codes, message: null));
+  }
+
+  void fail(String message) {
+    _settle();
+    _set((
+      phase: OfflineSetupPhase.failed,
+      codes: _state.codes,
+      message: message,
+    ));
+  }
 
   void cancel() {
     _cancelRequested = true;
+    _settle();
     _set((
       phase: OfflineSetupPhase.cancelled,
       codes: _state.codes,
@@ -107,6 +126,8 @@ class OfflineSetupProgressSource extends ChangeNotifier {
 
   void reset() {
     _cancelRequested = false;
+    _expected = false;
+    _settle();
     _set(offlineSetupIdle);
   }
 }

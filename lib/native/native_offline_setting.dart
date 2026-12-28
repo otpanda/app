@@ -201,6 +201,11 @@ final class _OfflineRow extends Notifier<_RowState> {
 class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   NativeOfflineSetting get config => widget.config;
   late NotifierProvider<_OfflineRow, _RowState> _rowProvider;
+
+  /// The dialog opens on the first real stage of a setup the user asked for,
+  /// not on the tap: a setup with nothing to fetch never shows one, so it
+  /// cannot sit on "Verifying" forever.
+  bool _setupDialogOpen = false;
   late NotifierProvider<
     ScopedAccountRead<_ReadinessProof?>,
     ScopedReadState<_ReadinessProof?>
@@ -213,6 +218,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     super.initState();
     config.readinessChanges?.addListener(_changed);
     config.enrollment.addListener(_changed);
+    config.setupProgress?.addListener(_onSetupProgress);
     _bindRow();
     _bindReadiness();
   }
@@ -271,6 +277,10 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       config.readinessChanges?.addListener(_changed);
       config.enrollment.addListener(_changed);
     }
+    if (!identical(prior.setupProgress, config.setupProgress)) {
+      prior.setupProgress?.removeListener(_onSetupProgress);
+      config.setupProgress?.addListener(_onSetupProgress);
+    }
     if (newEnrollment) _bindRow();
     if (newEnrollment ||
         newSource ||
@@ -283,7 +293,20 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   void dispose() {
     config.readinessChanges?.removeListener(_changed);
     config.enrollment.removeListener(_changed);
+    config.setupProgress?.removeListener(_onSetupProgress);
     super.dispose();
+  }
+
+  void _onSetupProgress() {
+    final progress = config.setupProgress;
+    if (progress == null || !mounted) return;
+    if (!progress.running) {
+      _setupDialogOpen = false;
+      return;
+    }
+    if (!progress.expectedByUser || _setupDialogOpen) return;
+    _setupDialogOpen = true;
+    unawaited(_openSetupDialog());
   }
 
   void _changed() {
@@ -299,9 +322,10 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     final enrollment = config.enrollment;
     final owner = enrollment.owner;
     final row = _rowProvider;
-    // The dialog is opened by the user's own action and follows the shared
-    // progress; closing it leaves the setup running, only Cancel stops it.
-    unawaited(_openSetupDialog());
+    // The dialog follows the shared progress and opens on the first stage, so
+    // a setup with nothing to fetch never shows one. Closing it leaves the
+    // setup running; only Cancel stops it.
+    config.setupProgress?.expectSetup();
     await ref.read(row.notifier).toggle(() async {
       await enrollment.setUp();
       if (!mounted ||
@@ -384,7 +408,10 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   Future<void> _openSetupDialog() async {
     if (!mounted) return;
     final progress = config.setupProgress;
-    if (progress == null) return;
+    if (progress == null) {
+      _setupDialogOpen = false;
+      return;
+    }
     await showDialog<void>(
       context: context,
       barrierDismissible: true,
@@ -393,6 +420,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         child: const _OfflineSetupDialog(),
       ),
     );
+    _setupDialogOpen = false;
   }
 
   @override

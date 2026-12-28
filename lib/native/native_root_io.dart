@@ -364,11 +364,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         ),
       );
       if (_setupAnnounced) {
-        if (offlineSetupProgress.cancelRequested) {
-          offlineSetupProgress.cancel();
-        } else if (result.outcome == SeedSyncOutcome.synced ||
+        // The outcome decides first: a cancel that landed after the last
+        // between-steps check (or during the publish) did not stop anything, so
+        // it must not claim that nothing was saved.
+        if (result.outcome == SeedSyncOutcome.synced ||
             result.outcome == SeedSyncOutcome.emptyOwner) {
           offlineSetupProgress.finish();
+        } else if (offlineSetupProgress.cancelRequested) {
+          offlineSetupProgress.cancel();
         } else {
           offlineSetupProgress.fail(
             'Offline setup did not finish. Try again when connected.',
