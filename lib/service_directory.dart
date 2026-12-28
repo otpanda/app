@@ -19,6 +19,21 @@ const directoryCatalogUrl = 'https://api.2fa.directory/v3/all.json';
 const directoryIconBase =
     'https://raw.githubusercontent.com/2factorauth/twofactorauth/master/img/';
 
+/// Fallback logos for a service the catalogue does not list, by exact name:
+/// Simple Icons (CC0, https://simpleicons.org), whose slug is the case-folded
+/// name without punctuation, so "Google" asks for /google.svg. Fetched by the
+/// client from jsDelivr's public CDN, never bundled and never proxied, and
+/// cached offline like a catalogue logo. The catalogue has no plain "Google"
+/// row while Gmail, Drive and the rest of Google's products have one each, so
+/// without this an account named Google shows only its first letter.
+///
+/// jsDelivr rather than the project's own cdn.simpleicons.org: that host answers
+/// some clients with a Cloudflare challenge instead of the icon, and a logo that
+/// silently never arrives is worse than a letter. The major version floats, so
+/// brands the project adds still arrive without a release of ours.
+const fallbackIconBase =
+    'https://cdn.jsdelivr.net/npm/simple-icons@16/icons/';
+
 class DirectoryLimits {
   static const catalogBytes = 2 * 1024 * 1024;
   static const catalogRows = 6000;
@@ -394,6 +409,47 @@ class ServiceDirectory extends ChangeNotifier {
     return r != null && r.icon.isNotEmpty ? r : null;
   }
 
+  /// The cache key for a service's fallback logo, or null when the name has no
+  /// usable slug. Only [a-z0-9] survives, so a name can never steer the request
+  /// off the CDN's own path.
+  String? fallbackIcon(String? name) {
+    if (name == null) return null;
+    final folded = normalizeServiceName(name);
+    // A name is data from an entry or a scanned issuer, so anything that could
+    // steer the request - a path, a scheme, a query - is refused before the
+    // slug is even built.
+    if (RegExp(r'[/\\:@?#%]|\.\.').hasMatch(folded)) return null;
+    final slug = folded.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    if (slug.isEmpty || slug.length > 60) return null;
+    return 'fallback-$slug';
+  }
+
+  /// The fallback logo already in memory, for a synchronous first paint.
+  LogoImage? cachedFallbackLogo(String? name) {
+    final icon = fallbackIcon(name);
+    return icon == null ? null : _logos[icon];
+  }
+
+  /// A logo for a service the catalogue does not list, by exact name. Same
+  /// limits, validation, concurrency and offline cache as a catalogue logo, so
+  /// a device that has seen the logo once does not ask again for 30 days.
+  Future<LogoImage?> fallbackLogo(String? name) {
+    final icon = fallbackIcon(name);
+    if (icon == null) return Future.value();
+    final hit = _logos[icon];
+    if (hit != null) return Future.value(hit);
+    final failed = _failedAt[icon];
+    if (failed != null &&
+        _now().difference(failed) < DirectoryLimits.failureBackoff) {
+      return Future.value();
+    }
+    final slug = icon.substring('fallback-'.length);
+    final url = '$fallbackIconBase$slug.svg';
+    return _inflight[icon] ??= _loadLogo(icon, url: url).whenComplete(() {
+      _inflight.remove(icon);
+    });
+  }
+
   /// Persisted identity first: the entry's stored service id (the catalogue's
   /// primary domain) or website host, exact match on a listed primary domain.
   /// Renaming an entry's label does not change it. With no identity that
@@ -436,7 +492,7 @@ class ServiceDirectory extends ChangeNotifier {
     });
   }
 
-  Future<LogoImage?> _loadLogo(String icon) async {
+  Future<LogoImage?> _loadLogo(String icon, {String? url}) async {
     final key = 'logo-$icon';
     LogoImage? stale;
     try {
@@ -459,7 +515,7 @@ class ServiceDirectory extends ChangeNotifier {
     } catch (_) {}
     await _slot();
     try {
-      final fetched = await _fetchLogo(icon);
+      final fetched = await _fetchLogo(icon, url: url);
       if (fetched != null) {
         _logos[icon] = fetched;
         try {
@@ -476,14 +532,14 @@ class ServiceDirectory extends ChangeNotifier {
     return null;
   }
 
-  Future<LogoImage?> _fetchLogo(String icon) async {
+  Future<LogoImage?> _fetchLogo(String icon, {String? url}) async {
     try {
       final c = _client ??= _newClient();
       final res = await c
           .send(
             http.Request(
               'GET',
-              Uri.parse('$directoryIconBase${icon[0]}/$icon'),
+              Uri.parse(url ?? '$directoryIconBase${icon[0]}/$icon'),
             ),
           )
           .timeout(DirectoryLimits.fetchTimeout);
