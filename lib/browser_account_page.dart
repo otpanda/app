@@ -1255,11 +1255,17 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // refetched on its own or the pin never lands (app#725).
     workspace.onAreasChanged = (changed) async {
       if (!changed.contains('organization')) return const <String>{};
-      final refreshed = await (widget.refreshOrganization?.call() ??
-          Future.value(true));
-      if (!refreshed) return const <String>{};
-      if (mounted) unawaited(loadOrganizationSection());
-      return const {'organization'};
+      final refresh = widget.refreshOrganization;
+      if (refresh != null) {
+        if (!await refresh()) return const <String>{};
+        if (mounted) unawaited(loadOrganizationSection());
+        return const {'organization'};
+      }
+      // Web has no bootstrap refetch, so the section load is the only
+      // organization read here and its outcome decides. A load that did not
+      // land leaves the version behind, and the next probe asks again.
+      await loadOrganizationSection();
+      return organizationReady ? const {'organization'} : const <String>{};
     };
     workspace.addListener(workspaceChanged);
     // The extension's session never supplies website sharing/import methods.
