@@ -134,6 +134,10 @@ final class SeedBatchStart {
 /// begin may occupy a native slot until its 150s TTL; BUSY is not an erase reason.
 /// After uncertain enroll/erase, reconcile durable owner/enrollment state and
 /// previously journaled intent. This wrapper stores no intent or confirmation.
+/// The server's own ceiling on one pull request (its `SNAPSHOT_CAP`): the most
+/// entries one snapshot, and therefore one batch, can carry.
+const int seedSyncMaxPull = 1000;
+
 final class SeedSyncChannel {
   SeedSyncChannel(this.channel, {this.timeout = const Duration(seconds: 15)});
   final MethodChannel channel;
@@ -717,7 +721,7 @@ final class SeedSyncChannel {
   List<String> _pending(Object? value) {
     final rows = _map(value, {'pending'})['pending'];
     if (rows is! List ||
-        rows.length > 3 ||
+        rows.length > seedSyncMaxPull ||
         rows.toSet().length != rows.length) {
       _bad();
     }
@@ -744,6 +748,43 @@ final class SeedSyncChannel {
           'serverPublicKey': serverPublicKey,
           'nonce': nonce,
           'ciphertext': ciphertext,
+        }, mutation: true),
+      );
+    });
+  }
+
+  /// Opens every sealed entry of one batch in ONE native call. Native decrypts
+  /// them all before the first one reaches custody, so the reply means the whole
+  /// set is published or none of it is; a failure leaves custody untouched and
+  /// discards the handle.
+  Future<List<String>> openAll(
+    String handleId, {
+    required String serverPublicKey,
+    required List<({String entryId, String nonce, String ciphertext})> entries,
+  }) async {
+    return _mutation(() async {
+      _handle(handleId);
+      if (entries.isEmpty || entries.length > seedSyncMaxPull) _input();
+      _encodedInput(serverPublicKey, exact: 65, maxBytes: 65);
+      final seen = <String>{};
+      for (final e in entries) {
+        _owner(e.entryId);
+        if (!seen.add(e.entryId)) _input();
+        _encodedInput(e.nonce, exact: 12, maxBytes: 12);
+        _encodedInput(e.ciphertext, min: 26, maxBytes: 144);
+      }
+      return _pending(
+        await _call('syncBatchOpenAll', {
+          'handleId': handleId,
+          'serverPublicKey': serverPublicKey,
+          'entries': [
+            for (final e in entries)
+              {
+                'entryId': e.entryId,
+                'nonce': e.nonce,
+                'ciphertext': e.ciphertext,
+              },
+          ],
         }, mutation: true),
       );
     });

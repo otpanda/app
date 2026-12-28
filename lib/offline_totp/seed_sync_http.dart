@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../native/native_device_routes.dart' show DevicePost;
+import 'seed_sync_channel.dart' show seedSyncMaxPull;
 
 /// Strict HTTP adapter for the four signed seed-sync pull routes:
 /// snapshot-begin, snapshot-finish, batch-begin, batch-finish. Unregistered:
@@ -417,7 +418,7 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       challengeDigest: b['challengeDigest'] as String,
       revision: revision,
       complete: b['complete'] as bool,
-      maxBatch: _int(b['maxBatch'], min: 1, max: 3),
+      maxBatch: _int(b['maxBatch'], min: 1, max: seedSyncMaxPull),
       entries: parsed,
       unsupported: unsup,
       tombstones: floors,
@@ -435,7 +436,7 @@ final class SeedSyncHttp implements SeedSyncPullApi {
         epoch < 0 ||
         epoch > _maxSafe ||
         entries.isEmpty ||
-        entries.length > 3 ||
+        entries.length > seedSyncMaxPull ||
         entries.map((e) => e.entryId).toSet().length != entries.length ||
         !entries.every(
           (e) =>
@@ -506,7 +507,7 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       _shape();
     }
     final rows = b['results'];
-    if (rows is! List || rows.length > 3) _shape();
+    if (rows is! List || rows.length > seedSyncMaxPull) _shape();
     final seen = <String>{};
     final out = <SeedSyncBatchResult>[];
     for (final row in rows) {

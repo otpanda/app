@@ -24,6 +24,8 @@ import java.security.SecureRandom
 //   syncBatchBegin {owner, deviceId, generation, epoch, entries:[{entryId, seedVersion, algorithm, digits, periodSeconds}]} -> {handleId, ephemeralPublic}
 //   syncBatchBind {handleId, challenge, expiresAt} -> null         syncBatchSign {handleId} -> signature
 //   syncBatchOpen {handleId, entryId, serverPublicKey, nonce, ciphertext} -> {pending:[entryIds]}   (provisions into custody; refuses epoch/inactive)
+//   syncBatchOpenAll {handleId, serverPublicKey, entries:[{entryId, nonce, ciphertext}]} -> {pending:[entryIds]}
+//                                   Every entry decrypts first, then custody writes the whole set in one save or writes nothing (all-or-nothing publish).
 //   syncBatchSkip {handleId, entryId} -> {pending:[...]}           syncBatchFinish {handleId} -> null (idempotent, also for an unknown handle)
 //   syncDiscoverOwners {} -> {owners:[{owner, keyId or null, pending:Boolean}], unreadable:Long, complete:Boolean}   (durable, no session or bearer needed)
 //   syncStatusKeyId {owner} -> keyId or null (null: nothing to ask; make no status request)
@@ -31,7 +33,7 @@ import java.security.SecureRandom
 //   syncStatusApply {owner, keyId, state} -> {outcome:"kept"|"purged"|"noop"|"pending"|"unreadable", retiredThrough:Long only for purged}
 //   syncErase {owner, epoch, trigger:"sign_out"|"disable"|"owner_switch"} -> {seedsPurged, keyDeleted, epoch, retiredThrough}   (remote triggers exist only through syncStatusApply)
 //   syncRetryPending {} -> {keyDeletesPending, purgesOwed, unreadableOwners}
-// syncBatchOpen and a failed syncBatchSign discard the whole handle. syncBatchFinish ONLY discards: it never signs, opens or provisions.
+// syncBatchOpen, syncBatchOpenAll and a failed syncBatchSign discard the whole handle. syncBatchFinish ONLY discards: it never signs, opens or provisions.
 //
 // Owner discovery for the status loop: syncDiscoverOwners lists every owner with a seed-sync document, from the same durable store as syncRetryPending. keyId is the active
 // key (null when none or while an erase is pending); pending=true means an erase, owed purge or key delete is unresolved (call syncRetryPending, send no status request for
@@ -65,6 +67,12 @@ class SeedSyncChannelHandler(
     private val provisioner: (String, SealedEntrySpec, ByteArray, Long) -> Unit = { owner, spec, seed, epoch ->
         custody.provision(owner, spec.entryId, spec.seedVersion, wireAlgorithm(spec.algorithm), spec.digits, spec.period, seed, epoch)
     },
+    /** Receives the WHOLE opened set inside the guarded step and publishes it all or nothing. Default: custody, which zeroes every array it is given. */
+    private val provisionerAll: (String, List<Pair<SealedEntrySpec, ByteArray>>, Long) -> Unit = { owner, items, epoch ->
+        custody.provisionAll(owner, epoch, items.map { (spec, seed) ->
+            NativeSeedCustodyCore.ProvisionItem(spec.entryId, spec.seedVersion, wireAlgorithm(spec.algorithm), spec.digits, spec.period, seed)
+        })
+    },
     /** Optional install id store. null: the two install id methods are NotImplemented and syncEnroll does not consult it. Present: syncEnroll requires the stored id. */
     private val installIds: InstallIdStore? = null,
     /** Host checks the exact bound workspace on the same serial worker as custody. */
@@ -96,7 +104,7 @@ class SeedSyncChannelHandler(
     private val ownerWork = setOf("syncPrepareEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncSignEnrollProof", "syncSignSnapshotProof",
         "syncSignRevokeProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled")
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
-        "syncBatchOpen", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
+        "syncBatchOpen", "syncBatchOpenAll", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
         val it = handles.entries.iterator()
@@ -262,6 +270,15 @@ class SeedSyncChannelHandler(
                     l.handle.open(a.str("entryId"), a.str("serverPublicKey"), a.str("nonce"), a.str("ciphertext"), now) { spec, seed ->
                         provisioner(l.owner, spec, seed, l.epoch)
                     }
+                    sweep(now); pending(l) } }
+                "syncBatchOpenAll" -> { a.exact("handleId", "serverPublicKey", "entries"); synchronized(lock) {
+                    sweep(now); val l = live(a)
+                    val sealed = (a["entries"] as? List<*> ?: throw Bad()).map { e ->
+                        val m = e as? Map<*, *> ?: throw Bad(); m.exact("entryId", "nonce", "ciphertext")
+                        SeedSyncBatchHandle.SealedWire(m.str("entryId"), m.str("nonce"), m.str("ciphertext"))
+                    }
+                    // One guarded publish: every entry decrypts first, then custody writes the set in one metadata save or writes nothing.
+                    l.handle.openAll(a.str("serverPublicKey"), sealed, now) { items -> provisionerAll(l.owner, items, l.epoch) }
                     sweep(now); pending(l) } }
                 "syncBatchSkip" -> { a.exact("handleId", "entryId"); synchronized(lock) { sweep(now); val l = live(a); l.handle.skip(a.str("entryId"), now); val r = pending(l); sweep(now); r } }
                 "syncBatchFinish" -> { a.exact("handleId"); synchronized(lock) { handles.remove(a.str("handleId"))?.handle?.finish(); sweep(now) }; ChannelReply.Ok(null) }

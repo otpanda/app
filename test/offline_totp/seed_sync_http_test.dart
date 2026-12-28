@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/offline_totp/seed_sync_channel.dart'
+    show seedSyncMaxPull;
 import 'package:otpanda_client/offline_totp/seed_sync_http.dart';
 
 typedef R = ({int status, Map<String, dynamic>? body});
@@ -214,7 +216,9 @@ void main() {
         'extra key': snapBody(over: {'extra': 1}),
         'complete not bool': snapBody(over: {'complete': 1}),
         'maxBatch 0': snapBody(over: {'maxBatch': 0}),
-        'maxBatch 4': snapBody(over: {'maxBatch': 4}),
+        'maxBatch over the pull ceiling': snapBody(
+          over: {'maxBatch': seedSyncMaxPull + 1},
+        ),
         'negative revision': snapBody(over: {'revision': -1}),
         'duplicate entry': snapBody(entries: [entry('a', 5), entry('a', 6)]),
         'bad algorithm': snapBody(
@@ -379,6 +383,40 @@ void main() {
       throwsArgumentError,
     );
     expect(f.sent, isEmpty);
+  });
+
+  test('the snapshot may offer the pull ceiling, and a request may carry it', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add(
+      ok(snapBody(over: {'maxBatch': seedSyncMaxPull})),
+    );
+    final s = await h.snapshotFinish(challenge: c, signature: sig);
+    expect(s.maxBatch, seedSyncMaxPull);
+
+    // A request may carry a whole vault: more than three entries is valid.
+    final many = Fake(), mh = SeedSyncHttp(post: many.post);
+    final ids = ['a', 'b', 'c', 'd'];
+    final wanted = [
+      for (var i = 0; i < ids.length; i++)
+        (entryId: ids[i], seedVersion: i + 1),
+    ];
+    final body = snapChallenge();
+    (body['challenge'] as Map<String, dynamic>)
+      ..['ephemeralDigest'] = sha256HexOfBytes(ephRaw)
+      ..['entriesDigest'] = sha256HexOf(
+        jsonEncode([
+          for (final w in wanted.reversed) [w.entryId, w.seedVersion],
+        ]),
+      );
+    many.replies.add(ok(body));
+    await mh.batchBegin(
+      keyId: keyId,
+      epoch: 4,
+      ephemeralKey: eph,
+      entries: wanted,
+    );
+    expect((many.sent.last.$2['entries'] as List).length, 4);
   });
 
   test(

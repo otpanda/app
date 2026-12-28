@@ -286,6 +286,9 @@ internal class OwnerState(val owner: String) {
     }
 }
 
+/** The server's own ceiling on one pull request (its SNAPSHOT_CAP), and therefore the most entries one batch handle may carry. */
+const val MAX_PULL_ENTRIES = 1000
+
 class NativeSeedCustodyCore(private val vault: KeyVault, private val store: OwnerStateStore) {
     private val lock = Any()
 
@@ -362,6 +365,62 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
                 Unit
             } finally { seed.fill(0) }
         }
+
+    /** One entry of a whole-set publish. The seed array belongs to the caller and is zeroed before this returns, whatever happens. */
+    data class ProvisionItem(val entry: String, val seedVersion: Long, val algorithm: TotpCalculator.Algorithm, val digits: Int, val period: Int, val seed: ByteArray)
+
+    /** Provisions every item or none. Keys are imported first; the owner state is written ONCE, after every key exists, so a failure removes the keys this
+     * call imported and leaves the stored state exactly as it was - a partial local set cannot exist, and a whole vault costs one metadata write instead of
+     * one per entry. Same validation and version rules as [provision], applied to the whole set before the first key is imported. */
+    fun provisionAll(owner: String, epoch: Long, items: List<ProvisionItem>): Int = synchronized(lock) {
+        try {
+            checkIds(owner); checkEpoch(epoch)
+            if (items.size > MAX_PULL_ENTRIES) fail(CustodyError.INVALID_INPUT)
+            val state = load(owner)
+            if (state.disabled) fail(CustodyError.DISABLED)
+            if (epoch < state.epoch) fail(CustodyError.STALE_EPOCH)
+            if (epoch > state.epoch) fail(CustodyError.EPOCH_MISMATCH) // only local lifecycle transitions advance the epoch
+            val seen = HashSet<String>(items.size)
+            val planned = ArrayList<Pair<ProvisionItem, String>>(items.size)
+            for (item in items) {
+                checkIds(item.entry); checkVersion(item.seedVersion)
+                if (item.digits !in 6..10 || item.period !in 1..86400 || item.seed.size !in LocalSeedCustody.MIN_SEED..LocalSeedCustody.MAX_SEED) fail(CustodyError.INVALID_INPUT)
+                if (!seen.add(item.entry)) fail(CustodyError.INVALID_INPUT)
+                val m = state.marks[item.entry]
+                if (m != null && (item.seedVersion <= m.floor || item.seedVersion < m.minAccept)) fail(CustodyError.VERSION_CONFLICT)
+                val old = state.records[item.entry]
+                if (old != null && item.seedVersion <= old.version) fail(CustodyError.VERSION_CONFLICT)
+                planned.add(item to custodyAlias(owner, item.entry, item.seedVersion, item.algorithm, item.digits, item.period, epoch))
+            }
+            val imported = ArrayList<Pair<ProvisionItem, Pair<String, String>>>(items.size)
+            try {
+                for ((item, alias) in planned) {
+                    try { if (vault.containsAlias(alias)) vault.delete(alias) } catch (_: VaultException) { fail(CustodyError.UNAVAILABLE) }
+                    val report = try { vault.importSeed(alias, item.seed, item.algorithm) } catch (e: VaultException) {
+                        runCatching { vault.delete(alias) }
+                        fail(when (e.kind) { VaultException.Kind.LOCKED -> CustodyError.LOCKED; VaultException.Kind.UNSUPPORTED_SEED -> CustodyError.INVALID_INPUT; else -> CustodyError.UNAVAILABLE })
+                    }
+                    imported.add(item to (alias to report.level))
+                }
+            } catch (t: Throwable) {
+                // Nothing was recorded yet, so removing the keys restores the vault exactly as it was.
+                for ((_, a) in imported) runCatching { vault.delete(a.first) }
+                throw t
+            }
+            for ((item, a) in imported) {
+                val old = state.records[item.entry]
+                if (old != null) state.retire(old)
+                state.records[item.entry] = Rec(item.entry, item.seedVersion, epoch, item.algorithm, item.digits, item.period, a.second, a.first)
+                state.marksOf(item.entry).floor = item.seedVersion
+            }
+            try { save(state) } catch (t: CustodyFailure) {
+                for ((_, a) in imported) runCatching { vault.delete(a.first) }
+                throw t
+            }
+            purge(state)
+            items.size
+        } finally { for (item in items) item.seed.fill(0) }
+    }
 
     fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String =
         generate(owner, entry, seedVersion, unixSeconds, null)
@@ -589,7 +648,10 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         ReconcileOutcome(removed.sorted(), superseded.sorted(), need.sorted(), state.pending.map { it.entry }.distinct().sorted())
     }
 
-    /** Removes v2 keys that no state document references (interrupted provision). Aborts without deleting anything if any state is unreadable. */
+    /** Removes v2 keys that no state document references (interrupted provision). Aborts without deleting anything if any state is unreadable.
+     * [provisionAll] deletes every key it imported when it fails, so an orphan needs a process death between the import and the state save. Nothing
+     * sweeps those automatically: this runs only on the unreadable-state recovery path, so a death there leaves the alias until the next sweep. It is
+     * harmless - an unreferenced alias can never generate a code, and the next provision for that entry and version deletes it before importing. */
     fun sweepOrphans(): Set<String> = synchronized(lock) {
         val referenced = HashSet<String>()
         try {

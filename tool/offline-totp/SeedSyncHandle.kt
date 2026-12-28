@@ -4,7 +4,8 @@ package org.otpanda.totp
 // A handle is single use and moves strictly NEW -> BOUND -> SIGNED -> DONE. It owns one ephemeral P-256 key, the exact entry set the device asked for (from its
 // own signed snapshot, never from the response), and the server challenge. Every entry is consumed on its first attempt, successful or not. The seed exists only
 // inside [open]'s callback and is zeroed on every path, including when the callback throws. Any failure that burns the challenge discards the whole handle.
-// maxEntries defaults to 3, the server's maxBatch, which is still pending CPU qualification: it is a knob, not a verified limit.
+// maxEntries defaults to [SeedSyncWire.MAX_PULL], the server's own ceiling on one pull (SNAPSHOT_CAP there), so the device accepts exactly what the server may send.
+// A whole vault is opened by [openAll]: every entry decrypts first and custody publishes the set in one call, so a partial local set cannot exist.
 // Not covered: the platform key objects cannot be erased from memory (JCA offers no zeroing for PrivateKey); the handle only drops its references.
 
 /** What the device itself knows about an entry from its own validated snapshot. */
@@ -95,6 +96,28 @@ class SeedSyncBatchHandle private constructor(
         finishIfEmpty()
     }
 
+    /** Opens every entry of [items] and hands the whole set to [provision] in ONE call, so the caller publishes all of it or none of it.
+     * Every entry is decrypted before the first byte reaches custody: a failure to open any of them leaves custody untouched, and the handle is
+     * discarded either way. Nothing is provisioned unless the enrollment key is still active, checked atomically with [provision] under the core
+     * lock. The seeds are zeroed before this returns, on every path. */
+    fun openAll(serverPublicKey: String, items: List<SealedWire>, nowMs: Long, provision: (List<Pair<SealedEntrySpec, ByteArray>>) -> Unit) = synchronized(lock) {
+        val opened = ArrayList<Pair<SealedEntrySpec, ByteArray>>(items.size)
+        try {
+            for (item in items) {
+                val spec = consume(item.entryId, nowMs)
+                val pinned = pinnedServerKey
+                if (pinned != null && pinned != serverPublicKey) bad("serverKey")
+                val ctx = SeedSyncWire.SealContext(owner, deviceId, epoch, spec.entryId, spec.seedVersion, spec.algorithm, spec.digits, spec.period, challenge!!)
+                opened.add(spec to SeedSyncWire.openSealed(eph, ctx, serverPublicKey, item.nonce, item.ciphertext))
+                pinnedServerKey = serverPublicKey
+            }
+            testHookBeforeGuard?.invoke()
+            val refusal = core.runIfActive(owner, keyId, epoch) { provision(opened.toList()) }
+            if (refusal != null) bad(refusal)
+        } catch (e: Throwable) { discard(); throw e } finally { for ((_, s) in opened) s.fill(0) }
+        finishIfEmpty()
+    }
+
     private fun consume(entryId: String, nowMs: Long): SealedEntrySpec {
         need(State.SIGNED)
         if (nowMs < boundAt || nowMs >= localDeadline) { discard(); bad("expired") }
@@ -112,8 +135,11 @@ class SeedSyncBatchHandle private constructor(
     fun discard() { synchronized(lock) { if (state != State.DONE) state = State.DISCARDED; pending.clear(); drop() } }
     private fun drop() { challenge = null; pinnedServerKey = null }
 
+    /** One sealed entry of an [openAll] request: the id it was requested as, and its AEAD fields. */
+    data class SealedWire(val entryId: String, val nonce: String, val ciphertext: String)
+
     companion object {
-        const val DEFAULT_MAX_ENTRIES = 3
+        const val DEFAULT_MAX_ENTRIES = MAX_PULL_ENTRIES
 
         /** Starts a batch for exactly [specs] (from the device's own snapshot). generation and epoch are checked against native state at signing time. */
         fun begin(core: SeedSyncKeyCore, owner: String, deviceId: String, generation: Long, epoch: Long, specs: List<SealedEntrySpec>, maxEntries: Int = DEFAULT_MAX_ENTRIES): SeedSyncBatchHandle {

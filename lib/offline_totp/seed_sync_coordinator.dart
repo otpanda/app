@@ -81,6 +81,12 @@ enum SeedSyncOutcome {
   /// differs. Nothing was applied.
   custodyRefused,
 
+  /// The server could not list the whole vault (`complete: false`): it holds
+  /// more entries than one snapshot carries. Nothing is pulled, because what it
+  /// did list would be published as if it were the whole set. Paging is owed
+  /// (app#580).
+  snapshotIncomplete,
+
   /// A custody or native mutation failed with an unknown outcome. Re-read
   /// durable state before anything else.
   unknownOutcome,
@@ -182,12 +188,10 @@ abstract interface class SeedSyncNative {
     required int expiresAt,
   });
   Future<String> signBatch(String handleId);
-  Future<List<String>> open(
+  Future<List<String>> openAll(
     String handleId, {
-    required String entryId,
     required String serverPublicKey,
-    required String nonce,
-    required String ciphertext,
+    required List<({String entryId, String nonce, String ciphertext})> entries,
   });
   Future<List<String>> skip(String handleId, String entryId);
   Future<void> finish(String handleId);
@@ -240,18 +244,14 @@ final class SeedSyncNativeAdapter implements SeedSyncNative {
   @override
   Future<String> signBatch(String handleId) => channel.signBatch(handleId);
   @override
-  Future<List<String>> open(
+  Future<List<String>> openAll(
     String handleId, {
-    required String entryId,
     required String serverPublicKey,
-    required String nonce,
-    required String ciphertext,
-  }) => channel.open(
+    required List<({String entryId, String nonce, String ciphertext})> entries,
+  }) => channel.openAll(
     handleId,
-    entryId: entryId,
     serverPublicKey: serverPublicKey,
-    nonce: nonce,
-    ciphertext: ciphertext,
+    entries: entries,
   );
   @override
   Future<List<String>> skip(String handleId, String entryId) =>
@@ -288,7 +288,7 @@ final class SeedSyncCoordinator {
     final running = _running;
     if (running != null && _runningScope!.sameAs(scope)) return running;
     final run = _tail
-        .then((_) => _run(scope))
+        .then((_) => _runWithStaleRetry(scope))
         .catchError(
           (Object _) => SeedSyncResult(SeedSyncOutcome.unknownOutcome),
         );
@@ -302,6 +302,16 @@ final class SeedSyncCoordinator {
       }
     });
     return run;
+  }
+
+  /// A pull built on a snapshot that moved under it comes back stale, with
+  /// nothing sealed. That is not a setup failure: take a fresh snapshot and pull
+  /// again. One retry, so a vault that keeps rotating ends the run instead of
+  /// looping; the retry is inside the seed budget and is never refused.
+  Future<SeedSyncResult> _runWithStaleRetry(SeedSyncScope scope) async {
+    final first = await _run(scope);
+    if (first.outcome != SeedSyncOutcome.staleSnapshot) return first;
+    return _run(scope);
   }
 
   /// Re-reads everything a step depends on. Throws [_Stop].
@@ -449,6 +459,26 @@ final class SeedSyncCoordinator {
       superseded = reconciled.superseded;
       pendingPurge = reconciled.pendingPurge;
 
+      // The server says it could not list the whole vault. Pulling what it did
+      // list would publish a partial local set as if it were whole, which is
+      // exactly what this pull must never do. Stop before anything is opened.
+      if (!snapshot.complete) {
+        for (final id in reconciled.needsProvision) {
+          entries.add(
+            SeedSyncEntryResult(id, SeedSyncEntryState.notAttempted),
+          );
+        }
+        return SeedSyncResult(
+          SeedSyncOutcome.snapshotIncomplete,
+          revision: revision,
+          removed: removed,
+          superseded: superseded,
+          pendingPurge: pendingPurge,
+          unprovisionable: unprovisionable,
+          entries: entries,
+        );
+      }
+
       // 3. Pull only what custody needs, at the snapshot's exact versions.
       final byId = {for (final e in snapshot.entries) e.entryId: e};
       final need = [...reconciled.needsProvision]..sort();
@@ -462,16 +492,21 @@ final class SeedSyncCoordinator {
           pull.add(e);
         }
       }
-      final size = snapshot.maxBatch < 3 ? snapshot.maxBatch : 3;
-      for (var i = 0; i < pull.length && stopped == null; i += size) {
-        final end = i + size < pull.length ? i + size : pull.length;
-        stopped = await _batch(
-          scope,
-          pinned,
-          deviceId,
-          pull.sublist(i, end),
-          entries,
-        );
+      // One request carries the whole pull, and one publish follows it: that is
+      // what makes the local set all-or-nothing. If the snapshot lists more than
+      // its own maxBatch, the server cannot deliver it in one request, so stop
+      // here with nothing opened rather than publish chunk by chunk and leave a
+      // partial set behind. A vault above the cap needs a paged snapshot and pull
+      // with a single publish at the end (app#580).
+      if (pull.length > snapshot.maxBatch) {
+        for (final e in pull) {
+          entries.add(
+            SeedSyncEntryResult(e.entryId, SeedSyncEntryState.notAttempted),
+          );
+        }
+        stopped = SeedSyncOutcome.serverMalformed;
+      } else if (pull.isNotEmpty) {
+        stopped = await _batch(scope, pinned, deviceId, pull, entries);
       }
       if (stopped != null) {
         final done = entries.map((e) => e.entryId).toSet();
@@ -484,7 +519,7 @@ final class SeedSyncCoordinator {
         }
         return SeedSyncResult(
           stopped,
-          revision: revision,
+          revision: stopped == SeedSyncOutcome.staleSnapshot ? null : revision,
           removed: removed,
           superseded: superseded,
           pendingPurge: pendingPurge,
@@ -606,6 +641,12 @@ final class SeedSyncCoordinator {
       final batch = await _server(
         () => _api.batchFinish(challenge: challenge, signature: signature),
       );
+      // One stale row and nothing else is the server saying the snapshot moved
+      // under this pull: it sealed nothing. Refresh the snapshot and retry.
+      if (batch.results.length == 1 &&
+          batch.results.single.status == SeedSyncResultStatus.stale) {
+        return SeedSyncOutcome.staleSnapshot;
+      }
       // The answer must cover exactly the requested set, with sealed metadata
       // equal to the snapshot's. Anything else is not this request's answer.
       final wantById = {for (final e in want) e.entryId: e};
@@ -624,38 +665,69 @@ final class SeedSyncCoordinator {
         }
       }
       final byResult = {for (final r in batch.results) r.entryId: r};
-      for (final e in want) {
-        final r = byResult[e.entryId]!;
-        await _check(scope, pinned);
-        try {
-          if (r.status == SeedSyncResultStatus.sealed) {
-            await _native.open(
-              handle,
+      final sealed = <({String entryId, String nonce, String ciphertext})>[
+        for (final e in want)
+          if (byResult[e.entryId]!.status == SeedSyncResultStatus.sealed)
+            (
               entryId: e.entryId,
-              serverPublicKey: batch.serverPublicKey!,
-              nonce: r.nonce!,
-              ciphertext: r.ciphertext!,
-            );
+              nonce: byResult[e.entryId]!.nonce!,
+              ciphertext: byResult[e.entryId]!.ciphertext!,
+            ),
+      ];
+      await _check(scope, pinned);
+      if (sealed.isNotEmpty) {
+        try {
+          // One native call for the whole set: every entry decrypts, then
+          // custody publishes all of them in one save or publishes nothing.
+          await _native.openAll(
+            handle,
+            serverPublicKey: batch.serverPublicKey!,
+            entries: sealed,
+          );
+        } on SeedSyncFailure catch (f) {
+          // Native discards the handle and custody kept nothing, so none of this
+          // batch is provisioned. Never a reason to erase.
+          for (final e in sealed) {
             out.add(
               SeedSyncEntryResult(
                 e.entryId,
-                SeedSyncEntryState.provisioned,
-                serverStatus: r.status,
-              ),
-            );
-          } else {
-            await _native.skip(handle, e.entryId);
-            out.add(
-              SeedSyncEntryResult(
-                e.entryId,
-                SeedSyncEntryState.skipped,
-                serverStatus: r.status,
+                SeedSyncEntryState.failed,
+                failure: f.kind,
               ),
             );
           }
+          return f.kind == SeedSyncFailureKind.unknownOutcome
+              ? SeedSyncOutcome.unknownOutcome
+              : SeedSyncOutcome.nativeUnavailable;
+        } catch (_) {
+          for (final e in sealed) {
+            out.add(
+              SeedSyncEntryResult(
+                e.entryId,
+                SeedSyncEntryState.failed,
+                failure: SeedSyncFailureKind.unknownOutcome,
+              ),
+            );
+          }
+          return SeedSyncOutcome.unknownOutcome;
+        }
+        for (final e in sealed) {
+          out.add(
+            SeedSyncEntryResult(
+              e.entryId,
+              SeedSyncEntryState.provisioned,
+              serverStatus: SeedSyncResultStatus.sealed,
+            ),
+          );
+        }
+      }
+      for (final e in want) {
+        final r = byResult[e.entryId]!;
+        if (r.status == SeedSyncResultStatus.sealed) continue;
+        await _check(scope, pinned);
+        try {
+          await _native.skip(handle, e.entryId);
         } on SeedSyncFailure catch (f) {
-          // Native discards the handle on any open failure. Outcome of this
-          // entry is unknown (custody may have provisioned before replying).
           out.add(
             SeedSyncEntryResult(
               e.entryId,
@@ -667,17 +739,14 @@ final class SeedSyncCoordinator {
           return f.kind == SeedSyncFailureKind.unknownOutcome
               ? SeedSyncOutcome.unknownOutcome
               : SeedSyncOutcome.nativeUnavailable;
-        } catch (_) {
-          out.add(
-            SeedSyncEntryResult(
-              e.entryId,
-              SeedSyncEntryState.failed,
-              serverStatus: r.status,
-              failure: SeedSyncFailureKind.unknownOutcome,
-            ),
-          );
-          return SeedSyncOutcome.unknownOutcome;
         }
+        out.add(
+          SeedSyncEntryResult(
+            e.entryId,
+            SeedSyncEntryState.skipped,
+            serverStatus: r.status,
+          ),
+        );
       }
       return null;
     } on _Stop catch (s) {

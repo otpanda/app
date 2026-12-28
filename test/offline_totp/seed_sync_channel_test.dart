@@ -35,7 +35,9 @@ void main() {
         'handleId': handle,
         'ephemeralPublic': base64UrlEncode(pub).replaceAll('=', ''),
       },
-      'syncBatchOpen' || 'syncBatchSkip' => {'pending': <String>[]},
+      'syncBatchOpen' || 'syncBatchOpenAll' || 'syncBatchSkip' => {
+        'pending': <String>[],
+      },
       'syncErase' => {
         'seedsPurged': true,
         'keyDeleted': true,
@@ -341,6 +343,54 @@ void main() {
       ]);
     },
   );
+  test('one call opens the whole set, and the set is bounded by the pull cap', () async {
+    final a = adapter();
+    await a.begin(
+      owner: 'owner',
+      deviceId: 'device',
+      generation: 1,
+      epoch: 0,
+      entries: const [SeedBatchEntry('entry', 1, 'SHA-1', 6, 30)],
+    );
+    final nonce = base64UrlEncode(List.filled(12, 1)).replaceAll('=', '');
+    final cipher = base64UrlEncode(List.filled(36, 1)).replaceAll('=', '');
+    final spk = base64UrlEncode(pub).replaceAll('=', '');
+    expect(
+      await a.openAll(
+        handle,
+        serverPublicKey: spk,
+        entries: [
+          for (final id in ['a', 'b', 'c', 'd'])
+            (entryId: id, nonce: nonce, ciphertext: cipher),
+        ],
+      ),
+      isEmpty,
+    );
+    final call = calls.last;
+    expect(call.method, 'syncBatchOpenAll');
+    expect((call.arguments as Map)['entries'], [
+      for (final id in ['a', 'b', 'c', 'd'])
+        {'entryId': id, 'nonce': nonce, 'ciphertext': cipher},
+    ]);
+    // Nothing is sent above the ceiling, and nothing empty is sent at all.
+    await expectLater(
+      a.openAll(
+        handle,
+        serverPublicKey: spk,
+        entries: [
+          for (var i = 0; i <= seedSyncMaxPull; i++)
+            (entryId: 'e$i', nonce: nonce, ciphertext: cipher),
+        ],
+      ),
+      failure(SeedSyncFailureKind.invalidInput),
+    );
+    await expectLater(
+      a.openAll(handle, serverPublicKey: spk, entries: const []),
+      failure(SeedSyncFailureKind.invalidInput),
+    );
+    expect(calls.where((c) => c.method == 'syncBatchOpenAll').length, 1);
+  });
+
   test('malformed pending ids refused without finish/erase', () async {
     handler = (_) async => {
       'pending': ['entry', 'entry'],
