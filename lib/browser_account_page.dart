@@ -170,8 +170,8 @@ class BrowserAccountPage extends StatefulWidget {
   captureWorkspaceStamp;
 
   /// Refetches the organization bootstrap alone, for a probe that says only the
-  /// organization area moved (app#725).
-  final Future<void> Function()? refreshOrganization;
+  /// organization area moved (app#725). False when the refetch did not land.
+  final Future<bool> Function()? refreshOrganization;
 
   /// Hands a fresh Codes read to the offline snapshot, so one realtime hint
   /// costs one read instead of two (app#725).
@@ -1253,10 +1253,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // A winner-only change - a pin or tag edit from another device - bumps the
     // organization area and leaves entries alone, so the bootstrap has to be
     // refetched on its own or the pin never lands (app#725).
-    workspace.onAreasChanged = (changed) {
-      if (!changed.contains('organization')) return;
-      unawaited(widget.refreshOrganization?.call() ?? Future.value());
+    workspace.onAreasChanged = (changed) async {
+      if (!changed.contains('organization')) return const <String>{};
+      final refreshed = await (widget.refreshOrganization?.call() ??
+          Future.value(true));
+      if (!refreshed) return const <String>{};
       if (mounted) unawaited(loadOrganizationSection());
+      return const {'organization'};
     };
     workspace.addListener(workspaceChanged);
     // The extension's session never supplies website sharing/import methods.

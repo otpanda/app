@@ -121,9 +121,10 @@ class ReadWorkspaceController extends ChangeNotifier {
   bool _probeAreas = false;
 
   /// Told which areas moved on a probed read, so the parts of the workspace
-  /// this controller does not read - the organization/bootstrap and the account
-  /// read - can refetch theirs.
-  void Function(Set<String> changed)? onAreasChanged;
+  /// this controller does not read - the organization bootstrap - can refetch
+  /// theirs. Returns the areas it refreshed successfully; an area it could not
+  /// refresh keeps its old version, so the next probe asks for it again.
+  Future<Set<String>> Function(Set<String> changed)? onAreasChanged;
 
   /// Test seam: the versions this device holds.
   WorkspaceAreaVersions? get areaVersions => _areaVersions;
@@ -799,6 +800,18 @@ class ReadWorkspaceController extends ChangeNotifier {
     }
   }
 
+  /// Tells the rest of the workspace which areas moved. Never throws into the
+  /// refresh, and an area whose handler failed is reported as not refreshed.
+  Future<Set<String>> _reportAreas(Set<String> changed) async {
+    final report = onAreasChanged;
+    if (report == null) return const <String>{};
+    try {
+      return await report(changed);
+    } catch (_) {
+      return const <String>{};
+    }
+  }
+
   /// Asks the api which areas moved since the versions this device holds.
   ///
   /// Null - read everything - whenever the answer cannot be trusted: a bridge
@@ -897,8 +910,25 @@ class ReadWorkspaceController extends ChangeNotifier {
         // against, and the read happened after it, so the held lists are at
         // least that new. A change landing in between is caught next time by
         // the version moving again.
-        _areaVersions = probed.versions;
-        if (probed.changed.isNotEmpty) onAreasChanged?.call(probed.changed);
+        //
+        // Only the areas this read actually brought up to date advance. The
+        // organization area advances when its own refetch succeeded; the
+        // account area is not read here at all, so it never advances and every
+        // probe reports it as changed until something reads it.
+        final confirmed = probed.changed.isEmpty
+            ? const <String>{}
+            : await _reportAreas(probed.changed);
+        if (_disposed || epoch != _epoch) return;
+        final previous = _areaVersions;
+        _areaVersions = (
+          entries: probed.versions.entries,
+          organization: !probed.changed.contains('organization') ||
+                  confirmed.contains('organization')
+              ? probed.versions.organization
+              : previous?.organization ?? 0,
+          sources: probed.versions.sources,
+          account: previous?.account ?? 0,
+        );
       }
       List<UnassignedContext> reviews = const [];
       try {
@@ -1044,6 +1074,13 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   void clear() {
     _cancelSettingsProbe();
+    // The versions describe the lists this device holds, and clear() drops them.
+    // Keeping the versions across a sign-out and back in would make the next
+    // probe answer "unchanged" for an account whose lists are now empty here,
+    // and the empty store would be published over the real one (app#725
+    // review).
+    _areaVersions = null;
+    _probeAreas = false;
     _away = false;
     _awayDirty = false;
     _returnClean = false;

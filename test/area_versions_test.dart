@@ -131,12 +131,13 @@ void main() {
     final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
-    expect(c.areaVersions, (entries: 3, organization: 4, sources: 5, account: 6));
+    expect(c.areaVersions, (entries: 3, organization: 4, sources: 5, account: 0),
+        reason: 'the account area is not read here, so it is not advanced');
     bridge.paths.clear();
     bridge.asked.clear();
     // A resume asks before it reads.
     await c.refresh(probeAreas: true);
-    expect(bridge.asked.single, (entries: 3, organization: 4, sources: 5, account: 6));
+    expect(bridge.asked.single, (entries: 3, organization: 4, sources: 5, account: 0));
     expect(bridge.paths, isNot(contains('/v1/manage/entries')));
     expect(bridge.paths, isNot(contains('/v1/manage/sources')));
     expect(bridge.paths, contains('/v1/manage/active-codes'));
@@ -154,12 +155,64 @@ void main() {
       const ['entries', 'organization'],
     );
     final areas = <Set<String>>[];
-    c.onAreasChanged = areas.add;
+    c.onAreasChanged = (changed) async {
+      areas.add(changed);
+      return changed;
+    };
     await c.refresh(probeAreas: true);
     expect(bridge.paths, contains('/v1/manage/entries'));
     expect(c.areaVersions!.entries, 4);
     expect(areas.single, {'entries', 'organization'},
         reason: 'the bootstrap and organization read are told to refetch');
+    expect(c.areaVersions!.organization, all['organization'],
+        reason: 'a refetch that landed advances the organization area');
+    expect(c.areaVersions!.account, 0,
+        reason: 'nothing reads the account area here, so it never advances');
+  });
+
+  test('a failed organization refetch leaves its version behind', () async {
+    final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    addTearDown(c.dispose);
+    await c.refresh(probeAreas: true);
+    bridge.versions = (_) => versionsAnswer(
+      {...all, 'organization': 9},
+      const ['organization'],
+    );
+    var attempts = 0;
+    c.onAreasChanged = (changed) async {
+      attempts++;
+      return const <String>{};
+    };
+    await c.refresh(probeAreas: true);
+    expect(attempts, 1);
+    expect(c.areaVersions!.organization, all['organization'],
+        reason: 'the refetch did not land, so the version must not advance');
+    // The next probe therefore asks for it again rather than staying stale.
+    await c.refresh(probeAreas: true);
+    expect(attempts, 2);
+  });
+
+  test('a sign-out forgets the versions, so the next probe reads everything', () async {
+    final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    addTearDown(c.dispose);
+    await c.refresh(probeAreas: true);
+    expect(c.areaVersions, isNotNull);
+    // The same owner re-admitted, or another one: the store is empty here, so an
+    // "unchanged" answer would publish an empty list over the real one.
+    bridge.versions = (held) => versionsAnswer(
+      {...all, 'entries': 9},
+      held.entries == 0 ? const ['entries'] : const [],
+    );
+    c.clear();
+    expect(c.areaVersions, isNull);
+    bridge.paths.clear();
+    await c.refresh(probeAreas: true);
+    expect(bridge.asked.last, (entries: 0, organization: 0, sources: 0, account: 0));
+    expect(bridge.paths, contains('/v1/manage/entries'),
+        reason: 'a device that holds nothing reads the list');
+    expect(c.store.entries, isNotEmpty);
   });
 
   test('a versions read that fails falls back to the full read', () async {
