@@ -19,6 +19,10 @@ enum OfflineSetupPhase {
   /// The pulled set is being published to custody in one atomic save.
   saving,
 
+  /// The server asked us to slow down. The run is waiting and will resend; the
+  /// counts stay where they are, so the dialog does not look like a hang.
+  waiting,
+
   /// Setup finished. The switch shows On from the server's own answer.
   on,
 
@@ -66,7 +70,8 @@ class OfflineSetupProgressSource extends ChangeNotifier {
     OfflineSetupPhase.verifying ||
     OfflineSetupPhase.listing ||
     OfflineSetupPhase.downloading ||
-    OfflineSetupPhase.saving => true,
+    OfflineSetupPhase.saving ||
+    OfflineSetupPhase.waiting => true,
     _ => false,
   };
 
@@ -124,6 +129,13 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   void saving(int codes) => _set((
     phase: OfflineSetupPhase.saving,
     codes: codes,
+    total: _state.total,
+    message: null,
+  ));
+
+  void waiting() => _set((
+    phase: OfflineSetupPhase.waiting,
+    codes: _state.codes,
     total: _state.total,
     message: null,
   ));

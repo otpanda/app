@@ -285,6 +285,16 @@ void main() {
     }
   });
 
+  test('a paced answer is its own failure, not an opaque one', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add((status: 429, body: {'error': 'rate_limited'}));
+    await expectLater(
+      h.snapshotFinish(challenge: c, signature: sig),
+      failsWith(SeedSyncPullFailure.rateLimited),
+    );
+  });
+
   test('paging: a moved snapshot is a typed refusal, not an opaque one', () async {
     final f = Fake(), h = SeedSyncHttp(post: f.post);
     final c = await challenge(h, f);

@@ -91,6 +91,11 @@ enum SeedSyncOutcome {
   /// was applied and nothing was opened; another run decides.
   snapshotMoved,
 
+  /// The server kept asking us to slow down until the run's wait budget ran out.
+  /// Every 429 is answered before the service, so nothing was consumed, sealed
+  /// or stored: this is "come back later", never a failure of the account.
+  rateLimited,
+
   /// A custody or native mutation failed with an unknown outcome. Re-read
   /// durable state before anything else.
   unknownOutcome,
@@ -337,6 +342,16 @@ typedef _PagedSnapshot = ({
 const _maxSnapshotAttempts = 3;
 const _maxSnapshotPages = 100;
 
+/// How long a run waits out the route's pacing before it gives up and leaves the
+/// rest for another run. The route answers 429 before the service, so waiting
+/// costs nothing but time; the budget is bounded so a hostile or broken pacing
+/// answer cannot hold a setup open for ever.
+const _rateLimitWaits = <Duration>[
+  Duration(seconds: 5),
+  Duration(seconds: 15),
+  Duration(seconds: 45),
+];
+
 final class _Stop implements Exception {
   _Stop(this.outcome);
   final SeedSyncOutcome outcome;
@@ -344,7 +359,7 @@ final class _Stop implements Exception {
 
 /// Where a run is, for a surface that shows its progress. A report is a hint,
 /// never authority: the run's own checks still decide everything.
-enum SeedSyncStage { listing, downloading, saving }
+enum SeedSyncStage { listing, downloading, saving, waiting }
 
 final class SeedSyncCoordinator {
   SeedSyncCoordinator({
@@ -353,12 +368,15 @@ final class SeedSyncCoordinator {
     required this._custody,
     required this._current,
     void Function(SeedSyncStage stage, int? codes)? onStage,
-  }) : _stage = onStage;
+    Future<void> Function(Duration)? wait,
+  }) : _stage = onStage,
+       _wait = wait ?? Future<void>.delayed;
   final SeedSyncPullApi _api;
   final SeedSyncNative _native;
   final NativeSeedCustody _custody;
   final SeedSyncCurrent _current;
   final void Function(SeedSyncStage stage, int? codes)? _stage;
+  final Future<void> Function(Duration) _wait;
 
   Future<SeedSyncResult>? _running;
   SeedSyncScope? _runningScope;
@@ -438,24 +456,42 @@ final class SeedSyncCoordinator {
   }
 
   Future<T> _server<T>(Future<T> Function() call) async {
-    try {
-      return await call();
-    } on SeedSyncSignedStateException catch (e) {
-      throw _Stop(
-        e.state == SeedSyncSignedState.keyRevoked
-            ? SeedSyncOutcome.keyRevoked
-            : SeedSyncOutcome.generationChanged,
-      );
-    } on SeedSyncPullException catch (e) {
-      throw _Stop(switch (e.reason) {
-        SeedSyncPullFailure.shape => SeedSyncOutcome.serverMalformed,
-        SeedSyncPullFailure.snapshotMoved => SeedSyncOutcome.snapshotMoved,
-        SeedSyncPullFailure.unavailable => SeedSyncOutcome.serverUnavailable,
-      });
-    } on ArgumentError {
-      throw _Stop(SeedSyncOutcome.serverMalformed);
-    } catch (_) {
-      throw _Stop(SeedSyncOutcome.serverUnavailable);
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await call();
+      } on SeedSyncPullException catch (e) {
+        // A 429 is pacing, answered before the service: the same step can simply
+        // be sent again once the wait is over. A run that spends the whole
+        // budget leaves the rest for later rather than failing the account.
+        if (e.reason == SeedSyncPullFailure.rateLimited) {
+          if (attempt >= _rateLimitWaits.length) {
+            throw _Stop(SeedSyncOutcome.rateLimited);
+          }
+          // Say so while we wait: a quiet dialog for up to 65 s reads as a hang.
+          // The budget can outlive the one-use challenge or the 150 s native
+          // handle this step belongs to; that fails cleanly as unavailable on
+          // the next send, never as a partial publish.
+          _stage?.call(SeedSyncStage.waiting, null);
+          await _wait(_rateLimitWaits[attempt]);
+          continue;
+        }
+        throw _Stop(switch (e.reason) {
+          SeedSyncPullFailure.shape => SeedSyncOutcome.serverMalformed,
+          SeedSyncPullFailure.snapshotMoved => SeedSyncOutcome.snapshotMoved,
+          SeedSyncPullFailure.unavailable => SeedSyncOutcome.serverUnavailable,
+          SeedSyncPullFailure.rateLimited => SeedSyncOutcome.rateLimited,
+        });
+      } on SeedSyncSignedStateException catch (e) {
+        throw _Stop(
+          e.state == SeedSyncSignedState.keyRevoked
+              ? SeedSyncOutcome.keyRevoked
+              : SeedSyncOutcome.generationChanged,
+        );
+      } on ArgumentError {
+        throw _Stop(SeedSyncOutcome.serverMalformed);
+      } catch (_) {
+        throw _Stop(SeedSyncOutcome.serverUnavailable);
+      }
     }
   }
 
@@ -754,6 +790,13 @@ final class SeedSyncCoordinator {
           entries.every((e) => e.state == SeedSyncEntryState.provisioned);
       if (published) await _markReady(scope, pinned, deviceId);
     } on _Stop catch (s) {
+      // A stop thrown outside the batch loop (a failed commit, a check that says
+      // this run is no longer current) leaves a staged pull behind. Nothing was
+      // visible, so dropping it costs nothing; keeping it would let a later run
+      // commit a set this one never finished reading.
+      try {
+        await _native.discardStage(scope.owner);
+      } catch (_) {}
       return SeedSyncResult(
         s.outcome,
         revision:

@@ -439,7 +439,8 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       OfflineSetupPhase.verifying ||
       OfflineSetupPhase.listing ||
       OfflineSetupPhase.downloading ||
-      OfflineSetupPhase.saving => true,
+      OfflineSetupPhase.saving ||
+      OfflineSetupPhase.waiting => true,
       _ => false,
     };
     final busy = enrollment.busy || setupRunning;
@@ -618,6 +619,10 @@ class _OfflineSetupDialog extends ConsumerWidget {
       OfflineSetupPhase.saving => (
         'Setting up offline codes',
         'Saving the whole set to this device in one go.',
+      ),
+      OfflineSetupPhase.waiting => (
+        'Setting up offline codes',
+        'The server asked us to slow down. Waiting a moment, then carrying on.',
       ),
       OfflineSetupPhase.on => (
         'Offline codes are ready',

@@ -95,6 +95,11 @@ enum SeedSyncPullFailure {
   /// since changed. Definitive for this request only - it sealed and stored
   /// nothing - and the read restarts from the first page.
   snapshotMoved,
+
+  /// A 429: the route's pacing refused the request before it reached the
+  /// service, so nothing was consumed, sealed or stored. The caller waits and
+  /// sends the same step again.
+  rateLimited,
 }
 
 final class SeedSyncPullException implements Exception {
@@ -285,8 +290,12 @@ final class SeedSyncHttp implements SeedSyncPullApi {
     return v;
   }
 
-  /// A signed-request definitive 409, or a normal failure. Always throws.
+  /// A signed-request definitive 409, a pacing 429, or a normal failure. Always throws.
   Never _failure(({int status, Map<String, dynamic>? body}) r) {
+    // Pacing, not a state failure: the request never reached the service.
+    if (r.status == 429) {
+      throw const SeedSyncPullException(SeedSyncPullFailure.rateLimited);
+    }
     final b = r.body;
     if (r.status == 409 && b != null && b.length == 1 && b['error'] is String) {
       switch (b['error']) {
