@@ -137,6 +137,22 @@ class FakeNative implements SeedSyncNative {
     return 'S' * 86;
   }
 
+  int readyProofs = 0;
+  Object? readyProofError;
+  @override
+  Future<String> readyProof({
+    required String owner,
+    required String keyId,
+    required String deviceId,
+    required int generation,
+    required String challenge,
+    required int expiresAt,
+  }) async {
+    readyProofs++;
+    if (readyProofError != null) throw readyProofError!;
+    return 'R' * 86;
+  }
+
   @override
   Future<SeedBatchStart> begin({
     required String owner,
@@ -263,6 +279,34 @@ class FakeApi implements SeedSyncPullApi {
   SeedSyncBatch Function(SeedSyncChallenge, List<SeedSyncBatchResult>)? shape;
   List<SeedSyncBatchResult> Function(List<({String entryId, int seedVersion})>)
   answer = (e) => [for (final x in e) sealed(x.entryId, x.seedVersion)];
+  int readyBegins = 0, readyFinishes = 0;
+  Object? readyError;
+  SeedSyncChallenge readyChallenge() => SeedSyncChallenge(
+    token: 'otpda_${'R' * 55}',
+    ownerId: 'owner',
+    keyId: keyId,
+    deviceId: 'dev',
+    generation: 2,
+    epoch: 0,
+    challenge: 'B' * 43,
+    expiresAt: 1800000120000,
+  );
+  @override
+  Future<SeedSyncChallenge> readyBegin({required String keyId}) async {
+    readyBegins++;
+    if (readyError != null) throw readyError!;
+    return readyChallenge();
+  }
+
+  @override
+  Future<({int seedsReadyAt})> readyFinish({
+    required SeedSyncChallenge challenge,
+    required String signature,
+  }) async {
+    readyFinishes++;
+    if (readyError != null) throw readyError!;
+    return (seedsReadyAt: 1800000000000);
+  }
   final requested = <List<({String entryId, int seedVersion})>>[];
   Future<void>? gate;
   void Function(String)? onCall;
@@ -545,6 +589,31 @@ void main() {
       'snapshot-finish',
       'reconcile',
     ]);
+    // A pull that had nothing to do still completed the set, so the server is
+    // told the install is ready: the tag must come back after such a run.
+    expect([r.api.readyBegins, r.native.readyProofs, r.api.readyFinishes], [
+      1,
+      1,
+      1,
+    ]);
+  });
+
+  test('a ready failure costs the tag, never the sync', () async {
+    final r = Rig()..api.readyError = const SeedSyncPullException(
+      SeedSyncPullFailure.unavailable,
+    );
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.synced);
+    expect(r.api.readyFinishes, 0);
+    expect(noForbidden(r), isTrue);
+  });
+
+  test('a run that published nothing does not claim ready', () async {
+    final r = Rig()
+      ..api.snapshot = snap([se('a', 5)], complete: false);
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.snapshotIncomplete);
+    expect([r.api.readyBegins, r.native.readyProofs], [0, 0]);
   });
 
   test(
@@ -597,6 +666,13 @@ void main() {
     expect(res.entries.map((e) => e.state).toSet(), {
       SeedSyncEntryState.skipped,
     });
+    // A partial set was never published as whole, so the install must not claim
+    // to be ready: the tag waits for a run that completes.
+    expect([r.api.readyBegins, r.native.readyProofs, r.api.readyFinishes], [
+      0,
+      0,
+      0,
+    ]);
   });
 
   test('needed entry the snapshot does not list as supported is reported, not pulled', () async {

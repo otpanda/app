@@ -21,6 +21,7 @@ import java.security.SecureRandom
 //   syncSignEnrollProof {owner, challenge, actionDigest, expiresAt, keyId} -> signature (86-char base64url)   [keyId = the id syncEnroll returned]
 //   syncSignSnapshotProof {owner, deviceId, generation, epoch, challenge, expiresAt, keyId} -> signature
 //   syncSignRevokeProof {owner, deviceId, generation, challenge, expiresAt, keyId} -> signature
+//   syncSignReadyProof {owner, deviceId, generation, challenge, expiresAt, keyId} -> signature
 //   syncBatchBegin {owner, deviceId, generation, epoch, entries:[{entryId, seedVersion, algorithm, digits, periodSeconds}]} -> {handleId, ephemeralPublic}
 //   syncBatchBind {handleId, challenge, expiresAt} -> null         syncBatchSign {handleId} -> signature
 //   syncBatchOpen {handleId, entryId, serverPublicKey, nonce, ciphertext} -> {pending:[entryIds]}   (provisions into custody; refuses epoch/inactive)
@@ -102,8 +103,8 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val ownerWork = setOf("syncPrepareEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncSignEnrollProof", "syncSignSnapshotProof",
-        "syncSignRevokeProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled")
-    private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
+        "syncSignRevokeProof", "syncSignReadyProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled")
+    private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncSignReadyProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
         "syncBatchOpen", "syncBatchOpenAll", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
@@ -180,6 +181,9 @@ class SeedSyncChannelHandler(
                         "epoch" to a.long("epoch"), "challenge" to a.str("challenge"), "expiresAt" to a.long("expiresAt")), now, a.str("keyId"))) }
                 "syncSignRevokeProof" -> { a.exact("owner", "deviceId", "generation", "challenge", "expiresAt", "keyId")
                     ChannelReply.Ok(SeedSyncWire.signProof(core, a.str("owner"), SyncPurpose.REVOKE, mapOf("deviceId" to a.str("deviceId"), "generation" to a.long("generation"),
+                        "challenge" to a.str("challenge"), "expiresAt" to a.long("expiresAt")), now, a.str("keyId"))) }
+                "syncSignReadyProof" -> { a.exact("owner", "deviceId", "generation", "challenge", "expiresAt", "keyId")
+                    ChannelReply.Ok(SeedSyncWire.signProof(core, a.str("owner"), SyncPurpose.READY, mapOf("deviceId" to a.str("deviceId"), "generation" to a.long("generation"),
                         "challenge" to a.str("challenge"), "expiresAt" to a.long("expiresAt")), now, a.str("keyId"))) }
                 "syncDiscoverOwners" -> { a.exact(); core.discoverOwners().let { d ->
                     ChannelReply.Ok(mapOf("owners" to d.owners.map { mapOf("owner" to it.owner, "keyId" to it.keyId, "pending" to it.pending) }, "unreadable" to d.unreadable.toLong(), "complete" to d.complete)) } }

@@ -30,6 +30,8 @@ const seedSyncPullBodyKeys = <String, Set<String>>{
   'snapshot-finish': {'signature', 'token'},
   'batch-begin': {'entries', 'ephemeralKey', 'epoch', 'keyId'},
   'batch-finish': {'signature', 'token'},
+  'ready-begin': {'keyId'},
+  'ready-finish': {'signature', 'token'},
 };
 
 /// Server cap on a snapshot (SNAPSHOT_CAP) and tombstone list (TOMBSTONE_LIMIT).
@@ -204,6 +206,14 @@ abstract interface class SeedSyncPullApi {
     required List<({String entryId, int seedVersion})> entries,
   });
   Future<SeedSyncBatch> batchFinish({
+    required SeedSyncChallenge challenge,
+    required String signature,
+  });
+
+  /// The install has published the whole set it was served: ask the server to
+  /// mark this key ready so every session can show "Works offline".
+  Future<SeedSyncChallenge> readyBegin({required String keyId});
+  Future<({int seedsReadyAt})> readyFinish({
     required SeedSyncChallenge challenge,
     required String signature,
   });
@@ -606,6 +616,52 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       serverPublicKey: spk as String?,
       results: out,
     );
+  }
+
+  @override
+  Future<SeedSyncChallenge> readyBegin({required String keyId}) async {
+    if (!_hex32.hasMatch(keyId)) throw ArgumentError('invalid key id');
+    final r = await _send('ready-begin', {'keyId': keyId});
+    final b = _okBody(r, {'token', 'challenge'});
+    final c = b['challenge'];
+    if (c is! Map ||
+        !_exact(c, {
+          'ownerId',
+          'keyId',
+          'deviceId',
+          'generation',
+          'challenge',
+          'expiresAt',
+        })) {
+      _shape();
+    }
+    final out = SeedSyncChallenge(
+      token: _str(b['token'], _token),
+      ownerId: _str(c['ownerId'], _id),
+      keyId: _str(c['keyId'], _id),
+      deviceId: _str(c['deviceId'], _id),
+      generation: _int(c['generation']),
+      epoch: 0,
+      challenge: _str(c['challenge'], _nonce),
+      expiresAt: _int(c['expiresAt']),
+    );
+    if (out.keyId != keyId) _shape();
+    return out;
+  }
+
+  @override
+  Future<({int seedsReadyAt})> readyFinish({
+    required SeedSyncChallenge challenge,
+    required String signature,
+  }) async {
+    if (!_sig.hasMatch(signature)) throw ArgumentError('signature shape');
+    final r = await _send('ready-finish', {
+      'signature': signature,
+      'token': challenge.token,
+    });
+    final b = _okBody(r, {'ready', 'seedsReadyAt'});
+    if (b['ready'] != true) _shape();
+    return (seedsReadyAt: _int(b['seedsReadyAt'], min: 1));
   }
 
   /// Canonical unpadded base64url with a decoded length in [min, max].

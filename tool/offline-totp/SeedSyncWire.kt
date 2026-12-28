@@ -30,6 +30,8 @@ enum class SyncPurpose(val wire: String, val fields: List<String>) {
     ENROLL("seed-sync-enroll", listOf("ownerId", "keyId", "installId", "generation", "challenge", "actionDigest", "expiresAt")),
     SNAPSHOT("seed-sync-snapshot", listOf("ownerId", "keyId", "deviceId", "generation", "epoch", "challenge", "expiresAt")),
     REVOKE("seed-sync-revoke", listOf("ownerId", "keyId", "deviceId", "generation", "challenge", "expiresAt")),
+    /** The install finished publishing the whole set it was served, so the server can answer "works offline" for this key. */
+    READY("seed-sync-ready", listOf("ownerId", "keyId", "deviceId", "generation", "challenge", "expiresAt")),
     BATCH("seed-sync-batch", listOf("ownerId", "keyId", "deviceId", "generation", "epoch", "challenge", "ephemeralDigest", "entriesDigest", "expiresAt")),
     /** Key status without a bearer (revocation learned on reconnect). Deliberately carries NO owner, device, generation or epoch: only the key, the challenge and its expiry. */
     STATUS("seed-sync-status", listOf("keyId", "challenge", "expiresAt")),

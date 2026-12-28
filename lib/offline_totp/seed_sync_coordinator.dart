@@ -175,6 +175,16 @@ abstract interface class SeedSyncNative {
     required String challenge,
     required int expiresAt,
   });
+  /// Signature over a `seed-sync-ready` challenge, once custody published the
+  /// whole set this run was served.
+  Future<String> readyProof({
+    required String owner,
+    required String keyId,
+    required String deviceId,
+    required int generation,
+    required String challenge,
+    required int expiresAt,
+  });
   Future<SeedBatchStart> begin({
     required String owner,
     required String deviceId,
@@ -218,6 +228,22 @@ final class SeedSyncNativeAdapter implements SeedSyncNative {
     deviceId: deviceId,
     generation: generation,
     epoch: epoch,
+    challenge: challenge,
+    expiresAt: expiresAt,
+  );
+  @override
+  Future<String> readyProof({
+    required String owner,
+    required String keyId,
+    required String deviceId,
+    required int generation,
+    required String challenge,
+    required int expiresAt,
+  }) => channel.readyProof(
+    owner: owner,
+    keyId: keyId,
+    deviceId: deviceId,
+    generation: generation,
     challenge: challenge,
     expiresAt: expiresAt,
   );
@@ -537,6 +563,14 @@ final class SeedSyncCoordinator {
           entries: entries,
         );
       }
+      // 4. The whole set this run was served is published. A run that changed
+      // nothing counts: the set is complete either way, and the tag must come
+      // back after a pull that had nothing to do.
+      final published =
+          unprovisionable.isEmpty &&
+          pendingPurge.isEmpty &&
+          entries.every((e) => e.state == SeedSyncEntryState.provisioned);
+      if (published) await _markReady(scope, pinned, deviceId);
     } on _Stop catch (s) {
       return SeedSyncResult(
         s.outcome,
@@ -565,6 +599,42 @@ final class SeedSyncCoordinator {
       unprovisionable: unprovisionable,
       entries: entries,
     );
+  }
+
+  /// Tell the server this install published the whole set it was served, so it
+  /// can answer "Works offline" for this key. Best effort by design: a failure
+  /// costs the tag until the next completed publish, never the sync itself, and
+  /// it must not turn a good run into a failed one.
+  Future<void> _markReady(
+    SeedSyncScope scope,
+    SeedEnrollmentJournal pinned,
+    String deviceId,
+  ) async {
+    try {
+      final challenge = await _server(
+        () => _api.readyBegin(keyId: pinned.keyId),
+      );
+      if (challenge.ownerId != scope.owner ||
+          challenge.generation != pinned.generation ||
+          challenge.deviceId != deviceId) {
+        return;
+      }
+      await _check(scope, pinned);
+      final proof = await _native.readyProof(
+        owner: scope.owner,
+        keyId: pinned.keyId,
+        deviceId: challenge.deviceId,
+        generation: pinned.generation,
+        challenge: challenge.challenge,
+        expiresAt: challenge.expiresAt,
+      );
+      await _check(scope, pinned);
+      await _server(
+        () => _api.readyFinish(challenge: challenge, signature: proof),
+      );
+    } catch (_) {
+      // The tag waits for the next completed publish.
+    }
   }
 
   Future<Object> _guarded(Future<Object> Function() f) async {

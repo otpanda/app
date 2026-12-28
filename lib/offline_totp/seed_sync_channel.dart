@@ -462,6 +462,20 @@ final class SeedSyncChannel {
     'deviceId': deviceId,
     'generation': generation,
   });
+
+  /// Signature over a `seed-sync-ready` challenge: the install has published the
+  /// whole set, so the server may mark this key ready for "Works offline".
+  Future<String> readyProof({
+    required String owner,
+    required String keyId,
+    required String deviceId,
+    required int generation,
+    required String challenge,
+    required int expiresAt,
+  }) => _proof('syncSignReadyProof', owner, keyId, challenge, expiresAt, {
+    'deviceId': deviceId,
+    'generation': generation,
+  });
   Future<String> _proof(
     String method,
     String owner,
