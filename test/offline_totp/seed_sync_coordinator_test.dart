@@ -155,14 +155,21 @@ class FakeNative implements SeedSyncNative {
     return 'R' * 86;
   }
 
+  /// Snapshot revisions the batches were begun for, in order.
+  final revisions = <int>[];
+  int commits = 0, discards = 0;
+  Object? commitError, discardError;
+
   @override
   Future<SeedBatchStart> begin({
     required String owner,
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) async {
+    revisions.add(revision);
     log.add(
       'begin ${entries.map((e) => '${e.entryId}@${e.seedVersion}').join(',')}',
     );
@@ -213,6 +220,26 @@ class FakeNative implements SeedSyncNative {
 
   @override
   Future<void> finish(String handleId) async => log.add('finish');
+
+  @override
+  Future<int> commitBatch({
+    required String owner,
+    required int epoch,
+    required int revision,
+    required int generation,
+  }) async {
+    // Counted, not logged: every existing test asserts the exact event list, and a
+    // new event on every run would rewrite all of them for no reason.
+    commits++;
+    if (commitError != null) throw commitError!;
+    return opened.length;
+  }
+
+  @override
+  Future<void> discardStage(String owner) async {
+    discards++;
+    if (discardError != null) throw discardError!;
+  }
 }
 
 // Uses the stateful custody contract rather than a fixed needs list. Crypto is
@@ -229,6 +256,7 @@ class StatefulNative extends FakeNative {
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) {
     wanted.addEntries(entries.map((e) => MapEntry(e.entryId, e)));
@@ -237,6 +265,7 @@ class StatefulNative extends FakeNative {
       deviceId: deviceId,
       generation: generation,
       epoch: epoch,
+      revision: revision,
       entries: entries,
     );
   }
@@ -509,29 +538,79 @@ void main() {
     ]);
   });
 
-  test('a snapshot that lists more than one request may carry is refused, never published in parts', () async {
+  test('a vault above one batch is pulled in batches and published once', () async {
     final r = Rig();
     r.custody.need = ['e', 'a', 'd', 'b'];
     r.api.snapshot = snap([
       for (final i in 'abcde'.split('')) se(i, 3),
     ], maxBatch: 2);
     final res = await r.run();
-    // All-or-nothing: nothing is opened, nothing is provisioned, no batch is sent.
-    // This vault cannot be pulled whole in one publish, which is the same fact
-    // as an incomplete listing, so it is reported as such, not as a bad answer.
-    expect(res.outcome, SeedSyncOutcome.snapshotIncomplete);
-    expect(r.api.requested, isEmpty);
-    expect(r.native.opened, isEmpty);
+    // Four entries to pull, two per batch: two batches, one publish, and the
+    // commit is the last thing that touches custody.
+    expect(r.api.requested.length, 2);
+    expect(r.native.revisions, [9, 9]);
+    expect(r.native.commits, 1);
+    expect(r.native.opened, ['a', 'b', 'd', 'e']);
     expect(
-      res.entries.where((e) => e.state == SeedSyncEntryState.provisioned),
-      isEmpty,
+      res.entries.where((e) => e.state == SeedSyncEntryState.provisioned).length,
+      4,
     );
-    expect(
-      res.entries.every((e) => e.state == SeedSyncEntryState.notAttempted),
-      isTrue,
-    );
+    expect(res.outcome, SeedSyncOutcome.synced);
+    expect(noForbidden(r), isTrue);
   });
 
+  test('a failed commit publishes nothing and drops the staged pull', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b'];
+    r.native.commitError = StateError('commit failed');
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.unknownOutcome);
+    expect(r.native.commits, 1);
+    // One discard at run start, one when the commit failed: the staged pull from
+    // this run is dropped, not left for a later run to commit.
+    expect(r.native.discards, 2);
+    expect(r.api.readyBegins, 0);
+  });
+
+  test('a cancel after the last batch is not followed by a publish', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b', 'c'];
+    r.api.snapshot = snap([
+      for (final i in 'abc'.split('')) se(i, 3),
+    ], maxBatch: 2);
+    // The user cancels while the last batch is in flight: the check before the
+    // commit is the last thing between them, so nothing is published.
+    r.api.onCall = (op) {
+      if (op == 'batch-finish' && r.api.requested.length == 2) r.signedIn = false;
+    };
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.notCurrent);
+    expect(r.native.commits, 0);
+    expect(r.native.discards, 2);
+    expect(r.api.readyBegins, 0);
+  });
+
+  test('a stale batch drops the staged pull instead of publishing part of it', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b', 'c'];
+    r.api.snapshot = snap([
+      for (final i in 'abc'.split('')) se(i, 3),
+    ], maxBatch: 2);
+    r.api.answer = (e) => [
+      for (final x in e)
+        SeedSyncBatchResult(
+          entryId: x.entryId,
+          status: SeedSyncResultStatus.stale,
+          seedVersion: x.seedVersion,
+        ),
+    ];
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.staleSnapshot);
+    expect(r.native.commits, 0);
+    // The stale answer makes the coordinator retry the whole run once, so the
+    // discard happens at each run's start and again when each run stops.
+    expect(r.native.discards, 4);
+  });
   test('a pull that fits maxBatch is one batch with one handle', () async {
     final r = Rig();
     r.custody.need = ['e', 'a', 'd', 'b'];

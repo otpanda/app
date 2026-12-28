@@ -754,7 +754,7 @@ private fun handleChecks() {
             check(err(call("syncStatusSign", mapOf("owner" to "o", "keyId" to "f".repeat(32), "challenge" to chl, "expiresAt" to now + 60_000))) == "WIRE_KEY")
             // full batch: begin, bind, sign, open two entries into custody, skip the third; seeds exist in custody, replies hold no secrets
             val ents = specs.map { mapOf("entryId" to it.entryId, "seedVersion" to it.seedVersion, "algorithm" to it.algorithm, "digits" to it.digits.toLong(), "periodSeconds" to it.period.toLong()) }
-            val bb = mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to epoch0, "entries" to ents)
+            val bb = mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to epoch0, "revision" to 1L, "entries" to ents)
             val b1 = ok(call("syncBatchBegin", bb)) as Map<*, *>; val hid = b1["handleId"] as String
             check(hid.length == 32 && (b1["ephemeralPublic"] as String).isNotEmpty())
             ok(call("syncBatchBind", mapOf("handleId" to hid, "challenge" to chl, "expiresAt" to now + 60_000)))
@@ -802,7 +802,7 @@ private fun handleChecks() {
             fun err(x: ChannelReply): String = (x as? ChannelReply.Err ?: error("not err: $x")).code
             fun ents(): List<Map<String, Any?>> = specs.map { mapOf("entryId" to it.entryId, "seedVersion" to it.seedVersion, "algorithm" to it.algorithm, "digits" to it.digits.toLong(), "periodSeconds" to it.period.toLong()) }
             fun begin(h: SeedSyncChannelHandler, ep: Long, owner: String = "o"): Pair<String, String> {
-                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to owner, "deviceId" to "device", "generation" to 1L, "epoch" to ep, "entries" to ents()))) as Map<*, *>
+                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to owner, "deviceId" to "device", "generation" to 1L, "epoch" to ep, "revision" to 1L, "entries" to ents()))) as Map<*, *>
                 val id = b["handleId"] as String
                 ok(h.handle("syncBatchBind", mapOf("handleId" to id, "challenge" to chl, "expiresAt" to now + 60_000))); ok(h.handle("syncBatchSign", mapOf("handleId" to id)))
                 return id to (b["ephemeralPublic"] as String)
@@ -881,7 +881,7 @@ private fun handleChecks() {
             run {
                 val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch; var provisioned = 0
                 val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisioner = { _, _, _, _ -> provisioned++ })
-                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to ep, "entries" to ents()))) as Map<*, *>
+                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to ep, "revision" to 1L, "entries" to ents()))) as Map<*, *>
                 ok(h.handle("syncBatchFinish", mapOf("handleId" to b["handleId"])))
                 check(err(h.handle("syncBatchSign", mapOf("handleId" to b["handleId"]))) == "WIRE_STATE" && provisioned == 0)
                 val (id, eph) = begin(h, ep); ok(h.handle("syncBatchFinish", mapOf("handleId" to id)))
@@ -906,9 +906,10 @@ private fun handleChecks() {
             for (kind in listOf("ok", "runtime")) {
                 val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
                 var calls = 0; var count = 0; val refs = ArrayList<ByteArray>()
-                val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisionerAll = { _, set, _ ->
+                val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisionerStageAll = { _, _, _, _, set ->
                     calls++; count = set.size; refs.addAll(set.map { it.second })
                     if (kind == "runtime") throw IllegalStateException("x")
+                    set.size
                 })
                 val (id, eph) = begin(h, ep); val srv = Srv()
                 val rows = specs.mapIndexed { i, sp -> val (n, c) = seal(srv, eph, ctxOf(sp, ep), seedOf(i)); mapOf("entryId" to sp.entryId, "nonce" to n, "ciphertext" to c) }
@@ -935,6 +936,40 @@ private fun handleChecks() {
                 check(threw && refused.all { it.seed.all { b -> b == 0.toByte() } })
                 check(r.custody.readCatalog("o").entries.size == 2)
                 check(r.custody.generate("o", "x1", 1, now / 1000).isNotEmpty()) // version 1 is still the live one
+            }
+            // W16c. a staged pull: nothing visible until the commit, one save to publish, and a discard that leaves the live set exactly as it was
+            run {
+                val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
+                fun item(entry: String, v: Long, i: Int) = NativeSeedCustodyCore.ProvisionItem(entry, v, TotpCalculator.Algorithm.SHA1, 6, 30, seedOf(i).copyOf())
+                // Batch one: staged, so no code, no catalog entry, and the live set is still empty.
+                check(r.custody.provisionStage("o", ep, 9, 1, listOf(item("s1", 1, 0), item("s2", 1, 1))) == 2)
+                check(r.custody.readCatalog("o").entries.isEmpty()) { "a staged entry must not be in the catalog" }
+                // Batch two joins the same snapshot, then one commit publishes both.
+                check(r.custody.provisionStage("o", ep, 9, 1, listOf(item("s3", 1, 2))) == 1)
+                check(r.custody.readCatalog("o").entries.isEmpty())
+                check(r.custody.commitStage("o", ep, 9, 1) == 3)
+                check(r.custody.readCatalog("o").entries.map { it.entry }.sorted() == listOf("s1", "s2", "s3"))
+                check(r.custody.generate("o", "s1", 1, now / 1000).isNotEmpty())
+                // A batch or a commit for another snapshot is refused, so a pull from a moved snapshot can never be mixed in.
+                check(r.custody.provisionStage("o", ep, 10, 1, listOf(item("s4", 1, 3))) == 1)
+                check(try { r.custody.provisionStage("o", ep, 11, 1, listOf(item("s5", 1, 4))); false } catch (_: CustodyFailure) { true })
+                check(try { r.custody.commitStage("o", ep, 11, 1); false } catch (_: CustodyFailure) { true })
+                check(r.custody.readCatalog("o").entries.none { it.entry == "s4" }) { "a refused commit published nothing" }
+                // Discard drops the staged pull and its keys, and leaves the live set untouched.
+                check(r.custody.discardStage("o"))
+                check(r.custody.readCatalog("o").entries.map { it.entry }.sorted() == listOf("s1", "s2", "s3"))
+                check(!r.custody.discardStage("o")) { "nothing staged: no-op" }
+                // A staged pull does not survive an erase: it can never commit after the epoch moves.
+                check(r.custody.provisionStage("o", ep, 12, 1, listOf(item("s6", 1, 5))) == 1)
+                val cleared = r.custody.clearOwner("o", ep)
+                check(cleared.purged && r.custody.readCatalog("o").entries.isEmpty())
+                check(!r.custody.discardStage("o")) { "the erase dropped the staged pull" }
+                // Interrupted stage: the live set is what it was, and the staged keys are swept as orphans rather than kept.
+                val ep2 = r.custody.readOwnerState("o").epoch
+                r.custody.enableOwner("o", ep2)
+                check(r.custody.provisionStage("o", ep2, 13, 1, listOf(item("s7", 1, 6))) == 1)
+                check(r.custody.readCatalog("o").entries.isEmpty())
+                check(r.custody.sweepOrphans().isEmpty()) { "staged aliases are referenced, never orphans" }
             }
             // W16b. two active owners and a lost id: Ensure is MISMATCH until BOTH are erased; erasing one leaves the other untouched; erasing the last lets Ensure and enroll work
             run {

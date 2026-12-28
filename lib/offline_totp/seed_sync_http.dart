@@ -40,9 +40,15 @@ const seedSyncPullBodyOptional = <String, Set<String>>{
   'snapshot-finish': {'after'},
 };
 
-/// Server cap on a snapshot (SNAPSHOT_CAP) and tombstone list (TOMBSTONE_LIMIT).
-const seedSyncSnapshotCap = 1000;
+/// Rows one snapshot page carries (the server's SNAPSHOT_CAP) and the tombstone
+/// list bound. A page is a paging detail: a client reads as many as it needs.
+const seedSyncSnapshotCap = 100;
 const seedSyncTombstoneLimit = 200;
+
+/// Per-op request body caps, matching the route's own. A batch names every entry
+/// it carries, so its body grows with the batch and cannot fit the default.
+const seedSyncPullBodyMaxBytes = <String, int>{'batch-begin': 16384};
+const _pullBodyDefaultMaxBytes = 4096;
 
 /// True when [op] and [body] are an allowed pull request.
 bool seedSyncPullRequestAllowed(String op, Map<String, dynamic> body) {
@@ -53,7 +59,8 @@ bool seedSyncPullRequestAllowed(String op, Map<String, dynamic> body) {
   if (!body.keys.every((k) => keys.contains(k) || extra.contains(k))) {
     return false;
   }
-  return utf8.encode(jsonEncode(body)).length <= 4096;
+  final maxBytes = seedSyncPullBodyMaxBytes[op] ?? _pullBodyDefaultMaxBytes;
+  return utf8.encode(jsonEncode(body)).length <= maxBytes;
 }
 
 final _token = RegExp(r'^otpda_[A-Za-z0-9_-]{55}$');

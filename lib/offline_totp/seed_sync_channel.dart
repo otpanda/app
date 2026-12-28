@@ -134,9 +134,10 @@ final class SeedBatchStart {
 /// begin may occupy a native slot until its 150s TTL; BUSY is not an erase reason.
 /// After uncertain enroll/erase, reconcile durable owner/enrollment state and
 /// previously journaled intent. This wrapper stores no intent or confirmation.
-/// The server's own ceiling on one pull request (its `SNAPSHOT_CAP`): the most
-/// entries one snapshot, and therefore one batch, can carry.
-const int seedSyncMaxPull = 1000;
+/// The server's own bound on one pull request (its `MAX_PULL`): the most entries
+/// one signed batch may carry. It bounds a request, never an account: a larger
+/// vault is pulled as several batches and published once at the end.
+const int seedSyncMaxPull = 100;
 
 final class SeedSyncChannel {
   SeedSyncChannel(this.channel, {this.timeout = const Duration(seconds: 15)});
@@ -636,6 +637,7 @@ final class SeedSyncChannel {
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) async {
     return _mutation(() async {
@@ -643,8 +645,10 @@ final class SeedSyncChannel {
       _owner(deviceId);
       _number(generation);
       _number(epoch);
+      _number(revision);
+      if (revision < 1) _input();
       if (entries.isEmpty ||
-          entries.length > 3 ||
+          entries.length > seedSyncMaxPull ||
           entries.map((e) => e.entryId).toSet().length != entries.length) {
         _input();
       }
@@ -665,6 +669,7 @@ final class SeedSyncChannel {
           'deviceId': deviceId,
           'generation': generation,
           'epoch': epoch,
+          'revision': revision,
           'entries': entries.map((e) => e.toWire()).toList(),
         }, mutation: true),
         {'handleId', 'ephemeralPublic'},
@@ -826,6 +831,46 @@ final class SeedSyncChannel {
           null) {
         _bad();
       }
+    });
+  }
+
+  /// Publishes every batch staged for this pull in ONE custody save. This is the
+  /// only call that makes a pull visible; anything else leaves the offline set
+  /// exactly as it was. It names the snapshot, not a handle: each batch has its
+  /// own handle, and the commit follows the last of them.
+  Future<int> commitBatch({
+    required String owner,
+    required int epoch,
+    required int revision,
+    required int generation,
+  }) async {
+    return _mutation(() async {
+      _owner(owner);
+      _number(epoch);
+      _number(revision);
+      _number(generation);
+      if (revision < 1) _input();
+      final m = _map(await _call('syncBatchCommit', {
+        'owner': owner,
+        'epoch': epoch,
+        'revision': revision,
+        'generation': generation,
+      }, mutation: true), {'published'});
+      final published = m['published'];
+      if (published is! int || published < 0) _bad();
+      return published;
+    });
+  }
+
+  /// Drops a staged pull (run start, or a pull that can never commit). Nothing
+  /// was visible, so this changes no read path.
+  Future<void> discardStage(String owner) async {
+    return _mutation(() async {
+      _owner(owner);
+      final m = _map(await _call('syncStageDiscard', {
+        'owner': owner,
+      }, mutation: true), {'discarded'});
+      if (m['discarded'] is! bool) _bad();
     });
   }
 }

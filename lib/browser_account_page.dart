@@ -1020,15 +1020,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     };
     if (running) {
       final codes = setup.codes;
+      final total = setup.total;
       final text = switch (setup.phase) {
         OfflineSetupPhase.verifying =>
           'Setting up offline codes on this device.',
         OfflineSetupPhase.listing => codes == null
             ? 'The server listed your codes.'
             : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
-        OfflineSetupPhase.downloading => codes == null
-            ? 'Downloading your codes in one request.'
-            : 'Downloading $codes ${codes == 1 ? 'code' : 'codes'} in one request.',
+        OfflineSetupPhase.downloading => total == null
+            ? 'Downloading your codes.'
+            : 'Downloaded $codes of $total ${total == 1 ? 'code' : 'codes'}.',
         _ => 'Saving the whole set to this device in one go.',
       };
       return Padding(

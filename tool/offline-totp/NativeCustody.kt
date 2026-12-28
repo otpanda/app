@@ -203,6 +203,15 @@ internal class OwnerState(val owner: String) {
     var snapRevision = 0L
     var snapIdentity = "" // empty: written before identities existed, so an equal revision is never replayed
     val records = LinkedHashMap<String, Rec>()
+    /**
+     * A whole-set pull in progress: keys already imported, nothing visible yet. It is durable so a later
+     * batch in the same pull sees the earlier ones, and it carries the snapshot it was read from, so a
+     * snapshot that moves discards it instead of committing a set that was never whole. Records here are
+     * NOT live: no read path, no code generation, no catalog, no ready.
+     */
+    val staged = LinkedHashMap<String, Rec>()
+    var stageRevision = -1L // -1: no pull staged
+    var stageGeneration = -1L
     val marks = HashMap<String, Marks>()
     val pending = ArrayList<Pend>()
     var logoutEpoch: Long? = null
@@ -216,6 +225,11 @@ internal class OwnerState(val owner: String) {
         if (version > m.floor) m.floor = version
     }
     fun retire(rec: Rec) { records.remove(rec.entry); pending.add(Pend(rec.entry, rec.alias)) }
+    /** Drops a staged pull: its keys go to the deferred-delete list, and nothing ever becomes visible. */
+    fun discardStaged() {
+        for (r in staged.values) if (pending.none { it.alias == r.alias }) pending.add(Pend(r.entry, r.alias))
+        staged.clear(); stageRevision = -1; stageGeneration = -1
+    }
     /** A local epoch rise: epoch-scoped marks start over and every record from an older epoch is denied. */
     fun advance(to: Long) {
         if (to <= epoch) return
@@ -231,6 +245,10 @@ internal class OwnerState(val owner: String) {
         for ((e, m) in marks.toSortedMap()) if (m.floor > 0 || m.denyUp > 0 || m.minAccept > 0)
             append("mark ${enc(e)} ${m.floor} ${m.denyUp} ${m.minAccept}\n")
         for ((e, r) in records.toSortedMap()) append("rec ${enc(e)} ${r.version} ${r.epoch} ${r.algorithm.name} ${r.digits} ${r.period} ${r.level} ${r.alias}\n")
+        if (staged.isNotEmpty()) {
+            append("stage-tag ").append(stageRevision).append(' ').append(stageGeneration).append('\n')
+            for ((e, r) in staged.toSortedMap()) append("stage ${enc(e)} ${r.version} ${r.epoch} ${r.algorithm.name} ${r.digits} ${r.period} ${r.level} ${r.alias}\n")
+        }
         for (p in pending.sortedWith(compareBy({ it.entry }, { it.alias }))) append("pend ${enc(p.entry)} ${p.alias}\n")
         logoutToken?.let { append("logout $logoutEpoch $it\n") }
         for (alias in logoutAliases) append("logout-alias $alias\n")
@@ -267,6 +285,18 @@ internal class OwnerState(val owner: String) {
                         require(validCustodyId(e) && r.version in 1..CUSTODY_MAX_SAFE_INT && r.epoch in 0 until CUSTODY_MAX_SAFE_INT)
                         require(r.digits in 6..10 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
                         require(s.records.put(e, r) == null) }
+                    "stage-tag" -> {
+                        require(p.size == 3 && s.staged.isEmpty() && s.stageRevision < 0)
+                        s.stageRevision = p[1].toLong(); s.stageGeneration = p[2].toLong()
+                        require(s.stageRevision in 1..CUSTODY_MAX_SAFE_INT && s.stageGeneration in 0 until CUSTODY_MAX_SAFE_INT)
+                    }
+                    "stage" -> { require(p.size == 9 && s.stageRevision >= 0)
+                        val e = dec(p[1])
+                        val alg = TotpCalculator.Algorithm.entries.first { it.name == p[4] }
+                        val r = Rec(e, p[2].toLong(), p[3].toLong(), alg, p[5].toInt(), p[6].toInt(), p[7], p[8])
+                        require(validCustodyId(e) && r.version in 1..CUSTODY_MAX_SAFE_INT && r.epoch in 0 until CUSTODY_MAX_SAFE_INT)
+                        require(r.digits in 6..10 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
+                        require(s.staged.put(e, r) == null) } // the same entry may be live at an older version: that is an update
                     "pend" -> { require(p.size == 3); val e = dec(p[1]); require(validCustodyId(e) && p[2].matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}"))); s.pending.add(Pend(e, p[2])) }
                     "logout" -> {
                         require(p.size == 3 && s.logoutToken == null && validLogoutIncarnation(p[2]))
@@ -286,8 +316,9 @@ internal class OwnerState(val owner: String) {
     }
 }
 
-/** The server's own ceiling on one pull request (its SNAPSHOT_CAP), and therefore the most entries one batch handle may carry. */
-const val MAX_PULL_ENTRIES = 1000
+/** The most entries one pull request may carry (the api's MAX_PULL). A vault larger than this is pulled as several batches and published once,
+ * so this bounds a request and never an account. */
+const val MAX_PULL_ENTRIES = 100
 
 class NativeSeedCustodyCore(private val vault: KeyVault, private val store: OwnerStateStore) {
     private val lock = Any()
@@ -422,6 +453,113 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         } finally { for (item in items) item.seed.fill(0) }
     }
 
+    /**
+     * Adds one batch to a staged whole-set pull: the keys are imported now, recorded as staged, and no read path can see them until
+     * [commitStage]. The set is tagged with the snapshot and the generation it was read from, so a batch from a different snapshot is refused
+     * instead of being mixed into a set that was never whole.
+     */
+    fun provisionStage(owner: String, epoch: Long, revision: Long, generation: Long, items: List<ProvisionItem>): Int = synchronized(lock) {
+        try {
+            checkIds(owner); checkEpoch(epoch); checkVersion(revision); checkEpoch(generation)
+            if (items.size > MAX_PULL_ENTRIES) fail(CustodyError.INVALID_INPUT)
+            val state = load(owner)
+            if (state.disabled) fail(CustodyError.DISABLED)
+            if (epoch < state.epoch) fail(CustodyError.STALE_EPOCH)
+            if (epoch > state.epoch) fail(CustodyError.EPOCH_MISMATCH)
+            if (state.stageRevision >= 0 && (state.stageRevision != revision || state.stageGeneration != generation)) fail(CustodyError.VERSION_CONFLICT)
+            val seen = HashSet<String>(items.size)
+            val planned = ArrayList<Pair<ProvisionItem, String>>(items.size)
+            for (item in items) {
+                checkIds(item.entry); checkVersion(item.seedVersion)
+                if (item.digits !in 6..10 || item.period !in 1..86400 || item.seed.size !in LocalSeedCustody.MIN_SEED..LocalSeedCustody.MAX_SEED) fail(CustodyError.INVALID_INPUT)
+                if (!seen.add(item.entry)) fail(CustodyError.INVALID_INPUT)
+                val m = state.marks[item.entry]
+                if (m != null && (item.seedVersion <= m.floor || item.seedVersion < m.minAccept)) fail(CustodyError.VERSION_CONFLICT)
+                val live = state.records[item.entry]
+                if (live != null && item.seedVersion <= live.version) fail(CustodyError.VERSION_CONFLICT)
+                val earlier = state.staged[item.entry]
+                if (earlier != null && item.seedVersion <= earlier.version) fail(CustodyError.VERSION_CONFLICT)
+                planned.add(item to custodyAlias(owner, item.entry, item.seedVersion, item.algorithm, item.digits, item.period, epoch))
+            }
+            val imported = ArrayList<Pair<ProvisionItem, Pair<String, String>>>(items.size)
+            try {
+                for ((item, alias) in planned) {
+                    try { if (vault.containsAlias(alias)) vault.delete(alias) } catch (_: VaultException) { fail(CustodyError.UNAVAILABLE) }
+                    val report = try { vault.importSeed(alias, item.seed, item.algorithm) } catch (e: VaultException) {
+                        runCatching { vault.delete(alias) }
+                        fail(when (e.kind) { VaultException.Kind.LOCKED -> CustodyError.LOCKED; VaultException.Kind.UNSUPPORTED_SEED -> CustodyError.INVALID_INPUT; else -> CustodyError.UNAVAILABLE })
+                    }
+                    imported.add(item to (alias to report.level))
+                }
+            } catch (t: Throwable) {
+                for ((_, a) in imported) runCatching { vault.delete(a.first) }
+                throw t
+            }
+            // One write for this batch's staged delta. Nothing becomes visible: staged is not the live set.
+            if (state.stageRevision < 0) { state.stageRevision = revision; state.stageGeneration = generation }
+            for ((item, a) in imported) {
+                state.staged[item.entry]?.let { earlier -> if (pendingNone(state, earlier.alias)) state.pending.add(Pend(earlier.entry, earlier.alias)) }
+                state.staged[item.entry] = Rec(item.entry, item.seedVersion, epoch, item.algorithm, item.digits, item.period, a.second, a.first)
+            }
+            try { save(state) } catch (t: CustodyFailure) {
+                for ((_, a) in imported) runCatching { vault.delete(a.first) }
+                throw t
+            }
+            purge(state)
+            items.size
+        } finally { for (item in items) item.seed.fill(0) }
+    }
+
+    /**
+     * Publishes the staged set in ONE state write, so the offline set is the whole pull or it is untouched. A commit for a different snapshot or
+     * generation than the one staged is refused: the staged set would not be the set the client read. Committing nothing is allowed and is a no-op,
+     * so a pull whose entries were all skipped still finishes cleanly.
+     *
+     * Nothing is ever recorded as provisioned before it is published: the catalog reads the live set, which this save is what fills, so an
+     * interrupted pull leaves custody's needsProvision asking for those entries again. A staged entry whose removal the snapshot already recorded
+     * stays removed - a pull never resurrects one - and only its key is dropped.
+     */
+    fun commitStage(owner: String, epoch: Long, revision: Long, generation: Long): Int = synchronized(lock) {
+        checkIds(owner); checkEpoch(epoch); checkVersion(revision); checkEpoch(generation)
+        val state = load(owner)
+        if (state.disabled) fail(CustodyError.DISABLED)
+        if (epoch != state.epoch) fail(if (epoch < state.epoch) CustodyError.STALE_EPOCH else CustodyError.EPOCH_MISMATCH)
+        if (state.stageRevision < 0) return@synchronized 0
+        if (state.stageRevision != revision || state.stageGeneration != generation) fail(CustodyError.VERSION_CONFLICT)
+        var published = 0
+        for ((entry, staged) in state.staged) {
+            // A removal the snapshot already recorded is never undone by a pull: the entry stays gone and the staged key is dropped.
+            if (state.pending.any { it.entry == entry }) {
+                if (state.pending.none { it.alias == staged.alias }) state.pending.add(Pend(entry, staged.alias))
+                continue
+            }
+            val live = state.records[entry]
+            if (live != null && staged.version <= live.version) fail(CustodyError.VERSION_CONFLICT)
+            if (live != null) state.retire(live)
+            state.records[entry] = staged
+            state.marksOf(entry).floor = staged.version
+            published++
+        }
+        state.staged.clear(); state.stageRevision = -1; state.stageGeneration = -1
+        // The one save that makes the pull visible.
+        save(state)
+        purge(state)
+        published
+    }
+
+    /** Drops a staged pull and deletes the keys it imported. Nothing was ever visible, so this changes no read path. */
+    fun discardStage(owner: String): Boolean = synchronized(lock) {
+        checkIds(owner)
+        val state = load(owner)
+        if (state.stageRevision < 0) return@synchronized false
+        state.discardStaged()
+        save(state)
+        purge(state)
+        true
+    }
+
+    private fun pendingNone(state: OwnerState, alias: String) = state.pending.none { it.alias == alias }
+
     fun generate(owner: String, entry: String, seedVersion: Long, unixSeconds: Long): String =
         generate(owner, entry, seedVersion, unixSeconds, null)
 
@@ -480,6 +618,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         val state = load(owner)
         if (epoch > state.epoch) fail(CustodyError.EPOCH_MISMATCH) // same bound as purgeOwner
         if (epoch + 1 > state.epoch) { state.disabled = true; state.advance(epoch + 1) }
+        state.discardStaged() // a pull begun under the old key can never commit
         for (r in state.records.values.filter { it.epoch <= epoch }) state.retire(r) // never a newer epoch
         save(state)
         val before = state.pending.size
@@ -495,6 +634,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         val state = load(owner)
         if (epoch > state.epoch) fail(CustodyError.EPOCH_MISMATCH) // a caller cannot burn the epoch ahead of the real owner state
         state.advance(epoch + 1) // no-op when the owner is already past it
+        state.discardStaged() // a pull begun under the old key can never commit
         for (r in state.records.values.filter { it.epoch <= epoch }) state.retire(r) // never a newer epoch
         save(state)
         val before = state.pending.size
@@ -659,6 +799,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
                 val text = store.read(k) ?: throw java.io.IOException("Listed custody record unavailable")
                 val st = OwnerState.decode(text, ownerOf(text, k))
                 st.records.values.mapTo(referenced) { it.alias }; st.pending.mapTo(referenced) { it.alias }
+                st.staged.values.mapTo(referenced) { it.alias }
                 referenced.addAll(st.logoutAliases)
             }
         } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
