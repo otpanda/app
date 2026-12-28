@@ -802,7 +802,7 @@ private fun handleChecks() {
             fun err(x: ChannelReply): String = (x as? ChannelReply.Err ?: error("not err: $x")).code
             fun ents(): List<Map<String, Any?>> = specs.map { mapOf("entryId" to it.entryId, "seedVersion" to it.seedVersion, "algorithm" to it.algorithm, "digits" to it.digits.toLong(), "periodSeconds" to it.period.toLong()) }
             fun begin(h: SeedSyncChannelHandler, ep: Long, owner: String = "o"): Pair<String, String> {
-                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to owner, "deviceId" to "device", "generation" to 1L, "epoch" to ep, "entries" to ents()))) as Map<*, *>
+                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to owner, "deviceId" to "device", "generation" to 1L, "epoch" to ep, "revision" to 1L, "entries" to ents()))) as Map<*, *>
                 val id = b["handleId"] as String
                 ok(h.handle("syncBatchBind", mapOf("handleId" to id, "challenge" to chl, "expiresAt" to now + 60_000))); ok(h.handle("syncBatchSign", mapOf("handleId" to id)))
                 return id to (b["ephemeralPublic"] as String)
@@ -906,7 +906,7 @@ private fun handleChecks() {
             for (kind in listOf("ok", "runtime")) {
                 val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
                 var calls = 0; var count = 0; val refs = ArrayList<ByteArray>()
-                val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisionerAll = { _, set, _ ->
+                val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisionerStageAll = { _, _, _, _, set ->
                     calls++; count = set.size; refs.addAll(set.map { it.second })
                     if (kind == "runtime") throw IllegalStateException("x")
                 })

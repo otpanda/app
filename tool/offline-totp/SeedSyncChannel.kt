@@ -22,11 +22,14 @@ import java.security.SecureRandom
 //   syncSignSnapshotProof {owner, deviceId, generation, epoch, challenge, expiresAt, keyId} -> signature
 //   syncSignRevokeProof {owner, deviceId, generation, challenge, expiresAt, keyId} -> signature
 //   syncSignReadyProof {owner, deviceId, generation, challenge, expiresAt, keyId} -> signature
-//   syncBatchBegin {owner, deviceId, generation, epoch, entries:[{entryId, seedVersion, algorithm, digits, periodSeconds}]} -> {handleId, ephemeralPublic}
+//   syncBatchBegin {owner, deviceId, generation, epoch, revision, entries:[{entryId, seedVersion, algorithm, digits, periodSeconds}]} -> {handleId, ephemeralPublic}
 //   syncBatchBind {handleId, challenge, expiresAt} -> null         syncBatchSign {handleId} -> signature
 //   syncBatchOpen {handleId, entryId, serverPublicKey, nonce, ciphertext} -> {pending:[entryIds]}   (provisions into custody; refuses epoch/inactive)
 //   syncBatchOpenAll {handleId, serverPublicKey, entries:[{entryId, nonce, ciphertext}]} -> {pending:[entryIds]}
-//                                   Every entry decrypts first, then custody writes the whole set in one save or writes nothing (all-or-nothing publish).
+//                                   Every entry decrypts first, then the batch is STAGED in custody in one write and nothing becomes visible.
+//   syncBatchCommit {handleId} -> {published}   Publishes the staged set in ONE custody save, tagged with the snapshot the batches were read from;
+//                                   a commit for another revision or generation is refused. This is the only op that publishes a pull.
+//   syncStageDiscard {owner} -> {discarded}     Drops a staged pull (run start, or a pull that can never commit).
 //   syncBatchSkip {handleId, entryId} -> {pending:[...]}           syncBatchFinish {handleId} -> null (idempotent, also for an unknown handle)
 //   syncDiscoverOwners {} -> {owners:[{owner, keyId or null, pending:Boolean}], unreadable:Long, complete:Boolean}   (durable, no session or bearer needed)
 //   syncStatusKeyId {owner} -> keyId or null (null: nothing to ask; make no status request)
@@ -68,12 +71,13 @@ class SeedSyncChannelHandler(
     private val provisioner: (String, SealedEntrySpec, ByteArray, Long) -> Unit = { owner, spec, seed, epoch ->
         custody.provision(owner, spec.entryId, spec.seedVersion, wireAlgorithm(spec.algorithm), spec.digits, spec.period, seed, epoch)
     },
-    /** Receives the WHOLE opened set inside the guarded step and publishes it all or nothing. Default: custody, which zeroes every array it is given. */
-    private val provisionerAll: (String, List<Pair<SealedEntrySpec, ByteArray>>, Long) -> Unit = { owner, items, epoch ->
-        custody.provisionAll(owner, epoch, items.map { (spec, seed) ->
+    /** Receives one batch's opened set inside the guarded step and STAGES it: nothing becomes visible until the commit. Default: custody. */
+    private val provisionerStageAll: (String, Long, Long, Long, List<Pair<SealedEntrySpec, ByteArray>>) -> Int = { owner, epoch, revision, generation, items ->
+        custody.provisionStage(owner, epoch, revision, generation, items.map { (spec, seed) ->
             NativeSeedCustodyCore.ProvisionItem(spec.entryId, spec.seedVersion, wireAlgorithm(spec.algorithm), spec.digits, spec.period, seed)
         })
-    },
+    }
+
     /** Optional install id store. null: the two install id methods are NotImplemented and syncEnroll does not consult it. Present: syncEnroll requires the stored id. */
     private val installIds: InstallIdStore? = null,
     /** Host checks the exact bound workspace on the same serial worker as custody. */
@@ -84,7 +88,7 @@ class SeedSyncChannelHandler(
     companion object { const val MAX_HANDLES = 4; const val HANDLE_TTL_MS = 150_000L }
 
     private class Bad : Exception()
-    private class Live(val owner: String, val epoch: Long, val handle: SeedSyncBatchHandle, val bornMs: Long)
+    private class Live(val owner: String, val epoch: Long, val revision: Long, val generation: Long, val handle: SeedSyncBatchHandle, val bornMs: Long)
 
     private val lock = Any()
     private val handles = LinkedHashMap<String, Live>()
@@ -252,7 +256,7 @@ class SeedSyncChannelHandler(
                         st.createIfAbsent(a.str("installId")).let { ChannelReply.Ok(mapOf("installId" to it.first, "created" to it.second)) }
                     } }
                 "syncRetryPending" -> { a.exact(); core.retryPending(allowOwnerMutation).let { ChannelReply.Ok(mapOf("keyDeletesPending" to it.keyDeletesPending.toLong(), "purgesOwed" to it.purgesOwed.toLong(), "unreadableOwners" to it.unreadableOwners.toLong())) } }
-                "syncBatchBegin" -> { a.exact("owner", "deviceId", "generation", "epoch", "entries")
+                "syncBatchBegin" -> { a.exact("owner", "deviceId", "generation", "epoch", "revision", "entries")
                     val specs = (a["entries"] as? List<*> ?: throw Bad()).map { e ->
                         val m = e as? Map<*, *> ?: throw Bad(); m.exact("entryId", "seedVersion", "algorithm", "digits", "periodSeconds")
                         SealedEntrySpec(m.str("entryId"), m.long("seedVersion"), m.str("algorithm"), m.int("digits"), m.int("periodSeconds"))
@@ -263,7 +267,7 @@ class SeedSyncChannelHandler(
                         val owner = a.str("owner")
                         val h = SeedSyncBatchHandle.begin(core, owner, a.str("deviceId"), a.long("generation"), a.long("epoch"), specs)
                         val id = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
-                        handles[id] = Live(owner, a.long("epoch"), h, now)
+                        handles[id] = Live(owner, a.long("epoch"), a.long("revision"), a.long("generation"), h, now)
                         ChannelReply.Ok(mapOf("handleId" to id, "ephemeralPublic" to h.ephemeralPublic()))
                     } }
                 "syncBatchBind" -> { a.exact("handleId", "challenge", "expiresAt"); synchronized(lock) { sweep(now); live(a).handle.bind(a.str("challenge"), a.long("expiresAt"), now) }; ChannelReply.Ok(null) }
@@ -281,11 +285,24 @@ class SeedSyncChannelHandler(
                         val m = e as? Map<*, *> ?: throw Bad(); m.exact("entryId", "nonce", "ciphertext")
                         SeedSyncBatchHandle.SealedWire(m.str("entryId"), m.str("nonce"), m.str("ciphertext"))
                     }
-                    // One guarded publish: every entry decrypts first, then custody writes the set in one metadata save or writes nothing.
-                    l.handle.openAll(a.str("serverPublicKey"), sealed, now) { items -> provisionerAll(l.owner, items, l.epoch) }
+                    // Every entry of this batch decrypts first, then the whole batch is STAGED in one write. Nothing is visible: the set is
+                    // published only by syncBatchCommit, so a vault larger than one request still lands in a single publish.
+                    l.handle.openAll(a.str("serverPublicKey"), sealed, now) { items -> provisionerStageAll(l.owner, l.epoch, l.revision, l.generation, items) }
                     sweep(now); pending(l) } }
                 "syncBatchSkip" -> { a.exact("handleId", "entryId"); synchronized(lock) { sweep(now); val l = live(a); l.handle.skip(a.str("entryId"), now); val r = pending(l); sweep(now); r } }
-                "syncBatchFinish" -> { a.exact("handleId"); synchronized(lock) { handles.remove(a.str("handleId"))?.handle?.finish(); sweep(now) }; ChannelReply.Ok(null) }
+                "syncBatchCommit" -> { a.exact("handleId"); synchronized(lock) {
+                    sweep(now); val l = live(a)
+                    val published = custody.commitStage(l.owner, l.epoch, l.revision, l.generation)
+                    handles.remove(a.str("handleId"))?.handle?.finish()
+                    sweep(now)
+                    ChannelReply.Ok(mapOf("published" to published.toLong()))
+                } }
+                "syncBatchFinish" -> { a.exact("handleId"); synchronized(lock) {
+                    // Finish NEVER commits: it drops the handle and any staged pull for that owner, so an abandoned run publishes nothing.
+                    handles.remove(a.str("handleId"))?.let { l -> l.handle.finish(); runCatching { custody.discardStage(l.owner) } }
+                    sweep(now)
+                }; ChannelReply.Ok(null) }
+                "syncStageDiscard" -> { a.exact("owner"); synchronized(lock) { ChannelReply.Ok(mapOf("discarded" to custody.discardStage(a.str("owner")))) } }
                 else -> ChannelReply.NotImplemented
             }
         } catch (e: InstallIdFailure) { ChannelReply.Err(when (e.kind) { InstallIdFailure.Kind.INVALID_INPUT -> "INVALID_INPUT"; InstallIdFailure.Kind.UNREADABLE -> "INSTALL_ID_UNREADABLE"; InstallIdFailure.Kind.UNAVAILABLE -> "UNAVAILABLE" }) }

@@ -134,9 +134,10 @@ final class SeedBatchStart {
 /// begin may occupy a native slot until its 150s TTL; BUSY is not an erase reason.
 /// After uncertain enroll/erase, reconcile durable owner/enrollment state and
 /// previously journaled intent. This wrapper stores no intent or confirmation.
-/// The server's own ceiling on one pull request (its `SNAPSHOT_CAP`): the most
-/// entries one snapshot, and therefore one batch, can carry.
-const int seedSyncMaxPull = 1000;
+/// The server's own bound on one pull request (its `MAX_PULL`): the most entries
+/// one signed batch may carry. It bounds a request, never an account: a larger
+/// vault is pulled as several batches and published once at the end.
+const int seedSyncMaxPull = 100;
 
 final class SeedSyncChannel {
   SeedSyncChannel(this.channel, {this.timeout = const Duration(seconds: 15)});
