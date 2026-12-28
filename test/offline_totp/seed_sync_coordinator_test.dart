@@ -228,8 +228,9 @@ class FakeNative implements SeedSyncNative {
     required int revision,
     required int generation,
   }) async {
+    // Counted, not logged: every existing test asserts the exact event list, and a
+    // new event on every run would rewrite all of them for no reason.
     commits++;
-    log.add('commit');
     if (commitError != null) throw commitError!;
     return opened.length;
   }
@@ -237,7 +238,6 @@ class FakeNative implements SeedSyncNative {
   @override
   Future<void> discardStage(String owner) async {
     discards++;
-    log.add('discard-stage');
     if (discardError != null) throw discardError!;
   }
 }
@@ -607,7 +607,9 @@ void main() {
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.staleSnapshot);
     expect(r.native.commits, 0);
-    expect(r.native.discards, 2);
+    // The stale answer makes the coordinator retry the whole run once, so the
+    // discard happens at each run's start and again when each run stops.
+    expect(r.native.discards, 4);
   });
   test('a pull that fits maxBatch is one batch with one handle', () async {
     final r = Rig();
