@@ -25,6 +25,26 @@ SessionResponse versionsAnswer(
 
 const all = {'entries': 3, 'organization': 4, 'sources': 5, 'account': 6};
 
+/// The api's answer: an area is changed exactly when the version the client
+/// sent differs from the one the server holds. A client that holds nothing (all
+/// zeros) is therefore told every area changed - which is what makes the first
+/// read a full one.
+SessionResponse apiAnswer(
+  WorkspaceAreaVersions held, [
+  Map<String, int> current = all,
+]) {
+  int heldValue(String name) => switch (name) {
+    'entries' => held.entries,
+    'organization' => held.organization,
+    'sources' => held.sources,
+    _ => held.account,
+  };
+  return versionsAnswer(current, [
+    for (final name in workspaceAreaNames)
+      if (heldValue(name) != current[name]) name,
+  ]);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -126,9 +146,7 @@ void main() {
 
   test('a probe that says nothing moved reads the codes and nothing else', () async {
     var now = 100;
-    final bridge = VersionsBridge(
-      (_) => versionsAnswer(all, const []),
-    );
+    final bridge = VersionsBridge(apiAnswer);
     final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
@@ -148,7 +166,7 @@ void main() {
 
   test('a probe that says the entries moved reads them', () async {
     var now = 100;
-    final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
+    final bridge = VersionsBridge(apiAnswer);
     final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
@@ -176,7 +194,7 @@ void main() {
 
   test('a failed organization refetch leaves its version behind', () async {
     var now = 100;
-    final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
+    final bridge = VersionsBridge(apiAnswer);
     final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
@@ -202,7 +220,7 @@ void main() {
 
   test('a sign-out forgets the versions, so the next probe reads everything', () async {
     var now = 100;
-    final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
+    final bridge = VersionsBridge(apiAnswer);
     final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
