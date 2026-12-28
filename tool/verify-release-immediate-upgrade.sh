@@ -51,7 +51,18 @@ main() {
   adb wait-for-device
   require_shell_v2 | tee repair-out/adb-shell-v2.txt
   adb shell settings put global anr_show_background 0
-  local previous_tag current_tag expected_code suffix flavor before after old new installed old_sha new_sha
+  local previous_tag current_tag expected_code suffix flavor before after old new installed old_sha new_sha transition
+  # The identities step always records whether this release changes the signing
+  # key. A missing record is an unproven release, never a silent "no change".
+  [[ -f repair-out/signer-transition.txt ]] || {
+    printf 'repair-out/signer-transition.txt is missing: the signer identities step did not record whether this release changes the signing key\n' >&2
+    return 1
+  }
+  transition=$(sed -n 's/^transition=//p' repair-out/signer-transition.txt)
+  [[ $transition == yes || $transition == no ]] || {
+    printf 'repair-out/signer-transition.txt does not say transition=yes or transition=no\n' >&2
+    return 1
+  }
   previous_tag=$(cat immediate-base/tag.txt)
   current_tag=${GITHUB_REF_NAME:?}
   [[ $previous_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+._-]?[A-Za-z][A-Za-z0-9+._-]*)?$ && $current_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+._-]?[A-Za-z][A-Za-z0-9+._-]*)?$ ]]
@@ -69,16 +80,35 @@ main() {
     grep -Fx "versionName=${previous_tag#v}" < <(sed 's/^[[:space:]]*//' "repair-out/immediate-$flavor-before.txt")
     old_sha=$(sha256sum "$before"); printf "prior %s\n" "$old_sha"
     adb shell 'mkdir -p /data/user/0/app.otpanda/files; printf %s otpanda-synthetic-upgrade-sentinel > /data/user/0/app.otpanda/files/upgrade-proof'
-    adb install -r "$after" | tee "repair-out/immediate-$flavor-upgrade.txt"
-    grep -qx Success "repair-out/immediate-$flavor-upgrade.txt"
-    adb shell dumpsys package app.otpanda > "repair-out/immediate-$flavor-after.txt"
-    grep -Fx "versionName=${current_tag#v}" < <(sed 's/^[[:space:]]*//' "repair-out/immediate-$flavor-after.txt")
-    old=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/immediate-$flavor-before.txt" | head -1)
-    new=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/immediate-$flavor-after.txt" | head -1)
-    [[ $old =~ ^[1-9][0-9]{0,9}$ && $new == "$expected_code" && $new -gt $old ]]
-    same_first_install_time "repair-out/immediate-$flavor-before.txt" "repair-out/immediate-$flavor-after.txt"
-    read_first_install_time "repair-out/immediate-$flavor-after.txt" > "repair-out/immediate-$flavor-first-install-time.txt"
-    capture_preserved_sentinel "repair-out/immediate-$flavor-preserved-data.txt"
+    if [[ $transition == yes ]]; then
+      # The one release that changes the signing key cannot be installed over
+      # its predecessor: Android refuses a different signer. Prove that cutover
+      # instead - the previous build is removed deliberately, the candidate
+      # installs fresh, and it starts with no data from the old build.
+      adb uninstall app.otpanda | tee "repair-out/immediate-$flavor-cutover-uninstall.txt"
+      grep -qx Success "repair-out/immediate-$flavor-cutover-uninstall.txt"
+      adb install "$after" | tee "repair-out/immediate-$flavor-cutover-install.txt"
+      grep -qx Success "repair-out/immediate-$flavor-cutover-install.txt"
+      adb shell dumpsys package app.otpanda > "repair-out/immediate-$flavor-after.txt"
+      grep -Fx "versionName=${current_tag#v}" < <(sed 's/^[[:space:]]*//' "repair-out/immediate-$flavor-after.txt")
+      old=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/immediate-$flavor-before.txt" | head -1)
+      new=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/immediate-$flavor-after.txt" | head -1)
+      [[ $old =~ ^[1-9][0-9]{0,9}$ && $new == "$expected_code" && $new -gt $old ]]
+      ! capture_preserved_sentinel "repair-out/immediate-$flavor-cutover-data.txt"
+      read_first_install_time "repair-out/immediate-$flavor-after.txt" > "repair-out/immediate-$flavor-first-install-time.txt"
+      printf 'cutover: signer change, fresh install required and confirmed\n' | tee "repair-out/immediate-$flavor-cutover.txt"
+    else
+      adb install -r "$after" | tee "repair-out/immediate-$flavor-upgrade.txt"
+      grep -qx Success "repair-out/immediate-$flavor-upgrade.txt"
+      adb shell dumpsys package app.otpanda > "repair-out/immediate-$flavor-after.txt"
+      grep -Fx "versionName=${current_tag#v}" < <(sed 's/^[[:space:]]*//' "repair-out/immediate-$flavor-after.txt")
+      old=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/immediate-$flavor-before.txt" | head -1)
+      new=$(sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' "repair-out/immediate-$flavor-after.txt" | head -1)
+      [[ $old =~ ^[1-9][0-9]{0,9}$ && $new == "$expected_code" && $new -gt $old ]]
+      same_first_install_time "repair-out/immediate-$flavor-before.txt" "repair-out/immediate-$flavor-after.txt"
+      read_first_install_time "repair-out/immediate-$flavor-after.txt" > "repair-out/immediate-$flavor-first-install-time.txt"
+      capture_preserved_sentinel "repair-out/immediate-$flavor-preserved-data.txt"
+    fi
     sign_in "immediate-$flavor"
     # Both flavors share the sign-in shell; the No-Google action can use a
     # browser. Keep the Google positive UI control, but do not interpret the
@@ -93,7 +123,11 @@ main() {
     cmp -- "$after" "repair-out/immediate-$flavor-installed.apk"
     rm -- "repair-out/immediate-$flavor-installed.apk"
     new_sha=$(sha256sum "$after"); printf "%s\n" "$new_sha" >> repair-out/immediate-installed-apk-sha256.txt
-    printf 'PASS %s installed upgrade %s -> %s\n' "$flavor" "$old" "$new" | tee -a repair-out/result.txt
+    if [[ $transition == yes ]]; then
+      printf 'PASS %s cutover install %s -> %s (fresh, no carried data)\n' "$flavor" "$old" "$new" | tee -a repair-out/result.txt
+    else
+      printf 'PASS %s installed upgrade %s -> %s\n' "$flavor" "$old" "$new" | tee -a repair-out/result.txt
+    fi
   done
 }
 
