@@ -547,8 +547,8 @@ void main() {
     final res = await r.run();
     // Four entries to pull, two per batch: three batches, one publish.
     expect(r.api.requested.length, 2);
-    expect(r.api.revisions, [9, 9]);
-    expect(r.api.commits, 1);
+    expect(r.native.revisions, [9, 9]);
+    expect(r.native.commits, 1);
     expect(r.native.opened, ['a', 'b', 'd', 'e']);
     expect(
       res.entries.where((e) => e.state == SeedSyncEntryState.provisioned).length,
@@ -564,7 +564,7 @@ void main() {
     r.native.commitError = StateError('commit failed');
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.unknownOutcome);
-    expect(r.api.commits, 1);
+    expect(r.native.commits, 1);
     expect(r.native.discards, greaterThanOrEqualTo(1));
   });
 
@@ -586,7 +586,7 @@ void main() {
     ];
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.staleSnapshot);
-    expect(r.api.commits, 0);
+    expect(r.native.commits, 0);
     expect(r.native.discards, greaterThanOrEqualTo(1));
   });
 

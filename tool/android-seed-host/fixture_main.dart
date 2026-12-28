@@ -272,6 +272,7 @@ Future<void> sealedCheck(SeedSyncChannel sync) async {
       deviceId: 'device',
       generation: 1,
       epoch: 0,
+      revision: 1,
       entries: const [SeedBatchEntry('sealed-entry', 1, 'SHA-1', 8, 30)],
     );
     try {
@@ -373,6 +374,7 @@ Future<void> run() async {
       deviceId: 'device',
       generation: 1,
       epoch: 0,
+      revision: 1,
       entries: const [SeedBatchEntry('entry', 1, 'SHA-1', 6, 30)],
     );
     await sync.bind(
