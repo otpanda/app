@@ -365,7 +365,7 @@ class Rig {
 bool noForbidden(Rig r) => !r.ev.any((e) => e.startsWith('FORBIDDEN'));
 
 void main() {
-  test('interrupted pull replays exact snapshot and pulls only remaining custody need', () async {
+  test('an interrupted pull publishes nothing, then a fresh run pulls the whole need', () async {
     final log = Log(), custody = FakeSeedCustody();
     await custody.enableOwner('owner', epoch: 4);
     final native = StatefulNative(log, custody)..j = journal();
@@ -380,14 +380,15 @@ void main() {
       (await coordinator().sync(scope)).outcome,
       SeedSyncOutcome.unknownOutcome,
     );
-    expect(custody.versionOf('owner', 'a'), 5);
+    // One publish for the whole set: the interrupted run left custody empty.
+    expect(custody.versionOf('owner', 'a'), isNull);
     expect(custody.versionOf('owner', 'b'), isNull);
     native.interruptB = false;
     // A new coordinator simulates lost orchestration state, retaining custody.
     expect((await coordinator().sync(scope)).outcome, SeedSyncOutcome.synced);
     expect(api.requested.map((b) => b.map((e) => e.entryId).toList()), [
       ['a', 'b'],
-      ['b'],
+      ['a', 'b'],
     ]);
     expect(native.opened, ['a', 'b']);
     api.snapshot = snap([se('a', 6), se('b', 8)]);
@@ -805,9 +806,9 @@ void main() {
     expect(r.ev.last, 'finish');
   });
 
-  test('a failed batch stops the run: later batches are not started', () async {
+  test('a failed batch stops the run and nothing is opened', () async {
     final r = Rig()..custody.need = ['a', 'b'];
-    r.api.snapshot = snap([se('a', 1), se('b', 1)], maxBatch: 1);
+    r.api.snapshot = snap([se('a', 1), se('b', 1)]);
     r.api.batchBeginError = const SeedSyncPullException(
       SeedSyncPullFailure.unavailable,
     );
@@ -874,9 +875,10 @@ void main() {
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.unknownOutcome);
     expect(r.native.opened, isEmpty);
+    // One call for the set: it either publishes all of it or none of it.
     expect(res.entries.map((e) => (e.entryId, e.state)), [
       ('a', SeedSyncEntryState.failed),
-      ('b', SeedSyncEntryState.notAttempted),
+      ('b', SeedSyncEntryState.failed),
     ]);
     expect(r.ev.where((e) => e.startsWith('open')).length, 1);
     expect(r.ev.last, 'finish');

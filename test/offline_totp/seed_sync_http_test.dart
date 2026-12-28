@@ -83,18 +83,19 @@ Future<SeedSyncChallenge> batchChallenge(
   Fake f, {
   Map<String, Object?> over = const {},
   Map<String, Object?> chOver = const {},
+  List<({String entryId, int seedVersion})>? entries,
 }) async {
-  final entries = [
+  entries ??= [
     (entryId: 'b', seedVersion: 2),
     (entryId: 'a', seedVersion: 5),
   ];
+  final sorted = [...entries]..sort((a, b) => a.entryId.compareTo(b.entryId));
   final c = snapChallenge();
   (c['challenge'] as Map<String, dynamic>)
     ..['ephemeralDigest'] = sha256HexOfBytes(ephRaw)
     ..['entriesDigest'] = sha256HexOf(
       jsonEncode([
-        ['a', 5],
-        ['b', 2],
+        for (final e in sorted) [e.entryId, e.seedVersion],
       ]),
     );
   chOver.forEach((k, v) => (c['challenge'] as Map<String, dynamic>)[k] = v);
@@ -365,7 +366,8 @@ void main() {
         epoch: 1,
         ephemeralKey: eph,
         entries: [
-          for (final i in 'abcd'.split('')) (entryId: i, seedVersion: 1),
+          for (var i = 0; i <= seedSyncMaxPull; i++)
+            (entryId: 'e$i', seedVersion: 1),
         ],
       ),
       throwsArgumentError,
@@ -396,26 +398,10 @@ void main() {
 
     // A request may carry a whole vault: more than three entries is valid.
     final many = Fake(), mh = SeedSyncHttp(post: many.post);
-    final ids = ['a', 'b', 'c', 'd'];
     final wanted = [
-      for (var i = 0; i < ids.length; i++)
-        (entryId: ids[i], seedVersion: i + 1),
+      for (final i in 'abcd'.split('')) (entryId: i, seedVersion: 1),
     ];
-    final body = snapChallenge();
-    (body['challenge'] as Map<String, dynamic>)
-      ..['ephemeralDigest'] = sha256HexOfBytes(ephRaw)
-      ..['entriesDigest'] = sha256HexOf(
-        jsonEncode([
-          for (final w in wanted.reversed) [w.entryId, w.seedVersion],
-        ]),
-      );
-    many.replies.add(ok(body));
-    await mh.batchBegin(
-      keyId: keyId,
-      epoch: 4,
-      ephemeralKey: eph,
-      entries: wanted,
-    );
+    await batchChallenge(mh, many, entries: wanted);
     expect((many.sent.last.$2['entries'] as List).length, 4);
   });
 
@@ -609,10 +595,10 @@ void main() {
             {...sealed, 'algorithm': 'MD5'},
           ],
         ),
-        'four results': batchBody(
+        'more results than one pull may carry': batchBody(
           results: [
-            for (final i in 'abcd'.split(''))
-              {'entryId': i, 'status': 'removed'},
+            for (var i = 0; i <= seedSyncMaxPull; i++)
+              {'entryId': 'e$i', 'status': 'removed'},
           ],
           spk: null,
           over: {'serverPublicKey': null},

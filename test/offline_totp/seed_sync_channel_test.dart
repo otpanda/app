@@ -499,7 +499,7 @@ void main() {
     'pending beyond native batch cap and oversize sealed input refused',
     () async {
       handler = (_) async => {
-        'pending': ['a', 'b', 'c', 'd'],
+        'pending': [for (var i = 0; i <= seedSyncMaxPull; i++) 'p$i'],
       };
       await expectLater(
         adapter().skip(handle, 'a'),
