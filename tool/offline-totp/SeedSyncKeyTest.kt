@@ -670,7 +670,8 @@ private fun handleChecks() {
             val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
             refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs, maxEntries = 2) }
             check(SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs, maxEntries = 3).pendingEntries().size == 3)
-            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs + SealedEntrySpec("e4", 1, "SHA-1", 6, 30), maxEntries = MAX_PULL_ENTRIES + 1) }
+            // Raising the cap above the ceiling is clamped, so only a set over the ceiling is refused.
+            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, List(MAX_PULL_ENTRIES + 1) { SealedEntrySpec("z$it", 1, "SHA-1", 6, 30) }, maxEntries = MAX_PULL_ENTRIES + 1) }
         }
         // W14a. journaled enrollment over the channel: prepare is create-only, the journal survives a restart, a signature journals "signed" first,
         // and only the exact signed tuple confirms. Nothing here replaces a key.
