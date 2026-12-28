@@ -3,6 +3,10 @@
 /// clear message instead of failing later at the server. The validated URI is
 /// sent unchanged as the setup key; nothing is rewritten or dropped. Nothing
 /// here logs, stores or transmits anything.
+library;
+
+import 'otpauth_params.dart';
+
 class OtpauthImport {
   final String name;
   final String account;
@@ -24,7 +28,6 @@ enum OtpauthProblem {
   unsupportedAlgorithm,
   unsupportedDigits,
   unsupportedPeriod,
-  unsupportedParameter,
 
   /// A counter-based code: a kind OTPanda does not do, rather than a broken link.
   unsupportedType,
@@ -47,11 +50,10 @@ class OtpauthException implements Exception {
     OtpauthProblem.unsupportedAlgorithm =>
       'This code uses a hash algorithm OTPanda does not support.',
     OtpauthProblem.unsupportedDigits =>
-      'This code uses a digit count OTPanda does not support (6 or 8).',
+      'This code uses a digit count OTPanda does not support (6 to 10).',
     OtpauthProblem.unsupportedPeriod =>
       'This code uses a refresh period OTPanda does not support.',
     OtpauthProblem.unsupportedType => "Counter-based codes aren't supported.",
-    OtpauthProblem.unsupportedParameter => 'This QR code has extra settings OTPanda does not support yet, so it was not added.',
     OtpauthProblem.malformed => 'That QR code could not be read.',
   };
   @override
@@ -61,7 +63,6 @@ class OtpauthException implements Exception {
 const _bad = OtpauthException(OtpauthProblem.malformed);
 final _ws = RegExp(r'[\s\u0000-\u001f\u007f]');
 final _badLabel = RegExp(r'[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069:]');
-final _hex = RegExp(r'%(?![0-9a-fA-F]{2})');
 final _path = RegExp(r'^otpauth://totp/([^/?#]+)\?([^#]+)$');
 final _b32 = RegExp(r'^[A-Za-z2-7]+$');
 
@@ -83,11 +84,24 @@ bool _canonicalSecretBytes(String secret) {
 final _period = RegExp(r'^[1-9][0-9]{0,4}$');
 
 String _decode(String v) {
-  if (_hex.hasMatch(v)) throw _bad;
   try {
-    return Uri.decodeComponent(v);
-  } catch (_) {
+    return decodeOtpauthComponent(v);
+  } on OtpauthParamException {
     throw _bad;
+  }
+}
+
+/// The shared reading of the query string, reported as this parser's own
+/// problems so the screens keep their existing messages.
+Map<String, String> _params(String query) {
+  try {
+    return parseOtpauthParams(query);
+  } on OtpauthParamException catch (e) {
+    throw OtpauthException(
+      e.problem == OtpauthParamProblem.counter
+          ? OtpauthProblem.unsupportedType
+          : OtpauthProblem.malformed,
+    );
   }
 }
 
@@ -99,8 +113,9 @@ String _label(String v) {
 }
 
 /// Validates [input] against the API grammar and returns it for prefill.
-/// Refuses (never drops) unknown parameters, duplicates, malformed encoding,
-/// issuer/label-prefix mismatches and values outside the API's limits.
+/// Ignores the parameters the format does not define, and refuses duplicates,
+/// malformed encoding, a counter-based link, issuer/label-prefix mismatches and
+/// values outside the API's limits.
 OtpauthImport parseOtpauth(String input) {
   if (input.length > 2048 || _ws.hasMatch(input)) throw _bad;
   if (!input.startsWith('otpauth://')) {
@@ -115,33 +130,7 @@ OtpauthImport parseOtpauth(String input) {
   if (parts.length > 2) throw const OtpauthException(OtpauthProblem.badLabel);
   final accountName = _label(parts.last.replaceFirst(RegExp(r'^ +'), ''));
   final prefix = parts.length == 2 ? _label(parts.first) : null;
-  final params = <String, String>{};
-  for (final e in m.group(2)!.split('&')) {
-    final i = e.indexOf('=');
-    if (i < 1) throw _bad;
-    final k = _decode(e.substring(0, i)), v = _decode(e.substring(i + 1));
-    // Counter-based codes are refused whatever the link claims and however the
-    // parameter is spelled: case and percent-encoding do not turn it into a
-    // vendor extra. Checked before the empty-value skip for the same reason.
-    if (k.toLowerCase() == 'counter') {
-      throw const OtpauthException(OtpauthProblem.unsupportedType);
-    }
-    // Anything else the format does not define is a vendor extension - an icon
-    // address, a colour, a lock flag - and is ignored, duplicates included. The
-    // code it accompanies is still usable, and refusing it would cost someone
-    // the account over a field we never read.
-    if (!const {
-      'secret',
-      'issuer',
-      'algorithm',
-      'digits',
-      'period',
-    }.contains(k)) {
-      continue;
-    }
-    if (params.containsKey(k) || v.isEmpty) throw _bad;
-    params[k] = v;
-  }
+  final params = _params(m.group(2)!);
   final secret = params['secret'];
   // 16+ base32 characters decode to at least 10 bytes; 208 is the API cap.
   if (secret == null ||

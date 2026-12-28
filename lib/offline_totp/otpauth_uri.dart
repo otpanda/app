@@ -1,10 +1,7 @@
+import '../otpauth_params.dart';
 import 'base32.dart';
 import 'import_outcome.dart';
 import 'otp_account.dart';
-
-/// The parameters the key URI format defines; anything else in a link is a
-/// vendor extension and is ignored.
-const _standardParams = {'secret', 'issuer', 'algorithm', 'digits', 'period'};
 
 /// Strict Google Authenticator Key URI parser for TOTP. Mirrors the API's
 /// totp-uri.js limits: no whitespace, no duplicate parameters, digits 6 to 10,
@@ -28,31 +25,7 @@ OtpAccount parseOtpauthUri(String input) {
     }
     final account = parts.last.replaceFirst(RegExp(r'^ +'), '');
     final prefix = parts.length == 2 ? parts.first : null;
-    final params = <String, String>{};
-    for (final entry in m.group(2)!.split('&')) {
-      final i = entry.indexOf('=');
-      if (i < 1) throw const OtpFormatException(OtpFormatError.malformed);
-      final k = _decode(entry.substring(0, i)),
-          v = _decode(entry.substring(i + 1));
-      // A parameter we do not know is ignored, not fatal: sites and apps add
-      // their own fields (an icon address, a colour, a lock flag) and the code
-      // they describe is still perfectly usable. A duplicate of a parameter we
-      // do use stays malformed, because two secrets or two periods are
-      // ambiguous rather than merely extra.
-      // Counter-based codes are refused whatever the link claims and however the
-      // parameter is spelled: case and percent-encoding do not make it a vendor
-      // extra. Checked before the empty-value skip for the same reason.
-      if (k.toLowerCase() == 'counter') {
-        throw const OtpFormatException(OtpFormatError.unsupportedType);
-      }
-      // Everything else the format does not define is a vendor extension and is
-      // ignored, duplicates included; the code it accompanies is still usable.
-      if (!_standardParams.contains(k)) continue;
-      if (params.containsKey(k) || v.isEmpty) {
-        throw const OtpFormatException(OtpFormatError.malformed);
-      }
-      params[k] = v;
-    }
+    final params = _params(m.group(2)!);
     final secret = params['secret'];
     if (secret == null) {
       throw const OtpFormatException(OtpFormatError.badSecret);
@@ -96,10 +69,25 @@ OtpAccount parseOtpauthUri(String input) {
 }
 
 String _decode(String v) {
-  if (RegExp(r'%(?![0-9a-fA-F]{2})').hasMatch(v)) {
+  try {
+    return decodeOtpauthComponent(v);
+  } on OtpauthParamException {
     throw const OtpFormatException(OtpFormatError.malformed);
   }
-  return Uri.decodeComponent(v);
+}
+
+/// The shared reading of the query string, reported as this parser's own
+/// problems so the import screen keeps its existing messages.
+Map<String, String> _params(String query) {
+  try {
+    return parseOtpauthParams(query);
+  } on OtpauthParamException catch (e) {
+    throw OtpFormatException(
+      e.problem == OtpauthParamProblem.counter
+          ? OtpFormatError.unsupportedType
+          : OtpFormatError.malformed,
+    );
+  }
 }
 
 /// Export a single account as a standard Key URI. The result contains the
