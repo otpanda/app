@@ -400,7 +400,12 @@ private fun wireChecks() {
         check(verifyServerSig(SeedSyncWire.proofMessage(SyncPurpose.REVOKE, f + mapOf("ownerId" to "o", "keyId" to en.keyId)), sig, pub))
         check(!verifyServerSig(SeedSyncWire.proofMessage(SyncPurpose.SNAPSHOT, f + mapOf("ownerId" to "o", "keyId" to en.keyId, "epoch" to 0L)), sig, pub))
         check(wireErr { SeedSyncWire.signProof(r.c, "o", SyncPurpose.REVOKE, f + ("epoch" to 0L), now) } == "fields")
-        check(SyncPurpose.values().map { it.wire }.toSet().size == 5)
+        check(SyncPurpose.values().map { it.wire }.toSet().size == 6)
+        // READY has the revoke shape but its own purpose label: a signature for
+        // one never verifies as the other, so a ready proof cannot revoke a key.
+        val rsig = SeedSyncWire.signProof(r.c, "o", SyncPurpose.READY, f, now)
+        check(verifyServerSig(SeedSyncWire.proofMessage(SyncPurpose.READY, f + mapOf("ownerId" to "o", "keyId" to en.keyId)), rsig, pub))
+        check(!verifyServerSig(SeedSyncWire.proofMessage(SyncPurpose.REVOKE, f + mapOf("ownerId" to "o", "keyId" to en.keyId)), rsig, pub))
     }
 
     // W12. status purpose (no bearer): fields are ONLY keyId, challenge, expiresAt. Native supplies keyId from its active enrollment; a caller cannot add owner, device,
@@ -743,6 +748,7 @@ private fun handleChecks() {
             check(err(call("syncSignSnapshotProof", sn + ("expiresAt" to now))) == "WIRE_EXPIRESAT")
             check(err(call("syncSignSnapshotProof", sn + ("ownerId" to "evil"))) == "INVALID_INPUT")
             check((ok(call("syncSignRevokeProof", mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "challenge" to chl, "expiresAt" to now + 60_000, "keyId" to keyId))) as String).length == 86)
+            check((ok(call("syncSignReadyProof", mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "challenge" to chl, "expiresAt" to now + 60_000, "keyId" to keyId))) as String).length == 86)
             check(ok(call("syncStatusKeyId", mapOf("owner" to "o"))) == keyId)
             check((ok(call("syncStatusSign", mapOf("owner" to "o", "keyId" to keyId, "challenge" to chl, "expiresAt" to now + 60_000))) as String).length == 86)
             check(err(call("syncStatusSign", mapOf("owner" to "o", "keyId" to "f".repeat(32), "challenge" to chl, "expiresAt" to now + 60_000))) == "WIRE_KEY")

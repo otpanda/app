@@ -47,6 +47,7 @@ void main() {
       'syncSignEnrollProof' ||
       'syncSignSnapshotProof' ||
       'syncSignRevokeProof' ||
+      'syncSignReadyProof' ||
       'syncBatchSign' => sig,
       _ => null,
     };
