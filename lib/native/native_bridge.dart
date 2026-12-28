@@ -83,6 +83,7 @@ class NativeSessionBridge
         ConfirmedLogoutBridge,
         ScopedNativeSignOutBridge,
         SessionContinuityBridge,
+        WorkspaceVersionsBridge,
         TotpManagementBridge,
         FutureTotpBatchBridge,
         TotpCreationCapability,
@@ -1537,6 +1538,24 @@ class NativeSessionBridge
     if (!_reads.contains(path)) throw StateError('Read path required');
     return _call('GET', path);
   }
+
+  /// Which areas moved since the versions this device holds (app#725). One row
+  /// lookup per area on the server, so a resume can ask before reading
+  /// anything. A failure here is the caller's cue to do the full read.
+  @override
+  Future<SessionResponse> readVersions(WorkspaceAreaVersions held) => _call(
+    'GET',
+    '/v1/manage/versions',
+    query: {
+      for (final name in workspaceAreaNames)
+        name: '${switch (name) {
+          'entries' => held.entries,
+          'organization' => held.organization,
+          'sources' => held.sources,
+          _ => held.account,
+        }}',
+    },
+  );
 
   @override
   Future<SessionResponse> readSuccessorSnapshot(

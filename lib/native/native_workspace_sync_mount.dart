@@ -745,6 +745,21 @@ final class NativeWorkspaceSyncMount {
     });
   }
 
+  /// Refetches the bootstrap alone - winners, pins, tags - for a probe that says
+  /// only the organization area moved (app#725). Entries' winner state arrives
+  /// in the bootstrap, so a pin or tag edit from another device is invisible
+  /// without it even though no entry changed.
+  Future<bool> refreshOrganizationFromServer() async {
+    final store = _store;
+    if (store == null) return false;
+    final rebuilt = await _bootstrap(store);
+    if (rebuilt) {
+      runtime.invalidateDeleteProjection();
+      await runtime.refreshLocalCodes();
+    }
+    return rebuilt;
+  }
+
   Future<bool>? _refreshRun;
 
   Future<bool> _refreshOnce() async {

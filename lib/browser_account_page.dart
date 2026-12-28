@@ -169,6 +169,10 @@ class BrowserAccountPage extends StatefulWidget {
   final ({int removals, String installId, int epoch})? Function()?
   captureWorkspaceStamp;
 
+  /// Refetches the organization bootstrap alone, for a probe that says only the
+  /// organization area moved (app#725). False when the refetch did not land.
+  final Future<bool> Function()? refreshOrganization;
+
   /// Hands a fresh Codes read to the offline snapshot, so one realtime hint
   /// costs one read instead of two (app#725).
   final void Function(LiveWorkspaceRead read)? publishSnapshot;
@@ -240,6 +244,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.cachedOrganizationChanges,
     this.organizationRollbacks,
     this.captureWorkspaceStamp,
+    this.refreshOrganization,
     this.publishSnapshot,
     this.reconciledOrganization,
     this.organizationAdmissionChanges,
@@ -1245,6 +1250,25 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
     workspace.captureWorkspaceStamp = widget.captureWorkspaceStamp;
     workspace.publishSnapshot = widget.publishSnapshot;
+    // A winner-only change - a pin or tag edit from another device - bumps the
+    // organization area and leaves entries alone, so the bootstrap has to be
+    // refetched on its own or the pin never lands (app#725).
+    workspace.onAreasChanged = (changed) async {
+      if (!changed.contains('organization')) return const <String>{};
+      final refresh = widget.refreshOrganization;
+      if (refresh != null) {
+        if (!await refresh()) return const <String>{};
+        if (mounted) unawaited(loadOrganizationSection());
+        return const {'organization'};
+      }
+      // Web has no bootstrap refetch, so the section load is the only
+      // organization read here and its outcome decides. A load that did not
+      // land leaves the version behind, and the next probe asks again.
+      await loadOrganizationSection();
+      return _organizationLoadLanded
+          ? const {'organization'}
+          : const <String>{};
+    };
     workspace.addListener(workspaceChanged);
     // The extension's session never supplies website sharing/import methods.
     // Do not start the observer there: listen evaluates its source eagerly.
@@ -1912,7 +1936,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   /// Live organization feeding the unified workspace. Never edit a stale copy
   /// while a reload is about to replace it.
+  /// Whether the last [loadOrganizationSection] actually read the organization.
+  /// False when it returned early (unmounted, not restored, already busy) and
+  /// false when the read failed, so a caller can tell "I refreshed it" from
+  /// "there was nothing to refresh" (app#725 review).
+  bool _organizationLoadLanded = false;
+
   Future<void> loadOrganizationSection([int? attempt]) async {
+    _organizationLoadLanded = false;
     final mine = attempt ?? revision;
     final epoch = organizationEpoch;
     if (!mounted ||
@@ -1933,6 +1964,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           epoch == organizationEpoch &&
           bridge.status == 'restored') {
         await loadOrganization();
+        _organizationLoadLanded = true;
       }
     } catch (_) {
       if (mounted && epoch == organizationEpoch) organizationReady = false;

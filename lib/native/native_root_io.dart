@@ -2750,6 +2750,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   );
                 },
                 publishSnapshot: workspaceSync.adoptLiveRead,
+                refreshOrganization: workspaceSync.refreshOrganizationFromServer,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
                 organizationAdmission: () {
