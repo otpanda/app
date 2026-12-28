@@ -200,6 +200,12 @@ class BrowserAccountPage extends StatefulWidget {
   /// ready with no sign of the work in flight.
   final OfflineSetupProgressSource? offlineSetupProgress;
 
+  /// Asks the controller to run an offline setup again. The Codes page calls it
+  /// instead of leaving a "not ready" notice on screen next to a server that
+  /// says the device works offline: the two cannot both be right, and a fresh
+  /// setup is what settles which one is.
+  final VoidCallback? requestOfflineSetup;
+
   /// Positive-only proof for the "Works offline" tag: real local generation
   /// for this device, never a catalog row or a server session flag.
 
@@ -261,6 +267,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.organizationAdmission,
     this.offlineReadiness,
     this.offlineSetupProgress,
+    this.requestOfflineSetup,
     this.initialCodesFrequency,
     this.pendingSignIns,
     this.statusRefreshListenable,
@@ -985,6 +992,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool _offlineReadyBusy = false;
   bool _offlineReadinessForeground = true;
 
+  /// One automatic setup request per mount; a setup that finds nothing to do
+  /// must not loop.
+  bool _offlineSetupRequested = false;
+
   bool get _offlineCodesDefinitelyNotReady =>
       widget.offlineReadiness != null &&
       _offlineReadyOwner == workspace.store.ownerId &&
@@ -1038,6 +1049,17 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       );
     }
     if (_offlineCodesDefinitelyNotReady) {
+      // The server may still say this device works offline. Rather than show a
+      // claim that can contradict it, ask for a setup: if the local set really
+      // is incomplete the pull fills it, and the card above shows the progress.
+      final request = widget.requestOfflineSetup;
+      if (request != null && !_offlineSetupRequested) {
+        _offlineSetupRequested = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) request();
+        });
+        return null;
+      }
       return const Padding(
         padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: OtpNotice(

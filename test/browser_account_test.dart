@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otpanda_client/account_details_page.dart';
 import 'package:otpanda_client/browser_account_page.dart';
+import 'package:otpanda_client/native/offline_setup_progress.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/extension_connect.dart';
 import 'package:otpanda_client/google_link.dart';
@@ -2573,6 +2574,84 @@ void main() {
       },
     );
   }
+
+  testWidgets('a running offline setup shows its progress at the top of Codes', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final bridge = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        {
+          'entry_id': 'fixture-1',
+          'service_name': 'Synthetic service',
+          'capabilities': {'manage': true},
+        },
+      ];
+    final setup = OfflineSetupProgressSource();
+    addTearDown(setup.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          offlineSetupProgress: setup,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('offline-setup-card')), findsNothing);
+    setup.begin(expectedByUser: true);
+    setup.listing(4);
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('offline-setup-card')), findsOneWidget);
+    expect(find.textContaining('4 codes'), findsOneWidget);
+    expect(find.byKey(const Key('offline-setup-card-progress')), findsOneWidget);
+    setup.saving(4);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Saving the whole set'), findsOneWidget);
+    setup.finish();
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('offline-setup-card')), findsNothing);
+  });
+
+  testWidgets(
+    'a not-ready notice asks for a setup instead of claiming, when it can',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 720));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final bridge = Bridge()
+        ..status = 'restored'
+        ..clockNow = 100000
+        ..entries = [
+          {
+            'entry_id': 'fixture-1',
+            'service_name': 'Synthetic service',
+            'capabilities': {'manage': true},
+          },
+        ];
+      var requested = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: bridge,
+            workspaceEnabled: true,
+            clock: () => 100000,
+            offlineReadiness: (_) => Future.value(false),
+            requestOfflineSetup: () => requested++,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      // The local answer says not ready; the page asks for a setup rather than
+      // putting that claim next to a server that may say the opposite.
+      expect(requested, 1);
+      expect(find.byKey(const Key('offline-not-ready')), findsNothing);
+    },
+  );
 
   testWidgets('offline readiness checks retain the Codes scroll position', (
     t,
