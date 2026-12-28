@@ -754,7 +754,7 @@ private fun handleChecks() {
             check(err(call("syncStatusSign", mapOf("owner" to "o", "keyId" to "f".repeat(32), "challenge" to chl, "expiresAt" to now + 60_000))) == "WIRE_KEY")
             // full batch: begin, bind, sign, open two entries into custody, skip the third; seeds exist in custody, replies hold no secrets
             val ents = specs.map { mapOf("entryId" to it.entryId, "seedVersion" to it.seedVersion, "algorithm" to it.algorithm, "digits" to it.digits.toLong(), "periodSeconds" to it.period.toLong()) }
-            val bb = mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to epoch0, "entries" to ents)
+            val bb = mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to epoch0, "revision" to 1L, "entries" to ents)
             val b1 = ok(call("syncBatchBegin", bb)) as Map<*, *>; val hid = b1["handleId"] as String
             check(hid.length == 32 && (b1["ephemeralPublic"] as String).isNotEmpty())
             ok(call("syncBatchBind", mapOf("handleId" to hid, "challenge" to chl, "expiresAt" to now + 60_000)))
@@ -881,7 +881,7 @@ private fun handleChecks() {
             run {
                 val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch; var provisioned = 0
                 val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisioner = { _, _, _, _ -> provisioned++ })
-                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to ep, "entries" to ents()))) as Map<*, *>
+                val b = ok(h.handle("syncBatchBegin", mapOf("owner" to "o", "deviceId" to "device", "generation" to 1L, "epoch" to ep, "revision" to 1L, "entries" to ents()))) as Map<*, *>
                 ok(h.handle("syncBatchFinish", mapOf("handleId" to b["handleId"])))
                 check(err(h.handle("syncBatchSign", mapOf("handleId" to b["handleId"]))) == "WIRE_STATE" && provisioned == 0)
                 val (id, eph) = begin(h, ep); ok(h.handle("syncBatchFinish", mapOf("handleId" to id)))
