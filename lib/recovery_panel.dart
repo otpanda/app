@@ -77,6 +77,9 @@ class RecoveryPanel extends StatelessWidget {
   /// The same scoped local negative that drives the Codes readiness notice.
   /// Only suppresses the current row's badge; unknown and remote rows still
   /// show the server-reported setup, and local readiness cannot add a badge.
+  /// Retired: the offline tag is the server's answer for every device,
+  /// including this one, so nothing here suppresses it. Kept until the Codes
+  /// page stops passing it, with the rest of the local offline proof.
   final bool currentDeviceOfflineNotReady;
 
   const RecoveryPanel({
@@ -590,9 +593,9 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(d.title),
-              if (d.worksOffline &&
-                  !(d.current && config.currentDeviceOfflineNotReady))
-                const _OfflineTag(),
+              // The server decides, for every device including this one: the
+              // tag is what it answered, not a local guess about this device.
+              if (d.worksOffline) const _OfflineTag(),
             ],
           ),
           subtitle: Text(
