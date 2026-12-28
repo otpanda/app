@@ -77,8 +77,7 @@ class SeedSyncChannelHandler(
         custody.provisionStage(owner, epoch, revision, generation, items.map { (spec, seed) ->
             NativeSeedCustodyCore.ProvisionItem(spec.entryId, spec.seedVersion, wireAlgorithm(spec.algorithm), spec.digits, spec.period, seed)
         })
-    }
-
+    },
     /** Optional install id store. null: the two install id methods are NotImplemented and syncEnroll does not consult it. Present: syncEnroll requires the stored id. */
     private val installIds: InstallIdStore? = null,
     /** Host checks the exact bound workspace on the same serial worker as custody. */

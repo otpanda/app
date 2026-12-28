@@ -909,6 +909,7 @@ private fun handleChecks() {
                 val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisionerStageAll = { _, _, _, _, set ->
                     calls++; count = set.size; refs.addAll(set.map { it.second })
                     if (kind == "runtime") throw IllegalStateException("x")
+                    set.size
                 })
                 val (id, eph) = begin(h, ep); val srv = Srv()
                 val rows = specs.mapIndexed { i, sp -> val (n, c) = seal(srv, eph, ctxOf(sp, ep), seedOf(i)); mapOf("entryId" to sp.entryId, "nonce" to n, "ciphertext" to c) }
