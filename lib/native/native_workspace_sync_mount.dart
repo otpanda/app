@@ -851,6 +851,33 @@ final class NativeWorkspaceSyncMount {
   Future<NativeWorkspaceSnapshot?> Function()? liveSnapshot;
 
   /// How many entries this device has dropped locally after a confirmed delete.
+  int get localRemovals => _localRemovals;
+
+  /// Adopts a list the Codes controller just read, so one realtime hint costs
+  /// one read instead of the controller reading here and this mount reading
+  /// again (app#725). The scope comes from the held snapshot: a read for another
+  /// owner is ignored, and so is one that began before a local removal.
+  void adoptLiveRead(LiveWorkspaceRead read) {
+    final store = runtime.syncStore;
+    final held = runtime.snapshot;
+    if (store == null || held == null) return;
+    if (held.ownerId != read.ownerId || read.removals != _localRemovals) return;
+    _adoptLiveSnapshot(
+      store,
+      NativeWorkspaceSnapshot(
+        ownerId: read.ownerId,
+        installId: held.installId,
+        epoch: held.epoch,
+        savedAtMs: read.savedAtMs,
+        entries: read.entries,
+        codes: read.codes,
+        sources: read.sources,
+        unassigned: read.unassigned,
+      ),
+    );
+  }
+
+  /// How many entries this device has dropped locally after a confirmed delete.
   /// A live read that began before one of them cannot be trusted to describe the
   /// list afterwards.
   int _localRemovals = 0;

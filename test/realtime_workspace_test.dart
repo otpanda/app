@@ -87,6 +87,22 @@ Future<void> settle() async {
 void main() {
   settingsRoundTripTests();
   importReturnTests();
+  // app#725: the Codes refresh is the read the offline snapshot adopts, so a
+  // realtime hint costs one read instead of two.
+  test('a refresh hands its read to the offline snapshot', () async {
+    var now = 100;
+    final b = Bridge();
+    final c = ReadWorkspaceController(bridge: b, clock: () => now);
+    final reads = <LiveWorkspaceRead>[];
+    c.captureLocalRemovals = () => 3;
+    c.publishSnapshot = reads.add;
+    await c.refresh();
+    expect(reads, hasLength(1));
+    expect(reads.single.ownerId, 'owner');
+    expect(reads.single.entries.map((e) => e.id), contains('entry'));
+    expect(reads.single.removals, 3, reason: 'the removal count travels with the read');
+  });
+
   testWidgets(
     'share read interrupted by preserved suspend restarts on resume',
     (t) async {

@@ -260,6 +260,20 @@ final class CodeStoreView {
 
 /// In-memory only. UI must call clear on logout, backgrounding and account
 /// changes, and use visibleCodes with a live clock before rendering or copying.
+/// One authenticated read of the five lists, in the shape the offline snapshot
+/// needs. [removals] is the workspace's count of entries dropped locally after a
+/// confirmed delete when the read began, so a read that predates one is not
+/// adopted over it.
+typedef LiveWorkspaceRead = ({
+  String ownerId,
+  int savedAtMs,
+  List<ManagedEntry> entries,
+  List<ReceivedCode> codes,
+  List<PrivateSource> sources,
+  List<UnassignedCode> unassigned,
+  int removals,
+});
+
 class CodeStore {
   final SessionTransport transport;
   int _generation = 0;

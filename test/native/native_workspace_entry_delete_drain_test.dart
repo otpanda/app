@@ -851,6 +851,38 @@ void main() {
     expect(second, first, reason: 'the same list was not written again');
   });
 
+  // app#725: a read the Codes view already made is adopted here, so a hint costs
+  // one read. One captured before a local removal is not adopted over it.
+  test('a live read is adopted unless it predates a removal', () async {
+    LiveWorkspaceRead read({int removals = 0}) => (
+      ownerId: 'owner',
+      savedAtMs: 60000,
+      entries: [
+        ManagedEntry('own', 'Mail', 'me', true, true, null, null, null),
+        ManagedEntry('extra', 'Other', 'me', true, true, null, null, null),
+      ],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+      removals: removals,
+    );
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.adoptLiveRead(read());
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('extra'));
+
+    mount.forgetDeletedEntry('extra');
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')));
+    mount.adoptLiveRead(read(removals: 0));
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')),
+        reason: 'the read began before the removal');
+
+    mount.adoptLiveRead(read(removals: mount.localRemovals));
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('extra'),
+        reason: 'a read taken after it is adopted');
+  });
+
   // #724 review: the unchanged check has to look at the row the store holds, not
   // the view - that view hides an entry with a queued delete, so a queued delete
   // would make every rebuild look like a change.
