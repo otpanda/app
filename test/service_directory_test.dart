@@ -1079,4 +1079,79 @@ void main() {
       expect(find.text('zzyzx.test'), findsOneWidget);
     });
   });
+
+  group('fallback logo for a name the catalogue lacks', () {
+    test('asks Simple Icons once, then serves memory and disk', () async {
+      final store = MemStore();
+      final now = DateTime.utc(2026, 1, 1);
+      final urls = <String>[];
+      http.Client c() => MockClient((r) async {
+        urls.add(r.url.toString());
+        if (r.url.toString() == directoryCatalogUrl) {
+          return http.Response(catalog, 200);
+        }
+        return okSvg(svg);
+      });
+      final d = ServiceDirectory(
+        client: c,
+        store: store,
+        now: () => now,
+        bundledText: noBundle,
+      );
+      await d.ensureLoaded();
+      // The catalogue has Gmail and Drive but no plain Google, which is the
+      // whole reason this fallback exists.
+      expect(d.lookup('Google'), isNull);
+      expect(d.fallbackIcon('Google'), 'fallback-google');
+      final logo = await d.fallbackLogo('Google');
+      expect(logo, isNotNull);
+      expect(logo!.kind, LogoKind.svg);
+      expect(urls.last, '${fallbackIconBase}google');
+      // Case and surrounding space do not change the slug, and a second ask is
+      // served from memory instead of the network.
+      expect(await d.fallbackLogo('  gOOgle '), same(logo));
+      expect(
+        urls.where((u) => u.startsWith(fallbackIconBase)).length,
+        1,
+        reason: 'one request per logo',
+      );
+      expect(store.m.containsKey('logo-fallback-google'), true);
+      d.dispose();
+      // A new session reads it from the offline store, not the network.
+      final again = ServiceDirectory(
+        client: c,
+        store: store,
+        now: () => now.add(const Duration(days: 2)),
+        bundledText: noBundle,
+      );
+      await again.ensureLoaded();
+      final offline = await again.fallbackLogo('Google');
+      expect(offline, isNotNull);
+      expect(urls.where((u) => u.startsWith(fallbackIconBase)).length, 1);
+      again.dispose();
+    });
+    test('a name with no usable slug never leaves the device', () async {
+      final urls = <String>[];
+      final d = ServiceDirectory(
+        client: () => MockClient((r) async {
+          urls.add(r.url.toString());
+          if (r.url.toString() == directoryCatalogUrl) {
+            return http.Response(catalog, 200);
+          }
+          return okSvg(svg);
+        }),
+        store: MemStore(),
+        bundledText: noBundle,
+      );
+      await d.ensureLoaded();
+      final names = <String?>[null, '', '   ', '!!!', '\u202e'];
+      names.add(List.filled(61, 'a').join());
+      for (final name in names) {
+        expect(d.fallbackIcon(name), isNull, reason: '$name');
+        expect(await d.fallbackLogo(name), isNull, reason: '$name');
+      }
+      expect(urls.where((u) => u.startsWith(fallbackIconBase)), isEmpty);
+      d.dispose();
+    });
+  });
 }

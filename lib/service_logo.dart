@@ -66,7 +66,13 @@ final _serviceLogo = FutureProvider.autoDispose.family<LogoImage?, _LogoScope>((
   args,
 ) {
   final icon = ref.watch(_serviceIcon(args));
-  if (icon == null) return null;
+  if (icon == null) {
+    // No catalogue row for this name. The brand's own logo by exact name is
+    // still available, and the letter stays until it arrives or fails.
+    final cached = args.directory.cachedFallbackLogo(args.name);
+    if (cached != null) return cached;
+    return args.directory.fallbackLogo(args.name);
+  }
   final cached = args.directory.cachedLogo(icon);
   if (cached != null) return cached;
   return args.directory.logo(icon);
