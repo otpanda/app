@@ -24,6 +24,17 @@ A client that sends what the deployed API rejects breaks sign-in in the field; t
 2. **Confirm that API version is actually deployed to production, by probing production.** A merge to `main`, a tag, or a published API release is not proof: the API deploys only when its release workflow finishes. Probe a production endpoint for the new behavior. If production is behind, deploy the API first or hold the client release.
 3. **Verify both the candidate client and the previous supported client work against production.** Exercise the changed path on the candidate build against production, and check the previous supported client version still works against the same production. Both must pass before publishing.
 
+## Signing key changes
+
+A release signed with a different key than the previous one cannot be installed over it, so the installed acceptance cannot prove an in-place upgrade. `tool/release-android-identities.sh` accepts the retired signer only on the previous release, requires the pinned release signer on the candidate, and records `repair-out/signer-transition.txt` with `transition=yes|no`. When it says `yes`, `tool/verify-release-immediate-upgrade.sh` proves the cutover instead: the previous build is removed deliberately, the candidate installs fresh, its version name and code are checked, and it must start without the previous build's data.
+
+Two association files name this app's signing certificates. A key change must update both before a passkey sign-in works on the new build, and both keep the retired fingerprint beside the new one until the owner confirms he is signed in on the new key:
+
+- `https://otpanda.github.io/.well-known/assetlinks.json` — served from the repo `otpanda/otpanda.github.io`, and the one passkeys depend on: the passkey RP ID is `otpanda.github.io` (`lib/native/native_passkey.dart`). That repo deploys Pages only when a release is published there.
+- `https://otpanda-api.abrahammurciano.workers.dev/.well-known/assetlinks.json` — served by the API from `NATIVE_ASSET_FINGERPRINTS` in `wrangler.jsonc`, for app links.
+
+Remove the retired fingerprint from both only after the owner confirms he is signed in on a build signed with the new key.
+
 ## Temporary Mac runner policy
 
 Use **Desktop verification verdict** for PR readiness and **Desktop release verdict** for the desktop release outcome. The verdict can warn and pass only when Linux and Windows succeeded and the exact workflow attempt shows the Mac job was canceled without an assigned runner or any steps. This includes manual cancellation before assignment. Failure, post-assignment cancellation, and missing or ambiguous evidence do not pass. A warning does not supply a Mac package. No gate or publish job for the other platforms depends on Mac.
