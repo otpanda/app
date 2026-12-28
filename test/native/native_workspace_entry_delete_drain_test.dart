@@ -1088,7 +1088,8 @@ void main() {
     mount.onQueueUnreadable = () => surfaced++;
     mount.deleteRemote = (_) async => (status: 200, ok: true);
     // A record whose stored key is not its own entry id cannot be read back.
-    runtime.entryDeletes!.database.put('entryDelete', 'wrong-key', {
+    final deleteDb = runtime.entryDeletes!.database;
+    deleteDb.transaction(() => deleteDb.put('entryDelete', 'wrong-key', {
       'entryId': 'own',
       'incarnation': 'inc',
       'editedAtMs': 1,
@@ -1096,7 +1097,7 @@ void main() {
       'operationId': 'op',
       'restoreRequested': false,
       'refusals': 0,
-    });
+    }));
     expect(mount.queueUnreadable, isFalse);
     mount.nudge();
     await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -1108,7 +1109,7 @@ void main() {
       reason: 'the record is still there, unreadable, not deleted',
     );
     // Readable again: the next pass reads it and clears the state.
-    runtime.entryDeletes!.database.remove('entryDelete', 'wrong-key');
+    deleteDb.transaction(() => deleteDb.remove('entryDelete', 'wrong-key'));
     mount.nudge();
     await Future<void>.delayed(const Duration(milliseconds: 60));
     expect(mount.queueUnreadable, isFalse, reason: 'a readable queue clears it');
@@ -1123,7 +1124,8 @@ void main() {
     var surfaced = 0;
     mount.onQueueUnreadable = () => surfaced++;
     // A stored edit whose key is not its own entry/incarnation/field.
-    runtime.syncStore!.edits.database.put('edit', 'wrong-key', {
+    final editDb = runtime.syncStore!.edits.database;
+    editDb.transaction(() => editDb.put('edit', 'wrong-key', {
       'pending': true,
       'edit': {
         'owner': 'owner',
@@ -1135,7 +1137,7 @@ void main() {
         'device': 'A' * 43,
         'operation': 'op',
       },
-    });
+    }));
     expect(mount.queueUnreadable, isFalse);
     mount.nudge();
     await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -1148,7 +1150,7 @@ void main() {
     );
     expect(() => runtime.pendingChangeCountStrict, throwsFormatException,
         reason: 'and it still counts as pending work, so the retries continue');
-    runtime.syncStore!.edits.database.remove('edit', 'wrong-key');
+    editDb.transaction(() => editDb.remove('edit', 'wrong-key'));
     mount.nudge();
     await Future<void>.delayed(const Duration(milliseconds: 60));
     expect(mount.queueUnreadable, isFalse, reason: 'a readable journal clears it');
