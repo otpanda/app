@@ -29,6 +29,56 @@ class _BrowserReadTransport implements SessionTransport {
   Future<void> close() async {}
 }
 
+/// One live read of the five endpoints, returned as a workspace snapshot.
+///
+/// The offline snapshot is what Codes are drawn from, and a bootstrap cannot
+/// rebuild it: `BootstrapOwnedEntry` carries no label, account or service and
+/// shared entries are dropped at parse time. This read carries all of it, so a
+/// restore, a delete or a key added on another device reaches the snapshot
+/// without waiting for the next admission (app#723). Null when the read fails,
+/// when the workspace moved on, or when it answers for a different owner.
+Future<NativeWorkspaceSnapshot?> readLiveWorkspaceSnapshot(
+  BrowserSessionBridge bridge, {
+  required int Function() clock,
+  required String owner,
+  required String install,
+  required int epoch,
+  required bool Function() stillCurrent,
+}) async {
+  var open = true;
+  bool current() => open && stillCurrent();
+  if (!current()) return null;
+  final staged = CodeStore(_BrowserReadTransport(bridge, current));
+  try {
+    await staged
+        .load(clock, includePrivateInbox: true)
+        .timeout(const Duration(seconds: 8));
+    if (!current() || staged.ownerId != owner) return null;
+    final now = clock();
+    if (bridge is SessionContinuityBridge) {
+      staged.updateSessionExpiry(
+        (bridge as SessionContinuityBridge).accessExpiresAt,
+        now,
+      );
+    }
+    return NativeWorkspaceSnapshot(
+      ownerId: owner,
+      installId: install,
+      epoch: epoch,
+      savedAtMs: now,
+      entries: staged.entries,
+      codes: staged.visibleCodes(now),
+      sources: staged.sources,
+      unassigned: staged.visibleUnassigned(now),
+    );
+  } catch (_) {
+    // A failed or expired read must never replace the held snapshot.
+    return null;
+  } finally {
+    open = false;
+  }
+}
+
 /// No credentials or persistence. One bounded refresh reads five endpoints.
 /// A view owns resume/background events and the visible-code clock.
 class ReadWorkspaceController extends ChangeNotifier {

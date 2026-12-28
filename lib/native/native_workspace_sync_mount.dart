@@ -724,6 +724,117 @@ final class NativeWorkspaceSyncMount {
     }
   }
 
+  /// Re-reads the server's list now and rebuilds the offline snapshot from it.
+  ///
+  /// Codes come from that snapshot, so a change the server made - a restore, a
+  /// delete that took effect, a key added elsewhere - is invisible until the
+  /// snapshot is rebuilt. That used to happen only on the next admission, which
+  /// is why a restored entry stayed out of the list until the app was switched
+  /// away and back (app#723). Returns whether the snapshot was rebuilt.
+  ///
+  /// The live five-endpoint read is preferred: the bootstrap carries no entry
+  /// fields and drops shared entries, so it can refresh winners but can never add
+  /// or remove an entry. The bootstrap stays as the fallback.
+  Future<bool> refreshFromServer() async {
+    final store = _store;
+    if (store == null) return false;
+    final live = liveSnapshot;
+    if (live != null) {
+      final next = await live();
+      if (next != null && identical(_store, store)) {
+        _adoptLiveSnapshot(store, next);
+        return true;
+      }
+    }
+    final rebuilt = await _bootstrap(store);
+    if (rebuilt) {
+      runtime.invalidateDeleteProjection();
+      await runtime.refreshLocalCodes();
+    }
+    return rebuilt;
+  }
+
+  /// Puts a fresh live read in place of the held snapshot.
+  ///
+  /// Two things must survive the replacement: keys added offline that the server
+  /// does not know yet, and pending offline edits, which are projected over the
+  /// server copy exactly as they are on an admission. Queued deletes keep their
+  /// entry hidden through the delete projection, so a delete that has not been
+  /// confirmed does not flash back into the list.
+  void _adoptLiveSnapshot(DurableWorkspaceSyncStore store, NativeWorkspaceSnapshot next) {
+    try {
+      final pending = runtime.pendingAddIds;
+      final held = runtime.snapshot;
+      final entries = [
+        ...next.entries,
+        if (held != null)
+          for (final e in held.entries)
+            if (pending.contains(e.id) &&
+                !next.entries.any((n) => n.id == e.id))
+              e,
+      ];
+      final merged = NativeWorkspaceSnapshot(
+        ownerId: next.ownerId,
+        installId: next.installId,
+        epoch: next.epoch,
+        savedAtMs: next.savedAtMs,
+        entries: entries,
+        codes: next.codes,
+        sources: next.sources,
+        unassigned: next.unassigned,
+      );
+      final projected = store.project(merged);
+      store.commitProjection(projected.snapshot, projected.organization);
+      runtime.adoptLocalSnapshot(projected.snapshot);
+      runtime.invalidateDeleteProjection();
+      unawaited(runtime.refreshLocalCodes());
+    } catch (_) {
+      // A snapshot that cannot be adopted leaves the held one in place.
+    }
+  }
+
+  /// One live read of the server's five lists, as a workspace snapshot. Null in
+  /// builds without a workspace read.
+  Future<NativeWorkspaceSnapshot?> Function()? liveSnapshot;
+
+  /// Records a deletion the server confirmed: the entry leaves the stored
+  /// snapshot at once, then the snapshot is rebuilt from the server.
+  ///
+  /// The local drop comes first on purpose. The rebuild is a network read that
+  /// can fail, and until it succeeds the stored snapshot would still list the
+  /// entry, so Codes would show a key the server no longer has (app#723
+  /// review). This is the same step the offline drain takes when the server
+  /// confirms a queued delete.
+  Future<void> confirmEntryDeleted(String entryId) async {
+    forgetDeletedEntry(entryId);
+    await refreshFromServer();
+  }
+
+  /// Drops one entry from the local snapshot and the delete projection, with no
+  /// network. Safe when nothing is mounted.
+  ///
+  /// The stored row is not enough: Codes read the runtime's in-memory snapshot,
+  /// which is only replaced by an open or an adopt, and the projection can only
+  /// rewrite fields of the entries it already holds. So the reduced snapshot is
+  /// adopted here, or the entry comes straight back (app#724 review).
+  void forgetDeletedEntry(String entryId) {
+    try {
+      final store = runtime.syncStore;
+      if (store != null && store.forgetEntry(entryId)) {
+        final row = store.edits.database.read('snapshot', 'ui');
+        if (row != null) {
+          try {
+            runtime.adoptLocalSnapshot(NativeWorkspaceSnapshot.fromJson(row));
+          } catch (_) {
+            // The projection below still hides it; the next open re-reads the row.
+          }
+        }
+      }
+    } catch (_) {}
+    runtime.invalidateDeleteProjection();
+    unawaited(runtime.refreshLocalCodes());
+  }
+
   /// Restores an entry whose deletion is still queued on this device: the
   /// record is marked as a restore the owner asked for and the projection brings
   /// the entry back at once, with no network.
@@ -844,6 +955,11 @@ final class NativeWorkspaceSyncMount {
           }
         } else {
           deletes.clear(record.entryId);
+          // The server took the delete and nothing asks for the entry back. The
+          // stored snapshot still lists it and a rebuild can fail on a flaky
+          // link, so it is dropped here rather than left to reappear (app#723
+          // review). Not before the undo path: there the entry is coming back.
+          forgetDeletedEntry(record.entryId);
         }
         changed = true;
         continue;
@@ -1009,7 +1125,25 @@ final class NativeWorkspaceSyncMount {
     nudge();
   }
 
-  Future<bool> _bootstrap(DurableWorkspaceSyncStore store) async {
+  /// One bootstrap at a time. An admission and a realtime hint can both ask for
+  /// a rebuild at once; running them side by side let an older answer land after
+  /// a newer one (app#723 review). A caller that arrives while a read is in
+  /// flight shares that read instead of queueing a second one: the next hint,
+  /// resume or admission asks again, and queueing made every extra caller another
+  /// request against the upload gate in a retired workspace.
+  Future<bool> _bootstrap(DurableWorkspaceSyncStore store) {
+    final running = _bootstrapRun;
+    if (running != null) return running;
+    final next = _bootstrapOnce(store);
+    _bootstrapRun = next;
+    return next.whenComplete(() {
+      if (identical(_bootstrapRun, next)) _bootstrapRun = null;
+    });
+  }
+
+  Future<bool>? _bootstrapRun;
+
+  Future<bool> _bootstrapOnce(DurableWorkspaceSyncStore store) async {
     final allowed = _foregroundAuthority();
     final fetch = bootstrap;
     final outbox = runtime.organizationOutbox;

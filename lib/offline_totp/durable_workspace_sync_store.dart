@@ -161,6 +161,55 @@ final class DurableWorkspaceSyncStore
     );
   }
 
+  /// Drops one entry from the stored snapshot and its incarnation, after the
+  /// server confirmed the deletion. Codes for that entry go with it.
+  ///
+  /// The rebuild that follows a confirmed delete reads the server, and on a
+  /// flaky link that read fails; without this the entry stayed in the stored
+  /// snapshot and came back into Codes until the next admission (app#723
+  /// review). Returns whether the entry was there to drop.
+  bool forgetEntry(String entryId) {
+    final db = edits.database;
+    return db.transaction(() {
+      final row = db.read('snapshot', 'ui');
+      if (row == null) return false;
+      final NativeWorkspaceSnapshot stored;
+      try {
+        stored = NativeWorkspaceSnapshot.fromJson(row);
+      } catch (_) {
+        return false;
+      }
+      if (!stored.entries.any((e) => e.id == entryId)) return false;
+      db.put(
+        'snapshot',
+        'ui',
+        NativeWorkspaceSnapshot(
+          ownerId: stored.ownerId,
+          installId: stored.installId,
+          epoch: stored.epoch,
+          savedAtMs: stored.savedAtMs,
+          entries: stored.entries.where((e) => e.id != entryId),
+          codes: stored.codes.where((c) => c.entryId != entryId),
+          sources: stored.sources,
+          unassigned: stored.unassigned,
+        ).toJson(),
+      );
+      // The incarnation goes too, so a key made again later is never confused
+      // with the one that was deleted.
+      final bootstrap = db.read('syncState', 'bootstrap');
+      final incarnations = bootstrap?['incarnations'];
+      if (bootstrap != null &&
+          incarnations is Map &&
+          incarnations.containsKey(entryId)) {
+        db.put('syncState', 'bootstrap', {
+          ...bootstrap,
+          'incarnations': {...incarnations}..remove(entryId),
+        });
+      }
+      return true;
+    });
+  }
+
   /// Records the server-issued incarnations and merges owned-entry winners.
   /// Shared entries are not in [bootstrap] (dropped at parse time).
   void applyBootstrap(WorkspaceBootstrap bootstrap) {
