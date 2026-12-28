@@ -125,17 +125,19 @@ void main() {
   });
 
   test('a probe that says nothing moved reads the codes and nothing else', () async {
+    var now = 100;
     final bridge = VersionsBridge(
       (_) => versionsAnswer(all, const []),
     );
-    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
     expect(c.areaVersions, (entries: 3, organization: 4, sources: 5, account: 0),
         reason: 'the account area is not read here, so it is not advanced');
     bridge.paths.clear();
     bridge.asked.clear();
-    // A resume asks before it reads.
+    // A resume asks before it reads. The refresh gate is 15 s wide.
+    now += 15000;
     await c.refresh(probeAreas: true);
     expect(bridge.asked.single, (entries: 3, organization: 4, sources: 5, account: 0));
     expect(bridge.paths, isNot(contains('/v1/manage/entries')));
@@ -145,8 +147,9 @@ void main() {
   });
 
   test('a probe that says the entries moved reads them', () async {
+    var now = 100;
     final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
-    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
     bridge.paths.clear();
@@ -154,6 +157,7 @@ void main() {
       {...all, 'entries': 4},
       const ['entries', 'organization'],
     );
+    now += 15000;
     final areas = <Set<String>>[];
     c.onAreasChanged = (changed) async {
       areas.add(changed);
@@ -171,8 +175,9 @@ void main() {
   });
 
   test('a failed organization refetch leaves its version behind', () async {
+    var now = 100;
     final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
-    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
     bridge.versions = (_) => versionsAnswer(
@@ -184,18 +189,21 @@ void main() {
       attempts++;
       return const <String>{};
     };
+    now += 15000;
     await c.refresh(probeAreas: true);
     expect(attempts, 1);
     expect(c.areaVersions!.organization, all['organization'],
         reason: 'the refetch did not land, so the version must not advance');
     // The next probe therefore asks for it again rather than staying stale.
+    now += 15000;
     await c.refresh(probeAreas: true);
     expect(attempts, 2);
   });
 
   test('a sign-out forgets the versions, so the next probe reads everything', () async {
+    var now = 100;
     final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
-    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
     expect(c.areaVersions, isNotNull);
@@ -208,6 +216,7 @@ void main() {
     c.clear();
     expect(c.areaVersions, isNull);
     bridge.paths.clear();
+    now += 15000;
     await c.refresh(probeAreas: true);
     expect(bridge.asked.last, (entries: 0, organization: 0, sources: 0, account: 0));
     expect(bridge.paths, contains('/v1/manage/entries'),
