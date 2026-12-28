@@ -666,7 +666,11 @@ void main() {
         // The tap alone shows nothing: a setup with nothing to fetch must not
         // sit on a "Verifying" dialog forever.
         expect(find.byKey(dialog), findsNothing);
-        p.begin();
+        // The real order: the pull takes the request BEFORE it resets, then
+        // begins. A reset that swallowed the request would open nothing.
+        final expected = p.takeExpectation();
+        p.reset();
+        p.begin(expectedByUser: expected);
         p.listing(3);
         await t.pumpAndSettle();
         expect(find.byKey(dialog), findsOneWidget);
@@ -697,7 +701,9 @@ void main() {
         await Future<void>.delayed(Duration.zero);
       });
       await t.pumpAndSettle();
-      p.begin();
+      final expected = p.takeExpectation();
+      p.reset();
+      p.begin(expectedByUser: expected);
       p.downloading(2);
       await t.pumpAndSettle();
       expect(find.byKey(dialog), findsOneWidget);
@@ -722,7 +728,9 @@ void main() {
         await Future<void>.delayed(Duration.zero);
       });
       await t.pumpAndSettle();
-      // Nothing was announced (an empty vault, or nothing to fetch).
+      // Nothing was announced (an empty vault, or nothing to fetch): the pull
+      // takes the request and resets, and no dialog appears.
+      p.takeExpectation();
       p.reset();
       await t.pumpAndSettle();
       expect(find.byKey(dialog), findsNothing);

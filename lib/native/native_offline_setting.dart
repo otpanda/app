@@ -334,6 +334,9 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
           !enrollment.confirmed ||
           !enrollment.enabled ||
           enrollment.eraseUnknown) {
+        // The setup never started, so a request that was never consumed must
+        // not open a dialog later.
+        config.setupProgress?.clearExpectation();
         return;
       }
       // Enrollment is not proof that saved codes are already readable. Keep

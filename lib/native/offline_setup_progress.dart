@@ -73,12 +73,24 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   /// consumes it, so only a setup they asked for opens the dialog.
   void expectSetup() => _expected = true;
 
+  /// Hands the request to the run that is about to start. The pull takes it
+  /// BEFORE it resets the source, otherwise the reset would swallow it and the
+  /// dialog the user asked for would never open.
+  bool takeExpectation() {
+    final expected = _expected;
+    _expected = false;
+    return expected;
+  }
+
+  /// Drops a request that will never become a setup (the enrollment failed).
+  void clearExpectation() => _expected = false;
+
   /// True while the running setup is one the user asked for.
   bool get expectedByUser => _expectedByUser;
 
-  void begin() {
+  void begin({bool expectedByUser = false}) {
     _cancelRequested = false;
-    _expectedByUser = _expected;
+    _expectedByUser = expectedByUser;
     _expected = false;
     _set((phase: OfflineSetupPhase.verifying, codes: null, message: null));
   }

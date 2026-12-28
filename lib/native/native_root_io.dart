@@ -326,12 +326,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   /// True once this pull had something to do and announced it, so a pull with
   /// nothing to fetch never flashes a card or a dialog.
   bool _setupAnnounced = false;
+
+  /// The user's request for this pull, taken before the source is reset.
+  bool _setupExpected = false;
   void _setupStage(SeedSyncStage stage, int? codes) {
     final count = codes ?? 0;
     if (!_setupAnnounced) {
       if (count == 0 && stage != SeedSyncStage.saving) return;
       _setupAnnounced = true;
-      offlineSetupProgress.begin();
+      offlineSetupProgress.begin(expectedByUser: _setupExpected);
     }
     switch (stage) {
       case SeedSyncStage.listing:
@@ -352,6 +355,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       return;
     }
     _pulling = true;
+    // Take the user's request first: reset() would clear it, and then the
+    // dialog they asked for would never open.
+    _setupExpected = offlineSetupProgress.takeExpectation();
     if (!offlineSetupProgress.running) offlineSetupProgress.reset();
     _setupAnnounced = false;
     try {
