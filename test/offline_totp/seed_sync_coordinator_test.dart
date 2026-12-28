@@ -666,6 +666,13 @@ void main() {
     expect(res.entries.map((e) => e.state).toSet(), {
       SeedSyncEntryState.skipped,
     });
+    // A partial set was never published as whole, so the install must not claim
+    // to be ready: the tag waits for a run that completes.
+    expect([r.api.readyBegins, r.native.readyProofs, r.api.readyFinishes], [
+      0,
+      0,
+      0,
+    ]);
   });
 
   test('needed entry the snapshot does not list as supported is reported, not pulled', () async {
