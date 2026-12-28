@@ -39,23 +39,19 @@ OtpAccount parseOtpauthUri(String input) {
       // they describe is still perfectly usable. A duplicate of a parameter we
       // do use stays malformed, because two secrets or two periods are
       // ambiguous rather than merely extra.
-      if (params.containsKey(k)) {
+      // Counter-based codes are refused whatever the link claims and however the
+      // parameter is spelled: case and percent-encoding do not make it a vendor
+      // extra. Checked before the empty-value skip for the same reason.
+      if (k.toLowerCase() == 'counter') {
+        throw const OtpFormatException(OtpFormatError.unsupportedType);
+      }
+      // Everything else the format does not define is a vendor extension and is
+      // ignored, duplicates included; the code it accompanies is still usable.
+      if (!_standardParams.contains(k)) continue;
+      if (params.containsKey(k) || v.isEmpty) {
         throw const OtpFormatException(OtpFormatError.malformed);
       }
-      if (v.isEmpty) {
-        if (_standardParams.contains(k)) {
-          throw const OtpFormatException(OtpFormatError.malformed);
-        }
-        continue;
-      }
       params[k] = v;
-    }
-    // A counter parameter means the code is counter-based whatever the link
-    // claims, and a time-based code for it would simply be wrong. Refused as
-    // its own kind so the screen can say so, rather than ignored like a vendor
-    // extension.
-    if (params.containsKey('counter')) {
-      throw const OtpFormatException(OtpFormatError.unsupportedType);
     }
     final secret = params['secret'];
     if (secret == null) {

@@ -17,6 +17,11 @@ void main() {
     expect(account.issuer, 'Example');
     expect(account.digits, 6);
     expect(account.period, 30);
+    // A duplicate of a vendor extension is as harmless as one of it.
+    expect(
+      parseOtpauthUri('$base&issuer=Example&image=a&image=b').accountName,
+      'alice@example.test',
+    );
   });
 
   test('a duplicate of a parameter we use is still malformed', () {
@@ -37,6 +42,9 @@ void main() {
     // showing the generic import failure.
     for (final uri in [
       '$base&issuer=Example&counter=5',
+      '$base&issuer=Example&COUNTER=5',
+      '$base&issuer=Example&counter=',
+      '$base&issuer=Example&%63ounter=5',
       'otpauth://hotp/alice?secret=$secret&counter=1',
     ]) {
       expect(

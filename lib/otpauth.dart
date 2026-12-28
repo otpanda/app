@@ -25,6 +25,9 @@ enum OtpauthProblem {
   unsupportedDigits,
   unsupportedPeriod,
   unsupportedParameter,
+
+  /// A counter-based code: a kind OTPanda does not do, rather than a broken link.
+  unsupportedType,
   malformed,
 }
 
@@ -47,6 +50,7 @@ class OtpauthException implements Exception {
       'This code uses a digit count OTPanda does not support (6 or 8).',
     OtpauthProblem.unsupportedPeriod =>
       'This code uses a refresh period OTPanda does not support.',
+    OtpauthProblem.unsupportedType => "Counter-based codes aren't supported.",
     OtpauthProblem.unsupportedParameter => 'This QR code has extra settings OTPanda does not support yet, so it was not added.',
     OtpauthProblem.malformed => 'That QR code could not be read.',
   };
@@ -116,6 +120,16 @@ OtpauthImport parseOtpauth(String input) {
     final i = e.indexOf('=');
     if (i < 1) throw _bad;
     final k = _decode(e.substring(0, i)), v = _decode(e.substring(i + 1));
+    // Counter-based codes are refused whatever the link claims and however the
+    // parameter is spelled: case and percent-encoding do not turn it into a
+    // vendor extra. Checked before the empty-value skip for the same reason.
+    if (k.toLowerCase() == 'counter') {
+      throw const OtpauthException(OtpauthProblem.unsupportedType);
+    }
+    // Anything else the format does not define is a vendor extension - an icon
+    // address, a colour, a lock flag - and is ignored, duplicates included. The
+    // code it accompanies is still usable, and refusing it would cost someone
+    // the account over a field we never read.
     if (!const {
       'secret',
       'issuer',
@@ -123,7 +137,7 @@ OtpauthImport parseOtpauth(String input) {
       'digits',
       'period',
     }.contains(k)) {
-      throw const OtpauthException(OtpauthProblem.unsupportedParameter);
+      continue;
     }
     if (params.containsKey(k) || v.isEmpty) throw _bad;
     params[k] = v;
