@@ -539,9 +539,9 @@ final class SeedSyncCoordinator {
       entries: entries,
       unsupported: unsupported,
       tombstones: tombstones,
-      revision: revision!,
+      revision: revision,
       complete: complete,
-      deviceId: deviceId!,
+      deviceId: deviceId,
       maxBatch: maxBatch!,
     );
   }
