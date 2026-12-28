@@ -937,6 +937,38 @@ private fun handleChecks() {
                 check(r.custody.readCatalog("o").entries.size == 2)
                 check(r.custody.generate("o", "x1", 1, now / 1000).isNotEmpty()) // version 1 is still the live one
             }
+            // W16c. a staged pull: nothing visible until the commit, one save to publish, and a discard that leaves the live set exactly as it was
+            run {
+                val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
+                fun item(entry: String, v: Long, i: Int) = NativeSeedCustodyCore.ProvisionItem(entry, v, TotpCalculator.Algorithm.SHA1, 6, 30, seedOf(i).copyOf())
+                // Batch one: staged, so no code, no catalog entry, and the live set is still empty.
+                check(r.custody.provisionStage("o", ep, 9, 1, listOf(item("s1", 1, 0), item("s2", 1, 1))) == 2)
+                check(r.custody.readCatalog("o").entries.isEmpty()) { "a staged entry must not be in the catalog" }
+                // Batch two joins the same snapshot, then one commit publishes both.
+                check(r.custody.provisionStage("o", ep, 9, 1, listOf(item("s3", 1, 2))) == 1)
+                check(r.custody.readCatalog("o").entries.isEmpty())
+                check(r.custody.commitStage("o", ep, 9, 1) == 3)
+                check(r.custody.readCatalog("o").entries.map { it.entry }.sorted() == listOf("s1", "s2", "s3"))
+                check(r.custody.generate("o", "s1", 1, now / 1000).isNotEmpty())
+                // A batch or a commit for another snapshot is refused, so a pull from a moved snapshot can never be mixed in.
+                check(r.custody.provisionStage("o", ep, 10, 1, listOf(item("s4", 1, 3))) == 1)
+                check(try { r.custody.provisionStage("o", ep, 11, 1, listOf(item("s5", 1, 4))); false } catch (_: CustodyFailure) { true })
+                check(try { r.custody.commitStage("o", ep, 11, 1); false } catch (_: CustodyFailure) { true })
+                check(r.custody.readCatalog("o").entries.none { it.entry == "s4" }) { "a refused commit published nothing" }
+                // Discard drops the staged pull and its keys, and leaves the live set untouched.
+                check(r.custody.discardStage("o"))
+                check(r.custody.readCatalog("o").entries.map { it.entry }.sorted() == listOf("s1", "s2", "s3"))
+                check(!r.custody.discardStage("o")) { "nothing staged: no-op" }
+                // A staged pull does not survive an erase: it can never commit after the epoch moves.
+                check(r.custody.provisionStage("o", ep, 12, 1, listOf(item("s6", 1, 5))) == 1)
+                val cleared = r.custody.clearOwner("o", ep)
+                check(cleared.purged && r.custody.readCatalog("o").entries.isEmpty())
+                check(!r.custody.discardStage("o")) { "the erase dropped the staged pull" }
+                // Interrupted stage: the live set is what it was, and the staged keys are swept as orphans rather than kept.
+                check(r.custody.provisionStage("o", r.custody.readOwnerState("o").epoch, 13, 1, listOf(item("s7", 1, 6))) == 1)
+                check(r.custody.readCatalog("o").entries.isEmpty())
+                check(r.custody.sweepOrphans().isEmpty()) { "staged aliases are referenced, never orphans" }
+            }
             // W16b. two active owners and a lost id: Ensure is MISMATCH until BOTH are erased; erasing one leaves the other untouched; erasing the last lets Ensure and enroll work
             run {
                 class Mem2(var text: String? = null) : InstallIdStore {

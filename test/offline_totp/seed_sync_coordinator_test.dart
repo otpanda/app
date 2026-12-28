@@ -572,6 +572,24 @@ void main() {
     expect(r.api.readyBegins, 0);
   });
 
+  test('a cancel after the last batch is not followed by a publish', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b', 'c'];
+    r.api.snapshot = snap([
+      for (final i in 'abc'.split('')) se(i, 3),
+    ], maxBatch: 2);
+    // The user cancels while the last batch is in flight: the check before the
+    // commit is the last thing between them, so nothing is published.
+    r.api.onCall = (op) {
+      if (op == 'batch-finish' && r.api.requested.length == 2) r.signedIn = false;
+    };
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.notCurrent);
+    expect(r.native.commits, 0);
+    expect(r.native.discards, 2);
+    expect(r.api.readyBegins, 0);
+  });
+
   test('a stale batch drops the staged pull instead of publishing part of it', () async {
     final r = Rig();
     r.custody.need = ['a', 'b', 'c'];
