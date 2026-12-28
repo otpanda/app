@@ -185,15 +185,16 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > "$RUNNER_TEMP/expected-cert.der"
           python3 control/tool/diagnostic-apk/check_pinned_cert.py --pin control/tool/diagnostic-apk/release-signer.sha256 --der "$RUNNER_TEMP/expected-cert.der"
+          # Judge the manifest before the keystore is used: package, version and
+          # a non-debuggable, non-test-only build, from main's own checker.
+          python3 control/tool/diagnostic-apk/check_apk.py --aapt "$bt/aapt" \
+            --apk unsigned/diagnostic-unsigned.apk --name "$VERSION_NAME" --code "$VERSION_CODE"
           mkdir -p dist
           "$bt/zipalign" -f -P 16 4 unsigned/diagnostic-unsigned.apk "$RUNNER_TEMP/aligned.apk"
           "$bt/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out "dist/$ASSET" "$RUNNER_TEMP/aligned.apk"
           python3 control/tool/diagnostic-apk/check_pinned_cert.py --pin control/tool/diagnostic-apk/release-signer.sha256 --apk "dist/$ASSET" --apksigner "$bt/apksigner"
-          badging=$("$bt/aapt" dump badging "dist/$ASSET")
-          grep -F "versionCode='$VERSION_CODE'" <<<"$badging" >/dev/null
-          grep -F "versionName='$VERSION_NAME'" <<<"$badging" >/dev/null
           ( cd dist && sha256sum "$ASSET" > "$ASSET.sha256" )
           {
             echo "### Diagnostic build"
