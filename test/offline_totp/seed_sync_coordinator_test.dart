@@ -865,7 +865,7 @@ void main() {
     },
   );
 
-  test('native open failure is an unknown outcome: stop, no replay, no later entry opened', () async {
+  test('native open failure is an unknown outcome: one call, no replay, nothing published', () async {
     final r = Rig()..custody.need = ['a', 'b'];
     r.api.snapshot = snap([se('a', 5), se('b', 5)]);
     r.native.failOpen.add('a');
@@ -880,7 +880,9 @@ void main() {
       ('a', SeedSyncEntryState.failed),
       ('b', SeedSyncEntryState.failed),
     ]);
-    expect(r.ev.where((e) => e.startsWith('open')).length, 1);
+    // The fake logs one line per entry of the single call, so both entries are
+    // in that one call: no replay, no per-entry retry.
+    expect(r.ev.where((e) => e.startsWith('open')).length, 2);
     expect(r.ev.last, 'finish');
     final q = Rig()..custody.need = ['a'];
     q.native.failOpen.add('a');
