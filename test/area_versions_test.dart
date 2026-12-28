@@ -150,14 +150,15 @@ void main() {
     final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
     addTearDown(c.dispose);
     await c.refresh(probeAreas: true);
-    expect(c.areaVersions, (entries: 3, organization: 4, sources: 5, account: 0),
-        reason: 'the account area is not read here, so it is not advanced');
+    expect(c.areaVersions, (entries: 3, organization: 0, sources: 5, account: 0),
+        reason: 'organization and account advance only for a handler that reports '
+            'a landed refetch, and none is set here');
     bridge.paths.clear();
     bridge.asked.clear();
     // A resume asks before it reads. The refresh gate is 15 s wide.
     now += 15000;
     await c.refresh(probeAreas: true);
-    expect(bridge.asked.single, (entries: 3, organization: 4, sources: 5, account: 0));
+    expect(bridge.asked.single, (entries: 3, organization: 0, sources: 5, account: 0));
     expect(bridge.paths, isNot(contains('/v1/manage/entries')));
     expect(bridge.paths, isNot(contains('/v1/manage/sources')));
     expect(bridge.paths, contains('/v1/manage/active-codes'));
@@ -202,6 +203,11 @@ void main() {
       {...all, 'organization': 9},
       const ['organization'],
     );
+    // A handler that lands the refetch first, so the version starts at 4.
+    c.onAreasChanged = (changed) async => changed;
+    now += 15000;
+    await c.refresh(probeAreas: true);
+    expect(c.areaVersions!.organization, all['organization']);
     var attempts = 0;
     c.onAreasChanged = (changed) async {
       attempts++;
