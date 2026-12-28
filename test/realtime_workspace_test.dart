@@ -94,7 +94,8 @@ void main() {
     final b = Bridge();
     final c = ReadWorkspaceController(bridge: b, clock: () => now);
     final reads = <LiveWorkspaceRead>[];
-    c.captureLocalRemovals = () => 3;
+    c.captureWorkspaceStamp = () =>
+        (removals: 3, installId: 'A' * 43, epoch: 0);
     c.publishSnapshot = reads.add;
     await c.refresh();
     expect(reads, hasLength(1));

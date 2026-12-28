@@ -99,9 +99,11 @@ class ReadWorkspaceController extends ChangeNotifier {
   int _epoch = 0, _nextRefreshAt = 0;
   void Function()? _unsubscribeRealtime;
 
-  /// How many entries the offline workspace dropped after a confirmed delete,
-  /// read before a refresh so a read that began before one can be discarded.
-  int Function()? captureLocalRemovals;
+  /// The workspace scope and its count of entries dropped after a confirmed
+  /// delete, read before a refresh so a read that began before one - or before
+  /// the workspace was admitted again - can be discarded.
+  ({int removals, String installId, int epoch})? Function()?
+  captureWorkspaceStamp;
 
   /// Hands the freshly read list to the offline snapshot. Codes are drawn from
   /// that snapshot, so this is what makes one realtime hint cost one read
@@ -780,21 +782,26 @@ class ReadWorkspaceController extends ChangeNotifier {
 
   /// Hands this read to the offline snapshot, unless the caller has no use for
   /// it. Never throws into the refresh.
-  void _publishSnapshot(CodeStore staged, int removals) {
+  void _publishSnapshot(
+    CodeStore staged,
+    ({int removals, String installId, int epoch})? stamp,
+  ) {
     final publish = publishSnapshot;
-    if (publish == null || !signedIn) return;
+    if (publish == null || stamp == null || !signedIn) return;
     final owner = staged.ownerId;
     if (owner == null) return;
     try {
       final now = clock();
       publish((
         ownerId: owner,
+        installId: stamp.installId,
+        epoch: stamp.epoch,
         savedAtMs: now,
         entries: staged.entries,
         codes: staged.visibleCodes(now),
         sources: staged.sources,
         unassigned: staged.visibleUnassigned(now),
-        removals: removals,
+        removals: stamp.removals,
       ));
     } catch (_) {
       // A read that cannot be handed over changes nothing here.
@@ -815,12 +822,12 @@ class ReadWorkspaceController extends ChangeNotifier {
     final staged = CodeStore(
       _BrowserReadTransport(bridge, () => !_disposed && epoch == _epoch),
     );
-    final removals = captureLocalRemovals?.call() ?? 0;
+    final stamp = captureWorkspaceStamp?.call();
     _notify();
     try {
       await staged.load(clock, includePrivateInbox: true);
       if (_disposed || epoch != _epoch) return;
-      _publishSnapshot(staged, removals);
+      _publishSnapshot(staged, stamp);
       List<UnassignedContext> reviews = const [];
       try {
         final response = await bridge.read('/v1/manage/unassigned-context');

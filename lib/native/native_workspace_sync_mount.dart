@@ -861,13 +861,21 @@ final class NativeWorkspaceSyncMount {
     final store = runtime.syncStore;
     final held = runtime.snapshot;
     if (store == null || held == null) return;
-    if (held.ownerId != read.ownerId || read.removals != _localRemovals) return;
+    // The whole scope, not only the owner: the same owner admitted again (a sign
+    // out and back in, or a rotated key) is a different workspace, and a read
+    // taken before that must not be adopted into the new one.
+    if (held.ownerId != read.ownerId ||
+        held.installId != read.installId ||
+        held.epoch != read.epoch ||
+        read.removals != _localRemovals) {
+      return;
+    }
     _adoptLiveSnapshot(
       store,
       NativeWorkspaceSnapshot(
         ownerId: read.ownerId,
-        installId: held.installId,
-        epoch: held.epoch,
+        installId: read.installId,
+        epoch: read.epoch,
         savedAtMs: read.savedAtMs,
         entries: read.entries,
         codes: read.codes,
