@@ -965,7 +965,9 @@ private fun handleChecks() {
                 check(cleared.purged && r.custody.readCatalog("o").entries.isEmpty())
                 check(!r.custody.discardStage("o")) { "the erase dropped the staged pull" }
                 // Interrupted stage: the live set is what it was, and the staged keys are swept as orphans rather than kept.
-                check(r.custody.provisionStage("o", r.custody.readOwnerState("o").epoch, 13, 1, listOf(item("s7", 1, 6))) == 1)
+                val ep2 = r.custody.readOwnerState("o").epoch
+                r.custody.enableOwner("o", ep2)
+                check(r.custody.provisionStage("o", ep2, 13, 1, listOf(item("s7", 1, 6))) == 1)
                 check(r.custody.readCatalog("o").entries.isEmpty())
                 check(r.custody.sweepOrphans().isEmpty()) { "staged aliases are referenced, never orphans" }
             }

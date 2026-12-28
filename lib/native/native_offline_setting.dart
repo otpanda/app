@@ -596,6 +596,7 @@ class _OfflineSetupDialog extends ConsumerWidget {
       _ => false,
     };
     final codes = state.codes;
+    final total = state.total;
     final (title, body) = switch (state.phase) {
       OfflineSetupPhase.idle ||
       OfflineSetupPhase.verifying => (
