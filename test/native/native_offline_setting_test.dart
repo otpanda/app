@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/app_theme.dart' show buildOtpandaTheme;
 import 'package:otpanda_client/native/native_offline_enrollment.dart';
 import 'package:otpanda_client/native/native_offline_setting.dart';
+import 'package:otpanda_client/native/offline_setup_progress.dart';
 import 'package:otpanda_client/offline_totp/seed_enrollment_coordinator.dart';
 import 'package:otpanda_client/offline_totp/seed_sync_channel.dart';
 import 'package:otpanda_client/settings_hub.dart' show settingsCard;
@@ -631,5 +632,114 @@ void main() {
     expect(c.confirmed, isTrue);
     expect(switchValue(t), isTrue);
     expect(erased, isEmpty);
+  });
+
+  group('setup progress', () {
+    Future<void> pumpProgress(
+      WidgetTester t,
+      NativeOfflineEnrollment c,
+      OfflineSetupProgressSource p,
+    ) => t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NativeOfflineSetting(enrollment: c, setupProgress: p),
+        ),
+      ),
+    );
+    const spinner = Key('offline-setting-progress');
+    const dialog = Key('offline-setup-dialog');
+
+    testWidgets(
+      'a running setup shows the spinner and opens the dialog on the first stage',
+      (t) async {
+        final c = make()..bindOwner('owner');
+        final p = OfflineSetupProgressSource();
+        addTearDown(c.dispose);
+        addTearDown(p.dispose);
+        await pumpProgress(t, c, p);
+        expect(find.byKey(spinner), findsNothing);
+        await t.runAsync(() async {
+          await t.tap(toggle);
+          await Future<void>.delayed(Duration.zero);
+        });
+        await t.pumpAndSettle();
+        // The tap alone shows nothing: a setup with nothing to fetch must not
+        // sit on a "Verifying" dialog forever.
+        expect(find.byKey(dialog), findsNothing);
+        // The real order: the pull takes the request BEFORE it resets, then
+        // begins. A reset that swallowed the request would open nothing.
+        final expected = p.takeExpectation();
+        p.reset();
+        p.begin(expectedByUser: expected);
+        p.listing(3);
+        // A running setup spins, so this frame never settles: pump the route in.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        expect(find.byKey(dialog), findsOneWidget);
+        expect(find.textContaining('3 codes'), findsOneWidget);
+        // Closing the dialog leaves the setup running.
+        Navigator.of(t.element(find.byKey(dialog))).pop();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        expect(find.byKey(dialog), findsNothing);
+        expect(p.cancelRequested, isFalse);
+        expect(p.running, isTrue);
+        expect(find.byKey(spinner), findsOneWidget);
+        p.finish();
+        await t.pumpAndSettle();
+        expect(find.byKey(spinner), findsNothing);
+      },
+    );
+
+    testWidgets('cancel in the dialog is the only thing that stops the setup', (
+      t,
+    ) async {
+      final c = make()..bindOwner('owner');
+      final p = OfflineSetupProgressSource();
+      addTearDown(c.dispose);
+      addTearDown(p.dispose);
+      await pumpProgress(t, c, p);
+      await t.runAsync(() async {
+        await t.tap(toggle);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await t.pumpAndSettle();
+      final expected = p.takeExpectation();
+      p.reset();
+      p.begin(expectedByUser: expected);
+      p.downloading(2);
+      // The dialog's spinner keeps the tree moving; pump it in by hand.
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(dialog), findsOneWidget);
+      await t.tap(find.byKey(const Key('offline-setup-cancel')));
+      await t.pumpAndSettle();
+      expect(p.cancelRequested, isTrue);
+      expect(p.state.phase, OfflineSetupPhase.cancelled);
+      expect(find.byKey(dialog), findsNothing);
+      expect(find.byKey(spinner), findsNothing);
+    });
+
+    testWidgets('a setup that never announced leaves no dialog behind', (
+      t,
+    ) async {
+      final c = make()..bindOwner('owner');
+      final p = OfflineSetupProgressSource();
+      addTearDown(c.dispose);
+      addTearDown(p.dispose);
+      await pumpProgress(t, c, p);
+      await t.runAsync(() async {
+        await t.tap(toggle);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await t.pumpAndSettle();
+      // Nothing was announced (an empty vault, or nothing to fetch): the pull
+      // takes the request and resets, and no dialog appears.
+      p.takeExpectation();
+      p.reset();
+      await t.pumpAndSettle();
+      expect(find.byKey(dialog), findsNothing);
+      expect(find.byKey(spinner), findsNothing);
+    });
   });
 }

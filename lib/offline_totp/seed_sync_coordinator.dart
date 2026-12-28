@@ -292,17 +292,23 @@ final class _Stop implements Exception {
   final SeedSyncOutcome outcome;
 }
 
+/// Where a run is, for a surface that shows its progress. A report is a hint,
+/// never authority: the run's own checks still decide everything.
+enum SeedSyncStage { listing, downloading, saving }
+
 final class SeedSyncCoordinator {
   SeedSyncCoordinator({
     required this._api,
     required this._native,
     required this._custody,
     required this._current,
-  });
+    void Function(SeedSyncStage stage, int? codes)? onStage,
+  }) : _stage = onStage;
   final SeedSyncPullApi _api;
   final SeedSyncNative _native;
   final NativeSeedCustody _custody;
   final SeedSyncCurrent _current;
+  final void Function(SeedSyncStage stage, int? codes)? _stage;
 
   Future<SeedSyncResult>? _running;
   SeedSyncScope? _runningScope;
@@ -445,6 +451,9 @@ final class SeedSyncCoordinator {
       );
       final deviceId = challenge.deviceId;
       revision = snapshot.revision;
+      // How many codes the server listed is the only honest count a one-request
+      // pull can show; it is known here, before anything is opened.
+      _stage?.call(SeedSyncStage.listing, snapshot.entries.length);
 
       // 2. Apply to custody before any pull.
       await _check(scope, pinned);
@@ -532,6 +541,7 @@ final class SeedSyncCoordinator {
         }
         stopped = SeedSyncOutcome.serverMalformed;
       } else if (pull.isNotEmpty) {
+        _stage?.call(SeedSyncStage.downloading, pull.length);
         stopped = await _batch(scope, pinned, deviceId, pull, entries);
       }
       if (stopped != null) {
@@ -708,6 +718,7 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.unknownOutcome);
       }
       await _check(scope, pinned);
+      _stage?.call(SeedSyncStage.saving, want.length);
       final batch = await _server(
         () => _api.batchFinish(challenge: challenge, signature: signature),
       );

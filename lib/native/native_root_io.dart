@@ -34,6 +34,7 @@ import '../offline_totp/seed_disable_reporter.dart';
 import '../offline_totp/seed_sync_coordinator.dart';
 import '../offline_totp/seed_sync_http.dart';
 import 'native_offline_setting.dart';
+import 'offline_setup_progress.dart';
 import '../offline_totp/seed_sync_channel.dart';
 import '../offline_totp/seed_enrollment_coordinator.dart';
 import '../offline_totp/seed_enrollment_http.dart';
@@ -315,7 +316,36 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _offlineReportAcknowledged,
   ]);
   late final SeedSyncCoordinator offlinePull;
+
+  /// One setup's progress, shared by the settings row, the setup dialog and the
+  /// Codes page card. Announced only once a run has something to do, so a pull
+  /// with nothing to fetch never flashes a card.
+  final offlineSetupProgress = OfflineSetupProgressSource();
   bool _pulling = false;
+
+  /// True once this pull had something to do and announced it, so a pull with
+  /// nothing to fetch never flashes a card or a dialog.
+  bool _setupAnnounced = false;
+
+  /// The user's request for this pull, taken before the source is reset.
+  bool _setupExpected = false;
+  void _setupStage(SeedSyncStage stage, int? codes) {
+    final count = codes ?? 0;
+    if (!_setupAnnounced) {
+      if (count == 0 && stage != SeedSyncStage.saving) return;
+      _setupAnnounced = true;
+      offlineSetupProgress.begin(expectedByUser: _setupExpected);
+    }
+    switch (stage) {
+      case SeedSyncStage.listing:
+        offlineSetupProgress.listing(count);
+      case SeedSyncStage.downloading:
+        offlineSetupProgress.downloading(count);
+      case SeedSyncStage.saving:
+        offlineSetupProgress.saving(count);
+    }
+  }
+
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope;
     if (_pulling ||
@@ -325,8 +355,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       return;
     }
     _pulling = true;
+    // Take the user's request first: reset() would clear it, and then the
+    // dialog they asked for would never open.
+    _setupExpected = offlineSetupProgress.takeExpectation();
+    if (!offlineSetupProgress.running) offlineSetupProgress.reset();
+    _setupAnnounced = false;
     try {
-      await offlinePull.sync(
+      final result = await offlinePull.sync(
         SeedSyncScope(
           owner: scope.owner,
           installId: scope.install,
@@ -334,6 +369,21 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           deviceId: controller.session?.deviceId,
         ),
       );
+      if (_setupAnnounced) {
+        // The outcome decides first: a cancel that landed after the last
+        // between-steps check (or during the publish) did not stop anything, so
+        // it must not claim that nothing was saved.
+        if (result.outcome == SeedSyncOutcome.synced ||
+            result.outcome == SeedSyncOutcome.emptyOwner) {
+          offlineSetupProgress.finish();
+        } else if (offlineSetupProgress.cancelRequested) {
+          offlineSetupProgress.cancel();
+        } else {
+          offlineSetupProgress.fail(
+            'Offline setup did not finish. Try again when connected.',
+          );
+        }
+      }
       await offlineRuntime.refreshLocalCodes();
     } finally {
       _pulling = false;
@@ -1714,6 +1764,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final passkeys = AndroidPasskeySource();
   late final _rootPresentation = ProviderContainer(
     overrides: [
+      offlineSetupSource.overrideWithValue(offlineSetupProgress),
       _androidRouteSource.overrideWithValue((
         changes: Listenable.merge([
           controller,
@@ -2035,7 +2086,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       api: SeedSyncHttp(post: bridge.seedPullPost),
       native: SeedSyncNativeAdapter(seedNative),
       custody: AndroidSeedCustody(),
-      current: _currentOfflineOwner,
+      onStage: _setupStage,
+      // Cancel is the user's stop: the run's own between-steps check sees it
+      // and ends before the atomic publish, so nothing partial is left behind.
+      current: (owner) async =>
+          !offlineSetupProgress.cancelRequested &&
+          await _currentOfflineOwner(owner),
     );
     offlineEnrollment.addListener(_offlineEnrollmentChanged);
     workspace.addListener(_workspaceChanged);
@@ -2741,9 +2797,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 },
                 cachedOrganizationChanges: offlineRuntime,
                 offlineReadiness: workspace.offlineReadiness,
+                offlineSetupProgress: offlineSetupProgress,
+                requestOfflinePull: () => unawaited(_pullOfflineCodes()),
                 // Positive-only tag: real local generation, never a catalog
                 // row, an enrollment or a server session flag.
-                offlineCodesGenerated: workspace.offlineGeneratedReadiness,
                 organizationRollbacks: _organizationRollbacks,
                 queueUnreadable: _queueUnreadable,
                 captureWorkspaceStamp: () {
@@ -2832,6 +2889,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   readinessIdentity: _offlineSettingScope,
                   enrollment: offlineEnrollment,
                   affordances: _offlineAffordances,
+                  setupProgress: offlineSetupProgress,
                   captureDisable: _captureOfflineDisable,
                   readiness: _readOfflineSetting,
                   readinessChanges: _offlineSettingChanges,
