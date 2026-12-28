@@ -34,6 +34,7 @@ import '../offline_totp/seed_disable_reporter.dart';
 import '../offline_totp/seed_sync_coordinator.dart';
 import '../offline_totp/seed_sync_http.dart';
 import 'native_offline_setting.dart';
+import 'offline_setup_progress.dart';
 import '../offline_totp/seed_sync_channel.dart';
 import '../offline_totp/seed_enrollment_coordinator.dart';
 import '../offline_totp/seed_enrollment_http.dart';
@@ -315,7 +316,33 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _offlineReportAcknowledged,
   ]);
   late final SeedSyncCoordinator offlinePull;
+
+  /// One setup's progress, shared by the settings row, the setup dialog and the
+  /// Codes page card. Announced only once a run has something to do, so a pull
+  /// with nothing to fetch never flashes a card.
+  final offlineSetupProgress = OfflineSetupProgressSource();
   bool _pulling = false;
+
+  /// True once this pull had something to do and announced it, so a pull with
+  /// nothing to fetch never flashes a card or a dialog.
+  bool _setupAnnounced = false;
+  void _setupStage(SeedSyncStage stage, int? codes) {
+    final count = codes ?? 0;
+    if (!_setupAnnounced) {
+      if (count == 0 && stage != SeedSyncStage.saving) return;
+      _setupAnnounced = true;
+      offlineSetupProgress.begin();
+    }
+    switch (stage) {
+      case SeedSyncStage.listing:
+        offlineSetupProgress.listing(count);
+      case SeedSyncStage.downloading:
+        offlineSetupProgress.downloading(count);
+      case SeedSyncStage.saving:
+        offlineSetupProgress.saving(count);
+    }
+  }
+
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope;
     if (_pulling ||
@@ -325,8 +352,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       return;
     }
     _pulling = true;
+    if (!offlineSetupProgress.running) offlineSetupProgress.reset();
+    _setupAnnounced = false;
     try {
-      await offlinePull.sync(
+      final result = await offlinePull.sync(
         SeedSyncScope(
           owner: scope.owner,
           installId: scope.install,
@@ -334,6 +363,18 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           deviceId: controller.session?.deviceId,
         ),
       );
+      if (_setupAnnounced) {
+        if (offlineSetupProgress.cancelRequested) {
+          offlineSetupProgress.cancel();
+        } else if (result.outcome == SeedSyncOutcome.synced ||
+            result.outcome == SeedSyncOutcome.emptyOwner) {
+          offlineSetupProgress.finish();
+        } else {
+          offlineSetupProgress.fail(
+            'Offline setup did not finish. Try again when connected.',
+          );
+        }
+      }
       await offlineRuntime.refreshLocalCodes();
     } finally {
       _pulling = false;
@@ -1714,6 +1755,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   final passkeys = AndroidPasskeySource();
   late final _rootPresentation = ProviderContainer(
     overrides: [
+      offlineSetupSource.overrideWithValue(offlineSetupProgress),
       _androidRouteSource.overrideWithValue((
         changes: Listenable.merge([
           controller,
@@ -2035,7 +2077,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       api: SeedSyncHttp(post: bridge.seedPullPost),
       native: SeedSyncNativeAdapter(seedNative),
       custody: AndroidSeedCustody(),
-      current: _currentOfflineOwner,
+      onStage: _setupStage,
+      // Cancel is the user's stop: the run's own between-steps check sees it
+      // and ends before the atomic publish, so nothing partial is left behind.
+      current: (owner) async =>
+          !offlineSetupProgress.cancelRequested &&
+          await _currentOfflineOwner(owner),
     );
     offlineEnrollment.addListener(_offlineEnrollmentChanged);
     workspace.addListener(_workspaceChanged);
@@ -2832,6 +2879,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   readinessIdentity: _offlineSettingScope,
                   enrollment: offlineEnrollment,
                   affordances: _offlineAffordances,
+                  setupProgress: offlineSetupProgress,
                   captureDisable: _captureOfflineDisable,
                   readiness: _readOfflineSetting,
                   readinessChanges: _offlineSettingChanges,
