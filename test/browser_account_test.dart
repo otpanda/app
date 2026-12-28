@@ -2641,7 +2641,7 @@ void main() {
             workspaceEnabled: true,
             clock: () => 100000,
             offlineReadiness: (_) => Future.value(false),
-            requestOfflineSetup: () => requested++,
+            requestOfflinePull: () => requested++,
           ),
         ),
       );
@@ -2650,6 +2650,21 @@ void main() {
       // putting that claim next to a server that may say the opposite.
       expect(requested, 1);
       expect(find.byKey(const Key('offline-not-ready')), findsNothing);
+      // A rebuild keeps the answer: one request per mount, not one per frame.
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(
+        MaterialApp(
+          home: BrowserAccountPage(
+            bridge: bridge,
+            workspaceEnabled: true,
+            clock: () => 100000,
+            offlineReadiness: (_) => Future.value(false),
+            requestOfflinePull: () => requested++,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(requested, 2, reason: 'a fresh mount may ask once more');
     },
   );
 

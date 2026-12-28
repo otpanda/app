@@ -200,11 +200,14 @@ class BrowserAccountPage extends StatefulWidget {
   /// ready with no sign of the work in flight.
   final OfflineSetupProgressSource? offlineSetupProgress;
 
-  /// Asks the controller to run an offline setup again. The Codes page calls it
-  /// instead of leaving a "not ready" notice on screen next to a server that
-  /// says the device works offline: the two cannot both be right, and a fresh
-  /// setup is what settles which one is.
-  final VoidCallback? requestOfflineSetup;
+  /// Asks the controller to run an offline pull again. It must only ever reach
+  /// the pull, never `enrollment.setUp`: the page may not re-enable offline
+  /// codes or ask for a passkey on its own.
+  ///
+  /// The Codes page calls it instead of leaving a "not ready" notice on screen
+  /// next to a server that says the device works offline: the two cannot both
+  /// be right, and a fresh pull is what settles which one is.
+  final VoidCallback? requestOfflinePull;
 
   /// Positive-only proof for the "Works offline" tag: real local generation
   /// for this device, never a catalog row or a server session flag.
@@ -267,7 +270,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.organizationAdmission,
     this.offlineReadiness,
     this.offlineSetupProgress,
-    this.requestOfflineSetup,
+    this.requestOfflinePull,
     this.initialCodesFrequency,
     this.pendingSignIns,
     this.statusRefreshListenable,
@@ -994,7 +997,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   /// One automatic setup request per mount; a setup that finds nothing to do
   /// must not loop.
-  bool _offlineSetupRequested = false;
+  bool _offlinePullRequested = false;
 
   bool get _offlineCodesDefinitelyNotReady =>
       widget.offlineReadiness != null &&
@@ -1052,9 +1055,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       // The server may still say this device works offline. Rather than show a
       // claim that can contradict it, ask for a setup: if the local set really
       // is incomplete the pull fills it, and the card above shows the progress.
-      final request = widget.requestOfflineSetup;
-      if (request != null && !_offlineSetupRequested) {
-        _offlineSetupRequested = true;
+      final request = widget.requestOfflinePull;
+      if (request != null && !_offlinePullRequested) {
+        _offlinePullRequested = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) request();
         });
