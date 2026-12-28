@@ -52,6 +52,48 @@ void main() {
     expect(restored.single.stamp.operationId, 'op-1');
   });
 
+  // app#722 review: the run of refusals lives on the record, so a restart
+  // cannot turn a run into a single reply and drop an intent the server might
+  // still accept.
+  test('the refusal run is counted on the record and survives a reopen', () {
+    final deletes = DurableEntryDeletes(db);
+    deletes.queue(
+      entryId: 'entry',
+      incarnation: 'inc-1',
+      stamp: stamp(42, 'op-1'),
+    );
+    expect(deletes.forEntry('entry')!.refusals, 0);
+    expect(deletes.countRefusal('entry'), 1);
+    expect(deletes.countRefusal('entry'), 2);
+    db.close();
+    db = open();
+    final reopened = DurableEntryDeletes(db);
+    expect(reopened.forEntry('entry')!.refusals, 2);
+    expect(reopened.resetRefusals('entry'), isTrue);
+    expect(reopened.forEntry('entry')!.refusals, 0);
+    expect(reopened.resetRefusals('entry'), isFalse,
+        reason: 'nothing to break when the run is already zero');
+    expect(reopened.countRefusal('missing'), 0);
+  });
+
+  // A record written before the count existed has six fields; it reads back as
+  // a record that has not been refused yet.
+  test('a record from before the refusal count reads back at zero', () {
+    db.transaction(
+      () => db.put('entryDelete', 'entry', {
+        'entryId': 'entry',
+        'incarnation': 'inc-1',
+        'editedAtMs': 42,
+        'deviceId': 'install',
+        'operationId': 'op-1',
+        'restoreRequested': true,
+      }),
+    );
+    final record = DurableEntryDeletes(db).pending().single;
+    expect(record.restoreRequested, isTrue);
+    expect(record.refusals, 0);
+  });
+
   test('a second queue for the same entry keeps the first record', () {
     final deletes = DurableEntryDeletes(db);
     expect(

@@ -921,7 +921,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // and warn that confirmed-lost offline edits were dropped.
     _updateCachedOrganization();
     messageIsError = true;
-    message = 'Some pin and tag changes made offline could not be kept: the server had conflicting changes. The current pins and tags are shown.';
+    // One surface for every offline change the server refused: a pin or tag
+    // the server would not take, a queued delete it refused (the entry comes
+    // back), or a restore it refused (the deletion stands). The wording stays
+    // general because the rollback can be any of them.
+    message = 'Some changes made offline could not be synced: the server refused them. What you see now is the current state.';
   }
 
   Object? _requestedOrganizationAdmission;
