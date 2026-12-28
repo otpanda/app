@@ -65,7 +65,7 @@ final class NativeWorkspaceSyncMount {
   /// unsent adds, organization intents and queued deletions.
   bool _hasPendingWork() {
     try {
-      if (pendingCount() > 0) {
+      if (runtime.pendingChangeCountStrict > 0) {
         _queueReadable();
         return true;
       }

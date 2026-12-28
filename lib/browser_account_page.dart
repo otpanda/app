@@ -603,9 +603,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       old.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
       old.cachedOrganizationChanges?.removeListener(_offlineReadinessChanged);
       old.organizationRollbacks?.removeListener(_organizationRollbacksChanged);
+      old.queueUnreadable?.removeListener(_queueUnreadableChanged);
       widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
       widget.cachedOrganizationChanges?.addListener(_offlineReadinessChanged);
       widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
+      widget.queueUnreadable?.addListener(_queueUnreadableChanged);
     widget.queueUnreadable?.addListener(_queueUnreadableChanged);
     }
     if (readinessScopeChanged) _offlineReadinessChanged();
@@ -2775,6 +2777,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     widget.cachedOrganizationChanges?.removeListener(_updateCachedOrganization);
     widget.cachedOrganizationChanges?.removeListener(_offlineReadinessChanged);
     widget.organizationRollbacks?.removeListener(_organizationRollbacksChanged);
+    widget.queueUnreadable?.removeListener(_queueUnreadableChanged);
     widget.reconciledOrganization?.removeListener(
       _acceptReconciledOrganization,
     );
