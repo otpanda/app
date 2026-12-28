@@ -52,11 +52,17 @@ main() {
   require_shell_v2 | tee repair-out/adb-shell-v2.txt
   adb shell settings put global anr_show_background 0
   local previous_tag current_tag expected_code suffix flavor before after old new installed old_sha new_sha transition
-  transition=no
-  if [[ -f repair-out/signer-transition.txt ]]; then
-    transition=$(sed -n 's/^transition=//p' repair-out/signer-transition.txt)
-  fi
-  [[ $transition == yes || $transition == no ]]
+  # The identities step always records whether this release changes the signing
+  # key. A missing record is an unproven release, never a silent "no change".
+  [[ -f repair-out/signer-transition.txt ]] || {
+    printf 'repair-out/signer-transition.txt is missing: the signer identities step did not record whether this release changes the signing key\n' >&2
+    return 1
+  }
+  transition=$(sed -n 's/^transition=//p' repair-out/signer-transition.txt)
+  [[ $transition == yes || $transition == no ]] || {
+    printf 'repair-out/signer-transition.txt does not say transition=yes or transition=no\n' >&2
+    return 1
+  }
   previous_tag=$(cat immediate-base/tag.txt)
   current_tag=${GITHUB_REF_NAME:?}
   [[ $previous_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+._-]?[A-Za-z][A-Za-z0-9+._-]*)?$ && $current_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+._-]?[A-Za-z][A-Za-z0-9+._-]*)?$ ]]
