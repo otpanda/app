@@ -4,10 +4,17 @@ source_root=$(pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export GITHUB_REF_NAME=v1.0.0a1.15 GITHUB_RUN_NUMBER=83 ANDROID_SERIAL=emulator-5554
-for mode in success band-success legacy-code-in-band sentinel data-time wrong-installed behavior; do
+for mode in success band-success legacy-code-in-band sentinel data-time wrong-installed behavior cutover no-transition; do
   (
     mkdir -p "$scratch/$mode"; cd "$scratch/$mode"
     mkdir tool immediate-base candidate repair-out bin
+    # The identities step records whether this release changes the signing key;
+    # the acceptance refuses to run without that record. Cover both answers.
+    if [[ $mode != no-transition ]]; then
+      transition=no
+      [[ $mode != cutover ]] || transition=yes
+      printf 'transition=%s\n' "$transition" > repair-out/signer-transition.txt
+    fi
     cp "$source_root/tool/verify-release-immediate-upgrade.sh" \
       "$source_root/tool/android-release-version-code.sh" tool/
     export MODE=$mode START="$PWD" PATH="$PWD/bin:$PATH"
@@ -30,7 +37,9 @@ SHIM
 set -euo pipefail
 case "$*" in
   'shell getprop ro.boot.qemu') echo 1 ;;
-  root|wait-for-device|'shell settings put global anr_show_background 0'|'uninstall app.otpanda') : ;;
+  root|wait-for-device|'shell settings put global anr_show_background 0') : ;;
+  'uninstall app.otpanda')
+    if [[ $MODE == cutover ]]; then echo Success; fi ;;
   features) echo 'shell_v2,cmd' ;;
   'shell -T exit 37') exit 37 ;;
   install\ *)
@@ -53,6 +62,8 @@ case "$*" in
     fi ;;
   'shell mkdir -p /data/user/0/app.otpanda/files; printf %s otpanda-synthetic-upgrade-sentinel > /data/user/0/app.otpanda/files/upgrade-proof') : ;;
   'shell -T cat /data/user/0/app.otpanda/files/upgrade-proof')
+    # A cutover install starts fresh: the previous build's data is gone.
+    if [[ $MODE == cutover ]]; then exit 1; fi
     printf '%s' otpanda-synthetic-upgrade-sentinel
     if [[ $MODE == sentinel ]]; then echo wrong; fi ;;
   'shell pm path app.otpanda') echo package:/data/app/test/base.apk ;;
@@ -65,6 +76,12 @@ ADB
     if [[ $mode == success || $mode == band-success ]]; then
       bash tool/verify-release-immediate-upgrade.sh
       [[ $(wc -l < repair-out/immediate-installed-apk-sha256.txt) == 2 ]]
+    elif [[ $mode == cutover ]]; then
+      bash tool/verify-release-immediate-upgrade.sh
+      grep -qx 'cutover: signer change, fresh install required and confirmed' repair-out/immediate-google-cutover.txt
+      [[ -s repair-out/immediate-google-first-install-time.txt ]]
+      [[ ! -e repair-out/immediate-google-preserved-data.txt ]]
+      [[ $(wc -l < repair-out/immediate-installed-apk-sha256.txt) == 2 ]]
     elif bash tool/verify-release-immediate-upgrade.sh; then
       printf 'unexpected success: %s\n' "$mode" >&2; exit 1
     else
@@ -72,4 +89,4 @@ ADB
     fi
   )
 done
-printf 'PASS legacy and banded same-flavor sequences; refuses stale code, missing data and wrong APK or app behavior\n'
+printf 'PASS legacy, banded and cutover sequences; refuses a missing transition record, stale code, missing data and wrong APK or app behavior\n'

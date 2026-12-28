@@ -28,6 +28,8 @@ A client that sends what the deployed API rejects breaks sign-in in the field; t
 
 A release signed with a different key than the previous one cannot be installed over it, so the installed acceptance cannot prove an in-place upgrade. `tool/release-android-identities.sh` accepts the retired signer only on the previous release, requires the pinned release signer on the candidate, and records `repair-out/signer-transition.txt` with `transition=yes|no`. When it says `yes`, `tool/verify-release-immediate-upgrade.sh` proves the cutover instead: the previous build is removed deliberately, the candidate installs fresh, its version name and code are checked, and it must start without the previous build's data.
 
+The acceptance refuses to run when `repair-out/signer-transition.txt` is missing, so the release gate's own self-tests cover both answers and the refusal: `tool/test-release-immediate-sequence.sh` proves an in-place upgrade when the record says `no`, the cutover when it says `yes`, and a refusal when the record is absent. Those self-tests also run in `Shared app checks and preview`, so a broken gate fails a pull request instead of a published tag.
+
 Two association files name this app's signing certificates. A key change must update both before a passkey sign-in works on the new build, and both keep the retired fingerprint beside the new one until the owner confirms he is signed in on the new key:
 
 - `https://otpanda.github.io/.well-known/assetlinks.json` — served from the repo `otpanda/otpanda.github.io`, and the one passkeys depend on: the passkey RP ID is `otpanda.github.io` (`lib/native/native_passkey.dart`). That repo deploys Pages only when a release is published there.

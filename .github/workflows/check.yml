@@ -225,6 +225,26 @@ jobs:
           bash .github/scripts/verify-apk-signature.sh build/app/outputs/flutter-apk/app-fdroid-release.apk
           bash .github/scripts/verify-apk-signature.sh build/app/outputs/flutter-apk/app-google-release.apk
 
+  # The release gate's own self-tests previously ran only inside the release
+  # workflow, so a broken gate reached main and failed only on a published tag
+  # (v1.0.0a1.40 published without any APK). They are a few seconds of bash and
+  # python with no SDK, emulator or Flutter, so they run on every change.
+  release-gate-self-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the release gate self-tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tool/test-release-immediate-upgrade.sh
+          bash tool/test-release-immediate-sequence.sh
+          bash tool/test-release-android-identities.sh
+          bash tool/test-release-android-publish-proof.sh
+          python3 tool/verify-release-apk-flavors.py --self-test
+          python3 -B tool/test-release-android-fixtures.py
+
   # The sign-out model and source checks run on the JVM with a hash-pinned
   # Kotlin compiler. They need no emulator and no Android SDK: the model covers
   # the process lease, the registration retirement, and the protected logout
