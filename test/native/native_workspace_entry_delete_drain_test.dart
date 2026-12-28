@@ -33,6 +33,7 @@ void main() {
       request: request,
       upload: (path, body) async => (status: 200, body: null),
       retryDelays: retryDelays,
+      bootstrap: bootstrap,
       captureForegroundAuthority: foreground == null ? null : () => foreground,
     )..onOrganizationRollback = (_) {};
     addTearDown(mount.dispose);
