@@ -1265,7 +1265,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       // organization read here and its outcome decides. A load that did not
       // land leaves the version behind, and the next probe asks again.
       await loadOrganizationSection();
-      return organizationReady ? const {'organization'} : const <String>{};
+      return _organizationLoadLanded
+          ? const {'organization'}
+          : const <String>{};
     };
     workspace.addListener(workspaceChanged);
     // The extension's session never supplies website sharing/import methods.
@@ -1934,7 +1936,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   /// Live organization feeding the unified workspace. Never edit a stale copy
   /// while a reload is about to replace it.
+  /// Whether the last [loadOrganizationSection] actually read the organization.
+  /// False when it returned early (unmounted, not restored, already busy) and
+  /// false when the read failed, so a caller can tell "I refreshed it" from
+  /// "there was nothing to refresh" (app#725 review).
+  bool _organizationLoadLanded = false;
+
   Future<void> loadOrganizationSection([int? attempt]) async {
+    _organizationLoadLanded = false;
     final mine = attempt ?? revision;
     final epoch = organizationEpoch;
     if (!mounted ||
@@ -1955,6 +1964,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           epoch == organizationEpoch &&
           bridge.status == 'restored') {
         await loadOrganization();
+        _organizationLoadLanded = true;
       }
     } catch (_) {
       if (mounted && epoch == organizationEpoch) organizationReady = false;
