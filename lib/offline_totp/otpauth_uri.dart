@@ -2,10 +2,15 @@ import 'base32.dart';
 import 'import_outcome.dart';
 import 'otp_account.dart';
 
+/// The parameters the key URI format defines; anything else in a link is a
+/// vendor extension and is ignored.
+const _standardParams = {'secret', 'issuer', 'algorithm', 'digits', 'period'};
+
 /// Strict Google Authenticator Key URI parser for TOTP. Mirrors the API's
-/// totp-uri.js limits: no whitespace, only known parameters, no duplicates,
-/// digits 6 to 10, secret 10..128 bytes, issuer prefix must equal the issuer
-/// parameter. HOTP and anything unknown is refused, not downgraded.
+/// totp-uri.js limits: no whitespace, no duplicate parameters, digits 6 to 10,
+/// secret 10..128 bytes, issuer prefix must equal the issuer parameter. A
+/// parameter the format does not define is ignored, so a vendor extension does
+/// not cost someone the account; HOTP is refused, not downgraded.
 OtpAccount parseOtpauthUri(String input) {
   try {
     if (input.length > 2048 ||
@@ -29,15 +34,21 @@ OtpAccount parseOtpauthUri(String input) {
       if (i < 1) throw const OtpFormatException(OtpFormatError.malformed);
       final k = _decode(entry.substring(0, i)),
           v = _decode(entry.substring(i + 1));
-      if (!const [
-            'secret',
-            'issuer',
-            'algorithm',
-            'digits',
-            'period',
-          ].contains(k) ||
-          params.containsKey(k) ||
-          v.isEmpty) {
+      // A parameter we do not know is ignored, not fatal: sites and apps add
+      // their own fields (an icon address, a colour, a lock flag) and the code
+      // they describe is still perfectly usable. A duplicate of a parameter we
+      // do use stays malformed, because two secrets or two periods are
+      // ambiguous rather than merely extra.
+      // Counter-based codes are refused whatever the link claims and however the
+      // parameter is spelled: case and percent-encoding do not make it a vendor
+      // extra. Checked before the empty-value skip for the same reason.
+      if (k.toLowerCase() == 'counter') {
+        throw const OtpFormatException(OtpFormatError.unsupportedType);
+      }
+      // Everything else the format does not define is a vendor extension and is
+      // ignored, duplicates included; the code it accompanies is still usable.
+      if (!_standardParams.contains(k)) continue;
+      if (params.containsKey(k) || v.isEmpty) {
         throw const OtpFormatException(OtpFormatError.malformed);
       }
       params[k] = v;

@@ -127,8 +127,17 @@ class _TransferFlowState extends State<_TransferFlowPanel> {
         case ScannedSingle(:final value):
           try {
             await review(ImportOutcome([parseOtpauthUri(value.uri)], const []));
-          } on OtpFormatException {
-            if (mounted) _view.notice('That setup code could not be imported.');
+          } on OtpFormatException catch (e) {
+            // A counter-based code is not a broken link: it is a kind OTPanda
+            // does not do, and saying so is the difference between "try again"
+            // and "this account cannot live here".
+            if (mounted) {
+              _view.notice(
+                e.error == OtpFormatError.unsupportedType
+                    ? "Counter-based codes aren't supported."
+                    : 'That setup code could not be imported.',
+              );
+            }
           }
       }
     } finally {

@@ -83,10 +83,15 @@ void main() {
       'otpauth://totp/a?secret=$s&period=030',
       OtpauthProblem.unsupportedPeriod,
     );
-    bad(
-      'otpauth://totp/a?secret=$s&image=x',
-      OtpauthProblem.unsupportedParameter,
-    );
+    // A vendor extension is ignored, not fatal: the code it accompanies works.
+    expect(parseOtpauth('otpauth://totp/a?secret=$s&image=x').uri,
+        'otpauth://totp/a?secret=$s&image=x');
+    // A counter is a different kind of code, and says so however it is spelled.
+    for (final c in ['counter=5', 'COUNTER=5', 'counter=', '%63ounter=5']) {
+      bad('otpauth://totp/a?secret=$s&$c', OtpauthProblem.unsupportedType);
+    }
+    // A duplicate of a field we do use stays ambiguous.
+    bad('otpauth://totp/a?secret=$s&digits=6&digits=8', OtpauthProblem.malformed);
     bad('otpauth://totp/a?secret=$s&secret=$s', OtpauthProblem.malformed);
     bad('otpauth://totp/a?secret=$s&issuer=', OtpauthProblem.malformed);
     bad('otpauth://totp/a?secret=$s&issuer=%zz', OtpauthProblem.malformed);
