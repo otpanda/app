@@ -37,6 +37,12 @@ Two association files name this app's signing certificates. A key change must up
 
 Remove the retired fingerprint from both only after the owner confirms he is signed in on a build signed with the new key.
 
+## Diagnostic builds
+
+A build for the owner to try on his phone is an ordinary alpha release. Every release publishes signed APKs with the release key, and each one installs over the previous release, so `v1.0.0a1.N+1` is the diagnostic.
+
+The separate a1.16 diagnostic harness is retired. It signed with the same secrets as the release and proved its build by upgrading an a1.16 baseline in place, but that baseline is signed with the retired key, so after the signing-key change the harness could only sign a build it could never install over its own baseline. Keeping it would have meant maintaining a second, permanently stale version line for no gain; the fixtures and its numbered slots are gone with it.
+
 ## Temporary Mac runner policy
 
 Use **Desktop verification verdict** for PR readiness and **Desktop release verdict** for the desktop release outcome. The verdict can warn and pass only when Linux and Windows succeeded and the exact workflow attempt shows the Mac job was canceled without an assigned runner or any steps. This includes manual cancellation before assignment. Failure, post-assignment cancellation, and missing or ambiguous evidence do not pass. A warning does not supply a Mac package. No gate or publish job for the other platforms depends on Mac.
