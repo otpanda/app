@@ -200,6 +200,8 @@ jobs:
           bash tool/test-release-immediate-sequence.sh
           bash tool/test-release-android-identities.sh
           bash tool/test-release-android-publish-proof.sh
+          bash tool/test-release-apk-acceptance.sh
+          bash tool/test-release-apk-cutover.sh
           python3 tool/verify-release-apk-flavors.py --self-test
           python3 -B tool/test-release-android-fixtures.py
 
