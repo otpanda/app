@@ -1,8 +1,11 @@
 name: Diagnostic APK from an approved commit
 # One-off, release-signed test build of an exact commit, delivered as an Actions
 # artifact. Nothing is published: no release, no tag, no upload anywhere else.
-# The build is signed with the release key, so it installs over the current
-# release on a phone that already has the app.
+#
+# The commit being built is arbitrary, so it never runs with signing material in
+# scope: the build job holds no secrets and produces an unsigned APK, and a
+# separate sign job signs those bytes using only main's own scripts. Dispatch
+# inputs reach shell code through the environment, never by interpolation.
 on:
   workflow_dispatch:
     inputs:
@@ -26,40 +29,90 @@ concurrency:
   group: diagnostic-apk-${{ inputs.source_sha }}-${{ inputs.flavor }}
   cancel-in-progress: false
 jobs:
-  build:
+  plan:
     # Only the canonical repository, only a manual dispatch from main. The
-    # source commit comes from the input and is verified below.
+    # source commit is an input and is verified before anything is built.
     if: github.repository == 'otpanda/app' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.plan.outputs.code }}
+      name: ${{ steps.plan.outputs.name }}
+      asset: ${{ steps.plan.outputs.asset }}
     steps:
       - name: Validate the request
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          LABEL: ${{ inputs.label }}
         shell: bash
         run: |
           set -euo pipefail
-          sha='${{ inputs.source_sha }}'
-          label='${{ inputs.label }}'
-          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::source_sha must be a full 40-character commit SHA"; exit 1; }
-          [[ $label =~ ^[A-Za-z0-9-]{1,20}$ ]] || { echo "::error::label must be 1-20 characters of A-Z a-z 0-9 -"; exit 1; }
-          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [ -z "${!v:-}" ]; then echo "::error::Release signing secret $v is not set."; exit 1; fi
-          done
+          [[ $SOURCE_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::source_sha must be a full 40-character commit SHA"; exit 1; }
+          [[ $LABEL =~ ^[A-Za-z0-9-]{1,20}$ ]] || { echo "::error::label must be 1-20 characters of A-Z a-z 0-9 -"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          path: control
+          persist-credentials: false
+      - name: Plan the version the build will carry
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          FLAVOR: ${{ inputs.flavor }}
+          LABEL: ${{ inputs.label }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          short=${SOURCE_SHA:0:7}
+          name="diag.${short}"
+          # The installed release must accept this build as an update, and the
+          # next release must still be able to update over it. The newest
+          # published release's own code, plus one, is strictly between the two.
+          tag=$(gh release list --limit 20 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+"))] | sort_by(.publishedAt) | last | .tagName')
+          [ -n "$tag" ] && [ "$tag" != null ] || { echo "::error::no published release to measure from"; exit 1; }
+          run_number=$(gh api "/repos/${GH_REPO}/actions/workflows/release.yml/runs?branch=${tag}&event=release&per_page=20" \
+            --jq "[.workflow_runs[] | select(.head_branch == \"${tag}\" and .event == \"release\")] | last | .run_number")
+          [ -n "$run_number" ] && [ "$run_number" != null ] || { echo "::error::no release run found for ${tag}"; exit 1; }
+          latest=$(bash control/tool/android-release-version-code.sh "$run_number")
+          code=$((latest + 1))
+          case "$FLAVOR" in
+            google) suffix='' ;;
+            fdroid) suffix='-nogoogle' ;;
+          esac
+          asset="otpanda-android${suffix}-diagnostic-${LABEL}-${short}.apk"
+          {
+            echo "code=$code"
+            echo "name=$name"
+            echo "asset=$asset"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Diagnostic build planned"
+            echo
+            echo "- commit: \`$SOURCE_SHA\`"
+            echo "- measured from: \`$tag\` (release run $run_number, code $latest)"
+            echo "- versionName: $name, versionCode: $code"
+            echo "- artifact: \`$asset\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Confirm the checkout is exactly the requested commit
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${{ inputs.source_sha }}"
-          echo "building ${{ inputs.source_sha }} (${GITHUB_REF_NAME:-main} not used as the source)" >> "$GITHUB_STEP_SUMMARY"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -71,59 +124,88 @@ jobs:
           channel: stable
           cache: true
       - run: flutter --disable-analytics
+      - name: Enforce the committed lockfile
+        run: flutter pub get --enforce-lockfile
       - run: bash tool/bootstrap.sh
-      - name: Configure release signing and check the pinned certificate
+      - name: Build the unsigned release APK
+        env:
+          FLAVOR: ${{ inputs.flavor }}
+          VERSION_NAME: ${{ needs.plan.outputs.name }}
+          VERSION_CODE: ${{ needs.plan.outputs.code }}
         shell: bash
         run: |
           set -euo pipefail
+          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor "$FLAVOR" \
+            --build-name "$VERSION_NAME" --build-number "$VERSION_CODE" --dart-define=APP_VERSION="$VERSION_NAME"
+          mkdir -p unsigned
+          apk="build/app/outputs/flutter-apk/app-$FLAVOR-release.apk"
+          test -f "$apk"
+          # No signing material is in this job, so the output must be unsigned.
+          if "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo "::error::the built APK is already signed; refusing to continue"; exit 1
+          fi
+          cp "$apk" "unsigned/diagnostic-unsigned.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-unsigned
+          path: unsigned/diagnostic-unsigned.apk
+          retention-days: 1
+  sign:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          path: control
+          persist-credentials: false
+      - uses: android-actions/setup-android@v3
+      - uses: actions/download-artifact@v4
+        with:
+          name: diagnostic-unsigned
+          path: unsigned
+      - name: Sign with the release key and check the pinned certificate
+        env:
+          VERSION_NAME: ${{ needs.plan.outputs.name }}
+          VERSION_CODE: ${{ needs.plan.outputs.code }}
+          ASSET: ${{ needs.plan.outputs.asset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v:-}" ]; then echo "::error::Release signing secret $v is not set."; exit 1; fi
+          done
+          bt="$ANDROID_HOME/build-tools/36.0.0"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks" \
-          RELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" \
-          RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
-          RELEASE_KEY_PASSWORD="$ANDROID_KEY_PASSWORD" \
-          python3 .github/scripts/android-release-signing.py
           keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > "$RUNNER_TEMP/expected-cert.der"
-          python3 tool/diagnostic-apk/check_pinned_cert.py --pin tool/diagnostic-apk/release-signer.sha256 --der "$RUNNER_TEMP/expected-cert.der"
-      - name: Build, verify and name the diagnostic APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          flavor='${{ inputs.flavor }}'
-          sha='${{ inputs.source_sha }}'
-          label='${{ inputs.label }}'
-          short=${sha:0:7}
-          # The code comes from the same formula the release uses, so a
-          # diagnostic always installs over the release that preceded it and the
-          # next release still gets a higher one.
-          code=$(bash tool/android-release-version-code.sh "$GITHUB_RUN_NUMBER")
-          name="diag.${short}"
+          python3 control/tool/diagnostic-apk/check_pinned_cert.py --pin control/tool/diagnostic-apk/release-signer.sha256 --der "$RUNNER_TEMP/expected-cert.der"
           mkdir -p dist
-          bash tool/android-gradle-cache-policy.sh flutter build apk --release --flavor "$flavor" \
-            --build-name "$name" --build-number "$code" --dart-define=APP_VERSION="$name"
-          apk="build/app/outputs/flutter-apk/app-$flavor-release.apk"
-          EXPECTED_CERT_SHA256=$(sha256sum "$RUNNER_TEMP/expected-cert.der" | cut -d ' ' -f1)
-          export EXPECTED_CERT_SHA256
-          bash .github/scripts/verify-apk-signature.sh "$apk"
-          case "$flavor" in
-            google) suffix='' ;;
-            fdroid) suffix='-nogoogle' ;;
-          esac
-          asset="otpanda-android${suffix}-diagnostic-${label}-${short}.apk"
-          cp "$apk" "dist/$asset"
-          ( cd dist && sha256sum "$asset" > "$asset.sha256" )
+          "$bt/zipalign" -f -P 16 4 unsigned/diagnostic-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "dist/$ASSET" "$RUNNER_TEMP/aligned.apk"
+          python3 control/tool/diagnostic-apk/check_pinned_cert.py --pin control/tool/diagnostic-apk/release-signer.sha256 --apk "dist/$ASSET" --apksigner "$bt/apksigner"
+          badging=$("$bt/aapt" dump badging "dist/$ASSET")
+          grep -F "versionCode='$VERSION_CODE'" <<<"$badging" >/dev/null
+          grep -F "versionName='$VERSION_NAME'" <<<"$badging" >/dev/null
+          ( cd dist && sha256sum "$ASSET" > "$ASSET.sha256" )
           {
             echo "### Diagnostic build"
             echo
-            echo "- commit: \`$sha\`"
-            echo "- flavor: $flavor"
-            echo "- versionName: $name, versionCode: $code"
-            echo "- artifact: \`$asset\`"
-            echo "- sha256: \`$(cut -d' ' -f1 "dist/$asset.sha256")\`"
+            echo "- artifact: \`$ASSET\`"
+            echo "- versionName: $VERSION_NAME, versionCode: $VERSION_CODE"
+            echo "- sha256: \`$(cut -d' ' -f1 "dist/$ASSET.sha256")\`"
             echo
-            echo "Signed with the release key, so it installs over the current release. Nothing was published: download it from this run's artifacts."
+            echo "Signed with the release key and pinned to \`release-signer.sha256\`, so it installs over the current release. Nothing was published: download it from this run's artifacts."
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: diagnostic-apk-${{ inputs.label }}-${{ inputs.flavor }}
           path: dist/*
-          retention-days: 7
+          retention-days: 1
