@@ -360,10 +360,10 @@ class FakeApi implements SeedSyncPullApi {
   /// returned, anything else is thrown. Empty falls back to [snapshot].
   final snapAnswers = <Object>[];
 
-  @override
   /// How many of the next pull answers the server paces (429) before it answers.
   int rateLimitCalls = 0;
 
+  @override
   Future<SeedSyncSnapshot> snapshotFinish({
     required SeedSyncChallenge challenge,
     required String signature,
