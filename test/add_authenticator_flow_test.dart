@@ -483,8 +483,15 @@ void main() {
     expect(parseSetupKey(''), isNull);
     expect(parseSetupKey('JBSWY3DP'), isNull);
     expect(parseSetupKey('otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP'), isNull);
+    // A vendor extension is ignored rather than refused: the code it
+    // accompanies is still usable, so the account can be added.
     expect(
-      parseSetupKey('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&evil=1'),
+      parseSetupKey('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&evil=1')!.name,
+      'x',
+    );
+    // A counter is a different kind of code, so it stays refused.
+    expect(
+      parseSetupKey('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&counter=1'),
       isNull,
     );
   });

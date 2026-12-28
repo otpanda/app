@@ -165,15 +165,21 @@ void main() {
         'otpauth://totp/X:a?issuer=X': OtpFormatError.badSecret,
         'otpauth://totp/X:a?secret=$rfcB32&secret=$rfcB32':
             OtpFormatError.malformed,
-        'otpauth://totp/X:a?secret=$rfcB32&extra=1': OtpFormatError.malformed,
         'otpauth://totp/X:a?secret=$rfcB32 ': OtpFormatError.malformed,
         'otpauth://totp/A:B:C?secret=$rfcB32': OtpFormatError.malformed,
         'otpauth://totp/X:a?secret=%zz': OtpFormatError.malformed,
         'https://totp/X:a?secret=$rfcB32': OtpFormatError.malformed,
+        // A vendor extension is not a refusal any more: it is ignored, so the
+        // link imports. Kept out of the map above and asserted below.
       };
       cases.forEach(
         (u, e) => expect(() => parseOtpauthUri(u), fails(e), reason: e.name),
       );
+
+      for (final extra in ['extra=1', 'image=x', 'color=blue&lock=true']) {
+        final parsed = parseOtpauthUri('otpauth://totp/X:a?secret=$rfcB32&$extra');
+        expect(parsed.accountName, 'a', reason: extra);
+      }
     });
     test('size limits and redaction', () {
       expect(
