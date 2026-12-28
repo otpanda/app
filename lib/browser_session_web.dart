@@ -209,6 +209,7 @@ class _Browser
     implements
         ConfirmedLogoutBridge,
         BrowserSessionBridge,
+        WorkspaceVersionsBridge,
         BrowserImportBridge,
         SessionViewBridge,
         SessionContinuityBridge,
@@ -852,6 +853,15 @@ class _Browser
     final r = await _session.copied(entryId.toJS, createdAt.toJS).toDart;
     return SessionResponse(r.status.toDartInt, r.body.toDart);
   }
+
+  @override
+  /// Which areas moved since the versions this device holds (app#725). The JS
+  /// session allowlists the path and its query, so the string is built here and
+  /// validated there.
+  @override
+  Future<SessionResponse> readVersions(WorkspaceAreaVersions held) => read(
+    '/v1/manage/versions?${workspaceVersionsQuery(held)}',
+  );
 
   @override
   Future<SessionResponse> read(String path) async {

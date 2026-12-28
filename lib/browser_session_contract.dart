@@ -13,6 +13,13 @@ abstract interface class BrowserSessionBridge {
   Future<SessionResponse> copied(String entryId, int createdAt);
 }
 
+/// Asking which areas changed (app#725). Native and web implement it; a bridge
+/// without it - the extension - falls back to the full read, so correctness
+/// never depends on this endpoint existing.
+abstract interface class WorkspaceVersionsBridge {
+  Future<SessionResponse> readVersions(WorkspaceAreaVersions held);
+}
+
 /// Native-only successor staging. Every request attempt needs the original
 /// Settings/host lease at the actual dispatch boundary, not just at the call.
 abstract interface class SuccessorSnapshotReadBridge {

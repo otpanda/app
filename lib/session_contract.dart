@@ -260,6 +260,63 @@ final class CodeStoreView {
 
 /// In-memory only. UI must call clear on logout, backgrounding and account
 /// changes, and use visibleCodes with a live clock before rendering or copying.
+/// One version per area the app fetches separately, as the api holds it
+/// (app#725). The app sends the versions it holds and refetches only the areas
+/// the answer says moved. Absent from the answer means "changed": a device that
+/// holds nothing, such as a cold start, refetches everything.
+typedef WorkspaceAreaVersions = ({
+  int entries,
+  int organization,
+  int sources,
+  int account,
+});
+
+const workspaceAreaNames = ['entries', 'organization', 'sources', 'account'];
+
+/// The query the versions read carries, in a fixed order so it is easy to test.
+String workspaceVersionsQuery(WorkspaceAreaVersions held) => workspaceAreaNames
+    .map((name) => '$name=${_areaValue(held, name)}')
+    .join('&');
+
+int _areaValue(WorkspaceAreaVersions held, String name) => switch (name) {
+  'entries' => held.entries,
+  'organization' => held.organization,
+  'sources' => held.sources,
+  _ => held.account,
+};
+
+/// Reads the versions answer. Null when the body is not one this client
+/// understands, so the caller falls back to the full read rather than guessing.
+({WorkspaceAreaVersions versions, Set<String> changed})? parseWorkspaceVersions(
+  String body,
+) {
+  try {
+    final json = jsonDecode(body);
+    if (json is! Map<String, dynamic>) return null;
+    final versions = json['versions'], changed = json['changed'];
+    if (versions is! Map<String, dynamic> || changed is! List) return null;
+    int read(String name) {
+      final value = versions[name];
+      if (value is! int || value < 0) throw const FormatException('version');
+      return value;
+    }
+
+    final held = (
+      entries: read('entries'),
+      organization: read('organization'),
+      sources: read('sources'),
+      account: read('account'),
+    );
+    final moved = <String>{
+      for (final name in changed)
+        if (name is String && workspaceAreaNames.contains(name)) name,
+    };
+    return (versions: held, changed: moved);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// One authenticated read of the five lists, in the shape the offline snapshot
 /// needs. The scope and [removals] are the ones the workspace held when the read
 /// began: a read that predates a confirmed delete, or one taken before the
@@ -404,9 +461,16 @@ class CodeStore {
     return body;
   }
 
+  /// [heldEntries] and [heldSources] let a caller that knows those areas did
+  /// not change keep what it holds instead of reading them again (app#725).
+  /// Codes are still read, and are filtered against the held entry ids, so a
+  /// code for an entry that vanished server-side is dropped by the entries
+  /// area having changed and being read anyway.
   Future<void> load(
     int Function() clock, {
     bool includePrivateInbox = false,
+    List<ManagedEntry>? heldEntries,
+    List<PrivateSource>? heldSources,
   }) async {
     clear();
     final generation = _generation;
@@ -418,13 +482,15 @@ class CodeStore {
         throw const ClientFailure(401);
       }
       if (generation != _generation) return;
-      final entryBody = await _get('/v1/manage/entries');
+      final heldEntryList = heldEntries;
+      final entries = heldEntryList != null
+          ? List<ManagedEntry>.of(heldEntryList)
+          : _list(
+              await _get('/v1/manage/entries'),
+              'entries',
+              100,
+            ).map(ManagedEntry.fromJson).toList();
       if (generation != _generation) return;
-      final entries = _list(
-        entryBody,
-        'entries',
-        100,
-      ).map(ManagedEntry.fromJson).toList();
       if (entries.map((e) => e.id).toSet().length != entries.length) {
         throw const FormatException('Duplicate entry');
       }
@@ -441,12 +507,14 @@ class CodeStore {
       List<PrivateSource> sources = const [];
       List<UnassignedCode> unassigned = const [];
       if (includePrivateInbox) {
-        final sourceBody = await _get('/v1/manage/sources');
+        final heldSourceList = heldSources;
+        sources = heldSourceList != null
+            ? List<PrivateSource>.of(heldSourceList)
+            : _list(await _get('/v1/manage/sources'), 'sources', 100)
+                  .where((j) => j['revoked_at'] == null)
+                  .map(PrivateSource.fromJson)
+                  .toList();
         if (generation != _generation) return;
-        sources = _list(sourceBody, 'sources', 100)
-            .where((j) => j['revoked_at'] == null)
-            .map(PrivateSource.fromJson)
-            .toList();
         if (sources.map((s) => s.id).toSet().length != sources.length) {
           throw const FormatException('Duplicate source');
         }

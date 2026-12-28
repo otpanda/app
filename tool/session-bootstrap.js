@@ -17,6 +17,21 @@
       return { browser, os, name: null };
     } catch { return undefined; }
   };
+  // The per-area versions read (app#725): the four area names, each a small
+  // non-negative integer, in any order, and nothing else. A path that is not
+  // exactly that is refused here, before the network.
+  const validVersionsPath = path => {
+    if (typeof path !== 'string' || !path.startsWith('/v1/manage/versions?')) return false;
+    const parts = path.slice('/v1/manage/versions?'.length).split('&');
+    if (parts.length !== 4) return false;
+    const seen = new Set();
+    for (const part of parts) {
+      const m = /^(entries|organization|sources|account)=(\d{1,10})$/.exec(part);
+      if (!m || seen.has(m[1])) return false;
+      seen.add(m[1]);
+    }
+    return seen.size === 4;
+  };
   const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.labels', 'https://www.googleapis.com/auth/gmail.settings.basic'];
   const sameScopes = v => { if (typeof v !== 'string') return false; const p = v.split(' '); return p.length === GMAIL_SCOPES.length && new Set(p).size === p.length && GMAIL_SCOPES.every(x => p.includes(x)); };
   const KEY = 'otpanda.restore.tab.v1';
@@ -679,7 +694,7 @@ const o=c.options;if(!o||Object.keys(o).some(k=>!['rpId','challenge','timeout','
     logout:()=>{if(phoneSession)void finishPhoneLogout();else ordinaryLogout();},
     logoutAndWait:()=>finishPhoneLogout(),
     read:async path=>{
-      if(!['/v1/manage/account','/v1/manage/session','/v1/manage/session?view=cache-v1','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/sources','/v1/manage/unassigned','/v1/manage/unassigned-context'].includes(path))throw Error('Read path required');
+      if(!['/v1/manage/account','/v1/manage/session','/v1/manage/session?view=cache-v1','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/sources','/v1/manage/unassigned','/v1/manage/unassigned-context'].includes(path)&&!validVersionsPath(path))throw Error('Read path required');
       if(!await maintainSession(true))return {status:access||status==='restoring'||status==='session-paused'?503:401,body:'{}'};
       const attempt=generation,token=serverNow()<expires?access:undefined;if(!token)return {status:401,body:'{}'};
       const result=await boundedRead(API+path,{method:'GET',credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token}},524288);const r=result.response,body=result.body;

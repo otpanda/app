@@ -110,6 +110,23 @@ class ReadWorkspaceController extends ChangeNotifier {
   /// instead of the controller reading here and the mount reading again
   /// (app#725).
   void Function(LiveWorkspaceRead read)? publishSnapshot;
+
+  /// The per-area versions the held lists correspond to (app#725), or null when
+  /// this device holds none - a cold start, a sign-in, or an api that does not
+  /// answer the versions read. Null always means "read everything".
+  WorkspaceAreaVersions? _areaVersions;
+
+  /// Set by a resume or a socket connect, never by a code hint: codes turn over
+  /// constantly and no version covers them, so a hint always reads them.
+  bool _probeAreas = false;
+
+  /// Told which areas moved on a probed read, so the parts of the workspace
+  /// this controller does not read - the organization/bootstrap and the account
+  /// read - can refetch theirs.
+  void Function(Set<String> changed)? onAreasChanged;
+
+  /// Test seam: the versions this device holds.
+  WorkspaceAreaVersions? get areaVersions => _areaVersions;
   Timer? _hintTimer;
   bool _hintPending = false;
 
@@ -569,6 +586,8 @@ class ReadWorkspaceController extends ChangeNotifier {
       return;
     }
     if (reason != 'connect' && reason != 'changed') return;
+    // A fresh socket is the resume case: ask which areas moved before reading.
+    if (reason == 'connect') _probeAreas = true;
     _hintPending = true;
     _drainHint();
   }
@@ -718,7 +737,7 @@ class ReadWorkspaceController extends ChangeNotifier {
     _returnClean = false;
     if (clean && !suspended) return;
     if (canRefresh) {
-      await refresh();
+      await refresh(probeAreas: true);
     } else if (!_disposed && !suspended && signedIn) {
       // Inside the refresh gate: read once when it opens instead of dropping it.
       _hintPending = true;
@@ -780,6 +799,32 @@ class ReadWorkspaceController extends ChangeNotifier {
     }
   }
 
+  /// Asks the api which areas moved since the versions this device holds.
+  ///
+  /// Null - read everything - whenever the answer cannot be trusted: a bridge
+  /// without the read (the extension), no versions held, a non-200, a body this
+  /// client does not understand, or a thrown failure. Correctness never depends
+  /// on this endpoint existing.
+  Future<({WorkspaceAreaVersions versions, Set<String> changed})?>
+  _readChangedAreas() async {
+    // A device that holds nothing sends zeros: the api answers every area as
+    // changed and carries the current versions, so the first probe both reads
+    // everything and learns the baseline.
+    final held =
+        _areaVersions ??
+        (entries: 0, organization: 0, sources: 0, account: 0);
+    final capability = bridge;
+    if (capability is! WorkspaceVersionsBridge) return null;
+    final versions = capability as WorkspaceVersionsBridge;
+    try {
+      final response = await versions.readVersions(held);
+      if (response.status != 200) return null;
+      return parseWorkspaceVersions(response.body);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Hands this read to the offline snapshot, unless the caller has no use for
   /// it. Never throws into the refresh.
   void _publishSnapshot(
@@ -808,11 +853,16 @@ class ReadWorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh() async {
+  /// [probeAreas] asks the api which areas moved before reading, so a resume or
+  /// a reconnect reads only what changed. A code hint never probes: codes turn
+  /// over constantly and no version covers them.
+  Future<void> refresh({bool probeAreas = false}) async {
     if (!canRefresh || _disposed) return;
     _readRetryTimer?.cancel();
     _readRetryTimer = null;
     final mutationRevision = _mutationRevision;
+    final probe = probeAreas || _probeAreas;
+    _probeAreas = false;
     final epoch = ++_epoch;
     _nextRefreshAt = clock() + 15000;
     loading = true;
@@ -823,11 +873,33 @@ class ReadWorkspaceController extends ChangeNotifier {
       _BrowserReadTransport(bridge, () => !_disposed && epoch == _epoch),
     );
     final stamp = captureWorkspaceStamp?.call();
+    // What this device holds, for the areas the probe says did not move.
+    final heldEntries = List<ManagedEntry>.of(store.entries);
+    final heldSources = List<PrivateSource>.of(store.sources);
+    final probed = probe ? await _readChangedAreas() : null;
+    if (_disposed || epoch != _epoch) return;
+    final skipEntries =
+        probed != null && !probed.changed.contains('entries');
+    final skipSources =
+        probed != null && !probed.changed.contains('sources');
     _notify();
     try {
-      await staged.load(clock, includePrivateInbox: true);
+      await staged.load(
+        clock,
+        includePrivateInbox: true,
+        heldEntries: skipEntries ? heldEntries : null,
+        heldSources: skipSources ? heldSources : null,
+      );
       if (_disposed || epoch != _epoch) return;
       _publishSnapshot(staged, stamp);
+      if (probed != null) {
+        // The versions the answer carried describe the state this read was made
+        // against, and the read happened after it, so the held lists are at
+        // least that new. A change landing in between is caught next time by
+        // the version moving again.
+        _areaVersions = probed.versions;
+        if (probed.changed.isNotEmpty) onAreasChanged?.call(probed.changed);
+      }
       List<UnassignedContext> reviews = const [];
       try {
         final response = await bridge.read('/v1/manage/unassigned-context');

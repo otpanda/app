@@ -1,0 +1,198 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/browser_session_contract.dart';
+import 'package:otpanda_client/read_workspace_controller.dart';
+import 'package:otpanda_client/session_contract.dart';
+
+import 'read_workspace_controller_test.dart' show Bridge;
+
+class VersionsBridge extends Bridge implements WorkspaceVersionsBridge {
+  VersionsBridge(this.versions);
+  SessionResponse Function(WorkspaceAreaVersions held)? versions;
+  final asked = <WorkspaceAreaVersions>[];
+  @override
+  Future<SessionResponse> readVersions(WorkspaceAreaVersions held) async {
+    asked.add(held);
+    return versions!(held);
+  }
+}
+
+SessionResponse versionsAnswer(
+  Map<String, int> versions,
+  List<String> changed,
+) => SessionResponse(200, jsonEncode({'versions': versions, 'changed': changed}));
+
+const all = {'entries': 3, 'organization': 4, 'sources': 5, 'account': 6};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('the held versions become the query, in a fixed order', () {
+    expect(
+      workspaceVersionsQuery(
+        (entries: 3, organization: 4, sources: 5, account: 6),
+      ),
+      'entries=3&organization=4&sources=5&account=6',
+    );
+  });
+
+  test('an answer is read only when it is one this client understands', () {
+    final parsed = parseWorkspaceVersions(
+      jsonEncode({
+        'versions': all,
+        'changed': ['entries', 'unknown-area', 5],
+      }),
+    );
+    expect(parsed, isNotNull);
+    expect(parsed!.versions, (entries: 3, organization: 4, sources: 5, account: 6));
+    expect(parsed.changed, {'entries'}, reason: 'only the known areas');
+    for (final body in [
+      '{}',
+      '[]',
+      jsonEncode({'versions': all}),
+      jsonEncode({'versions': {'entries': 1}, 'changed': []}),
+      jsonEncode({
+        'versions': {...all, 'sources': -1},
+        'changed': [],
+      }),
+      'not json',
+    ]) {
+      expect(parseWorkspaceVersions(body), isNull, reason: body);
+    }
+  });
+
+  test('a load that is told the entries did not change keeps the held ones', () async {
+    final paths = <String>[];
+    final held = [ManagedEntry.fromJson({
+      'entry_id': 'held',
+      'service_name': 'Northstar',
+      'capabilities': {'manage': true},
+    })];
+    final store = CodeStore(_Transport((path) async {
+      paths.add(path);
+      if (path.endsWith('/session')) {
+        return SessionResponse(200, jsonEncode({'ownerId': 'owner', 'expiresAt': 9999}));
+      }
+      if (path.endsWith('/active-codes')) {
+        return SessionResponse(200, jsonEncode({
+          'records': [
+            {'entryId': 'held', 'code': '111111', 'receivedAt': 100, 'expiresAt': 9000},
+            {'entryId': 'gone', 'code': '222222', 'receivedAt': 100, 'expiresAt': 9000},
+          ],
+        }));
+      }
+      if (path.endsWith('/unassigned')) return SessionResponse(200, jsonEncode({'records': []}));
+      if (path.endsWith('/sources')) return SessionResponse(200, jsonEncode({'sources': []}));
+      return SessionResponse(404, '{}');
+    }));
+    await store.load(() => 100, includePrivateInbox: true, heldEntries: held);
+    expect(paths, isNot(contains('/v1/manage/entries')));
+    expect(store.entries.single.id, 'held');
+    expect(store.visibleCodes(100).map((c) => c.value), ['111111'],
+        reason: 'a code for an entry we no longer hold is dropped');
+  });
+
+  test('a load that is told the sources did not change keeps the held ones', () async {
+    final paths = <String>[];
+    final store = CodeStore(_Transport((path) async {
+      paths.add(path);
+      if (path.endsWith('/session')) {
+        return SessionResponse(200, jsonEncode({'ownerId': 'owner', 'expiresAt': 9999}));
+      }
+      if (path.endsWith('/entries')) {
+        return SessionResponse(200, jsonEncode({'entries': [
+          {'entry_id': 'a', 'service_name': 'Northstar', 'capabilities': {'manage': true}},
+        ]}));
+      }
+      if (path.endsWith('/active-codes') || path.endsWith('/unassigned')) {
+        return SessionResponse(200, jsonEncode({'records': []}));
+      }
+      return SessionResponse(404, '{}');
+    }));
+    await store.load(
+      () => 100,
+      includePrivateInbox: true,
+      heldSources: [PrivateSource.fromJson({
+        'source_id': 'held-source',
+        'kind': 'sms',
+        'label': 'Phone',
+        'revoked_at': null,
+      })],
+    );
+    expect(paths, isNot(contains('/v1/manage/sources')));
+    expect(store.sources.single.id, 'held-source');
+  });
+
+  test('a probe that says nothing moved reads the codes and nothing else', () async {
+    final bridge = VersionsBridge(
+      (_) => versionsAnswer(all, const []),
+    );
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    addTearDown(c.dispose);
+    await c.refresh(probeAreas: true);
+    expect(c.areaVersions, (entries: 3, organization: 4, sources: 5, account: 6));
+    bridge.paths.clear();
+    bridge.asked.clear();
+    // A resume asks before it reads.
+    await c.refresh(probeAreas: true);
+    expect(bridge.asked.single, (entries: 3, organization: 4, sources: 5, account: 6));
+    expect(bridge.paths, isNot(contains('/v1/manage/entries')));
+    expect(bridge.paths, isNot(contains('/v1/manage/sources')));
+    expect(bridge.paths, contains('/v1/manage/active-codes'));
+    expect(c.store.entries.single.id, 'entry', reason: 'the held entry survives');
+  });
+
+  test('a probe that says the entries moved reads them', () async {
+    final bridge = VersionsBridge((_) => versionsAnswer(all, const []));
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    addTearDown(c.dispose);
+    await c.refresh(probeAreas: true);
+    bridge.paths.clear();
+    bridge.versions = (_) => versionsAnswer(
+      {...all, 'entries': 4},
+      const ['entries', 'organization'],
+    );
+    final areas = <Set<String>>[];
+    c.onAreasChanged = areas.add;
+    await c.refresh(probeAreas: true);
+    expect(bridge.paths, contains('/v1/manage/entries'));
+    expect(c.areaVersions!.entries, 4);
+    expect(areas.single, {'entries', 'organization'},
+        reason: 'the bootstrap and organization read are told to refetch');
+  });
+
+  test('a versions read that fails falls back to the full read', () async {
+    for (final answer in [
+      const SessionResponse(404, '{}'),
+      const SessionResponse(503, '{}'),
+      const SessionResponse(200, 'not a versions answer'),
+    ]) {
+      final bridge = VersionsBridge((_) => answer);
+      final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+      await c.refresh(probeAreas: true);
+      expect(bridge.paths, contains('/v1/manage/entries'), reason: '${answer.status}');
+      expect(bridge.paths, contains('/v1/manage/sources'));
+      expect(c.areaVersions, isNull);
+      c.dispose();
+    }
+  });
+
+  test('a bridge without the versions read is never asked', () async {
+    final bridge = Bridge();
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => 100);
+    addTearDown(c.dispose);
+    await c.refresh(probeAreas: true);
+    expect(bridge.paths, contains('/v1/manage/entries'));
+    expect(c.areaVersions, isNull);
+  });
+}
+
+class _Transport implements SessionTransport {
+  _Transport(this.handler);
+  final Future<SessionResponse> Function(String) handler;
+  @override
+  Future<SessionResponse> getManagement(String path) => handler(path);
+  @override
+  Future<void> close() async {}
+}
