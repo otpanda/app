@@ -608,7 +608,6 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       widget.cachedOrganizationChanges?.addListener(_offlineReadinessChanged);
       widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
       widget.queueUnreadable?.addListener(_queueUnreadableChanged);
-    widget.queueUnreadable?.addListener(_queueUnreadableChanged);
     }
     if (readinessScopeChanged) _offlineReadinessChanged();
     if (!identical(old.reconciledOrganization, widget.reconciledOrganization)) {
