@@ -2800,7 +2800,6 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 offlineSetupProgress: offlineSetupProgress,
                 // Positive-only tag: real local generation, never a catalog
                 // row, an enrollment or a server session flag.
-                offlineCodesGenerated: workspace.offlineGeneratedReadiness,
                 organizationRollbacks: _organizationRollbacks,
                 queueUnreadable: _queueUnreadable,
                 captureWorkspaceStamp: () {
