@@ -239,47 +239,11 @@ class NativeSessionBridge
   /// Foreground-only realtime hints. No connector (tests, other builds) means
   /// no realtime, and the listener is never called.
   @override
-  /// Subscribes to realtime hints. Every hint that can mean the server's list
-  /// changed - a fresh socket (`connect`) and a change (`changed`) - also asks
-  /// for the offline snapshot to be rebuilt, because Codes are drawn from that
-  /// snapshot: refreshing only the live list left a restored or deleted entry
-  /// wrong on a second device until the next admission (app#723). The rebuild is
-  /// coalesced, so a burst of hints costs one read plus at most one trailing one.
-  void Function() realtimeSubscribe(void Function(String reason) listener) {
-    final stop = _realtime?.subscribe((reason) {
-      if ((reason == 'connect' || reason == 'changed') && status == 'restored') {
-        unawaited(catchUpEntryList());
-      }
-      listener(reason);
-    });
-    return stop ?? () {};
-  }
-
-  bool _catchingUp = false;
-  bool _catchUpAgain = false;
-
-  /// Rebuilds the offline snapshot now, coalescing overlapping calls: a hint
-  /// that lands mid-read asks for one more pass instead of stacking requests.
-  Future<void> catchUpEntryList() async {
-    final run = refreshEntryList;
-    if (run == null) return;
-    if (_catchingUp) {
-      _catchUpAgain = true;
-      return;
-    }
-    _catchingUp = true;
-    try {
-      do {
-        _catchUpAgain = false;
-        try {
-          await run();
-        } catch (_) {}
-      } while (_catchUpAgain);
-    } finally {
-      _catchingUp = false;
-      _catchUpAgain = false;
-    }
-  }
+  /// Subscribes to realtime hints. A hint is passed straight through: the Codes
+  /// controller answers it with its own refresh, and that read is handed to the
+  /// offline snapshot, so one hint costs one read (app#725).
+  void Function() realtimeSubscribe(void Function(String reason) listener) =>
+      _realtime?.subscribe(listener) ?? () {};
 
   final PasskeyAssertionSource? passkeys;
   final int Function() _now;

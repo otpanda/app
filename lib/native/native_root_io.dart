@@ -2740,6 +2740,16 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 // row, an enrollment or a server session flag.
                 offlineCodesGenerated: workspace.offlineGeneratedReadiness,
                 organizationRollbacks: _organizationRollbacks,
+                captureWorkspaceStamp: () {
+                  final scope = workspace.scope;
+                  if (scope == null) return null;
+                  return (
+                    removals: workspaceSync.localRemovals,
+                    installId: scope.install,
+                    epoch: scope.epoch,
+                  );
+                },
+                publishSnapshot: workspaceSync.adoptLiveRead,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
                 organizationAdmission: () {

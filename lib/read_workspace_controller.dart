@@ -98,6 +98,18 @@ class ReadWorkspaceController extends ChangeNotifier {
   Timer? _readRetryTimer, _readLossTimer;
   int _epoch = 0, _nextRefreshAt = 0;
   void Function()? _unsubscribeRealtime;
+
+  /// The workspace scope and its count of entries dropped after a confirmed
+  /// delete, read before a refresh so a read that began before one - or before
+  /// the workspace was admitted again - can be discarded.
+  ({int removals, String installId, int epoch})? Function()?
+  captureWorkspaceStamp;
+
+  /// Hands the freshly read list to the offline snapshot. Codes are drawn from
+  /// that snapshot, so this is what makes one realtime hint cost one read
+  /// instead of the controller reading here and the mount reading again
+  /// (app#725).
+  void Function(LiveWorkspaceRead read)? publishSnapshot;
   Timer? _hintTimer;
   bool _hintPending = false;
 
@@ -768,6 +780,34 @@ class ReadWorkspaceController extends ChangeNotifier {
     }
   }
 
+  /// Hands this read to the offline snapshot, unless the caller has no use for
+  /// it. Never throws into the refresh.
+  void _publishSnapshot(
+    CodeStore staged,
+    ({int removals, String installId, int epoch})? stamp,
+  ) {
+    final publish = publishSnapshot;
+    if (publish == null || stamp == null || !signedIn) return;
+    final owner = staged.ownerId;
+    if (owner == null) return;
+    try {
+      final now = clock();
+      publish((
+        ownerId: owner,
+        installId: stamp.installId,
+        epoch: stamp.epoch,
+        savedAtMs: now,
+        entries: staged.entries,
+        codes: staged.visibleCodes(now),
+        sources: staged.sources,
+        unassigned: staged.visibleUnassigned(now),
+        removals: stamp.removals,
+      ));
+    } catch (_) {
+      // A read that cannot be handed over changes nothing here.
+    }
+  }
+
   Future<void> refresh() async {
     if (!canRefresh || _disposed) return;
     _readRetryTimer?.cancel();
@@ -782,10 +822,12 @@ class ReadWorkspaceController extends ChangeNotifier {
     final staged = CodeStore(
       _BrowserReadTransport(bridge, () => !_disposed && epoch == _epoch),
     );
+    final stamp = captureWorkspaceStamp?.call();
     _notify();
     try {
       await staged.load(clock, includePrivateInbox: true);
       if (_disposed || epoch != _epoch) return;
+      _publishSnapshot(staged, stamp);
       List<UnassignedContext> reviews = const [];
       try {
         final response = await bridge.read('/v1/manage/unassigned-context');

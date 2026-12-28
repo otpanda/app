@@ -162,6 +162,16 @@ class BrowserAccountPage extends StatefulWidget {
   /// Total queued pin/tag edits the server proved irreconcilable and that
   /// were rolled back locally. Increments when offline work is dropped.
   final ValueNotifier<int>? organizationRollbacks;
+
+  /// The offline workspace's scope and its count of entries dropped after a
+  /// confirmed delete, read before each Codes refresh so a read that predates
+  /// either is discarded.
+  final ({int removals, String installId, int epoch})? Function()?
+  captureWorkspaceStamp;
+
+  /// Hands a fresh Codes read to the offline snapshot, so one realtime hint
+  /// costs one read instead of two (app#725).
+  final void Function(LiveWorkspaceRead read)? publishSnapshot;
   final ValueNotifier<({String owner, Object scope, String body})?>?
   reconciledOrganization;
   final Listenable? organizationAdmissionChanges;
@@ -229,6 +239,8 @@ class BrowserAccountPage extends StatefulWidget {
     this.cachedOrganizationPresentationAllowed,
     this.cachedOrganizationChanges,
     this.organizationRollbacks,
+    this.captureWorkspaceStamp,
+    this.publishSnapshot,
     this.reconciledOrganization,
     this.organizationAdmissionChanges,
     this.organizationAdmission,
@@ -1231,6 +1243,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
           : (owner) =>
                 widget.initialCodesFrequency?.call(owner) ?? Future.value(null),
     );
+    workspace.captureWorkspaceStamp = widget.captureWorkspaceStamp;
+    workspace.publishSnapshot = widget.publishSnapshot;
     workspace.addListener(workspaceChanged);
     // The extension's session never supplies website sharing/import methods.
     // Do not start the observer there: listen evaluates its source eagerly.

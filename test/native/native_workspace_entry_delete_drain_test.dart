@@ -851,6 +851,76 @@ void main() {
     expect(second, first, reason: 'the same list was not written again');
   });
 
+  // app#725: a read the Codes view already made is adopted here, so a hint costs
+  // one read. One captured before a local removal is not adopted over it.
+  test('a live read is adopted unless it predates a removal', () async {
+    LiveWorkspaceRead read({int removals = 0}) => (
+      ownerId: 'owner',
+      installId: 'A' * 43,
+      epoch: 0,
+      savedAtMs: 60000,
+      entries: [
+        ManagedEntry('own', 'Mail', 'me', true, true, null, null, null),
+        ManagedEntry('extra', 'Other', 'me', true, true, null, null, null),
+      ],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+      removals: removals,
+    );
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.adoptLiveRead(read());
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('extra'));
+
+    mount.forgetDeletedEntry('extra');
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')));
+    mount.adoptLiveRead(read(removals: 0));
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')),
+        reason: 'the read began before the removal');
+
+    mount.adoptLiveRead(read(removals: mount.localRemovals));
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('extra'),
+        reason: 'a read taken after it is adopted');
+  });
+
+  // app#729 review: the owner alone does not identify a workspace. The same
+  // owner admitted again (a sign out and back in, or a rotated key) is a new
+  // session, and a read taken before that must not land in it.
+  test('a live read from another scope is ignored', () async {
+    LiveWorkspaceRead read({String? ownerId, String? installId, int? epoch}) =>
+        (
+          ownerId: ownerId ?? 'owner',
+          installId: installId ?? 'A' * 43,
+          epoch: epoch ?? 0,
+          savedAtMs: 60000,
+          entries: [
+            ManagedEntry('own', 'Mail', 'me', true, true, null, null, null),
+            ManagedEntry('extra', 'Other', 'me', true, true, null, null, null),
+          ],
+          codes: const [],
+          sources: const [],
+          unassigned: const [],
+          removals: 0,
+        );
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.adoptLiveRead(read(ownerId: 'someone-else'));
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')),
+        reason: 'another owner');
+    mount.adoptLiveRead(read(installId: 'B' * 43));
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')),
+        reason: 'the same owner admitted again on another install');
+    mount.adoptLiveRead(read(epoch: 1));
+    expect(runtime.snapshot!.entries.map((e) => e.id), isNot(contains('extra')),
+        reason: 'a later admission of the same install');
+    mount.adoptLiveRead(read());
+    expect(runtime.snapshot!.entries.map((e) => e.id), contains('extra'),
+        reason: 'the current scope is adopted');
+  });
+
   // #724 review: the unchanged check has to look at the row the store holds, not
   // the view - that view hides an entry with a queued delete, so a queued delete
   // would make every rebuild look like a change.
