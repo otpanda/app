@@ -75,6 +75,7 @@ import 'extension_popup.dart';
 import 'google_link.dart';
 import 'lost_access_page.dart';
 import 'recovery_contract.dart';
+import 'native/offline_setup_progress.dart';
 import 'recovery_panel.dart';
 import 'profile_cache.dart';
 import 'session_contract.dart';
@@ -194,6 +195,11 @@ class BrowserAccountPage extends StatefulWidget {
   /// False shows one clear offline-readiness card; null means no signal.
   final Future<bool?> Function(String owner)? offlineReadiness;
 
+  /// The controller's setup progress. The Codes page shows it at the top while
+  /// a setup runs, instead of telling the user their offline codes are not
+  /// ready with no sign of the work in flight.
+  final OfflineSetupProgressSource? offlineSetupProgress;
+
   /// Positive-only proof for the "Works offline" tag: real local generation
   /// for this device, never a catalog row or a server session flag.
   final Future<bool?> Function(String owner)? offlineCodesGenerated;
@@ -255,6 +261,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.organizationAdmissionChanges,
     this.organizationAdmission,
     this.offlineReadiness,
+    this.offlineSetupProgress,
     this.offlineCodesGenerated,
     this.initialCodesFrequency,
     this.pendingSignIns,
@@ -457,7 +464,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool get passkeysOpen => _routeView.passkeys;
   set passkeysOpen(bool value) => _accountRoute.passkeys(value);
   bool securityRequested = false;
-  final _settingsProviders = ProviderContainer();
+  late final ProviderContainer _settingsProviders;
+  ProviderSubscription<OfflineSetupState>? _setupSubscription;
   // Native owner or share scope can change during an ancestor's build. The
   // host reads these snapshots synchronously and schedules repaint without
   // making the Settings Consumer depend on a mid-build provider update.
@@ -1037,6 +1045,67 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     );
   }
 
+  /// The top of the Codes page: live setup progress while a setup runs, and the
+  /// readiness notice otherwise (removed with the local proof in the next
+  /// change). The card is the same state the settings row and the dialog read.
+  Widget? _offlineSetupCard() {
+    final setup = widget.offlineSetupProgress == null
+        ? offlineSetupIdle
+        : _settingsProviders.read(offlineSetup);
+    final running = switch (setup.phase) {
+      OfflineSetupPhase.verifying ||
+      OfflineSetupPhase.listing ||
+      OfflineSetupPhase.downloading ||
+      OfflineSetupPhase.saving => true,
+      _ => false,
+    };
+    if (running) {
+      final codes = setup.codes;
+      final text = switch (setup.phase) {
+        OfflineSetupPhase.verifying =>
+          'Setting up offline codes on this device.',
+        OfflineSetupPhase.listing => codes == null
+            ? 'The server listed your codes.'
+            : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
+        OfflineSetupPhase.downloading => codes == null
+            ? 'Downloading your codes in one request.'
+            : 'Downloading $codes ${codes == 1 ? 'code' : 'codes'} in one request.',
+        _ => 'Saving the whole set to this device in one go.',
+      };
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            OtpNotice(
+              key: const Key('offline-setup-card'),
+              severity: OtpNoticeSeverity.info,
+              message: text,
+              dismiss: OtpNoticeDismiss.persistent,
+            ),
+            const SizedBox(height: 6),
+            const LinearProgressIndicator(
+              key: Key('offline-setup-card-progress'),
+              semanticsLabel: 'Offline setup progress',
+            ),
+          ],
+        ),
+      );
+    }
+    if (_offlineCodesDefinitelyNotReady) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: OtpNotice(
+          key: Key('offline-not-ready'),
+          severity: OtpNoticeSeverity.info,
+          message: "Offline codes aren't ready on this device.",
+          dismiss: OtpNoticeDismiss.persistent,
+        ),
+      );
+    }
+    return null;
+  }
+
   void _offlineReadinessChanged() {
     if (!mounted) return;
     _readOfflineProof();
@@ -1251,6 +1320,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void initState() {
     super.initState();
+    final setupProgress = widget.offlineSetupProgress;
+    _settingsProviders = ProviderContainer(
+      overrides: [
+        if (setupProgress != null)
+          offlineSetupSource.overrideWithValue(setupProgress),
+      ],
+    );
+    if (setupProgress != null) {
+      // The card follows the setup, not a snapshot taken when the page built.
+      _setupSubscription = _settingsProviders.listen(offlineSetup, (_, _) {
+        if (mounted) setState(() {});
+      });
+    }
     // A warm mount asks for the proof once, without waiting for another event.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _readOfflineProof();
@@ -2764,6 +2846,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   @override
   void dispose() {
     revision++;
+    _setupSubscription?.close();
+    _settingsProviders.dispose();
     stopIdentityRetry();
     widget.onWorkspaceClosed?.call(workspace);
     workspace.removeListener(workspaceChanged);
@@ -4002,17 +4086,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
             : widget.pendingSignIns,
         // One clear readiness card instead of unexplained dashes when this
         // device cannot generate codes offline; Codes keep working online.
-        statusCard: _offlineCodesDefinitelyNotReady
-            ? const Padding(
-                padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: OtpNotice(
-                  key: Key('offline-not-ready'),
-                  severity: OtpNoticeSeverity.info,
-                  message: "Offline codes aren't ready on this device.",
-                  dismiss: OtpNoticeDismiss.persistent,
-                ),
-              )
-            : null,
+        statusCard: _offlineSetupCard(),
         onShareEntries: shownSharingScope == null
             ? null
             : (ids) {
