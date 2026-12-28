@@ -43,6 +43,11 @@ case "$*" in
   features) echo 'shell_v2,cmd' ;;
   'shell -T exit 37') exit 37 ;;
   install\ *)
+    # A cutover release is never installed over its predecessor: -r here means
+    # the acceptance tried an in-place install across a signer change.
+    if [[ $MODE == cutover && $2 == '-r' ]]; then
+      printf 'in-place install during a cutover\n' >&2; exit 21
+    fi
     if [[ "$2" == '-r' ]]; then
       prev=$(cat "$START/installed"); [[ $prev == immediate-base/* ]] || exit 19
       old_name=${prev##*/}; new_name=${3##*/}
@@ -82,6 +87,12 @@ ADB
       [[ -s repair-out/immediate-google-first-install-time.txt ]]
       [[ ! -e repair-out/immediate-google-preserved-data.txt ]]
       [[ $(wc -l < repair-out/immediate-installed-apk-sha256.txt) == 2 ]]
+    elif [[ $mode == no-transition ]]; then
+      if bash tool/verify-release-immediate-upgrade.sh 2> refusal.txt; then
+        printf 'unexpected success: %s\n' "$mode" >&2; exit 1
+      fi
+      grep -Fq 'repair-out/signer-transition.txt is missing' refusal.txt
+      [[ ! -s repair-out/immediate-installed-apk-sha256.txt ]]
     elif bash tool/verify-release-immediate-upgrade.sh; then
       printf 'unexpected success: %s\n' "$mode" >&2; exit 1
     else
