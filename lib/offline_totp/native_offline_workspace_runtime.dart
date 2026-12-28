@@ -405,14 +405,29 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
   }
 
   /// Offline changes still waiting to reach the server. Zero when locked.
+  ///
+  /// Lenient on purpose: this is what the UI shows and what the sign-out
+  /// warning counts, where a thrown read would be worse than a count. The sync
+  /// pass uses [pendingChangeCountStrict], because there an unreadable queue
+  /// must not read as an empty one.
   int get pendingChangeCount {
     try {
-      return (syncStore?.pending().length ?? 0) +
-          (pendingAdds?.count() ?? 0) +
-          (organizationOutbox?.database.organizationIntentCount() ?? 0);
+      return pendingChangeCountStrict;
     } catch (_) {
       return 0;
     }
+  }
+
+  /// The same count, but an unreadable edit journal or organization outbox
+  /// throws instead of reading as zero. Answering zero made the sync pass
+  /// decide there was nothing to do and stop retrying without a word (app#719);
+  /// the pass surfaces the failure instead and keeps retrying.
+  int get pendingChangeCountStrict {
+    final store = syncStore;
+    if (store == null) return 0;
+    return store.pending().length +
+        (pendingAdds?.count() ?? 0) +
+        (organizationOutbox?.database.organizationIntentCount() ?? 0);
   }
 
   /// Read only the currently open, exact workspace. A miss, unavailable

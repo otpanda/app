@@ -299,6 +299,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   /// Total queued pin/tag edits the server proved irreconcilable; the page
   /// warns when it grows.
   final ValueNotifier<int> _organizationRollbacks = ValueNotifier(0);
+  /// Bumped when a sync pass finds the offline queue unreadable. Nothing is
+  /// dropped in that case; the owner is told the changes are still waiting.
+  final ValueNotifier<int> _queueUnreadable = ValueNotifier(0);
   final _reconciledOrganization =
       ValueNotifier<({String owner, Object scope, String body})?>(null);
   final _admissionQueue = NativeAdmissionQueue();
@@ -2194,6 +2197,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     // other: it uses the same warning surface, and the entry comes back. A
     // restore the server refused is the same kind of loss, and the deletion
     // stands, so it warns the same way (app#722 review).
+    workspaceSync.onQueueUnreadable = () => _queueUnreadable.value += 1;
     workspaceSync.onDeleteDropped = (_) => _organizationRollbacks.value += 1;
     workspaceSync.onRestoreDropped = (_) => _organizationRollbacks.value += 1;
     bridge.refreshEntryList = () async {
@@ -2437,6 +2441,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     offlineRuntime.removeListener(_workspaceChanged);
     workspaceSync.dispose();
     _organizationRollbacks.dispose();
+    _queueUnreadable.dispose();
     _reconciledOrganization.dispose();
     offlineEnrollment.removeListener(_offlineEnrollmentChanged);
     offlineEnrollment.dispose();
@@ -2740,6 +2745,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                 // row, an enrollment or a server session flag.
                 offlineCodesGenerated: workspace.offlineGeneratedReadiness,
                 organizationRollbacks: _organizationRollbacks,
+                queueUnreadable: _queueUnreadable,
                 captureWorkspaceStamp: () {
                   final scope = workspace.scope;
                   if (scope == null) return null;

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../offline_totp/base32.dart';
+import '../offline_totp/durable_entry_deletes.dart';
 import '../offline_totp/durable_workspace_sync_store.dart';
 import '../offline_totp/native_offline_workspace_runtime.dart';
 import '../offline_totp/native_workspace_snapshot.dart';
@@ -64,11 +65,41 @@ final class NativeWorkspaceSyncMount {
   /// unsent adds, organization intents and queued deletions.
   bool _hasPendingWork() {
     try {
-      if (pendingCount() > 0) return true;
-      return runtime.entryDeletes?.pending().isNotEmpty ?? false;
+      if (runtime.pendingChangeCountStrict > 0) {
+        _queueReadable();
+        return true;
+      }
+      final queued = runtime.entryDeletes?.pending().isNotEmpty ?? false;
+      _queueReadable();
+      return queued;
     } catch (_) {
-      return false;
+      // A queue that cannot be read back is not an empty queue. Saying "nothing
+      // to do" here would stop the retries that are the only thing that will
+      // ever drain it, and drop the change without a word (app#719).
+      _queueUnreadable();
+      return true;
     }
+  }
+
+  /// True while the offline queue cannot be read back on this device. Nothing
+  /// is dropped: the records are still on disk, and every pass retries them.
+  bool get queueUnreadable => _queueUnreadableFlag;
+  bool _queueUnreadableFlag = false;
+
+  /// Called the first time a pass finds the queue unreadable, so the owner
+  /// hears that their offline changes are still waiting and not lost.
+  void Function()? onQueueUnreadable;
+
+  void _queueUnreadable() {
+    if (_queueUnreadableFlag) return;
+    _queueUnreadableFlag = true;
+    try {
+      onQueueUnreadable?.call();
+    } catch (_) {}
+  }
+
+  void _queueReadable() {
+    _queueUnreadableFlag = false;
   }
 
   /// A pass can stop without sending anything - the workspace is not ready, the
@@ -993,8 +1024,18 @@ final class NativeWorkspaceSyncMount {
     final deletes = runtime.entryDeletes;
     final remote = deleteRemote;
     if (deletes == null || remote == null) return;
+    final List<PendingEntryDelete> queued;
+    try {
+      queued = deletes.pending();
+      _queueReadable();
+    } catch (_) {
+      // Surfaced, and the records stay where they are: the next pass reads them
+      // again. Dropping them here would delete the owner's intent silently.
+      _queueUnreadable();
+      return;
+    }
     var changed = false;
-    for (final record in deletes.pending()) {
+    for (final record in queued) {
       if (!allowed() || _logoutSuspended) break;
       // The owner asked for this entry back. The delete may or may not have been
       // sent, so the server is asked to restore either way: a live entry comes

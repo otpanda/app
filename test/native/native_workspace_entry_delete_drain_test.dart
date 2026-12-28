@@ -1076,4 +1076,83 @@ void main() {
     expect(ids, isNot(contains('own')),
         reason: 'a queued delete still hides its entry');
   });
+
+  // app#719: a queue that cannot be read back is not an empty queue. Saying
+  // "nothing to do" would stop the only retries that can ever drain it, and the
+  // change would be dropped without a word.
+  test('an unreadable queue is surfaced, retried, and never treated as empty', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var surfaced = 0;
+    mount.onQueueUnreadable = () => surfaced++;
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    // A record whose stored key is not its own entry id cannot be read back.
+    final deleteDb = runtime.entryDeletes!.database;
+    deleteDb.transaction(() => deleteDb.put('entryDelete', 'wrong-key', {
+      'entryId': 'own',
+      'incarnation': 'inc',
+      'editedAtMs': 1,
+      'deviceId': 'A' * 43,
+      'operationId': 'op',
+      'restoreRequested': false,
+      'refusals': 0,
+    }));
+    expect(mount.queueUnreadable, isFalse);
+    mount.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(mount.queueUnreadable, isTrue, reason: 'the pass could not read it');
+    expect(surfaced, 1, reason: 'the owner hears it, and nothing was dropped');
+    expect(
+      () => runtime.entryDeletes!.pending(),
+      throwsFormatException,
+      reason: 'the record is still there, unreadable, not deleted',
+    );
+    // Readable again: the next pass reads it and clears the state.
+    deleteDb.transaction(() => deleteDb.remove('entryDelete', 'wrong-key'));
+    mount.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(mount.queueUnreadable, isFalse, reason: 'a readable queue clears it');
+  });
+
+  // app#719: the edit journal is the other queue that can fail to read back. It
+  // must surface, keep the record and keep retrying, not read as empty.
+  test('an unreadable edit journal is surfaced, retried and kept', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var surfaced = 0;
+    mount.onQueueUnreadable = () => surfaced++;
+    // A stored edit whose key is not its own entry/incarnation/field.
+    final editDb = runtime.syncStore!.edits.database;
+    editDb.transaction(() => editDb.put('edit', 'wrong-key', {
+      'pending': true,
+      'edit': {
+        'owner': 'owner',
+        'entry': 'own',
+        'incarnation': runtime.syncStore!.incarnations()['own'] ?? 'inc',
+        'field': 'label',
+        'value': 'Renamed offline',
+        'editedAt': 1,
+        'device': 'A' * 43,
+        'operation': 'op',
+      },
+    }));
+    expect(mount.queueUnreadable, isFalse);
+    mount.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(mount.queueUnreadable, isTrue, reason: 'the journal could not be read');
+    expect(surfaced, 1, reason: 'told once, not once per pass');
+    expect(
+      runtime.syncStore!.edits.database.records('edit').containsKey('wrong-key'),
+      isTrue,
+      reason: 'the record is kept, not dropped',
+    );
+    expect(() => runtime.pendingChangeCountStrict, throwsFormatException,
+        reason: 'and it still counts as pending work, so the retries continue');
+    editDb.transaction(() => editDb.remove('edit', 'wrong-key'));
+    mount.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(mount.queueUnreadable, isFalse, reason: 'a readable journal clears it');
+  });
 }
