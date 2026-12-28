@@ -203,7 +203,15 @@ internal class OwnerState(val owner: String) {
     var snapRevision = 0L
     var snapIdentity = "" // empty: written before identities existed, so an equal revision is never replayed
     val records = LinkedHashMap<String, Rec>()
-    val marks = HashMap<String, Marks>()
+    /**
+     * A whole-set pull in progress: keys already imported, nothing visible yet. It is durable so a later
+     * batch in the same pull sees the earlier ones, and it carries the snapshot it was read from, so a
+     * snapshot that moves discards it instead of committing a set that was never whole. Records here are
+     * NOT live: no read path, no code generation, no catalog, no ready.
+     */
+    val staged = LinkedHashMap<String, Rec>()
+    var stageRevision = -1L // -1: no pull staged
+    var stageGeneration = -1L
     val pending = ArrayList<Pend>()
     var logoutEpoch: Long? = null
     var logoutToken: String? = null
@@ -216,6 +224,11 @@ internal class OwnerState(val owner: String) {
         if (version > m.floor) m.floor = version
     }
     fun retire(rec: Rec) { records.remove(rec.entry); pending.add(Pend(rec.entry, rec.alias)) }
+    /** Drops a staged pull: its keys go to the deferred-delete list, and nothing ever becomes visible. */
+    fun discardStaged() {
+        for (r in staged.values) if (pending.none { it.alias == r.alias }) pending.add(Pend(r.entry, r.alias))
+        staged.clear(); stageRevision = -1; stageGeneration = -1
+    }
     /** A local epoch rise: epoch-scoped marks start over and every record from an older epoch is denied. */
     fun advance(to: Long) {
         if (to <= epoch) return
@@ -231,6 +244,10 @@ internal class OwnerState(val owner: String) {
         for ((e, m) in marks.toSortedMap()) if (m.floor > 0 || m.denyUp > 0 || m.minAccept > 0)
             append("mark ${enc(e)} ${m.floor} ${m.denyUp} ${m.minAccept}\n")
         for ((e, r) in records.toSortedMap()) append("rec ${enc(e)} ${r.version} ${r.epoch} ${r.algorithm.name} ${r.digits} ${r.period} ${r.level} ${r.alias}\n")
+        if (staged.isNotEmpty()) {
+            append("stage-tag ").append(stageRevision).append(' ').append(stageGeneration).append('\n')
+            for ((e, r) in staged.toSortedMap()) append("stage ${enc(e)} ${r.version} ${r.epoch} ${r.algorithm.name} ${r.digits} ${r.period} ${r.level} ${r.alias}\n")
+        }
         for (p in pending.sortedWith(compareBy({ it.entry }, { it.alias }))) append("pend ${enc(p.entry)} ${p.alias}\n")
         logoutToken?.let { append("logout $logoutEpoch $it\n") }
         for (alias in logoutAliases) append("logout-alias $alias\n")
@@ -267,6 +284,18 @@ internal class OwnerState(val owner: String) {
                         require(validCustodyId(e) && r.version in 1..CUSTODY_MAX_SAFE_INT && r.epoch in 0 until CUSTODY_MAX_SAFE_INT)
                         require(r.digits in 6..10 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
                         require(s.records.put(e, r) == null) }
+                    "stage-tag" -> {
+                        require(p.size == 3 && s.staged.isEmpty() && s.stageRevision < 0)
+                        s.stageRevision = p[1].toLong(); s.stageGeneration = p[2].toLong()
+                        require(s.stageRevision in 1..CUSTODY_MAX_SAFE_INT && s.stageGeneration in 0 until CUSTODY_MAX_SAFE_INT)
+                    }
+                    "stage" -> { require(p.size == 9 && s.stageRevision >= 0)
+                        val e = dec(p[1])
+                        val alg = TotpCalculator.Algorithm.entries.first { it.name == p[4] }
+                        val r = Rec(e, p[2].toLong(), p[3].toLong(), alg, p[5].toInt(), p[6].toInt(), p[7], p[8])
+                        require(validCustodyId(e) && r.version in 1..CUSTODY_MAX_SAFE_INT && r.epoch in 0 until CUSTODY_MAX_SAFE_INT)
+                        require(r.digits in 6..10 && r.period in 1..86400 && r.level.matches(Regex("[a-z0-9_-]{1,32}")) && r.alias.matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}")))
+                        require(s.staged.put(e, r) == null) } // the same entry may be live at an older version: that is an update
                     "pend" -> { require(p.size == 3); val e = dec(p[1]); require(validCustodyId(e) && p[2].matches(Regex("$ALIAS_PREFIX[0-9a-f]{64}"))); s.pending.add(Pend(e, p[2])) }
                     "logout" -> {
                         require(p.size == 3 && s.logoutToken == null && validLogoutIncarnation(p[2]))
@@ -480,6 +509,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         val state = load(owner)
         if (epoch > state.epoch) fail(CustodyError.EPOCH_MISMATCH) // same bound as purgeOwner
         if (epoch + 1 > state.epoch) { state.disabled = true; state.advance(epoch + 1) }
+        state.discardStaged() // a pull begun under the old key can never commit
         for (r in state.records.values.filter { it.epoch <= epoch }) state.retire(r) // never a newer epoch
         save(state)
         val before = state.pending.size
@@ -495,6 +525,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
         val state = load(owner)
         if (epoch > state.epoch) fail(CustodyError.EPOCH_MISMATCH) // a caller cannot burn the epoch ahead of the real owner state
         state.advance(epoch + 1) // no-op when the owner is already past it
+        state.discardStaged() // a pull begun under the old key can never commit
         for (r in state.records.values.filter { it.epoch <= epoch }) state.retire(r) // never a newer epoch
         save(state)
         val before = state.pending.size
@@ -659,6 +690,7 @@ class NativeSeedCustodyCore(private val vault: KeyVault, private val store: Owne
                 val text = store.read(k) ?: throw java.io.IOException("Listed custody record unavailable")
                 val st = OwnerState.decode(text, ownerOf(text, k))
                 st.records.values.mapTo(referenced) { it.alias }; st.pending.mapTo(referenced) { it.alias }
+                st.staged.values.mapTo(referenced) { it.alias }
                 referenced.addAll(st.logoutAliases)
             }
         } catch (_: Exception) { fail(CustodyError.METADATA_UNAVAILABLE) }
