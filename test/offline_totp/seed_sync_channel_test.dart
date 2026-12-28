@@ -316,6 +316,7 @@ void main() {
         deviceId: 'device',
         generation: 1,
         epoch: 0,
+        revision: 1,
         entries: const [SeedBatchEntry('entry', 1, 'SHA-1', 6, 30)],
       );
       expect(start.handleId, handle);
@@ -351,6 +352,7 @@ void main() {
       deviceId: 'device',
       generation: 1,
       epoch: 0,
+        revision: 1,
       entries: const [SeedBatchEntry('entry', 1, 'SHA-1', 6, 30)],
     );
     final nonce = base64UrlEncode(List.filled(12, 1)).replaceAll('=', '');
@@ -414,6 +416,7 @@ void main() {
         deviceId: 'device',
         generation: 1,
         epoch: 0,
+        revision: 1,
         entries: const [SeedBatchEntry('entry', 1, 'MD5', 6, 30)],
       ),
       failure(SeedSyncFailureKind.invalidInput),
@@ -434,6 +437,7 @@ void main() {
       deviceId: 'device',
       generation: 1,
       epoch: 0,
+        revision: 1,
       entries: const [SeedBatchEntry('entry', 1, 'SHA-1', 6, 30)],
     ),
     'bind': (a) async {

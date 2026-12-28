@@ -27,8 +27,9 @@ import java.security.SecureRandom
 //   syncBatchOpen {handleId, entryId, serverPublicKey, nonce, ciphertext} -> {pending:[entryIds]}   (provisions into custody; refuses epoch/inactive)
 //   syncBatchOpenAll {handleId, serverPublicKey, entries:[{entryId, nonce, ciphertext}]} -> {pending:[entryIds]}
 //                                   Every entry decrypts first, then the batch is STAGED in custody in one write and nothing becomes visible.
-//   syncBatchCommit {handleId} -> {published}   Publishes the staged set in ONE custody save, tagged with the snapshot the batches were read from;
-//                                   a commit for another revision or generation is refused. This is the only op that publishes a pull.
+//   syncBatchCommit {owner, epoch, revision, generation} -> {published}   Publishes the staged set in ONE custody save, tagged with the
+//                                   snapshot the batches were read from; a commit for another revision or generation is refused. The only op that
+//                                   publishes a pull, and it names the snapshot rather than a handle because each batch has its own handle.
 //   syncStageDiscard {owner} -> {discarded}     Drops a staged pull (run start, or a pull that can never commit).
 //   syncBatchSkip {handleId, entryId} -> {pending:[...]}           syncBatchFinish {handleId} -> null (idempotent, also for an unknown handle)
 //   syncDiscoverOwners {} -> {owners:[{owner, keyId or null, pending:Boolean}], unreadable:Long, complete:Boolean}   (durable, no session or bearer needed)
@@ -290,18 +291,15 @@ class SeedSyncChannelHandler(
                     l.handle.openAll(a.str("serverPublicKey"), sealed, now) { items -> provisionerStageAll(l.owner, l.epoch, l.revision, l.generation, items) }
                     sweep(now); pending(l) } }
                 "syncBatchSkip" -> { a.exact("handleId", "entryId"); synchronized(lock) { sweep(now); val l = live(a); l.handle.skip(a.str("entryId"), now); val r = pending(l); sweep(now); r } }
-                "syncBatchCommit" -> { a.exact("handleId"); synchronized(lock) {
-                    sweep(now); val l = live(a)
-                    val published = custody.commitStage(l.owner, l.epoch, l.revision, l.generation)
-                    handles.remove(a.str("handleId"))?.handle?.finish()
-                    sweep(now)
+                // The staged set belongs to the pull, not to a handle: each batch has its own handle and its own ephemeral key, and the
+                // commit names the snapshot instead of a handle so it can follow the last batch.
+                "syncBatchCommit" -> { a.exact("owner", "epoch", "revision", "generation"); synchronized(lock) {
+                    val published = custody.commitStage(a.str("owner"), a.long("epoch"), a.long("revision"), a.long("generation"))
                     ChannelReply.Ok(mapOf("published" to published.toLong()))
                 } }
-                "syncBatchFinish" -> { a.exact("handleId"); synchronized(lock) {
-                    // Finish NEVER commits: it drops the handle and any staged pull for that owner, so an abandoned run publishes nothing.
-                    handles.remove(a.str("handleId"))?.let { l -> l.handle.finish(); runCatching { custody.discardStage(l.owner) } }
-                    sweep(now)
-                }; ChannelReply.Ok(null) }
+                // Finish NEVER commits and never touches the staged set: it only drops this batch's handle. The staged pull is dropped by
+                // syncStageDiscard, which the run calls at its start and whenever it cannot commit.
+                "syncBatchFinish" -> { a.exact("handleId"); synchronized(lock) { handles.remove(a.str("handleId"))?.handle?.finish(); sweep(now) }; ChannelReply.Ok(null) }
                 "syncStageDiscard" -> { a.exact("owner"); synchronized(lock) { ChannelReply.Ok(mapOf("discarded" to custody.discardStage(a.str("owner")))) } }
                 else -> ChannelReply.NotImplemented
             }

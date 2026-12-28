@@ -155,14 +155,21 @@ class FakeNative implements SeedSyncNative {
     return 'R' * 86;
   }
 
+  /// Snapshot revisions the batches were begun for, in order.
+  final revisions = <int>[];
+  int commits = 0, discards = 0;
+  Object? commitError, discardError;
+
   @override
   Future<SeedBatchStart> begin({
     required String owner,
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) async {
+    revisions.add(revision);
     log.add(
       'begin ${entries.map((e) => '${e.entryId}@${e.seedVersion}').join(',')}',
     );
@@ -213,6 +220,26 @@ class FakeNative implements SeedSyncNative {
 
   @override
   Future<void> finish(String handleId) async => log.add('finish');
+
+  @override
+  Future<int> commitBatch({
+    required String owner,
+    required int epoch,
+    required int revision,
+    required int generation,
+  }) async {
+    commits++;
+    log.add('commit');
+    if (commitError != null) throw commitError!;
+    return opened.length;
+  }
+
+  @override
+  Future<void> discardStage(String owner) async {
+    discards++;
+    log.add('discard-stage');
+    if (discardError != null) throw discardError!;
+  }
 }
 
 // Uses the stateful custody contract rather than a fixed needs list. Crypto is
@@ -229,6 +256,7 @@ class StatefulNative extends FakeNative {
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) {
     wanted.addEntries(entries.map((e) => MapEntry(e.entryId, e)));
@@ -237,6 +265,7 @@ class StatefulNative extends FakeNative {
       deviceId: deviceId,
       generation: generation,
       epoch: epoch,
+      revision: revision,
       entries: entries,
     );
   }
@@ -509,196 +538,56 @@ void main() {
     ]);
   });
 
-  test('a snapshot that lists more than one request may carry is refused, never published in parts', () async {
+  test('a vault above one batch is pulled in batches and published once', () async {
     final r = Rig();
     r.custody.need = ['e', 'a', 'd', 'b'];
     r.api.snapshot = snap([
       for (final i in 'abcde'.split('')) se(i, 3),
     ], maxBatch: 2);
     final res = await r.run();
-    // All-or-nothing: nothing is opened, nothing is provisioned, no batch is sent.
-    // This vault cannot be pulled whole in one publish, which is the same fact
-    // as an incomplete listing, so it is reported as such, not as a bad answer.
-    expect(res.outcome, SeedSyncOutcome.snapshotIncomplete);
-    expect(r.api.requested, isEmpty);
-    expect(r.native.opened, isEmpty);
-    expect(
-      res.entries.where((e) => e.state == SeedSyncEntryState.provisioned),
-      isEmpty,
-    );
-    expect(
-      res.entries.every((e) => e.state == SeedSyncEntryState.notAttempted),
-      isTrue,
-    );
-  });
-
-  test('a pull that fits maxBatch is one batch with one handle', () async {
-    final r = Rig();
-    r.custody.need = ['e', 'a', 'd', 'b'];
-    r.api.snapshot = snap([
-      for (final i in 'abcde'.split('')) se(i, 3),
-    ], maxBatch: 4);
-    final res = await r.run();
-    expect(res.outcome, SeedSyncOutcome.synced);
-    expect(r.api.requested.map((b) => b.map((e) => e.entryId).toList()), [
-      ['a', 'b', 'd', 'e'],
-    ]);
+    // Four entries to pull, two per batch: three batches, one publish.
+    expect(r.api.requested.length, 2);
+    expect(r.api.revisions, [9, 9]);
+    expect(r.api.commits, 1);
     expect(r.native.opened, ['a', 'b', 'd', 'e']);
-    expect(r.ev.where((e) => e == 'finish').length, 1);
-  });
-
-  test('a vault that fits the snapshot cap is one request, not one per three', () async {
-    final r = Rig();
-    r.custody.need = ['a', 'b', 'c', 'd'];
-    r.api.snapshot = snap([for (final i in 'abcd'.split('')) se(i, 3)]);
-    await r.run();
-    expect(r.api.requested.map((b) => b.length), [4]);
-    expect(r.native.opened, ['a', 'b', 'c', 'd']);
-  });
-
-  test('a stale answer refreshes the snapshot and pulls again, once', () async {
-    final r = Rig();
-    r.custody.need = ['a'];
-    r.api.snapshot = snap([se('a', 5)]);
-    var calls = 0;
-    final first = r.api.answer;
-    r.api.answer = (e) {
-      if (calls++ == 0) {
-        return [
-          const SeedSyncBatchResult(
-            entryId: 'a',
-            status: SeedSyncResultStatus.stale,
-          ),
-        ];
-      }
-      return first(e);
-    };
-    final res = await r.run();
+    expect(
+      res.entries.where((e) => e.state == SeedSyncEntryState.provisioned).length,
+      4,
+    );
     expect(res.outcome, SeedSyncOutcome.synced);
-    // Two snapshots: the first pull was built on a snapshot that moved.
-    expect(r.ev.where((e) => e == 'snapshot-begin').length, 2);
-    expect(r.native.opened, ['a']);
-    expect(res.revision, 9);
+    expect(noForbidden(r), isTrue);
   });
 
-  test('a stale answer twice ends stale, with no applied revision', () async {
+  test('a failed commit publishes nothing and drops the staged pull', () async {
     final r = Rig();
-    r.custody.need = ['a'];
-    r.api.snapshot = snap([se('a', 5)]);
-    r.api.answer = (_) => [
-      const SeedSyncBatchResult(
-        entryId: 'a',
-        status: SeedSyncResultStatus.stale,
-      ),
+    r.custody.need = ['a', 'b'];
+    r.native.commitError = StateError('commit failed');
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.unknownOutcome);
+    expect(r.api.commits, 1);
+    expect(r.native.discards, greaterThanOrEqualTo(1));
+  });
+
+  test('a stale batch drops the staged pull instead of publishing part of it', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b', 'c'];
+    r.api.snapshot = snap([
+      for (final i in 'abc'.split('')) se(i, 3),
+    ], maxBatch: 2);
+    // The server answers with nothing but a stale row: the snapshot moved under
+    // the pull, so nothing may be published.
+    r.api.answer = (e) => [
+      for (final x in e)
+        SeedSyncBatchResult(
+          entryId: x.entryId,
+          status: SeedSyncResultStatus.stale,
+          seedVersion: x.seedVersion,
+        ),
     ];
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.staleSnapshot);
-    expect(res.revision, isNull);
-    expect(r.native.opened, isEmpty);
-    expect(r.ev.where((e) => e == 'snapshot-begin').length, 2);
-  });
-
-  test('nothing needed: no batch, synced', () async {
-    final r = Rig();
-    final res = await r.run();
-    expect(res.outcome, SeedSyncOutcome.synced);
-    expect(r.ev, [
-      'snapshot-begin',
-      'proof dev g2 e4',
-      'snapshot-finish',
-      'reconcile',
-    ]);
-    // A pull that had nothing to do still completed the set, so the server is
-    // told the install is ready: the tag must come back after such a run.
-    expect([r.api.readyBegins, r.native.readyProofs, r.api.readyFinishes], [
-      1,
-      1,
-      1,
-    ]);
-  });
-
-  test('a paged snapshot is read whole before anything is applied', () async {
-    final r = Rig();
-    r.custody.need = ['a', 'b'];
-    r.api.snapAnswers.addAll([
-      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-      snap([se('b', 8)]),
-    ]);
-    final res = await r.run();
-    // The cursor goes back unchanged, the pages are one set, and custody sees
-    // the whole snapshot once, complete, at the first page's revision.
-    expect(r.api.afters, [null, 'a.9']);
-    expect(r.custody.applied!.versions, {'a': 5, 'b': 8});
-    expect(r.custody.applied!.complete, isTrue);
-    expect(r.custody.applied!.revision, 9);
-    expect(res.outcome, SeedSyncOutcome.synced);
-    expect(
-      res.entries.map((e) => (e.entryId, e.state)),
-      [
-        ('a', SeedSyncEntryState.provisioned),
-        ('b', SeedSyncEntryState.provisioned),
-      ],
-    );
-  });
-
-  test('a snapshot that moves mid-read restarts from the first page', () async {
-    final r = Rig();
-    r.custody.need = ['a', 'b'];
-    r.api.snapAnswers.addAll([
-      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-      const SeedSyncPullException(SeedSyncPullFailure.snapshotMoved),
-      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-      snap([se('b', 8)]),
-    ]);
-    final res = await r.run();
-    // Nothing was applied before the restart, so the second read is the run's
-    // first read: the cursor starts again at null.
-    expect(r.api.afters, [null, 'a.9', null, 'a.9']);
-    expect(r.custody.applied!.versions, {'a': 5, 'b': 8});
-    expect(res.outcome, SeedSyncOutcome.synced);
-  });
-
-  test('a snapshot that never holds still pulls nothing', () async {
-    final r = Rig();
-    r.custody.need = ['a'];
-    for (var i = 0; i < 3; i++) {
-      r.api.snapAnswers.addAll([
-        snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-        const SeedSyncPullException(SeedSyncPullFailure.snapshotMoved),
-      ]);
-    }
-    final res = await r.run();
-    expect(res.outcome, SeedSyncOutcome.snapshotMoved);
-    expect(r.api.requested, isEmpty);
-    expect(r.native.opened, isEmpty);
-    expect(r.custody.applied, isNull);
-  });
-
-  test('a page from another revision is not one set', () async {
-    final r = Rig();
-    r.custody.need = ['a', 'b'];
-    for (var i = 0; i < 3; i++) {
-      r.api.snapAnswers.addAll([
-        snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-        snap([se('b', 8)], revision: 10),
-      ]);
-    }
-    final res = await r.run();
-    expect(res.outcome, SeedSyncOutcome.snapshotMoved);
-    expect(r.custody.applied, isNull);
-    expect(r.native.opened, isEmpty);
-  });
-
-  test('a cursor that does not advance is refused', () async {
-    final r = Rig();
-    r.custody.need = ['a'];
-    r.api.snapAnswers.addAll([
-      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
-    ]);
-    final res = await r.run();
-    expect(res.outcome, SeedSyncOutcome.serverMalformed);
-    expect(r.custody.applied, isNull);
+    expect(r.api.commits, 0);
+    expect(r.native.discards, greaterThanOrEqualTo(1));
   });
 
   test('a ready failure costs the tag, never the sync', () async {

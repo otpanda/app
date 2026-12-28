@@ -194,6 +194,7 @@ abstract interface class SeedSyncNative {
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   });
   Future<void> bind(
@@ -209,6 +210,19 @@ abstract interface class SeedSyncNative {
   });
   Future<List<String>> skip(String handleId, String entryId);
   Future<void> finish(String handleId);
+
+  /// Publishes every batch staged in this run in one custody save. Nothing is
+  /// visible to any read path before it.
+  Future<int> commitBatch({
+    required String owner,
+    required int epoch,
+    required int revision,
+    required int generation,
+  });
+
+  /// Drops a staged pull: at the start of every run, and whenever a run cannot
+  /// commit. Nothing was visible, so this changes no read path.
+  Future<void> discardStage(String owner);
 }
 
 final class SeedSyncNativeAdapter implements SeedSyncNative {
@@ -257,12 +271,14 @@ final class SeedSyncNativeAdapter implements SeedSyncNative {
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) => channel.begin(
     owner: owner,
     deviceId: deviceId,
     generation: generation,
     epoch: epoch,
+    revision: revision,
     entries: entries,
   );
   @override
@@ -288,6 +304,20 @@ final class SeedSyncNativeAdapter implements SeedSyncNative {
       channel.skip(handleId, entryId);
   @override
   Future<void> finish(String handleId) => channel.finish(handleId);
+  @override
+  Future<int> commitBatch({
+    required String owner,
+    required int epoch,
+    required int revision,
+    required int generation,
+  }) => channel.commitBatch(
+    owner: owner,
+    epoch: epoch,
+    revision: revision,
+    generation: generation,
+  );
+  @override
+  Future<void> discardStage(String owner) => channel.discardStage(owner);
 }
 
 /// Thrown internally to end a run with one outcome.
@@ -549,6 +579,13 @@ final class SeedSyncCoordinator {
   Future<SeedSyncResult> _run(SeedSyncScope scope) async {
     var journal = await _guarded(() => _check(scope, null));
     if (journal is _Stop) return SeedSyncResult(journal.outcome);
+    // A staged pull from an earlier run can never be committed: it was read from a
+    // snapshot this run is about to replace. Drop it before anything else.
+    try {
+      await _native.discardStage(scope.owner);
+    } catch (_) {
+      return SeedSyncResult(SeedSyncOutcome.nativeUnavailable);
+    }
     final pinned = journal as SeedEnrollmentJournal;
     int? revision;
     var removed = <String>[],
@@ -638,24 +675,47 @@ final class SeedSyncCoordinator {
           pull.add(e);
         }
       }
-      // One request carries the whole pull, and one publish follows it: that is
-      // what makes the local set all-or-nothing. If the snapshot needs more than
-      // its own maxBatch, the server cannot deliver it in one request, so stop
-      // here with nothing opened rather than publish chunk by chunk and leave a
-      // partial set behind. That is the same fact as an incomplete listing: this
-      // vault cannot be pulled whole in one publish.
-      if (pull.length > snapshot.maxBatch) {
-        for (final e in pull) {
-          entries.add(
-            SeedSyncEntryResult(e.entryId, SeedSyncEntryState.notAttempted),
+      // The pull is as many batches as the vault needs, and nothing is published
+      // until every one of them is in: custody stages each batch and the commit
+      // writes the whole set in one save. So a large vault costs more requests,
+      // never a smaller vault and never a partial local set.
+      if (pull.isNotEmpty) {
+        _stage?.call(SeedSyncStage.downloading, 0);
+        for (var i = 0; i < pull.length; i += snapshot.maxBatch) {
+          final end = i + snapshot.maxBatch;
+          final chunk = pull.sublist(i, end < pull.length ? end : pull.length);
+          stopped = await _batch(
+            scope,
+            pinned,
+            deviceId,
+            chunk,
+            entries,
+            revision: snapshot.revision,
           );
+          if (stopped != null) break;
+          // Progress is cumulative across batches: the dialog counts codes, and a
+          // per-batch count would show the last batch's size as the whole pull.
+          _stage?.call(SeedSyncStage.downloading, i + chunk.length);
         }
-        stopped = SeedSyncOutcome.snapshotIncomplete;
-      } else if (pull.isNotEmpty) {
-        _stage?.call(SeedSyncStage.downloading, pull.length);
-        stopped = await _batch(scope, pinned, deviceId, pull, entries);
+        if (stopped == null) {
+          await _check(scope, pinned);
+          try {
+            await _native.commitBatch(
+              owner: scope.owner,
+              epoch: scope.epoch,
+              revision: snapshot.revision,
+              generation: pinned.generation,
+            );
+          } catch (_) {
+            stopped = SeedSyncOutcome.unknownOutcome;
+          }
+        }
       }
       if (stopped != null) {
+        // Whatever was staged belongs to a pull that will not be published.
+        try {
+          await _native.discardStage(scope.owner);
+        } catch (_) {}
         final done = entries.map((e) => e.entryId).toSet();
         for (final e in pull) {
           if (!done.contains(e.entryId)) {
@@ -762,8 +822,9 @@ final class SeedSyncCoordinator {
     SeedEnrollmentJournal pinned,
     String deviceId,
     List<SeedSyncSnapshotEntry> want,
-    List<SeedSyncEntryResult> out,
-  ) async {
+    List<SeedSyncEntryResult> out, {
+    required int revision,
+  }) async {
     String? handle;
     try {
       await _check(scope, pinned);
@@ -774,6 +835,7 @@ final class SeedSyncCoordinator {
           deviceId: deviceId,
           generation: pinned.generation,
           epoch: scope.epoch,
+          revision: revision,
           entries: [
             for (final e in want)
               SeedBatchEntry(

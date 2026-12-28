@@ -637,6 +637,7 @@ final class SeedSyncChannel {
     required String deviceId,
     required int generation,
     required int epoch,
+    required int revision,
     required List<SeedBatchEntry> entries,
   }) async {
     return _mutation(() async {
@@ -644,8 +645,10 @@ final class SeedSyncChannel {
       _owner(deviceId);
       _number(generation);
       _number(epoch);
+      _number(revision);
+      if (revision < 1) _input();
       if (entries.isEmpty ||
-          entries.length > 3 ||
+          entries.length > seedSyncMaxPull ||
           entries.map((e) => e.entryId).toSet().length != entries.length) {
         _input();
       }
@@ -666,6 +669,7 @@ final class SeedSyncChannel {
           'deviceId': deviceId,
           'generation': generation,
           'epoch': epoch,
+          'revision': revision,
           'entries': entries.map((e) => e.toWire()).toList(),
         }, mutation: true),
         {'handleId', 'ephemeralPublic'},
@@ -827,6 +831,46 @@ final class SeedSyncChannel {
           null) {
         _bad();
       }
+    });
+  }
+
+  /// Publishes every batch staged for this pull in ONE custody save. This is the
+  /// only call that makes a pull visible; anything else leaves the offline set
+  /// exactly as it was. It names the snapshot, not a handle: each batch has its
+  /// own handle, and the commit follows the last of them.
+  Future<int> commitBatch({
+    required String owner,
+    required int epoch,
+    required int revision,
+    required int generation,
+  }) async {
+    return _mutation(() async {
+      _owner(owner);
+      _number(epoch);
+      _number(revision);
+      _number(generation);
+      if (revision < 1) _input();
+      final m = _map(await _call('syncBatchCommit', {
+        'owner': owner,
+        'epoch': epoch,
+        'revision': revision,
+        'generation': generation,
+      }, mutation: true), {'published'});
+      final published = m['published'];
+      if (published is! int || published < 0) _bad();
+      return published;
+    });
+  }
+
+  /// Drops a staged pull (run start, or a pull that can never commit). Nothing
+  /// was visible, so this changes no read path.
+  Future<void> discardStage(String owner) async {
+    return _mutation(() async {
+      _owner(owner);
+      final m = _map(await _call('syncStageDiscard', {
+        'owner': owner,
+      }, mutation: true), {'discarded'});
+      if (m['discarded'] is! bool) _bad();
     });
   }
 }
