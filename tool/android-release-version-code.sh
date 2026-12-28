@@ -10,8 +10,9 @@ if (( run <= 84 )); then
   # Preserve the signed a1.16 identity (run 84) and historical replay fixtures.
   code=$((2026112600 + run))
 else
-  # Run 85 starts at 2026112700, leaving a1.16 diagnostic room. Future normal
-  # builds leave up to 99 codes between consecutive run numbers.
+  # Run 85 starts at 2026112700. Every later normal build leaves up to 99 codes
+  # between consecutive run numbers, which is what keeps a later build's code
+  # strictly higher without renumbering anything already distributed.
   code=$((2026112700 + 100 * (run - 85)))
 fi
 if (( code > 2100000000 )); then
