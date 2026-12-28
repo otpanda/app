@@ -805,10 +805,13 @@ void main() {
       await t.runAsync(d.ensureLoaded);
       await pump(t, d, 'Github');
       expect(find.text('G'), findsOneWidget);
-      await pump(t, d, 'No match');
+      // A name with nothing usable in it has no logo of its own to ask for, so
+      // the only request in flight is still the one for the previous name. It
+      // arrives late and must not be shown against this service.
+      await pump(t, d, '!!!');
       gate.complete();
       await settle(t);
-      expect(find.text('N'), findsOneWidget);
+      expect(find.text('!'), findsOneWidget);
       expect(find.byType(SvgPicture), findsNothing);
     });
 
@@ -1084,6 +1087,9 @@ void main() {
     test('asks Simple Icons once, then serves memory and disk', () async {
       final store = MemStore();
       final now = DateTime.utc(2026, 1, 1);
+      // Real wall-clock stamps, so the stored logo looks fresh to a later
+      // session instead of ancient against the fake counter.
+      store.clock = now.millisecondsSinceEpoch;
       final urls = <String>[];
       http.Client c() => MockClient((r) async {
         urls.add(r.url.toString());
