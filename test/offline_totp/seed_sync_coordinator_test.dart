@@ -47,6 +47,7 @@ SeedSyncSnapshot snap(
   int maxBatch = seedSyncMaxPull,
   Map<String, int> tomb = const {},
   Map<String, String> unsup = const {},
+  String? nextAfter,
 }) => SeedSyncSnapshot(
   ownerId: 'owner',
   deviceId: 'dev',
@@ -58,6 +59,7 @@ SeedSyncSnapshot snap(
   entries: e,
   unsupported: unsup,
   tombstones: tomb,
+  nextAfter: nextAfter,
 );
 
 SeedSyncBatchResult sealed(String id, int v) => SeedSyncBatchResult(
@@ -322,14 +324,29 @@ class FakeApi implements SeedSyncPullApi {
     return snapChallenge;
   }
 
+  /// Cursors the coordinator sent, in order (`null` for a first page).
+  final afters = <String?>[];
+
+  /// Queued answers for snapshot-finish, in order: a [SeedSyncSnapshot] is
+  /// returned, anything else is thrown. Empty falls back to [snapshot].
+  final snapAnswers = <Object>[];
+
   @override
   Future<SeedSyncSnapshot> snapshotFinish({
     required SeedSyncChallenge challenge,
     required String signature,
+    bool page = false,
+    String? after,
   }) async {
     log.add('snapshot-finish');
     onCall?.call('snapshot-finish');
+    afters.add(page ? after : null);
     if (snapFinishError != null) throw snapFinishError!;
+    if (snapAnswers.isNotEmpty) {
+      final a = snapAnswers.removeAt(0);
+      if (a is SeedSyncSnapshot) return a;
+      throw a;
+    }
     return snapshot;
   }
 
@@ -500,7 +517,9 @@ void main() {
     ], maxBatch: 2);
     final res = await r.run();
     // All-or-nothing: nothing is opened, nothing is provisioned, no batch is sent.
-    expect(res.outcome, SeedSyncOutcome.serverMalformed);
+    // This vault cannot be pulled whole in one publish, which is the same fact
+    // as an incomplete listing, so it is reported as such, not as a bad answer.
+    expect(res.outcome, SeedSyncOutcome.snapshotIncomplete);
     expect(r.api.requested, isEmpty);
     expect(r.native.opened, isEmpty);
     expect(
@@ -596,6 +615,90 @@ void main() {
       1,
       1,
     ]);
+  });
+
+  test('a paged snapshot is read whole before anything is applied', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b'];
+    r.api.snapAnswers.addAll([
+      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+      snap([se('b', 8)]),
+    ]);
+    final res = await r.run();
+    // The cursor goes back unchanged, the pages are one set, and custody sees
+    // the whole snapshot once, complete, at the first page's revision.
+    expect(r.api.afters, [null, 'a.9']);
+    expect(r.custody.applied!.versions, {'a': 5, 'b': 8});
+    expect(r.custody.applied!.complete, isTrue);
+    expect(r.custody.applied!.revision, 9);
+    expect(res.outcome, SeedSyncOutcome.synced);
+    expect(
+      res.entries.map((e) => (e.entryId, e.state)),
+      [
+        ('a', SeedSyncEntryState.provisioned),
+        ('b', SeedSyncEntryState.provisioned),
+      ],
+    );
+  });
+
+  test('a snapshot that moves mid-read restarts from the first page', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b'];
+    r.api.snapAnswers.addAll([
+      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+      const SeedSyncPullException(SeedSyncPullFailure.snapshotMoved),
+      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+      snap([se('b', 8)]),
+    ]);
+    final res = await r.run();
+    // Nothing was applied before the restart, so the second read is the run's
+    // first read: the cursor starts again at null.
+    expect(r.api.afters, [null, 'a.9', null, 'a.9']);
+    expect(r.custody.applied!.versions, {'a': 5, 'b': 8});
+    expect(res.outcome, SeedSyncOutcome.synced);
+  });
+
+  test('a snapshot that never holds still pulls nothing', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    for (var i = 0; i < 3; i++) {
+      r.api.snapAnswers.addAll([
+        snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+        const SeedSyncPullException(SeedSyncPullFailure.snapshotMoved),
+      ]);
+    }
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.snapshotMoved);
+    expect(r.api.requested, isEmpty);
+    expect(r.native.opened, isEmpty);
+    expect(r.custody.applied, isNull);
+  });
+
+  test('a page from another revision is not one set', () async {
+    final r = Rig();
+    r.custody.need = ['a', 'b'];
+    for (var i = 0; i < 3; i++) {
+      r.api.snapAnswers.addAll([
+        snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+        snap([se('b', 8)], revision: 10),
+      ]);
+    }
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.snapshotMoved);
+    expect(r.custody.applied, isNull);
+    expect(r.native.opened, isEmpty);
+  });
+
+  test('a cursor that does not advance is refused', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    r.api.snapAnswers.addAll([
+      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+      snap([se('a', 5)], complete: false, nextAfter: 'a.9'),
+    ]);
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.serverMalformed);
+    expect(r.custody.applied, isNull);
   });
 
   test('a ready failure costs the tag, never the sync', () async {

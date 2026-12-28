@@ -143,6 +143,32 @@ void main() {
       }),
       isTrue,
     );
+    // Only snapshot-finish may carry a cursor, and only one.
+    expect(
+      seedSyncPullRequestAllowed('snapshot-finish', {
+        'signature': 's',
+        'token': 't',
+        'after': null,
+      }),
+      isTrue,
+    );
+    expect(
+      seedSyncPullRequestAllowed('snapshot-finish', {
+        'signature': 's',
+        'token': 't',
+        'after': 'a.9',
+        'x': 1,
+      }),
+      isFalse,
+    );
+    expect(
+      seedSyncPullRequestAllowed('batch-finish', {
+        'signature': 's',
+        'token': 't',
+        'after': 'a.9',
+      }),
+      isFalse,
+    );
   });
 
   test(
@@ -179,6 +205,95 @@ void main() {
       expect(s.maxBatch, 3);
     },
   );
+
+  test('paging: the cursor is echoed unchanged and never parsed', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add(
+      ok(snapBody(over: {'complete': false, 'nextAfter': 'b.9'})),
+    );
+    final s = await h.snapshotFinish(challenge: c, signature: sig, page: true);
+    // A paging client asks with `after: null` for the first page: that is what
+    // makes the reply carry a cursor at all.
+    expect(f.sent.last.$2, {'signature': sig, 'token': token, 'after': null});
+    expect(s.nextAfter, 'b.9');
+    expect(s.complete, isFalse);
+
+    f.replies.add(ok(snapBody(over: {'nextAfter': null})));
+    final last = await h.snapshotFinish(
+      challenge: c,
+      signature: sig,
+      page: true,
+      after: 'b.9',
+    );
+    expect(f.sent.last.$2, {'signature': sig, 'token': token, 'after': 'b.9'});
+    expect(last.nextAfter, isNull);
+    expect(last.complete, isTrue);
+  });
+
+  test('paging: a non-paging reply is exactly the old answer', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add(ok(snapBody()));
+    final s = await h.snapshotFinish(challenge: c, signature: sig);
+    expect(f.sent.last.$2, {'signature': sig, 'token': token});
+    expect(s.nextAfter, isNull);
+  });
+
+  test('paging: a bad cursor or a cursor without paging never leaves the box', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    await expectLater(
+      h.snapshotFinish(challenge: c, signature: sig, after: 'b.9'),
+      throwsArgumentError,
+    );
+    await expectLater(
+      h.snapshotFinish(
+        challenge: c,
+        signature: sig,
+        page: true,
+        after: 'b 9',
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      h.snapshotFinish(
+        challenge: c,
+        signature: sig,
+        page: true,
+        after: 'x' * 161,
+      ),
+      throwsArgumentError,
+    );
+    expect(f.sent.length, 1); // only snapshot-begin
+  });
+
+  test('paging: a page without a cursor, or a whole set with one, is malformed', () async {
+    for (final over in <Map<String, Object?>>[
+      {'complete': false}, // paging reply with no nextAfter at all
+      {'nextAfter': 'b.9'}, // complete, yet more pages promised
+      {'complete': false, 'nextAfter': ''},
+      {'complete': false, 'nextAfter': 'b 9'},
+    ]) {
+      final f = Fake(), h = SeedSyncHttp(post: f.post);
+      final c = await challenge(h, f);
+      f.replies.add(ok(snapBody(over: over)));
+      await expectLater(
+        h.snapshotFinish(challenge: c, signature: sig, page: true),
+        failsWith(SeedSyncPullFailure.shape),
+      );
+    }
+  });
+
+  test('paging: a moved snapshot is a typed refusal, not an opaque one', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add((status: 409, body: {'error': 'snapshot-moved'}));
+    await expectLater(
+      h.snapshotFinish(challenge: c, signature: sig, page: true, after: 'b.9'),
+      failsWith(SeedSyncPullFailure.snapshotMoved),
+    );
+  });
 
   test(
     'snapshot-begin refuses a different key or epoch echo and bad shapes',
