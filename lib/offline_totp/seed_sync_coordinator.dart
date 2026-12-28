@@ -83,9 +83,13 @@ enum SeedSyncOutcome {
 
   /// The server could not list the whole vault (`complete: false`): it holds
   /// more entries than one snapshot carries. Nothing is pulled, because what it
-  /// did list would be published as if it were the whole set. Paging is owed
-  /// (app#580).
+  /// did list would be published as if it were the whole set.
   snapshotIncomplete,
+
+  /// The owner's snapshot changed every time the read was paged: each page
+  /// belonged to a different snapshot, so no whole set was ever read. Nothing
+  /// was applied and nothing was opened; another run decides.
+  snapshotMoved,
 
   /// A custody or native mutation failed with an unknown outcome. Re-read
   /// durable state before anything else.
@@ -287,6 +291,22 @@ final class SeedSyncNativeAdapter implements SeedSyncNative {
 }
 
 /// Thrown internally to end a run with one outcome.
+/// One snapshot, read to the end across however many pages it took.
+typedef _PagedSnapshot = ({
+  List<SeedSyncSnapshotEntry> entries,
+  Map<String, String> unsupported,
+  Map<String, int> tombstones,
+  int revision,
+  bool complete,
+  String deviceId,
+  int maxBatch,
+});
+
+/// How many times a paged snapshot read restarts after the owner's snapshot
+/// moved, and how many pages one read may take (1000 rows per page server-side).
+const _maxSnapshotAttempts = 3;
+const _maxSnapshotPages = 100;
+
 final class _Stop implements Exception {
   _Stop(this.outcome);
   final SeedSyncOutcome outcome;
@@ -397,11 +417,11 @@ final class SeedSyncCoordinator {
             : SeedSyncOutcome.generationChanged,
       );
     } on SeedSyncPullException catch (e) {
-      throw _Stop(
-        e.reason == SeedSyncPullFailure.shape
-            ? SeedSyncOutcome.serverMalformed
-            : SeedSyncOutcome.serverUnavailable,
-      );
+      throw _Stop(switch (e.reason) {
+        SeedSyncPullFailure.shape => SeedSyncOutcome.serverMalformed,
+        SeedSyncPullFailure.snapshotMoved => SeedSyncOutcome.snapshotMoved,
+        SeedSyncPullFailure.unavailable => SeedSyncOutcome.serverUnavailable,
+      });
     } on ArgumentError {
       throw _Stop(SeedSyncOutcome.serverMalformed);
     } catch (_) {
@@ -409,27 +429,53 @@ final class SeedSyncCoordinator {
     }
   }
 
-  Future<SeedSyncResult> _run(SeedSyncScope scope) async {
-    var journal = await _guarded(() => _check(scope, null));
-    if (journal is _Stop) return SeedSyncResult(journal.outcome);
-    final pinned = journal as SeedEnrollmentJournal;
-    int? revision;
-    var removed = <String>[],
-        superseded = <String>[],
-        pendingPurge = <String>[];
-    var unprovisionable = <String>[];
-    final entries = <SeedSyncEntryResult>[];
-    SeedSyncOutcome? stopped;
-    try {
-      // 1. Fresh signed snapshot.
+  /// A snapshot read to the end, across however many pages the server needs.
+  /// Pages belong to one snapshot: the revision is the first page's and never
+  /// changes, the cursor is echoed unchanged and never parsed, and the set is
+  /// complete only when the last page says so. A page refused because the
+  /// snapshot moved restarts the whole read, because nothing has been applied
+  /// yet: the snapshot is applied to custody only once it is whole.
+  Future<_PagedSnapshot> _snapshot(
+    SeedSyncScope scope,
+    SeedEnrollmentJournal pinned,
+  ) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        return await _pages(scope, pinned);
+      } on _Stop catch (s) {
+        // A snapshot that moves while it is read is not a failure of this run:
+        // restart from the first page. After a few restarts the owner is simply
+        // too busy to read whole, and another run decides.
+        if (s.outcome != SeedSyncOutcome.snapshotMoved ||
+            attempt >= _maxSnapshotAttempts) {
+          rethrow;
+        }
+      }
+    }
+  }
+
+  Future<_PagedSnapshot> _pages(
+    SeedSyncScope scope,
+    SeedEnrollmentJournal pinned,
+  ) async {
+    final entries = <SeedSyncSnapshotEntry>[];
+    final unsupported = <String, String>{};
+    final tombstones = <String, int>{};
+    final seen = <String>{};
+    String? cursor, deviceId;
+    int? revision, maxBatch;
+    var complete = false, pages = 0;
+    while (true) {
       final challenge = await _server(
         () => _api.snapshotBegin(keyId: pinned.keyId, epoch: scope.epoch),
       );
       if (challenge.ownerId != scope.owner ||
           challenge.generation != pinned.generation ||
-          (scope.deviceId != null && challenge.deviceId != scope.deviceId)) {
+          (scope.deviceId != null && challenge.deviceId != scope.deviceId) ||
+          (deviceId != null && challenge.deviceId != deviceId)) {
         throw _Stop(SeedSyncOutcome.challengeMismatch);
       }
+      deviceId ??= challenge.deviceId;
       await _check(scope, pinned);
       String proof;
       try {
@@ -446,13 +492,78 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.nativeUnavailable);
       }
       await _check(scope, pinned);
-      final snapshot = await _server(
-        () => _api.snapshotFinish(challenge: challenge, signature: proof),
+      final page = await _server(
+        () => _api.snapshotFinish(
+          challenge: challenge,
+          signature: proof,
+          page: true,
+          after: cursor,
+        ),
       );
-      final deviceId = challenge.deviceId;
+      pages++;
+      if (page.ownerId != scope.owner ||
+          page.deviceId != deviceId ||
+          page.epoch != scope.epoch) {
+        throw _Stop(SeedSyncOutcome.serverMalformed);
+      }
+      if (revision == null) {
+        revision = page.revision;
+        maxBatch = page.maxBatch;
+      } else if (page.revision != revision) {
+        // The server binds the cursor to the snapshot; a page from another
+        // revision means the read is not one set. Restart it.
+        throw _Stop(SeedSyncOutcome.snapshotMoved);
+      }
+      for (final e in page.entries) {
+        if (!seen.add(e.entryId)) throw _Stop(SeedSyncOutcome.serverMalformed);
+        entries.add(e);
+      }
+      for (final u in page.unsupported.entries) {
+        if (!seen.add(u.key)) throw _Stop(SeedSyncOutcome.serverMalformed);
+        unsupported[u.key] = u.value;
+      }
+      for (final t in page.tombstones.entries) {
+        // The server lists one row per deletion: the floor is the highest.
+        if ((tombstones[t.key] ?? 0) < t.value) tombstones[t.key] = t.value;
+      }
+      complete = page.complete;
+      final next = page.nextAfter;
+      if (next == null) break;
+      // A cursor that does not advance would read the same page for ever.
+      if (next == cursor || pages >= _maxSnapshotPages) {
+        throw _Stop(SeedSyncOutcome.serverMalformed);
+      }
+      cursor = next;
+    }
+    return (
+      entries: entries,
+      unsupported: unsupported,
+      tombstones: tombstones,
+      revision: revision!,
+      complete: complete,
+      deviceId: deviceId!,
+      maxBatch: maxBatch!,
+    );
+  }
+
+  Future<SeedSyncResult> _run(SeedSyncScope scope) async {
+    var journal = await _guarded(() => _check(scope, null));
+    if (journal is _Stop) return SeedSyncResult(journal.outcome);
+    final pinned = journal as SeedEnrollmentJournal;
+    int? revision;
+    var removed = <String>[],
+        superseded = <String>[],
+        pendingPurge = <String>[];
+    var unprovisionable = <String>[];
+    final entries = <SeedSyncEntryResult>[];
+    SeedSyncOutcome? stopped;
+    try {
+      // 1. Fresh signed snapshot, however many pages it takes.
+      final snapshot = await _snapshot(scope, pinned);
+      final deviceId = snapshot.deviceId;
       revision = snapshot.revision;
-      // How many codes the server listed is the only honest count a one-request
-      // pull can show; it is known here, before anything is opened.
+      // How many codes the server listed is the only honest count a pull can
+      // show; it is known here, before anything is opened.
       _stage?.call(SeedSyncStage.listing, snapshot.entries.length);
 
       // 2. Apply to custody before any pull.
@@ -528,18 +639,18 @@ final class SeedSyncCoordinator {
         }
       }
       // One request carries the whole pull, and one publish follows it: that is
-      // what makes the local set all-or-nothing. If the snapshot lists more than
+      // what makes the local set all-or-nothing. If the snapshot needs more than
       // its own maxBatch, the server cannot deliver it in one request, so stop
       // here with nothing opened rather than publish chunk by chunk and leave a
-      // partial set behind. A vault above the cap needs a paged snapshot and pull
-      // with a single publish at the end (app#580).
+      // partial set behind. That is the same fact as an incomplete listing: this
+      // vault cannot be pulled whole in one publish.
       if (pull.length > snapshot.maxBatch) {
         for (final e in pull) {
           entries.add(
             SeedSyncEntryResult(e.entryId, SeedSyncEntryState.notAttempted),
           );
         }
-        stopped = SeedSyncOutcome.serverMalformed;
+        stopped = SeedSyncOutcome.snapshotIncomplete;
       } else if (pull.isNotEmpty) {
         _stage?.call(SeedSyncStage.downloading, pull.length);
         stopped = await _batch(scope, pinned, deviceId, pull, entries);

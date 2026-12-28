@@ -34,6 +34,12 @@ const seedSyncPullBodyKeys = <String, Set<String>>{
   'ready-finish': {'signature', 'token'},
 };
 
+/// Keys a request may carry on top of its required set. Only a paging client
+/// sends `after`, and a client that does not is exactly as it always was.
+const seedSyncPullBodyOptional = <String, Set<String>>{
+  'snapshot-finish': {'after'},
+};
+
 /// Server cap on a snapshot (SNAPSHOT_CAP) and tombstone list (TOMBSTONE_LIMIT).
 const seedSyncSnapshotCap = 1000;
 const seedSyncTombstoneLimit = 200;
@@ -42,7 +48,11 @@ const seedSyncTombstoneLimit = 200;
 bool seedSyncPullRequestAllowed(String op, Map<String, dynamic> body) {
   final keys = seedSyncPullBodyKeys[op];
   if (keys == null) return false;
-  if (body.length != keys.length || !keys.every(body.containsKey)) return false;
+  final extra = seedSyncPullBodyOptional[op] ?? const <String>{};
+  if (!keys.every(body.containsKey)) return false;
+  if (!body.keys.every((k) => keys.contains(k) || extra.contains(k))) {
+    return false;
+  }
   return utf8.encode(jsonEncode(body)).length <= 4096;
 }
 
@@ -52,6 +62,10 @@ final _hex64 = RegExp(r'^[0-9a-f]{64}$');
 final _hex32 = RegExp(r'^[0-9a-f]{32}$');
 final _id = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 final _sig = RegExp(r'^[A-Za-z0-9_-]{86}$');
+
+/// A snapshot cursor is opaque here: it is only checked to be a bounded string
+/// of the server's cursor alphabet, never parsed or rebuilt.
+final _cursor = RegExp(r'^[A-Za-z0-9._-]{1,160}$');
 const _maxSafe = 9007199254740991;
 const _algorithms = {'SHA-1', 'SHA-256', 'SHA-512'};
 
@@ -69,6 +83,11 @@ enum SeedSyncPullFailure {
 
   /// A 200 that does not match the exact shape or the echoes. Treat as hostile.
   shape,
+
+  /// A 409 `snapshot-moved`: the page was cut from a snapshot the owner has
+  /// since changed. Definitive for this request only - it sealed and stored
+  /// nothing - and the read restarts from the first page.
+  snapshotMoved,
 }
 
 final class SeedSyncPullException implements Exception {
@@ -133,6 +152,7 @@ final class SeedSyncSnapshot {
     required List<SeedSyncSnapshotEntry> entries,
     required Map<String, String> unsupported,
     required Map<String, int> tombstones,
+    this.nextAfter,
   }) : entries = List.unmodifiable(entries),
        unsupported = Map.unmodifiable(unsupported),
        tombstones = Map.unmodifiable(tombstones);
@@ -148,6 +168,11 @@ final class SeedSyncSnapshot {
 
   /// entryId to the highest tombstone revision (the version floor).
   final Map<String, int> tombstones;
+
+  /// Where the next page starts, for a paging pull only. Opaque: echo it
+  /// unchanged. Null on the last page, and on a reply to a client that did not
+  /// page at all.
+  final String? nextAfter;
 }
 
 enum SeedSyncResultStatus { sealed, stale, removed, unsupported }
@@ -198,6 +223,8 @@ abstract interface class SeedSyncPullApi {
   Future<SeedSyncSnapshot> snapshotFinish({
     required SeedSyncChallenge challenge,
     required String signature,
+    bool page = false,
+    String? after,
   });
   Future<SeedSyncChallenge> batchBegin({
     required String keyId,
@@ -263,6 +290,10 @@ final class SeedSyncHttp implements SeedSyncPullApi {
         case 'generation-changed':
           throw const SeedSyncSignedStateException(
             SeedSyncSignedState.generationChanged,
+          );
+        case 'snapshot-moved':
+          throw const SeedSyncPullException(
+            SeedSyncPullFailure.snapshotMoved,
           );
       }
     }
@@ -332,13 +363,22 @@ final class SeedSyncHttp implements SeedSyncPullApi {
   Future<SeedSyncSnapshot> snapshotFinish({
     required SeedSyncChallenge challenge,
     required String signature,
+    bool page = false,
+    String? after,
   }) async {
     if (!_sig.hasMatch(signature)) throw ArgumentError('signature shape');
+    // A cursor without paging, or a paging pull whose cursor is not a bounded
+    // opaque string, is a caller bug: refused before anything is sent.
+    if (!page && after != null) throw ArgumentError('cursor without paging');
+    if (after != null && !_cursor.hasMatch(after)) {
+      throw ArgumentError('cursor shape');
+    }
     final r = await _send('snapshot-finish', {
       'signature': signature,
       'token': challenge.token,
+      if (page) 'after': after,
     });
-    final b = _okBody(r, {
+    final keys = {
       'ownerId',
       'deviceId',
       'epoch',
@@ -349,7 +389,9 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       'entries',
       'unsupported',
       'tombstones',
-    });
+      if (page) 'nextAfter',
+    };
+    final b = _okBody(r, keys);
     if (b['ownerId'] != challenge.ownerId ||
         b['deviceId'] != challenge.deviceId ||
         b['epoch'] != challenge.epoch ||
@@ -414,6 +456,12 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       if ((floors[id] ?? 0) < rev) floors[id] = rev;
     }
     final revision = _int(b['revision']);
+    final next = page ? b['nextAfter'] : null;
+    if (next != null && (next is! String || !_cursor.hasMatch(next))) _shape();
+    // A page with nothing after it is the last one, and the whole set is
+    // complete: any other pairing would tell the client to keep paging for a
+    // set it was already told is whole.
+    if (b['complete'] == true && next != null) _shape();
     // A listed version must be above its own tombstone floor (custody refuses
     // the same contradiction). Versions are not compared with the revision:
     // pre-migration rows carry version 1 while the owner revision is still 0.
@@ -432,6 +480,7 @@ final class SeedSyncHttp implements SeedSyncPullApi {
       entries: parsed,
       unsupported: unsup,
       tombstones: floors,
+      nextAfter: next as String?,
     );
   }
 
