@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otpanda_client/offline_totp/seed_sync_channel.dart'
+    show seedSyncMaxPull;
 import 'package:otpanda_client/offline_totp/seed_sync_http.dart';
 
 typedef R = ({int status, Map<String, dynamic>? body});
@@ -81,18 +83,19 @@ Future<SeedSyncChallenge> batchChallenge(
   Fake f, {
   Map<String, Object?> over = const {},
   Map<String, Object?> chOver = const {},
+  List<({String entryId, int seedVersion})>? entries,
 }) async {
-  final entries = [
+  entries ??= [
     (entryId: 'b', seedVersion: 2),
     (entryId: 'a', seedVersion: 5),
   ];
+  final sorted = [...entries]..sort((a, b) => a.entryId.compareTo(b.entryId));
   final c = snapChallenge();
   (c['challenge'] as Map<String, dynamic>)
     ..['ephemeralDigest'] = sha256HexOfBytes(ephRaw)
     ..['entriesDigest'] = sha256HexOf(
       jsonEncode([
-        ['a', 5],
-        ['b', 2],
+        for (final e in sorted) [e.entryId, e.seedVersion],
       ]),
     );
   chOver.forEach((k, v) => (c['challenge'] as Map<String, dynamic>)[k] = v);
@@ -214,7 +217,9 @@ void main() {
         'extra key': snapBody(over: {'extra': 1}),
         'complete not bool': snapBody(over: {'complete': 1}),
         'maxBatch 0': snapBody(over: {'maxBatch': 0}),
-        'maxBatch 4': snapBody(over: {'maxBatch': 4}),
+        'maxBatch over the pull ceiling': snapBody(
+          over: {'maxBatch': seedSyncMaxPull + 1},
+        ),
         'negative revision': snapBody(over: {'revision': -1}),
         'duplicate entry': snapBody(entries: [entry('a', 5), entry('a', 6)]),
         'bad algorithm': snapBody(
@@ -361,7 +366,8 @@ void main() {
         epoch: 1,
         ephemeralKey: eph,
         entries: [
-          for (final i in 'abcd'.split('')) (entryId: i, seedVersion: 1),
+          for (var i = 0; i <= seedSyncMaxPull; i++)
+            (entryId: 'e$i', seedVersion: 1),
         ],
       ),
       throwsArgumentError,
@@ -379,6 +385,24 @@ void main() {
       throwsArgumentError,
     );
     expect(f.sent, isEmpty);
+  });
+
+  test('the snapshot may offer the pull ceiling, and a request may carry it', () async {
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add(
+      ok(snapBody(over: {'maxBatch': seedSyncMaxPull})),
+    );
+    final s = await h.snapshotFinish(challenge: c, signature: sig);
+    expect(s.maxBatch, seedSyncMaxPull);
+
+    // A request may carry a whole vault: more than three entries is valid.
+    final many = Fake(), mh = SeedSyncHttp(post: many.post);
+    final wanted = [
+      for (final i in 'abcd'.split('')) (entryId: i, seedVersion: 1),
+    ];
+    await batchChallenge(mh, many, entries: wanted);
+    expect((many.sent.last.$2['entries'] as List).length, 4);
   });
 
   test(
@@ -571,10 +595,10 @@ void main() {
             {...sealed, 'algorithm': 'MD5'},
           ],
         ),
-        'four results': batchBody(
+        'more results than one pull may carry': batchBody(
           results: [
-            for (final i in 'abcd'.split(''))
-              {'entryId': i, 'status': 'removed'},
+            for (var i = 0; i <= seedSyncMaxPull; i++)
+              {'entryId': 'e$i', 'status': 'removed'},
           ],
           spk: null,
           over: {'serverPublicKey': null},

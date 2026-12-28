@@ -520,7 +520,9 @@ private fun handleChecks() {
             for (bad in listOf(now, now - 1, now + SeedSyncWire.PROOF_MAX_AHEAD_MS + 1, SeedSyncWire.MAX_SAFE + 1)) { val x = SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs); refused("expiresAt") { x.bind(chl, bad, now) }; check(x.state == SeedSyncBatchHandle.State.DISCARDED) }
             refused("challenge") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs).bind("short", now + 1000, now) }
             refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, emptyList()) }
-            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs + SealedEntrySpec("e4", 1, "SHA-1", 6, 30)) }
+            // The ceiling is the server's pull cap, not three: one over it is refused before any crypto.
+            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, List(MAX_PULL_ENTRIES + 1) { SealedEntrySpec("x$it", 1, "SHA-1", 6, 30) }) }
+            check(SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, List(MAX_PULL_ENTRIES) { SealedEntrySpec("y$it", 1, "SHA-1", 6, 30) }).pendingEntries().size == MAX_PULL_ENTRIES)
             refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, listOf(specs[0], specs[0])) }
             refused("algorithm") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, listOf(specs[0].copy(algorithm = "SHA-3"))) }
             refused("not-enrolled") { SeedSyncBatchHandle.begin(Rig().c, "o", "device", 1, 0, specs) }
@@ -663,10 +665,13 @@ private fun handleChecks() {
             check(ref!!.all { it == 0.toByte() } && copy!!.contentEquals(seedOf(0)))
             h.finish() // idempotent
         }
-        // v6: the batch cap cannot be raised above the default by a caller
+        // v6: a caller may lower the batch cap for a test, never raise it past the pull ceiling
         run {
             val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
-            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs + SealedEntrySpec("e4", 1, "SHA-1", 6, 30), maxEntries = 10) }
+            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs, maxEntries = 2) }
+            check(SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, specs, maxEntries = 3).pendingEntries().size == 3)
+            // Raising the cap above the ceiling is clamped, so only a set over the ceiling is refused.
+            refused("entries") { SeedSyncBatchHandle.begin(r.c, "o", "device", 1, ep, List(MAX_PULL_ENTRIES + 1) { SealedEntrySpec("z$it", 1, "SHA-1", 6, 30) }, maxEntries = MAX_PULL_ENTRIES + 1) }
         }
         // W14a. journaled enrollment over the channel: prepare is create-only, the journal survives a restart, a signature journals "signed" first,
         // and only the exact signed tuple confirms. Nothing here replaces a key.
@@ -890,6 +895,40 @@ private fun handleChecks() {
                 ok(h.handle("syncBatchOpen", mapOf("handleId" to id, "entryId" to "e1", "serverPublicKey" to srv.pub, "nonce" to n, "ciphertext" to c)))
                 t!!.join(5000)
                 check(eraseReply is ChannelReply.Ok && aliveDuring && !t!!.isAlive && r.cv.keys.size == 0 && !r.c.purgeOwed("o"))
+            }
+            // W16a. a whole vault opens in ONE call: the provisioner gets the whole set, every seed is zeroed, and a failed publish discards the handle
+            for (kind in listOf("ok", "runtime")) {
+                val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
+                var calls = 0; var count = 0; val refs = ArrayList<ByteArray>()
+                val h = SeedSyncChannelHandler(r.c, r.custody, { now }, provisionerAll = { _, set, _ ->
+                    calls++; count = set.size; refs.addAll(set.map { it.second })
+                    if (kind == "runtime") throw IllegalStateException("x")
+                })
+                val (id, eph) = begin(h, ep); val srv = Srv()
+                val rows = specs.mapIndexed { i, sp -> val (n, c) = seal(srv, eph, ctxOf(sp, ep), seedOf(i)); mapOf("entryId" to sp.entryId, "nonce" to n, "ciphertext" to c) }
+                val call = { h.handle("syncBatchOpenAll", mapOf("handleId" to id, "serverPublicKey" to srv.pub, "entries" to rows)) }
+                if (kind == "ok") {
+                    val p = ok(call()) as Map<*, *>
+                    check((p["pending"] as List<*>).isEmpty() && calls == 1 && count == specs.size) { "not one call for the whole set" }
+                } else {
+                    check(err(call()) == "UNAVAILABLE" && calls == 1 && count == specs.size)
+                    check(err(h.handle("syncBatchSkip", mapOf("handleId" to id, "entryId" to "e1"))) == "WIRE_STATE") // whole handle discarded
+                }
+                check(refs.size == specs.size && refs.all { b -> b.all { it == 0.toByte() } }) { "seed not zeroed $kind" }
+            }
+            // provisionAll: the set lands together, and a set that cannot land leaves the stored state exactly as it was
+            run {
+                val r = Rig(); r.c.enroll("o", INST, 1); val ep = r.custody.readOwnerState("o").epoch
+                fun item(entry: String, v: Long, i: Int) = NativeSeedCustodyCore.ProvisionItem(entry, v, TotpCalculator.Algorithm.SHA1, 6, 30, seedOf(i).copyOf())
+                val first = listOf(item("x1", 1, 0), item("x2", 1, 1))
+                check(r.custody.provisionAll("o", ep, first) == 2 && first.all { it.seed.all { b -> b == 0.toByte() } })
+                check(r.custody.readCatalog("o").entries.size == 2)
+                // x2 is already at 1, so the whole set is refused and x1 stays at 1
+                val refused = listOf(item("x1", 2, 0), item("x2", 1, 1))
+                val threw = try { r.custody.provisionAll("o", ep, refused); false } catch (_: CustodyFailure) { true }
+                check(threw && refused.all { it.seed.all { b -> b == 0.toByte() } })
+                check(r.custody.readCatalog("o").entries.size == 2)
+                check(r.custody.generate("o", "x1", 1, now / 1000).isNotEmpty()) // version 1 is still the live one
             }
             // W16b. two active owners and a lost id: Ensure is MISMATCH until BOTH are erased; erasing one leaves the other untouched; erasing the last lets Ensure and enroll work
             run {

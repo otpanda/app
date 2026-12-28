@@ -44,7 +44,7 @@ SeedSyncSnapshot snap(
   List<SeedSyncSnapshotEntry> e, {
   int revision = 9,
   bool complete = true,
-  int maxBatch = 3,
+  int maxBatch = seedSyncMaxPull,
   Map<String, int> tomb = const {},
   Map<String, String> unsup = const {},
 }) => SeedSyncSnapshot(
@@ -173,16 +173,17 @@ class FakeNative implements SeedSyncNative {
   }
 
   @override
-  Future<List<String>> open(
+  Future<List<String>> openAll(
     String handleId, {
-    required String entryId,
     required String serverPublicKey,
-    required String nonce,
-    required String ciphertext,
+    required List<({String entryId, String nonce, String ciphertext})> entries,
   }) async {
-    log.add('open $entryId $serverPublicKey $nonce $ciphertext');
-    if (failOpen.contains(entryId)) throw openError!;
-    opened.add(entryId);
+    for (final e in entries) {
+      log.add('open ${e.entryId} $serverPublicKey ${e.nonce} ${e.ciphertext}');
+    }
+    if (entries.any((e) => failOpen.contains(e.entryId))) throw openError!;
+    // All or nothing: one call publishes the whole set or nothing at all.
+    opened.addAll(entries.map((e) => e.entryId));
     return const [];
   }
 
@@ -223,28 +224,29 @@ class StatefulNative extends FakeNative {
   }
 
   @override
-  Future<List<String>> open(
+  Future<List<String>> openAll(
     String handleId, {
-    required String entryId,
     required String serverPublicKey,
-    required String nonce,
-    required String ciphertext,
+    required List<({String entryId, String nonce, String ciphertext})> entries,
   }) async {
-    if (entryId == 'b' && interruptB) {
+    if (interruptB && entries.any((e) => e.entryId == 'b')) {
       throw StateError('simulated interrupted native reply');
     }
-    final e = wanted[entryId]!;
-    await custody.provision(
-      ownerId: 'owner',
-      entryId: entryId,
-      seedVersion: e.seedVersion,
-      algorithm: OtpAlgorithm.sha1,
-      digits: e.digits,
-      period: e.periodSeconds,
-      seed: Uint8List.fromList(List.filled(20, 42)),
-      epoch: 4,
-    );
-    opened.add(entryId);
+    // Native publishes the whole set in one call: it reaches custody together.
+    for (final x in entries) {
+      final e = wanted[x.entryId]!;
+      await custody.provision(
+        ownerId: 'owner',
+        entryId: x.entryId,
+        seedVersion: e.seedVersion,
+        algorithm: OtpAlgorithm.sha1,
+        digits: e.digits,
+        period: e.periodSeconds,
+        seed: Uint8List.fromList(List.filled(20, 42)),
+        epoch: 4,
+      );
+      opened.add(x.entryId);
+    }
     return const [];
   }
 }
@@ -363,7 +365,7 @@ class Rig {
 bool noForbidden(Rig r) => !r.ev.any((e) => e.startsWith('FORBIDDEN'));
 
 void main() {
-  test('interrupted pull replays exact snapshot and pulls only remaining custody need', () async {
+  test('an interrupted pull publishes nothing, then a fresh run pulls the whole need', () async {
     final log = Log(), custody = FakeSeedCustody();
     await custody.enableOwner('owner', epoch: 4);
     final native = StatefulNative(log, custody)..j = journal();
@@ -378,14 +380,15 @@ void main() {
       (await coordinator().sync(scope)).outcome,
       SeedSyncOutcome.unknownOutcome,
     );
-    expect(custody.versionOf('owner', 'a'), 5);
+    // One publish for the whole set: the interrupted run left custody empty.
+    expect(custody.versionOf('owner', 'a'), isNull);
     expect(custody.versionOf('owner', 'b'), isNull);
     native.interruptB = false;
     // A new coordinator simulates lost orchestration state, retaining custody.
     expect((await coordinator().sync(scope)).outcome, SeedSyncOutcome.synced);
     expect(api.requested.map((b) => b.map((e) => e.entryId).toList()), [
       ['a', 'b'],
-      ['b'],
+      ['a', 'b'],
     ]);
     expect(native.opened, ['a', 'b']);
     api.snapshot = snap([se('a', 6), se('b', 8)]);
@@ -430,30 +433,106 @@ void main() {
     },
   );
 
-  test('only entries custody needs are pulled, in batches of at most maxBatch, each with a fresh handle', () async {
+  test('a snapshot that could not list the whole vault pulls nothing', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    r.api.snapshot = snap([se('a', 5)], complete: false);
+    final res = await r.run();
+    // What the server did list is not the whole set: publishing it would look
+    // complete. Nothing is requested and nothing is opened.
+    expect(res.outcome, SeedSyncOutcome.snapshotIncomplete);
+    expect(r.api.requested, isEmpty);
+    expect(r.native.opened, isEmpty);
+    expect(res.entries.map((e) => e.state), [
+      SeedSyncEntryState.notAttempted,
+    ]);
+  });
+
+  test('a snapshot that lists more than one request may carry is refused, never published in parts', () async {
     final r = Rig();
     r.custody.need = ['e', 'a', 'd', 'b'];
     r.api.snapshot = snap([
       for (final i in 'abcde'.split('')) se(i, 3),
     ], maxBatch: 2);
     final res = await r.run();
-    expect(res.outcome, SeedSyncOutcome.synced);
-    expect(r.api.requested.map((b) => b.map((e) => e.entryId).toList()), [
-      ['a', 'b'],
-      ['d', 'e'],
-    ]);
-    expect(r.native.opened, ['a', 'b', 'd', 'e']);
-    expect(r.ev.where((e) => e == 'finish').length, 2);
-    expect(r.ev.indexOf('reconcile'), lessThan(r.ev.indexOf('begin a@3,b@3')));
-    expect(r.ev.where((e) => e == 'snapshot-begin').length, 1);
+    // All-or-nothing: nothing is opened, nothing is provisioned, no batch is sent.
+    expect(res.outcome, SeedSyncOutcome.serverMalformed);
+    expect(r.api.requested, isEmpty);
+    expect(r.native.opened, isEmpty);
+    expect(
+      res.entries.where((e) => e.state == SeedSyncEntryState.provisioned),
+      isEmpty,
+    );
+    expect(
+      res.entries.every((e) => e.state == SeedSyncEntryState.notAttempted),
+      isTrue,
+    );
   });
 
-  test('maxBatch above the native limit never exceeds three', () async {
+  test('a pull that fits maxBatch is one batch with one handle', () async {
+    final r = Rig();
+    r.custody.need = ['e', 'a', 'd', 'b'];
+    r.api.snapshot = snap([
+      for (final i in 'abcde'.split('')) se(i, 3),
+    ], maxBatch: 4);
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.synced);
+    expect(r.api.requested.map((b) => b.map((e) => e.entryId).toList()), [
+      ['a', 'b', 'd', 'e'],
+    ]);
+    expect(r.native.opened, ['a', 'b', 'd', 'e']);
+    expect(r.ev.where((e) => e == 'finish').length, 1);
+  });
+
+  test('a vault that fits the snapshot cap is one request, not one per three', () async {
     final r = Rig();
     r.custody.need = ['a', 'b', 'c', 'd'];
     r.api.snapshot = snap([for (final i in 'abcd'.split('')) se(i, 3)]);
     await r.run();
-    expect(r.api.requested.map((b) => b.length), [3, 1]);
+    expect(r.api.requested.map((b) => b.length), [4]);
+    expect(r.native.opened, ['a', 'b', 'c', 'd']);
+  });
+
+  test('a stale answer refreshes the snapshot and pulls again, once', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    r.api.snapshot = snap([se('a', 5)]);
+    var calls = 0;
+    final first = r.api.answer;
+    r.api.answer = (e) {
+      if (calls++ == 0) {
+        return [
+          const SeedSyncBatchResult(
+            entryId: 'a',
+            status: SeedSyncResultStatus.stale,
+          ),
+        ];
+      }
+      return first(e);
+    };
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.synced);
+    // Two snapshots: the first pull was built on a snapshot that moved.
+    expect(r.ev.where((e) => e == 'snapshot-begin').length, 2);
+    expect(r.native.opened, ['a']);
+    expect(res.revision, 9);
+  });
+
+  test('a stale answer twice ends stale, with no applied revision', () async {
+    final r = Rig();
+    r.custody.need = ['a'];
+    r.api.snapshot = snap([se('a', 5)]);
+    r.api.answer = (_) => [
+      const SeedSyncBatchResult(
+        entryId: 'a',
+        status: SeedSyncResultStatus.stale,
+      ),
+    ];
+    final res = await r.run();
+    expect(res.outcome, SeedSyncOutcome.staleSnapshot);
+    expect(res.revision, isNull);
+    expect(r.native.opened, isEmpty);
+    expect(r.ev.where((e) => e == 'snapshot-begin').length, 2);
   });
 
   test('nothing needed: no batch, synced', () async {
@@ -727,9 +806,9 @@ void main() {
     expect(r.ev.last, 'finish');
   });
 
-  test('a failed batch stops the run: later batches are not started', () async {
+  test('a failed batch stops the run and nothing is opened', () async {
     final r = Rig()..custody.need = ['a', 'b'];
-    r.api.snapshot = snap([se('a', 1), se('b', 1)], maxBatch: 1);
+    r.api.snapshot = snap([se('a', 1), se('b', 1)]);
     r.api.batchBeginError = const SeedSyncPullException(
       SeedSyncPullFailure.unavailable,
     );
@@ -786,7 +865,7 @@ void main() {
     },
   );
 
-  test('native open failure is an unknown outcome: stop, no replay, no later entry opened', () async {
+  test('native open failure is an unknown outcome: one call, no replay, nothing published', () async {
     final r = Rig()..custody.need = ['a', 'b'];
     r.api.snapshot = snap([se('a', 5), se('b', 5)]);
     r.native.failOpen.add('a');
@@ -796,11 +875,14 @@ void main() {
     final res = await r.run();
     expect(res.outcome, SeedSyncOutcome.unknownOutcome);
     expect(r.native.opened, isEmpty);
+    // One call for the set: it either publishes all of it or none of it.
     expect(res.entries.map((e) => (e.entryId, e.state)), [
       ('a', SeedSyncEntryState.failed),
-      ('b', SeedSyncEntryState.notAttempted),
+      ('b', SeedSyncEntryState.failed),
     ]);
-    expect(r.ev.where((e) => e.startsWith('open')).length, 1);
+    // The fake logs one line per entry of the single call, so both entries are
+    // in that one call: no replay, no per-entry retry.
+    expect(r.ev.where((e) => e.startsWith('open')).length, 2);
     expect(r.ev.last, 'finish');
     final q = Rig()..custody.need = ['a'];
     q.native.failOpen.add('a');
