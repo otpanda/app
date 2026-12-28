@@ -47,6 +47,7 @@ SeedSyncSnapshot snap(
   int maxBatch = seedSyncMaxPull,
   Map<String, int> tomb = const {},
   Map<String, String> unsup = const {},
+  String? nextAfter,
 }) => SeedSyncSnapshot(
   ownerId: 'owner',
   deviceId: 'dev',
