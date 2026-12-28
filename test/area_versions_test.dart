@@ -203,11 +203,12 @@ void main() {
       {...all, 'organization': 9},
       const ['organization'],
     );
-    // A handler that lands the refetch first, so the version starts at 4.
+    // A handler that lands the refetch first, so the version starts at the
+    // version the answer carried (9).
     c.onAreasChanged = (changed) async => changed;
     now += 15000;
     await c.refresh(probeAreas: true);
-    expect(c.areaVersions!.organization, all['organization']);
+    expect(c.areaVersions!.organization, 9);
     var attempts = 0;
     c.onAreasChanged = (changed) async {
       attempts++;
@@ -216,7 +217,7 @@ void main() {
     now += 15000;
     await c.refresh(probeAreas: true);
     expect(attempts, 1);
-    expect(c.areaVersions!.organization, all['organization'],
+    expect(c.areaVersions!.organization, 9,
         reason: 'the refetch did not land, so the version must not advance');
     // The next probe therefore asks for it again rather than staying stale.
     now += 15000;
