@@ -21,12 +21,18 @@ const directoryIconBase =
 
 /// Fallback logos for a service the catalogue does not list, by exact name:
 /// Simple Icons (CC0, https://simpleicons.org), whose slug is the case-folded
-/// name without punctuation, so "Google" asks for /google. Fetched by the
-/// client from its public CDN, never bundled and never proxied, and cached
-/// offline like a catalogue logo. The catalogue has no plain "Google" row while
-/// Gmail, Drive and the rest of Google's products have one each, so without
-/// this an account named Google shows only its first letter.
-const fallbackIconBase = 'https://cdn.simpleicons.org/';
+/// name without punctuation, so "Google" asks for /google.svg. Fetched by the
+/// client from jsDelivr's public CDN, never bundled and never proxied, and
+/// cached offline like a catalogue logo. The catalogue has no plain "Google"
+/// row while Gmail, Drive and the rest of Google's products have one each, so
+/// without this an account named Google shows only its first letter.
+///
+/// jsDelivr rather than the project's own cdn.simpleicons.org: that host answers
+/// some clients with a Cloudflare challenge instead of the icon, and a logo that
+/// silently never arrives is worse than a letter. The major version floats, so
+/// brands the project adds still arrive without a release of ours.
+const fallbackIconBase =
+    'https://cdn.jsdelivr.net/npm/simple-icons@16/icons/';
 
 class DirectoryLimits {
   static const catalogBytes = 2 * 1024 * 1024;
@@ -409,6 +415,10 @@ class ServiceDirectory extends ChangeNotifier {
   String? fallbackIcon(String? name) {
     if (name == null) return null;
     final folded = normalizeServiceName(name);
+    // A name is data from an entry or a scanned issuer, so anything that could
+    // steer the request - a path, a scheme, a query - is refused before the
+    // slug is even built.
+    if (RegExp(r'[/\\:@?#%]|\.\.').hasMatch(folded)) return null;
     final slug = folded.replaceAll(RegExp(r'[^a-z0-9]'), '');
     if (slug.isEmpty || slug.length > 60) return null;
     return 'fallback-$slug';
@@ -434,7 +444,7 @@ class ServiceDirectory extends ChangeNotifier {
       return Future.value();
     }
     final slug = icon.substring('fallback-'.length);
-    final url = '$fallbackIconBase$slug';
+    final url = '$fallbackIconBase$slug.svg';
     return _inflight[icon] ??= _loadLogo(icon, url: url).whenComplete(() {
       _inflight.remove(icon);
     });

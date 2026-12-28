@@ -1106,7 +1106,7 @@ void main() {
       final logo = await d.fallbackLogo('Google');
       expect(logo, isNotNull);
       expect(logo!.kind, LogoKind.svg);
-      expect(urls.last, '${fallbackIconBase}google');
+      expect(urls.last, '${fallbackIconBase}google.svg');
       // Case and surrounding space do not change the slug, and a second ask is
       // served from memory instead of the network.
       expect(await d.fallbackLogo('  gOOgle '), same(logo));
@@ -1152,6 +1152,74 @@ void main() {
       }
       expect(urls.where((u) => u.startsWith(fallbackIconBase)), isEmpty);
       d.dispose();
+    });
+    test('a name that could steer the request is refused', () async {
+      final urls = <String>[];
+      final d = ServiceDirectory(
+        client: () => MockClient((r) async {
+          urls.add(r.url.toString());
+          if (r.url.toString() == directoryCatalogUrl) {
+            return http.Response(catalog, 200);
+          }
+          return okSvg(svg);
+        }),
+        store: MemStore(),
+        bundledText: noBundle,
+      );
+      await d.ensureLoaded();
+      final hostile = <String?>[
+        '../../evil',
+        '../evil',
+        'https://evil.test/x',
+        'evil.test/../x',
+        r'a\b',
+        'x:y',
+        'a?b',
+        'a#b',
+        'a%b',
+        'a@b',
+      ];
+      for (final name in hostile) {
+        expect(d.fallbackIcon(name), isNull, reason: '$name');
+        expect(await d.fallbackLogo(name), isNull, reason: '$name');
+      }
+      expect(urls.where((u) => u.startsWith(fallbackIconBase)), isEmpty);
+      d.dispose();
+    });
+    testWidgets('the tile shows the fallback logo when no row exists', (
+      t,
+    ) async {
+      final d = ServiceDirectory(
+        client: () => MockClient((r) async {
+          if (r.url.toString() == directoryCatalogUrl) {
+            return http.Response(catalog, 200);
+          }
+          return okSvg(svg);
+        }),
+        store: MemStore(),
+        bundledText: noBundle,
+      );
+      await t.runAsync(d.ensureLoaded);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ServiceAvatar(
+              service: 'Google',
+              color: const Color(0xFFFFFFFF),
+              ink: const Color(0xFF000000),
+              directory: d,
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 4; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(SvgPicture), findsOneWidget);
+      expect(find.text('G'), findsNothing);
     });
   });
 }
