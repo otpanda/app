@@ -351,6 +351,26 @@ void main() {
     expect(bridge.paths.length, 12);
     c.dispose();
   });
+  test('a server-confirmed change is not swallowed by the refresh window', () async {
+    var now = 100;
+    final bridge = Bridge();
+    final c = ReadWorkspaceController(bridge: bridge, clock: () => now);
+    int entryReads() =>
+        bridge.paths.where((p) => p.endsWith('/entries')).length;
+    // The delete's own read closed the 15 s window.
+    await c.refresh();
+    expect(entryReads(), 1);
+    expect(c.refreshWaitMs, 15000);
+    // Settings is open over Codes and the restore comes back confirmed.
+    c.suspend();
+    c.refreshAfterMutation(confirmed: true);
+    c.resume();
+    await c.refreshAfterReturn();
+    // A confirmed change is not a speculative read: the window must not drop it,
+    // and the return from Settings must actually read (app#723).
+    expect(entryReads(), 2);
+    c.dispose();
+  });
   test('confirmed removal survives a stale in-flight read, then permits a new grant', () async {
     var now = 100;
     final bridge = Bridge();

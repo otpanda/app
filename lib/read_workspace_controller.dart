@@ -688,8 +688,15 @@ class ReadWorkspaceController extends ChangeNotifier {
   }
 
   /// Explicit local mutation invalidation, coalesced behind the existing gate.
-  void refreshAfterMutation({bool showUpdating = false}) {
+  ///
+  /// [confirmed] is for a change the server has already confirmed - a restore, a
+  /// delete that took effect. The 15 s window exists to keep speculative reads
+  /// from piling up, and it must not swallow the one read that a confirmed change
+  /// needs: a restore followed seconds after the delete's read used to be dropped
+  /// here, so Codes kept the old list until the next resume (app#723).
+  void refreshAfterMutation({bool showUpdating = false, bool confirmed = false}) {
     if (_disposed || !signedIn) return;
+    if (confirmed) _nextRefreshAt = 0;
     if (suspended) {
       // A change made while Settings is open (an import): the return must read.
       if (_away) _awayDirty = true;

@@ -10,7 +10,9 @@ import 'package:otpanda_client/app_theme.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/native/native_devices.dart';
 import 'package:otpanda_client/native/native_app_lock.dart';
+import 'package:otpanda_client/recently_deleted.dart';
 import 'package:otpanda_client/recovery_contract.dart';
+import 'package:otpanda_client/session_contract.dart';
 
 import 'recovery_ui_test.dart' show FakeRecovery, st;
 import 'settings_hub_test.dart' show AccountBridge;
@@ -45,6 +47,31 @@ class _Bridge extends AccountBridge implements RecoveryBridge {
   @override
   Future<void> emailRecoveryComplete(String e, String c) =>
       rec.emailRecoveryComplete(e, c);
+}
+
+/// The page's own restore path, with the bin endpoints the Recently deleted row
+/// needs and a count of how often the entries list was actually read.
+class _BinBridge extends _Bridge implements EntryBinBridge {
+  int entryReads = 0;
+
+  @override
+  Future<SessionResponse> read(String path) async {
+    if (path.endsWith('/entries')) entryReads++;
+    return super.read(path);
+  }
+
+  @override
+  Future<DeletedEntries> fetchDeletedEntries() async => DeletedEntries([
+    DeletedEntry(
+      id: 'dummy',
+      label: 'Dummy',
+      deletedAt: DateTime.fromMillisecondsSinceEpoch(1000, isUtc: true),
+      expiresAt: DateTime.fromMillisecondsSinceEpoch(4000000000000, isUtc: true),
+    ),
+  ]);
+
+  @override
+  Future<void> restoreEntry(String entryId) async {}
 }
 
 class _Lock implements LocalLockPlatform {
@@ -480,4 +507,67 @@ void main() {
       });
     }
   }
+  testWidgets('a restore is read when Codes comes back, not dropped by the window', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 1500);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final bridge = _BinBridge()
+      ..status = 'restored'
+      ..clockNow = 100000;
+    bridge.rec.state = RecoveryStatus(
+      escapeEnabled: false,
+      blockedByGoogleProtection: false,
+      delayDays: 7,
+      passkeys: [],
+      sessions: const [
+        RecoverySession(
+          'here',
+          'android',
+          1700000000000,
+          null,
+          true,
+          worksOffline: true,
+          name: 'Current phone',
+        ),
+      ],
+      request: null,
+    );
+    final route = ValueNotifier<String>('settings/recently-deleted');
+    addTearDown(route.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildOtpandaTheme(Brightness.light),
+        home: ValueListenableBuilder<String>(
+          valueListenable: route,
+          builder: (context, r, child) => BrowserAccountPage(
+            bridge: bridge,
+            workspaceEnabled: true,
+            accountOnly: true,
+            loginEnabled: true,
+            clock: () => 100000,
+            navigation: r,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Dummy'), findsOneWidget);
+    final before = bridge.entryReads;
+    await t.tap(find.text('Restore'));
+    await t.pumpAndSettle();
+    // Back to Codes: the restore the page just made must be read here. On a1.37
+    // this reads nothing, because the delete's own read closed the 15 s window
+    // and the restore asked through refresh(), which honours it.
+    route.value = 'codes';
+    await t.pumpAndSettle();
+    expect(
+      bridge.entryReads,
+      greaterThan(before),
+      reason: 'the restore must be read when Codes returns',
+    );
+  });
+
 }

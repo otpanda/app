@@ -3838,7 +3838,11 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                     if (bridge is EntryBinBridge)
                       SettingsCategory.recentlyDeleted: RecentlyDeletedPage(
                         bridge: bridge as EntryBinBridge,
-                        onRestored: () => unawaited(workspace.refresh()),
+                        // A restore is confirmed by the server: read now, past the
+                        // refresh window, and make the return from Settings read.
+                        onRestored: () => workspace.refreshAfterMutation(
+                          confirmed: true,
+                        ),
                         tickInterval: const Duration(minutes: 1),
                       ),
                     SettingsCategory.about: const AboutPage(),
