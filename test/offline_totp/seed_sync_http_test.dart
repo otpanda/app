@@ -436,7 +436,8 @@ void main() {
         (status: 409, body: {'error': 'key-revoked', 'x': 1}),
         (status: 409, body: null),
         (status: 401, body: {'error': 'key-revoked'}),
-        (status: 429, body: {'error': 'rate_limited'}),
+        // A 429 is pacing, not an opaque failure: it has its own reason and its
+        // own test below.
         (status: 503, body: {'error': 'unavailable'}),
         (status: 404, body: null),
       ];
