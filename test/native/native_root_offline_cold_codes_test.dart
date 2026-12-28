@@ -1758,7 +1758,8 @@ void main() {
           expect(t.widget<SwitchListTile>(tile).value, isTrue);
           expect(find.text('Works offline'), findsOneWidget);
           // Positive-only: drop the entry, then restore it, with Settings still
-          // mounted. The tag follows the local proof, not the server row.
+          // mounted. The tag is the server row's answer; the local proof can
+          // neither add it nor hide it.
           NativeWorkspaceSnapshot published(List<ManagedEntry> entries) =>
               NativeWorkspaceSnapshot(
                 ownerId: owner,
@@ -1800,8 +1801,8 @@ void main() {
           await settle();
           expect(
             find.text('Works offline'),
-            findsNothing,
-            reason: 'entry present but nothing generated yet',
+            findsOneWidget,
+            reason: 'the server row still says it works offline',
           );
           await shot('badge-partial');
           holdCodes.complete();
@@ -1810,7 +1811,7 @@ void main() {
           expect(
             find.text('Works offline'),
             findsOneWidget,
-            reason: 'generation lands and the tag appears in place',
+            reason: 'generation lands and the server row keeps the tag',
           );
           await shot('badge-complete');
           workspace.runtime.publishAuthenticated(published(const []));
@@ -1818,8 +1819,8 @@ void main() {
           await settle();
           expect(
             find.text('Works offline'),
-            findsNothing,
-            reason: 'no managed codes left, so no claim',
+            findsOneWidget,
+            reason: 'the server row decides, and the local set cannot move it',
           );
           await shot('badge-cleared');
           workspace.runtime.publishAuthenticated(
@@ -1832,11 +1833,11 @@ void main() {
           expect(
             find.text('Works offline'),
             findsOneWidget,
-            reason: 'regenerated codes restore the tag in place',
+            reason: 'the server row still carries the tag',
           );
-          // A change that lands in the same turn as the proof read must still
-          // leave the tag off: it follows the change, not the answer that was
-          // already on its way.
+          // A change that lands in the same turn as the proof read is the same
+          // story: the tag is the server row, so neither the change nor the
+          // answer on its way can move it.
           workspace.runtime.publishAuthenticated(
             published(const [
               ManagedEntry(entry, 'Synthetic service', '', true, true),
@@ -1848,8 +1849,8 @@ void main() {
           await settle();
           expect(
             find.text('Works offline'),
-            findsNothing,
-            reason: 'a change during an in-flight proof read wins over it',
+            findsOneWidget,
+            reason: 'the server row decides, not the local proof read',
           );
           expect(
             t.widget<SwitchListTile>(tile).onChanged,
@@ -1886,7 +1887,7 @@ void main() {
           expect(
             find.text('Works offline'),
             findsOneWidget,
-            reason: 'a warm mount proves readiness with no other event',
+            reason: 'the server row carries the tag on a warm mount',
           );
         }
         if (lateCatalog) {
@@ -2972,12 +2973,12 @@ void main() {
           expect(erases, hasLength(1));
           expect(sent, hasLength(1));
           expect(reportAccepted, isFalse);
-          // Positive-only: the local erase clears the claim at once; the
-          // server acknowledgement is not what grants or keeps it.
+          // The tag is the server row, so a local erase cannot clear it: only
+          // the acknowledged retirement changes what it shows.
           expect(
             find.text('Works offline'),
-            findsNothing,
-            reason: 'local erase clears the tag before any server ack',
+            findsOneWidget,
+            reason: 'the server row keeps the tag until the ack lands',
           );
           final beforeAck = recoveryReads;
           expect(retiredReads, overlappedOff ? 0 : 1);
