@@ -851,6 +851,60 @@ void main() {
     expect(second, first, reason: 'the same list was not written again');
   });
 
+  // #724 review: the unchanged check has to look at the row the store holds, not
+  // the view - that view hides an entry with a queued delete, so a queued delete
+  // would make every rebuild look like a change.
+  test('a queued delete does not make an unchanged rebuild rewrite the snapshot', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.deleteRemote = (_) async => (status: 503, ok: false);
+    mount.liveSnapshot = () async => NativeWorkspaceSnapshot(
+      ownerId: 'owner',
+      installId: 'A' * 43,
+      epoch: 0,
+      savedAtMs: 60000,
+      entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
+    expect(mount.queueDelete('own'), isTrue);
+    expect(await mount.refreshFromServer(), isTrue);
+    final first = runtime.syncStore!.edits.database.read('snapshot', 'ui')!['savedAt'];
+    expect(await mount.refreshFromServer(), isTrue);
+    expect(runtime.syncStore!.edits.database.read('snapshot', 'ui')!['savedAt'], first,
+        reason: 'the same list was not written again while a delete waits');
+  });
+
+  // #724 review: two live reads must not overlap, or an older answer lands last.
+  test('overlapping live refreshes share one read', () async {
+    var reads = 0;
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    mount.liveSnapshot = () async {
+      reads++;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      return NativeWorkspaceSnapshot(
+        ownerId: 'owner',
+        installId: 'A' * 43,
+        epoch: 0,
+        savedAtMs: 60000,
+        entries: [ManagedEntry('own', 'Mail', 'me', true, true, null, null, null)],
+        codes: const [],
+        sources: const [],
+        unassigned: const [],
+      );
+    };
+    final results = await Future.wait([
+      mount.refreshFromServer(),
+      mount.refreshFromServer(),
+    ]);
+    expect(reads, 1, reason: 'the second caller shares the read in flight');
+    expect(results, [true, true]);
+  });
+
   // #723 review: two rebuilds must not read at once, or an older answer can
   // land after a newer one.
   test('refreshes read the server one at a time', () async {

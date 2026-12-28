@@ -735,7 +735,19 @@ final class NativeWorkspaceSyncMount {
   /// The live five-endpoint read is preferred: the bootstrap carries no entry
   /// fields and drops shared entries, so it can refresh winners but can never add
   /// or remove an entry. The bootstrap stays as the fallback.
-  Future<bool> refreshFromServer() async {
+  Future<bool> refreshFromServer() {
+    final running = _refreshRun;
+    if (running != null) return running;
+    final next = _refreshOnce();
+    _refreshRun = next;
+    return next.whenComplete(() {
+      if (identical(_refreshRun, next)) _refreshRun = null;
+    });
+  }
+
+  Future<bool>? _refreshRun;
+
+  Future<bool> _refreshOnce() async {
     final store = _store;
     if (store == null) return false;
     final live = liveSnapshot;
@@ -791,9 +803,11 @@ final class NativeWorkspaceSyncMount {
       );
       final projected = store.project(merged);
       // A rebuild that found nothing new must not rewrite the snapshot or churn
-      // the view: compare everything but the read's own timestamp (app#724
-      // review).
-      if (held == null || _shape(held) != _shape(projected.snapshot)) {
+      // the view: compare everything but the read's own timestamp, against the
+      // row the store holds rather than the runtime's view - that view hides
+      // entries with a queued delete, so comparing with it would rewrite on every
+      // pass while a delete waits (app#724 review).
+      if (_shape(storedSnapshot(store)) != _shape(projected.snapshot)) {
         store.commitProjection(projected.snapshot, projected.organization);
         runtime.adoptLocalSnapshot(projected.snapshot);
       }
@@ -802,6 +816,27 @@ final class NativeWorkspaceSyncMount {
     } catch (_) {
       // A snapshot that cannot be adopted leaves the held one in place.
     }
+  }
+
+  /// The snapshot the store holds, or an empty one when the row is missing or
+  /// unreadable, so a missing row always looks different from a rebuilt list.
+  static NativeWorkspaceSnapshot storedSnapshot(DurableWorkspaceSyncStore store) {
+    final row = store.edits.database.read('snapshot', 'ui');
+    if (row != null) {
+      try {
+        return NativeWorkspaceSnapshot.fromJson(row);
+      } catch (_) {}
+    }
+    return NativeWorkspaceSnapshot(
+      ownerId: '',
+      installId: '',
+      epoch: -1,
+      savedAtMs: 0,
+      entries: const [],
+      codes: const [],
+      sources: const [],
+      unassigned: const [],
+    );
   }
 
   /// The snapshot's content without the timestamp of the read that produced it,
