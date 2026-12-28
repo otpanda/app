@@ -39,9 +39,9 @@ Remove the retired fingerprint from both only after the owner confirms he is sig
 
 ## Diagnostic builds
 
-A build for the owner to try on his phone is an ordinary alpha release. Every release publishes signed APKs with the release key, and each one installs over the previous release, so `v1.0.0a1.N+1` is the diagnostic.
+A build for the owner to try on his phone comes from **Diagnostic APK from an approved commit** (`.github/workflows/diagnostic-apk.yml`), a manual dispatch that takes a full 40-character commit SHA, builds that exact commit with the release key, checks the keystore certificate against `tool/diagnostic-apk/release-signer.sha256`, and uploads one APK plus its `.sha256` as an Actions artifact. It publishes nothing: no release, no tag, no upload anywhere else. Because it is signed with the release key and takes its version code from the same formula the release uses, it installs over the release that preceded it and the next release still gets a higher code.
 
-The separate a1.16 diagnostic harness is retired. It signed with the same secrets as the release and proved its build by upgrading an a1.16 baseline in place, but that baseline is signed with the retired key, so after the signing-key change the harness could only sign a build it could never install over its own baseline. Keeping it would have meant maintaining a second, permanently stale version line for no gain; the fixtures and its numbered slots are gone with it.
+The a1.16 diagnostic harness is retired. It signed with the same secrets as the release and proved its build by upgrading an a1.16 baseline in place, but that baseline is signed with the retired key, so after the signing-key change it could only sign a build it could never install over its own baseline.
 
 ## Temporary Mac runner policy
 

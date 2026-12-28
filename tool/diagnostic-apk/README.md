@@ -1,5 +1,11 @@
 # Diagnostic APK preflight (fixture signing only)
 
+## Current state
+
+A diagnostic build for the owner is produced by **Diagnostic APK from an approved commit** (`.github/workflows/diagnostic-apk.yml`): a manual dispatch of a full 40-character commit SHA, built with the release key, checked against `release-signer.sha256`, uploaded as an Actions artifact and published nowhere. It replaces the retired a1.16 harness and needs no version ledger, because it takes its version code from the same formula the release uses.
+
+What follows is the policy for the **fixture preflight** (`diagnostic-apk-fixture.yml`), which signs only generated minimal APKs with a disposable key and can never produce something installable over a release. It was written while planning the a1.16 diagnostics and is kept as the reasoning behind that preflight; its a1.16 examples are historical, and the suffix ledger it describes is not used by anything today.
+
 This is a local draft, not a production installer or a signer for published builds. Keep the default empty allowlist. The only signer in the draft creates a disposable fixture keystore in a private temporary directory and removes it on exit. Production secret names do not appear in the workflow. Do not install a fixture-signed APK over a released OTPanda install. Local preflight uses a tiny APK with no app code, test credentials or runtime data.
 
 ## Source and version limits
