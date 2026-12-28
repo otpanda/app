@@ -18,6 +18,10 @@ enum OtpFormatError {
 
   /// A password-protected file. Decrypting is a separate, reviewed feature.
   encrypted,
+
+  /// A sealed file that did not open: a wrong password, or a file changed
+  /// since it was written. The two are deliberately indistinguishable.
+  badPassword,
 }
 
 final _unsafeLabel = RegExp(
