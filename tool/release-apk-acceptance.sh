@@ -180,9 +180,18 @@ install_fixture_then_candidate(){
   test "$new_code" -gt "$old_code"
   test "$new_code" -gt 2026112615
   grep -Eq "^[[:space:]]*versionName=${GITHUB_REF_NAME#v}$" "repair-out/$name-after.txt"
-  if adb shell cat /data/user/0/app.otpanda/files/upgrade-proof > "repair-out/$name-cutover-data.txt" 2>/dev/null;then
+  # The old build's data must be gone because the previous build was removed,
+  # not because the device could not answer. A failed read is only a pass when
+  # it is the missing-file failure the cutover is supposed to cause.
+  if adb shell cat /data/user/0/app.otpanda/files/upgrade-proof > "repair-out/$name-cutover-data.txt" 2> "repair-out/$name-cutover-data.err";then
    if grep -q 'otpanda-synthetic-upgrade-sentinel' "repair-out/$name-cutover-data.txt";then
     echo "ERROR $name: kept the previous build's data across the signer cutover" >&2; return 1
+   fi
+  else
+   if ! grep -qi 'No such file or directory' "repair-out/$name-cutover-data.err";then
+    echo "ERROR $name: could not read the previous build's data after the cutover, so its absence is unproven" >&2
+    tail -2 "repair-out/$name-cutover-data.err" >&2
+    return 1
    fi
   fi
   printf 'PASS %s cutover: signer change, fresh install, no carried data\n' "$name" > "repair-out/$name-proof.txt"

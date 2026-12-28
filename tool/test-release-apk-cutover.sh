@@ -65,7 +65,15 @@ case "${1:-}" in
    'mkdir -p /data/user/0/app.otpanda/files; echo otpanda-synthetic-upgrade-sentinel > /data/user/0/app.otpanda/files/upgrade-proof')
     echo otpanda-synthetic-upgrade-sentinel > "$sentinel" ;;
    'cat /data/user/0/app.otpanda/files/upgrade-proof')
-    [ -f "$sentinel" ] || exit 1
+    # A device that cannot answer is not the same as a file that is gone.
+    if [ -f "$dir/cat-offline" ];then
+     echo 'error: device offline' >&2
+     exit 1
+    fi
+    if [ ! -f "$sentinel" ];then
+     echo 'cat: /data/user/0/app.otpanda/files/upgrade-proof: No such file or directory' >&2
+     exit 1
+    fi
     cat "$sentinel" ;;
    dumpsys*)
     apk=$(cat "$state" 2>/dev/null || echo '')
@@ -138,5 +146,14 @@ rc=$(run_case "$d" "$d/apks/retired-fixture.apk")
 [ "$rc" != 0 ] || fail "carried data: accepted"
 grep -q "kept the previous build's data" "$d/case.log" || fail "carried data: no explicit error"
 pass "a cutover that keeps the previous build's data is refused"
+
+# 5. A cutover whose data check cannot reach the device proves nothing and must
+#    not pass on the missing-file path by accident.
+d=$(make_shims "$(mktemp -d)")
+: > "$d/cat-offline"
+rc=$(run_case "$d" "$d/apks/retired-fixture.apk")
+[ "$rc" != 0 ] || fail "transport failure: accepted"
+grep -q 'absence is unproven' "$d/case.log" || fail "transport failure: no explicit error"
+pass "a cutover whose data read fails for any other reason is refused"
 
 printf 'PASS the fixture matrix proves an upgrade or a cutover according to the signer\n'
