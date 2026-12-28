@@ -238,7 +238,7 @@ void main() {
     });
   }
 
-  testWidgets('only definitive local unreadiness hides this device badge', (
+  testWidgets('the server tag shows on this device whatever the local proof says', (
     t,
   ) async {
     t.view.physicalSize = const Size(390, 1500);
@@ -325,8 +325,8 @@ void main() {
     await t.pumpAndSettle();
     expect(
       here,
-      findsNothing,
-      reason: 'current capability is definitively absent',
+      findsOneWidget,
+      reason: 'a local negative cannot hide the server row for this device',
     );
     expect(there, findsOneWidget);
     expect(find.byTooltip('Sign out this device'), findsOneWidget);
@@ -335,7 +335,7 @@ void main() {
     expect(find.byKey(const Key('offline-not-ready')), findsOneWidget);
     await t.pumpWidget(screen('settings/account-security'));
     await t.pumpAndSettle();
-    expect(here, findsNothing);
+    expect(here, findsOneWidget);
     expect(there, findsOneWidget);
     final staleRead = held = Completer<bool?>();
     changes.value++;

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../account_security/scoped_read.dart';
 import '../otp_notice.dart';
 import 'native_offline_enrollment.dart';
+import 'offline_setup_progress.dart';
 
 typedef NativeOfflineSettingAffordances = ({bool canSetUp, bool canDisable});
 typedef NativeOfflineSettingAffordanceSource = ({
@@ -33,6 +34,7 @@ class NativeOfflineSetting extends StatelessWidget {
     this.canSetUp = true,
     this.canDisable = true,
     this.affordances,
+    this.setupProgress,
   });
   final NativeOfflineEnrollment enrollment;
 
@@ -66,9 +68,20 @@ class NativeOfflineSetting extends StatelessWidget {
   // their existing live owner, session, foreground and lock checks.
   final NativeOfflineSettingAffordanceSource? affordances;
 
+  /// The controller's setup progress, so the row's spinner covers the whole
+  /// setup - enrollment and the one-go download - not just the enrollment.
+  final OfflineSetupProgressSource? setupProgress;
+
   @override
-  Widget build(BuildContext context) =>
-      ProviderScope(child: _NativeOfflineView(config: this));
+  Widget build(BuildContext context) {
+    final progress = setupProgress;
+    return ProviderScope(
+      overrides: [
+        if (progress != null) offlineSetupSource.overrideWithValue(progress),
+      ],
+      child: _NativeOfflineView(config: this),
+    );
+  }
 }
 
 class _NativeOfflineView extends ConsumerStatefulWidget {
@@ -188,6 +201,11 @@ final class _OfflineRow extends Notifier<_RowState> {
 class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   NativeOfflineSetting get config => widget.config;
   late NotifierProvider<_OfflineRow, _RowState> _rowProvider;
+
+  /// The dialog opens on the first real stage of a setup the user asked for,
+  /// not on the tap: a setup with nothing to fetch never shows one, so it
+  /// cannot sit on "Verifying" forever.
+  bool _setupDialogOpen = false;
   late NotifierProvider<
     ScopedAccountRead<_ReadinessProof?>,
     ScopedReadState<_ReadinessProof?>
@@ -200,6 +218,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     super.initState();
     config.readinessChanges?.addListener(_changed);
     config.enrollment.addListener(_changed);
+    config.setupProgress?.addListener(_onSetupProgress);
     _bindRow();
     _bindReadiness();
   }
@@ -258,6 +277,10 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       config.readinessChanges?.addListener(_changed);
       config.enrollment.addListener(_changed);
     }
+    if (!identical(prior.setupProgress, config.setupProgress)) {
+      prior.setupProgress?.removeListener(_onSetupProgress);
+      config.setupProgress?.addListener(_onSetupProgress);
+    }
     if (newEnrollment) _bindRow();
     if (newEnrollment ||
         newSource ||
@@ -270,7 +293,20 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   void dispose() {
     config.readinessChanges?.removeListener(_changed);
     config.enrollment.removeListener(_changed);
+    config.setupProgress?.removeListener(_onSetupProgress);
     super.dispose();
+  }
+
+  void _onSetupProgress() {
+    final progress = config.setupProgress;
+    if (progress == null || !mounted) return;
+    if (!progress.running) {
+      _setupDialogOpen = false;
+      return;
+    }
+    if (!progress.expectedByUser || _setupDialogOpen) return;
+    _setupDialogOpen = true;
+    unawaited(_openSetupDialog());
   }
 
   void _changed() {
@@ -286,6 +322,10 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     final enrollment = config.enrollment;
     final owner = enrollment.owner;
     final row = _rowProvider;
+    // The dialog follows the shared progress and opens on the first stage, so
+    // a setup with nothing to fetch never shows one. Closing it leaves the
+    // setup running; only Cancel stops it.
+    config.setupProgress?.expectSetup();
     await ref.read(row.notifier).toggle(() async {
       await enrollment.setUp();
       if (!mounted ||
@@ -294,6 +334,9 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
           !enrollment.confirmed ||
           !enrollment.enabled ||
           enrollment.eraseUnknown) {
+        // The setup never started, so a request that was never consumed must
+        // not open a dialog later.
+        config.setupProgress?.clearExpectation();
         return;
       }
       // Enrollment is not proof that saved codes are already readable. Keep
@@ -365,10 +408,41 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         );
   }
 
+  Future<void> _openSetupDialog() async {
+    if (!mounted) return;
+    final progress = config.setupProgress;
+    if (progress == null) {
+      _setupDialogOpen = false;
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => ProviderScope(
+        overrides: [offlineSetupSource.overrideWithValue(progress)],
+        child: const _OfflineSetupDialog(),
+      ),
+    );
+    _setupDialogOpen = false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final enrollment = ref.watch(_rowProvider);
     final checked = ref.watch(_readyProvider);
+    // A setup that is running shows the spinner, whether the work is the
+    // enrollment or the download that follows it.
+    final setupPhase = config.setupProgress == null
+        ? OfflineSetupPhase.idle
+        : ref.watch(offlineSetup).phase;
+    final setupRunning = switch (setupPhase) {
+      OfflineSetupPhase.verifying ||
+      OfflineSetupPhase.listing ||
+      OfflineSetupPhase.downloading ||
+      OfflineSetupPhase.saving => true,
+      _ => false,
+    };
+    final busy = enrollment.busy || setupRunning;
     final on =
         enrollment.confirmed &&
         enrollment.enabled &&
@@ -401,7 +475,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         ? (canSetUp: config.canSetUp, canDisable: config.canDisable)
         : ref.watch(_offlineAffordances(source));
     final ValueChanged<bool>? onChanged =
-        enrollment.busy ||
+        busy ||
             enrollment.owner == null ||
             enrollment.eraseUnknown ||
             (on ? !affordances.canDisable : !affordances.canSetUp)
@@ -437,16 +511,16 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
               // the subtitle so its center does not move during progress.
               return MergeSemantics(
                 child: ListTile(
-                  key: enrollment.busy ? null : toggleKey,
+                  key: busy ? null : toggleKey,
                   contentPadding: EdgeInsets.zero,
-                  enabled: enrollment.busy || onChanged != null,
+                  enabled: busy || onChanged != null,
                   onTap: onChanged == null ? null : () => onChanged(!on),
                   title: title,
                   subtitle: Row(
                     children: [
                       const Expanded(child: subtitle),
                       SizedBox(width: gap.clamp(0.0, double.infinity)),
-                      if (enrollment.busy)
+                      if (busy)
                         spinner
                       else
                         SizedBox(
@@ -468,7 +542,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
                 ),
               );
             }
-            return enrollment.busy
+            return busy
                 ? const ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: title,
@@ -493,13 +567,103 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
               dismiss: OtpNoticeDismiss.persistent,
             ),
           ),
-        if (enrollment.eraseUnknown && !enrollment.busy)
+        if (enrollment.eraseUnknown && !busy)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
               onPressed: config.enrollment.refresh,
               child: const Text('Check offline status'),
             ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The setup dialog: the same phases the row and the Codes card show, a count
+/// once the server has listed the set, and Cancel as the only way to stop.
+class _OfflineSetupDialog extends ConsumerWidget {
+  const _OfflineSetupDialog();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(offlineSetup);
+    final running = switch (state.phase) {
+      OfflineSetupPhase.verifying ||
+      OfflineSetupPhase.listing ||
+      OfflineSetupPhase.downloading ||
+      OfflineSetupPhase.saving => true,
+      _ => false,
+    };
+    final codes = state.codes;
+    final (title, body) = switch (state.phase) {
+      OfflineSetupPhase.idle ||
+      OfflineSetupPhase.verifying => (
+        'Setting up offline codes',
+        'Verifying this device and its offline key.',
+      ),
+      OfflineSetupPhase.listing => (
+        'Setting up offline codes',
+        codes == null
+            ? 'The server listed your codes.'
+            : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
+      ),
+      OfflineSetupPhase.downloading => (
+        'Setting up offline codes',
+        codes == null
+            ? 'Downloading your codes in one request.'
+            : 'Downloading $codes ${codes == 1 ? 'code' : 'codes'} in one request.',
+      ),
+      OfflineSetupPhase.saving => (
+        'Setting up offline codes',
+        'Saving the whole set to this device in one go.',
+      ),
+      OfflineSetupPhase.on => (
+        'Offline codes are ready',
+        'This device can now generate its codes without a connection.',
+      ),
+      OfflineSetupPhase.failed => (
+        'Offline setup did not finish',
+        state.message ?? 'Try again when connected.',
+      ),
+      OfflineSetupPhase.cancelled => (
+        'Setup cancelled',
+        'Nothing was saved on this device.',
+      ),
+    };
+    return AlertDialog(
+      key: const Key('offline-setup-dialog'),
+      title: Text(title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(body),
+          if (running) ...[
+            const SizedBox(height: 16),
+            const LinearProgressIndicator(
+              key: Key('offline-setup-progress'),
+              semanticsLabel: 'Offline setup progress',
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        if (running)
+          TextButton(
+            key: const Key('offline-setup-cancel'),
+            onPressed: () {
+              // Cancel is the only thing that stops setup; closing is not.
+              ref.read(offlineSetupSource).cancel();
+              Navigator.of(context).pop();
+            },
+            child: const Text('Cancel'),
+          )
+        else
+          TextButton(
+            key: const Key('offline-setup-close'),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
           ),
       ],
     );
