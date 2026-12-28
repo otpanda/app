@@ -1076,4 +1076,41 @@ void main() {
     expect(ids, isNot(contains('own')),
         reason: 'a queued delete still hides its entry');
   });
+
+  // app#719: a queue that cannot be read back is not an empty queue. Saying
+  // "nothing to do" would stop the only retries that can ever drain it, and the
+  // change would be dropped without a word.
+  test('an unreadable queue is surfaced, retried, and never treated as empty', () async {
+    final (runtime, mount) = await openMount(
+      request: (_, _) async => const WorkspaceMetadataReply(503, '{}'),
+    );
+    var surfaced = 0;
+    mount.onQueueUnreadable = () => surfaced++;
+    mount.deleteRemote = (_) async => (status: 200, ok: true);
+    // A record whose stored key is not its own entry id cannot be read back.
+    runtime.entryDeletes!.database.put('entryDelete', 'wrong-key', {
+      'entryId': 'own',
+      'incarnation': 'inc',
+      'editedAtMs': 1,
+      'deviceId': 'A' * 43,
+      'operationId': 'op',
+      'restoreRequested': false,
+      'refusals': 0,
+    });
+    expect(mount.queueUnreadable, isFalse);
+    mount.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(mount.queueUnreadable, isTrue, reason: 'the pass could not read it');
+    expect(surfaced, 1, reason: 'the owner hears it, and nothing was dropped');
+    expect(
+      () => runtime.entryDeletes!.pending(),
+      throwsFormatException,
+      reason: 'the record is still there, unreadable, not deleted',
+    );
+    // Readable again: the next pass reads it and clears the state.
+    runtime.entryDeletes!.database.remove('entryDelete', 'wrong-key');
+    mount.nudge();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(mount.queueUnreadable, isFalse, reason: 'a readable queue clears it');
+  });
 }

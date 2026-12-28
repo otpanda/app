@@ -163,6 +163,10 @@ class BrowserAccountPage extends StatefulWidget {
   /// were rolled back locally. Increments when offline work is dropped.
   final ValueNotifier<int>? organizationRollbacks;
 
+  /// Bumped when a sync pass could not read the offline queue back. Nothing is
+  /// dropped in that case, so the wording must not say anything was.
+  final ValueNotifier<int>? queueUnreadable;
+
   /// The offline workspace's scope and its count of entries dropped after a
   /// confirmed delete, read before each Codes refresh so a read that predates
   /// either is discarded.
@@ -243,6 +247,7 @@ class BrowserAccountPage extends StatefulWidget {
     this.cachedOrganizationPresentationAllowed,
     this.cachedOrganizationChanges,
     this.organizationRollbacks,
+    this.queueUnreadable,
     this.captureWorkspaceStamp,
     this.refreshOrganization,
     this.publishSnapshot,
@@ -601,6 +606,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       widget.cachedOrganizationChanges?.addListener(_updateCachedOrganization);
       widget.cachedOrganizationChanges?.addListener(_offlineReadinessChanged);
       widget.organizationRollbacks?.addListener(_organizationRollbacksChanged);
+    widget.queueUnreadable?.addListener(_queueUnreadableChanged);
     }
     if (readinessScopeChanged) _offlineReadinessChanged();
     if (!identical(old.reconciledOrganization, widget.reconciledOrganization)) {
@@ -929,6 +935,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   int _seenOrganizationRollbacks = 0;
+
+  int _seenQueueUnreadable = 0;
+
+  void _queueUnreadableChanged() {
+    final total = widget.queueUnreadable?.value ?? 0;
+    if (!mounted || total <= _seenQueueUnreadable) return;
+    _seenQueueUnreadable = total;
+    // A queue that cannot be read back is not a dropped change: the records are
+    // still on this device and every pass retries them (app#719).
+    messageIsError = true;
+    message =
+        'Some changes made offline have not been sent yet: this device could not read its offline queue. Nothing was dropped, and the app will keep trying.';
+  }
 
   void _organizationRollbacksChanged() {
     final total = widget.organizationRollbacks?.value ?? 0;
