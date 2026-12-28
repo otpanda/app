@@ -13,7 +13,7 @@ enum OfflineSetupPhase {
   /// The server listed the set; [OfflineSetupState.codes] is how many.
   listing,
 
-  /// The set is being pulled (one request carries all of it).
+  /// The set is being pulled, in as many batches as the vault needs.
   downloading,
 
   /// The pulled set is being published to custody in one atomic save.
@@ -31,13 +31,20 @@ enum OfflineSetupPhase {
 
 typedef OfflineSetupState = ({
   OfflineSetupPhase phase,
+
+  /// How many codes this phase has reached: listed, downloaded so far, saved.
   int? codes,
+
+  /// How many codes the server listed, once it has said. With [codes] this is
+  /// the "x of y" the setup dialog shows while a large vault is pulled in batches.
+  int? total,
   String? message,
 });
 
 const OfflineSetupState offlineSetupIdle = (
   phase: OfflineSetupPhase.idle,
   codes: null,
+  total: null,
   message: null,
 );
 
@@ -92,29 +99,45 @@ class OfflineSetupProgressSource extends ChangeNotifier {
     _cancelRequested = false;
     _expectedByUser = expectedByUser;
     _expected = false;
-    _set((phase: OfflineSetupPhase.verifying, codes: null, message: null));
+    _set((
+      phase: OfflineSetupPhase.verifying,
+      codes: null,
+      total: null,
+      message: null,
+    ));
   }
 
   void listing(int codes) => _set((
     phase: OfflineSetupPhase.listing,
     codes: codes,
+    total: codes,
     message: null,
   ));
 
   void downloading(int codes) => _set((
     phase: OfflineSetupPhase.downloading,
     codes: codes,
+    total: _state.total,
     message: null,
   ));
 
-  void saving(int codes) =>
-      _set((phase: OfflineSetupPhase.saving, codes: codes, message: null));
+  void saving(int codes) => _set((
+    phase: OfflineSetupPhase.saving,
+    codes: codes,
+    total: _state.total,
+    message: null,
+  ));
 
   void _settle() => _expectedByUser = false;
 
   void finish() {
     _settle();
-    _set((phase: OfflineSetupPhase.on, codes: _state.codes, message: null));
+    _set((
+      phase: OfflineSetupPhase.on,
+      codes: _state.codes,
+      total: _state.total,
+      message: null,
+    ));
   }
 
   void fail(String message) {
@@ -122,6 +145,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
     _set((
       phase: OfflineSetupPhase.failed,
       codes: _state.codes,
+      total: _state.total,
       message: message,
     ));
   }
@@ -132,6 +156,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
     _set((
       phase: OfflineSetupPhase.cancelled,
       codes: _state.codes,
+      total: _state.total,
       message: null,
     ));
   }

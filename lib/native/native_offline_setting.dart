@@ -610,9 +610,9 @@ class _OfflineSetupDialog extends ConsumerWidget {
       ),
       OfflineSetupPhase.downloading => (
         'Setting up offline codes',
-        codes == null
-            ? 'Downloading your codes in one request.'
-            : 'Downloading $codes ${codes == 1 ? 'code' : 'codes'} in one request.',
+        total == null
+            ? 'Downloading your codes.'
+            : 'Downloaded $codes of $total ${total == 1 ? 'code' : 'codes'}.',
       ),
       OfflineSetupPhase.saving => (
         'Setting up offline codes',

@@ -698,14 +698,25 @@ final class SeedSyncCoordinator {
           _stage?.call(SeedSyncStage.downloading, i + chunk.length);
         }
         if (stopped == null) {
+          // The last check before the one call that publishes: a cancel that landed
+          // after the last batch must not be followed by a commit the dialog has
+          // already told the user did nothing.
           await _check(scope, pinned);
+          _stage?.call(SeedSyncStage.saving, pull.length);
           try {
-            await _native.commitBatch(
+            final published = await _native.commitBatch(
               owner: scope.owner,
               epoch: scope.epoch,
               revision: snapshot.revision,
               generation: pinned.generation,
             );
+            // Custody says how many entries the commit made live. Anything but the
+            // set this run staged means a stage was lost on the way, and a pull
+            // that published less must never be reported as ready.
+            final staged = entries
+                .where((e) => e.state == SeedSyncEntryState.provisioned)
+                .length;
+            if (published != staged) stopped = SeedSyncOutcome.unknownOutcome;
           } catch (_) {
             stopped = SeedSyncOutcome.unknownOutcome;
           }
@@ -891,7 +902,6 @@ final class SeedSyncCoordinator {
         throw _Stop(SeedSyncOutcome.unknownOutcome);
       }
       await _check(scope, pinned);
-      _stage?.call(SeedSyncStage.saving, want.length);
       final batch = await _server(
         () => _api.batchFinish(challenge: challenge, signature: signature),
       );
