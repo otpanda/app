@@ -179,6 +179,33 @@ Future<void> visible(
   );
 }
 
+/// Scrolls the settings page until [target] is built and on screen. The page is
+/// long and lazy, so a widget below the fold is not in the tree at all until it
+/// is scrolled into range.
+Future<void> revealInSettings(
+  WidgetTester t,
+  Finder target, {
+  Duration timeout = const Duration(seconds: 60),
+}) async {
+  final end = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(end)) {
+    await t.pump(const Duration(milliseconds: 100));
+    if (target.evaluate().isNotEmpty) {
+      await t.ensureVisible(target);
+      await t.pump(const Duration(milliseconds: 100));
+      return;
+    }
+    final scrollable = find.byType(Scrollable);
+    if (scrollable.evaluate().isEmpty) {
+      await t.pump(const Duration(milliseconds: 200));
+      continue;
+    }
+    await t.drag(scrollable.first, const Offset(0, -280));
+    await t.pump(const Duration(milliseconds: 200));
+  }
+  fail('Never observed $target');
+}
+
 Future<void> openSettings(WidgetTester t) async {
   final settings = find.byTooltip('Account & security');
   await visible(t, settings);
@@ -187,13 +214,8 @@ Future<void> openSettings(WidgetTester t) async {
   final account = find.text('Account & security');
   await visible(t, account);
   await t.tap(account.first);
-  // The account page reads the session before it can offer sign-out, and this
-  // emulator is slow enough that the default window is not enough.
-  await visible(
-    t,
-    find.byKey(const Key('browser-sign-out')),
-    timeout: const Duration(seconds: 120),
-  );
+  // Sign-out sits at the foot of a long, lazily built page.
+  await revealInSettings(t, find.byKey(const Key('browser-sign-out')));
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
