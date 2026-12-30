@@ -555,8 +555,7 @@ void main() {
       await visible(t, back);
       await t.tap(back);
       final signOut = find.byKey(const Key('browser-sign-out'));
-      await visible(t, signOut);
-      await t.ensureVisible(signOut);
+      await revealInSettings(t, signOut);
       await until(t, () async {
         final target = signOut.hitTestable();
         return target.evaluate().isNotEmpty &&
