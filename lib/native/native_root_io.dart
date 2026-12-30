@@ -385,6 +385,10 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           deviceId: controller.session?.deviceId,
         ),
       );
+      // The outcome is the only thing that says whether the codes landed; a
+      // pull that fails before its first request looks identical to one that
+      // found nothing to do unless it is named here.
+      debugPrint('otpanda: offline pull outcome: ${result.outcome.name}');
       if (_setupAnnounced) {
         // The outcome decides first: a cancel that landed after the last
         // between-steps check (or during the publish) did not stop anything, so
@@ -408,6 +412,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         }
       }
       await offlineRuntime.refreshLocalCodes();
+    } catch (e) {
+      debugPrint('otpanda: offline pull failed: $e');
+      rethrow;
     } finally {
       _pulling = false;
     }
