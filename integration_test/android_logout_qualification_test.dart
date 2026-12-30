@@ -694,6 +694,11 @@ void main() {
       );
       await appEvidence(t, 'fresh-toggle-on');
       await t.tap(toggle);
+      // Turning off asks first, because it deletes the local copies.
+      final confirmOff = find.byKey(const Key('offline-off-confirm'));
+      await visible(t, confirmOff);
+      await appEvidence(t, 'fresh-toggle-off-confirm');
+      await t.tap(confirmOff);
       await until(
         t,
         () async =>
@@ -702,10 +707,13 @@ void main() {
       );
       await appEvidence(t, 'fresh-toggle-off');
       await t.tap(toggle);
+      // Manual enable keeps the live passkey check he asked to keep, then runs a
+      // full setup again, so this leg is slower than the automatic one.
       await until(
         t,
         () async => t.widget<SwitchListTile>(toggle).value ? true : null,
         'toggle turns back on',
+        timeout: const Duration(seconds: 120),
       );
       await appEvidence(t, 'fresh-toggle-on-again');
       print('LOGOUT_QUALIFICATION fresh complete');
