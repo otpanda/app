@@ -1055,6 +1055,20 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         ),
       );
     }
+    if (setup.phase == OfflineSetupPhase.failed && setup.message != null) {
+      // The last setup stopped for a reason worth reading. It used to be dropped
+      // here, which left the generic not-ready line underneath as the only thing
+      // the person ever saw, however many times the setup was asked for.
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: OtpNotice(
+          key: const Key('offline-setup-failed'),
+          severity: OtpNoticeSeverity.warning,
+          message: setup.message!,
+          dismiss: OtpNoticeDismiss.persistent,
+        ),
+      );
+    }
     if (_offlineCodesDefinitelyNotReady) {
       // The server may still say this device works offline. Rather than show a
       // claim that can contradict it, ask for a setup: if the local set really

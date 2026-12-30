@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/native/offline_setup_progress.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
 
@@ -65,6 +66,7 @@ void main() {
     Future<bool> Function(String)? readiness,
     bool withReadiness = true,
     ValueNotifier<int>? readinessChanges,
+    OfflineSetupProgressSource? setup,
   }) async {
     await t.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -76,6 +78,7 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           offlineReadiness: withReadiness ? readiness : null,
+          offlineSetupProgress: setup,
           organizationAdmissionChanges: readinessChanges,
           onWorkspaceReady: b.status == 'session-paused'
               ? (controller) => controller.hydrateUnlocked(
@@ -129,6 +132,26 @@ void main() {
     await pump(t, b, readiness: (_) async => false);
     expect(find.byKey(card), findsOneWidget);
     expect(find.text('123 456'), findsOneWidget);
+  });
+
+  testWidgets('a setup that failed says why, not the bare not-ready line', (
+    t,
+  ) async {
+    // The Codes card asked for a setup and the setup stopped before it could
+    // list anything (a pull on a device with no enrollment is the case that
+    // found this). The reason has to be what the person sees; the old line said
+    // only that codes were not ready, which is not something anyone can act on.
+    final b = online();
+    final setup = OfflineSetupProgressSource()
+      ..begin()
+      ..fail(
+        'Offline codes are not set up on this device yet. Turn them on in '
+        'Settings, Account & security.',
+      );
+    await pump(t, b, readiness: (_) async => false, setup: setup);
+    expect(find.byKey(const Key('offline-setup-failed')), findsOneWidget);
+    expect(find.textContaining('not set up on this device yet'), findsOneWidget);
+    expect(find.byKey(card), findsNothing);
   });
 
   testWidgets('ready: no card', (t) async {

@@ -371,6 +371,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           deviceId: controller.session?.deviceId,
         ),
       );
+      // A run that fails before it lists anything used to say nothing at all: the Codes card
+      // that asked for it kept its "aren't ready" line, with no reason and no action, and the
+      // screen never changed again. Announce the run here so its outcome has somewhere to land,
+      // whatever stage it reached.
+      if (!_setupAnnounced &&
+          result.outcome != SeedSyncOutcome.synced &&
+          result.outcome != SeedSyncOutcome.emptyOwner &&
+          result.outcome != SeedSyncOutcome.partial) {
+        offlineSetupProgress.begin(expectedByUser: _setupExpected);
+        _setupAnnounced = true;
+      }
       if (_setupAnnounced) {
         // The outcome decides first: a cancel that landed after the last
         // between-steps check (or during the publish) did not stop anything, so
@@ -380,6 +391,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           offlineSetupProgress.finish();
         } else if (offlineSetupProgress.cancelRequested) {
           offlineSetupProgress.cancel();
+        } else if (result.outcome == SeedSyncOutcome.notEnrolled ||
+            result.outcome == SeedSyncOutcome.installMismatch) {
+          // A pull cannot enrol a device. Saying so is the whole point: the person
+          // asked for offline codes and this device has none of the key material,
+          // so the next step is the Settings switch, not another pull.
+          offlineSetupProgress.fail(
+            'Offline codes are not set up on this device yet. Turn them on in '
+            'Settings, Account & security.',
+          );
         } else if (result.outcome == SeedSyncOutcome.rateLimited) {
           // Pacing, not a failure: the server asked us to slow down and the run
           // ran out of its wait budget. Nothing was saved and nothing was lost.
