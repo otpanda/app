@@ -210,8 +210,22 @@ Future<void> openSettings(WidgetTester t) async {
   final settings = find.byTooltip('Account & security');
   await visible(t, settings);
   await t.tap(settings);
-  // Sign-out is the hub's own footer, at the foot of a long, lazily built list.
-  await revealInSettings(t, find.byKey(const Key('browser-sign-out')));
+  final signOut = find.byKey(const Key('browser-sign-out'));
+  // Sign-out is the hub's own footer. Settings can reopen on the category page
+  // it was last left on, which has no footer, so step back to the hub once.
+  try {
+    await revealInSettings(t, signOut, timeout: const Duration(seconds: 20));
+  } on TestFailure {
+    final back = find.byType(BackButton);
+    if (back.evaluate().isNotEmpty) {
+      await t.tap(back.first);
+      await t.pump(const Duration(milliseconds: 500));
+    } else {
+      await t.pageBack();
+      await t.pump(const Duration(milliseconds: 500));
+    }
+    await revealInSettings(t, signOut);
+  }
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
