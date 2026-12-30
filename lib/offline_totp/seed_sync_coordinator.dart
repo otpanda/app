@@ -426,7 +426,10 @@ final class SeedSyncCoordinator {
       signedIn = await _current(scope.owner);
       state = await _custody.readOwnerState(scope.owner);
       journal = await _native.journal(scope.owner);
-    } catch (_) {
+    } catch (e) {
+      // This refusal ends the pull before a single request, so from outside it
+      // is indistinguishable from "nothing to do". Name it.
+      fixtureDiagnostic?.call('offline pull: custody or journal read failed ($e)');
       throw _Stop(SeedSyncOutcome.nativeUnavailable);
     }
     if (!signedIn || !state.enabled || state.epoch != scope.epoch) {
@@ -619,7 +622,8 @@ final class SeedSyncCoordinator {
     // snapshot this run is about to replace. Drop it before anything else.
     try {
       await _native.discardStage(scope.owner);
-    } catch (_) {
+    } catch (e) {
+      fixtureDiagnostic?.call('offline pull: dropping a staged read failed ($e)');
       return SeedSyncResult(SeedSyncOutcome.nativeUnavailable);
     }
     final pinned = journal as SeedEnrollmentJournal;
