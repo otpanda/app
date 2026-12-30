@@ -300,6 +300,15 @@ const server = createServer(async (req, res) => {
       return json(res, 404, {});
     }
     const body = await readBody(req);
+    // Every seed-sync refusal so far has been invisible from the log: name the request shape
+    // (key names only, never a token or a signature) and the status the api answered with.
+    const seedSyncPath = u.pathname.startsWith('/v1/manage/seed-sync/');
+    if (seedSyncPath) {
+      let keys = '?';
+      try { const parsed = JSON.parse(body.toString()); keys = parsed && typeof parsed === 'object' ? Object.keys(parsed).sort().join(',') : typeof parsed; }
+      catch { keys = body.length ? 'unparsed' : 'empty'; }
+      console.log('SEEDSYNC ' + req.method + ' ' + u.pathname + ' ct=' + (req.headers['content-type'] || '') + ' len=' + body.length + ' keys=' + keys);
+    }
     if (qualificationHoldQueuedWork && latestWitness?.phase === 'cleanup' && req.method === 'POST' && queuedMetadataWrites.has(u.pathname))
       return json(res, 503, {error:'disposable_metadata_unavailable'});
     if (logoutQualification && u.pathname === '/auth/native/logout' && req.method === 'POST') qualificationLogoutRequests++;
@@ -317,6 +326,7 @@ const server = createServer(async (req, res) => {
       cf: {colo: 'LHR', httpProtocol: 'HTTP/2', tlsVersion: 'TLSv1.3'}, redirect: 'manual',
     });
     const response = Buffer.from(await r.arrayBuffer());
+    if (seedSyncPath) console.log('SEEDSYNC-RES ' + u.pathname + ' -> ' + r.status);
     // Requests already in flight must not return a usable reply after the cut.
     if (qualificationBackendUnavailable)
       return json(res, 503, {error:'disposable_backend_unavailable'});
