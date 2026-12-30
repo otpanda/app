@@ -334,7 +334,7 @@ const server = createServer(async (req, res) => {
       return json(res, 503, {error:'disposable_backend_unavailable'});
     if (logoutQualification && r.ok) {
       const purpose = u.pathname === '/v1/manage/seed-sync/stepup-begin' ? 'step-up'
-        : u.pathname === '/auth/native/passkey/begin' && latestWitness?.phase === 'restart' ? 'sign-in' : null;
+        : u.pathname === '/auth/native/passkey/begin' && (latestWitness?.phase === 'restart' || latestWitness?.phase === 'fresh') ? 'sign-in' : null;
       if (purpose) {
         const challenge = JSON.parse(response.toString()).options?.challenge;
         if (typeof challenge === 'string' && qualificationChallenges.size < 16) qualificationChallenges.set(challenge, purpose);
