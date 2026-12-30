@@ -173,9 +173,11 @@ const server = createServer(async (req, res) => {
     if (logoutQualification && u.pathname === '/__harness/launch-witness' && req.method === 'POST') {
       if (preflightOnly) return json(res, 409, {error: 'no_installed_emulator'});
       const {phase, pid} = JSON.parse((await readBody(req)).toString());
-      const known = ['cleanup','recover','restart','resume'];
+      // 'fresh' is a first phase of its own: a fresh install through sign-in that
+      // proves the automatic setup, so it carries no prerequisite on cleanup.
+      const known = ['cleanup','recover','restart','resume','fresh'];
       if (!known.includes(phase) || !Number.isSafeInteger(pid) || pid < 1 || witnessedPhases.has(phase) || latestWitness != null || lastWitnessPid === pid ||
-          (phase !== 'cleanup' && !witnessedPhases.has('cleanup')) ||
+          (!['cleanup','fresh'].includes(phase) && !witnessedPhases.has('cleanup')) ||
           (phase === 'resume' && (!witnessedPhases.has('restart') || qualificationGrantBoundary == null)))
         return json(res, 409, {error: 'phase_not_expected'});
       const check = spawnSync('bash', [checker, guest, String(pid)], {stdio:'ignore', timeout:10000});
