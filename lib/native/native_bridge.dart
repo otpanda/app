@@ -835,6 +835,13 @@ class NativeSessionBridge
     Future<bool> Function()? verify,
   }) async {
     const retiredRead = SessionResponse(409, '{}');
+    // A 429 on a read is the server asking us to slow down, not an answer: wait
+    // the time it asks for and ask again, twice at most. A sign-in sends a burst
+    // of reads at once, and treating that refusal as final left a device that
+    // had signed in perfectly with an empty offline workspace and "codes aren't
+    // ready on this device" for good (production logs, Dec 30). Writes are never
+    // repeated here.
+    var throttleRetries = 0;
     for (var attempt = 0; attempt < 2; attempt++) {
       if (canDispatch?.call() == false) return retiredRead;
       final token = await controller.accessToken();
@@ -866,12 +873,31 @@ class NativeSessionBridge
             );
       if (verify != null && !await verify()) return retiredRead;
       if (canDispatch?.call() == false) return retiredRead;
-      if (r.status != 401) return r;
+      if (r.status != 401) {
+        if (method == 'GET' &&
+            r.status == 429 &&
+            r.retryAfterSeconds != null &&
+            throttleRetries < 2) {
+          throttleRetries++;
+          await Future<void>.delayed(_throttleDelay(r));
+          if (canDispatch?.call() == false) return retiredRead;
+          attempt--; // a throttle wait does not spend the 401 renewal budget
+          continue;
+        }
+        return r;
+      }
       if (canDispatch?.call() == false) return retiredRead;
       await controller.forceRenew();
     }
     return _paused;
   }
+
+  /// The wait a 429 asks for: the server's own Retry-After (30 s on the native
+  /// read budget), never under a second and never over 45 s, so a read cannot
+  /// hang its caller indefinitely. A 429 without one is not waited on: the
+  /// server did not say it would lift, so the caller gets the refusal as before.
+  static Duration _throttleDelay(SessionResponse r) =>
+      Duration(seconds: (r.retryAfterSeconds ?? 1).clamp(1, 45));
 
   /// Owned-entry edits. Exact keys, label trimmed to 1..120, account null
   /// clears it. One request, never repeated by this code: a 401 is renewed and
