@@ -350,10 +350,24 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   Future<void> _pullOfflineCodes() async {
     final scope = workspace.scope;
-    if (_pulling ||
-        workspace.uploadOnly ||
-        scope == null ||
-        !await _currentOfflineOwner(scope.owner)) {
+    // Every one of these refusals is silent, and a silent refusal here is
+    // exactly what "codes aren't ready on this device" looks like from outside:
+    // the key is enrolled, the server has the codes, and the device never asks.
+    // Name the reason so a device run says which guard stopped it.
+    if (_pulling) {
+      debugPrint('otpanda: offline pull skipped: already pulling');
+      return;
+    }
+    if (workspace.uploadOnly) {
+      debugPrint('otpanda: offline pull skipped: workspace is upload-only');
+      return;
+    }
+    if (scope == null) {
+      debugPrint('otpanda: offline pull skipped: no workspace scope');
+      return;
+    }
+    if (!await _currentOfflineOwner(scope.owner)) {
+      debugPrint('otpanda: offline pull skipped: not the current owner');
       return;
     }
     _pulling = true;
@@ -522,8 +536,19 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     if (offlineEnrollment.confirmed) {
       if (!offlineEnrollment.busy &&
           (workspace.uploadOnly || workspace.scope == null)) {
+        debugPrint(
+          'otpanda: offline confirmed, admitting the workspace first '
+          '(uploadOnly=${workspace.uploadOnly}, '
+          'scope=${workspace.scope == null ? 'none' : 'held'})',
+        );
         unawaited(_admitWorkspace());
       } else {
+        debugPrint(
+          'otpanda: offline confirmed, pulling codes '
+          '(enrollmentBusy=${offlineEnrollment.busy}, '
+          'uploadOnly=${workspace.uploadOnly}, '
+          'scope=${workspace.scope == null ? 'none' : 'held'})',
+        );
         unawaited(_pullOfflineCodes());
       }
     }
