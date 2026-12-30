@@ -239,7 +239,9 @@ const server = createServer(async (req, res) => {
       if (logoutQualification && u.pathname === '/__harness/logout-assertion' && req.method === 'POST') {
         const {challenge} = JSON.parse((await readBody(req)).toString());
         const purpose = typeof challenge === 'string' && qualificationChallenges.get(challenge);
-        if (!purpose || !qualificationPasskey || (purpose === 'sign-in' && latestWitness?.phase !== 'restart'))
+        // A passkey sign-in assertion is served for the phases that actually sign
+        // in through the app: the restart phase and the fresh first phase.
+        if (!purpose || !qualificationPasskey || (purpose === 'sign-in' && latestWitness?.phase !== 'restart' && latestWitness?.phase !== 'fresh'))
           return json(res, 400, {error: 'not_fixture_assertion'});
         qualificationChallenges.delete(challenge);
         const assertion = await fixtureAssertion(challenge, purpose);
