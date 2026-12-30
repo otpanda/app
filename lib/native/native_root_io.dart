@@ -1097,6 +1097,20 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         localLock.locked ||
         !localLock.foreground ||
         !_admissionQueue.tryBegin(retryIfBusy: retryIfBusy)) {
+      // Nothing later retries a refusal here, so name the guard that refused:
+      // without this, an admission that never happens looks exactly like an
+      // admission that happened and found nothing to do.
+      debugPrint(
+        'otpanda: workspace admission skipped'
+        ' mounted=$mounted foreground=$_importForeground'
+        ' signingOut=$_signingOut bootPending=$_nativeSignOutBootPending'
+        ' isolateSignOut=${
+            NativeSessionController.isolateSignOutPending
+        } protected=$_protectedLogoutActive'
+        ' phase=${controller.phase.name} lockReady=${localLock.ready}'
+        ' locked=${localLock.locked} lockForeground=${localLock.foreground}'
+        ' queueBusy=${_admissionQueue.busy}',
+      );
       return;
     }
     final fence = NativeAdmissionSessionFence(controller);
