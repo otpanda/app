@@ -69,8 +69,10 @@ interrupted_hash=''
 terminal_hash=''
 for phase in "${phases[@]}"; do
   check_guest_isolation >> "$OUT/guest-isolation.log" 2>&1
-  if [[ "$phase" != cleanup ]]; then
-    package=$(adb_target shell pm path app.otpanda | tr -d '\r')
+  # 'fresh' is a first phase on a cleared install, exactly like cleanup: it must
+  # not inherit anything from a preceding phase.
+  if [[ "$phase" != cleanup && "$phase" != fresh ]]; then
+    package=$(adb_target shell pm path app.otpanda | tr -d '\r' || true)
     [[ "$package" == package:* ]] || { echo 'Fixture package did not survive preceding phase'; exit 1; }
     adb_target shell am force-stop app.otpanda
     if [[ "$phase" == recover ]]; then
