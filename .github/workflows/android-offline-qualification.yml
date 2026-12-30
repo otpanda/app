@@ -90,6 +90,7 @@ jobs:
         with:
           name: android-offline-qualification
           path: |
+            fresh-out
             baseline-out
             offline-out
           retention-days: 7

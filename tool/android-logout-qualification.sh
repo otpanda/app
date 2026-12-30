@@ -31,7 +31,19 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 grep -q '^READY' "$OUT/harness.log"
-adb_target reverse "tcp:$PORT" "tcp:$PORT"
+# A fresh emulator can drop off adb for a moment right after boot; retry the
+# reverse tunnel instead of failing the whole qualification silently.
+for attempt in $(seq 1 10); do
+  adb wait-for-device
+  if adb_target reverse "tcp:$PORT" "tcp:$PORT"; then
+    break
+  fi
+  if [[ "$attempt" == 10 ]]; then
+    echo "adb reverse failed after $attempt attempts; emulator not reachable"
+    exit 1
+  fi
+  sleep 3
+done
 adb_target uninstall app.otpanda > "$OUT/initial-package-reset.txt" 2>&1 || true
 origin="http://127.0.0.1:$PORT"
 mode="${MODE:-ordinary}"
