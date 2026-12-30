@@ -224,6 +224,30 @@ void main() {
     expect(removed.codes, isEmpty);
     expect(removed.invalidated, {'entry'});
   });
+  test('nine- and ten-digit entries generate offline like any other', () async {
+    // The offline reader used to accept only 6, 7 or 8 digits, so a 9- or
+    // 10-digit entry was stored, never generated offline, and kept the Codes
+    // page saying "offline codes aren't ready on this device" for good. The
+    // app, the API and the parsers all take 6 to 10.
+    for (final digits in [9, 10]) {
+      await custody.provision(
+        ownerId: 'owner',
+        entryId: 'wide$digits',
+        seedVersion: 1,
+        algorithm: OtpAlgorithm.sha1,
+        digits: digits,
+        period: 30,
+        seed: Uint8List.fromList('12345678901234567890'.codeUnits),
+        epoch: 0,
+      );
+      final codes = await reader.read([
+        ManagedEntry('wide$digits', 'Wide', 'me', true, true),
+      ]);
+      expect(codes.map((c) => c.entryId), ['wide$digits']);
+      expect(codes.single.value.length, digits);
+    }
+  });
+
   test('one failing entry never fails the other entries', () async {
     await custody.provision(
       ownerId: 'owner',
