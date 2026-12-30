@@ -92,7 +92,8 @@ final class NativeWorkspaceCodeReader {
         entry.seedVersion >= entry.minAcceptedVersion &&
         entry.period >= 1 &&
         entry.period <= 86400 &&
-        [6, 7, 8].contains(entry.digits) &&
+        entry.digits >= 6 &&
+        entry.digits <= 10 &&
         !from.pendingPurge.contains(entry.entryId);
     final authorized = {
       for (final entry in catalog.entries)

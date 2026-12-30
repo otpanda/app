@@ -991,7 +991,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
             e.seedVersion >= e.minAcceptedVersion &&
             e.period >= 1 &&
             e.period <= 86400 &&
-            [6, 7, 8].contains(e.digits) &&
+            e.digits >= 6 &&
+            e.digits <= 10 &&
             !catalog.pendingPurge.contains(id);
         if (!usable) {
           omitted.add({'entryId': id, 'reason': 'unavailable'});
@@ -1140,7 +1141,8 @@ final class NativeOfflineWorkspaceRuntime extends ChangeNotifier {
               entry.seedVersion >= entry.minAcceptedVersion &&
               entry.period >= 1 &&
               entry.period <= 86400 &&
-              [6, 7, 8].contains(entry.digits) &&
+              entry.digits >= 6 &&
+              entry.digits <= 10 &&
               (wanted[entry.entryId] == null ||
                   wanted[entry.entryId] == entry.digits) &&
               !catalog.pendingPurge.contains(entry.entryId))
