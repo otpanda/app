@@ -30,7 +30,7 @@ jobs:
         with:
           repository: otpanda/api
           # Same pinned fixture base as the emulator smoke job. Current api main, which serves the paged snapshot the pull asks for.
-          ref: ed644d5178208ab22e45ade50a1848a0a0aecfb4
+          ref: ec886a165760b8874ab860d8dab4596922aae0e7
           path: api-qualification
       - run: cp tool/native-lifecycle-fixture/*.mjs api-qualification/tool/
       - uses: actions/setup-node@v4
