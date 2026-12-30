@@ -107,9 +107,10 @@ class SeedSyncChannelHandler(
     private fun Map<*, *>.exact(vararg keys: String) { if (this.keys != keys.toSet()) throw Bad() }
 
     private val ownerWork = setOf("syncPrepareEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncSignEnrollProof", "syncSignSnapshotProof",
-        "syncSignRevokeProof", "syncSignReadyProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled")
+        "syncSignRevokeProof", "syncSignReadyProof", "syncStatusSign", "syncStatusApply", "syncDisableBound", "syncErase", "syncBatchBegin", "syncAcknowledgeDisabled",
+        "syncBatchCommit", "syncStageDiscard")
     private val known = setOf("syncPrepareEnrollment", "syncEnrollmentJournal", "syncPermitsAutomaticEnrollment", "syncConfirmEnrollment", "syncEnroll", "syncEnrollmentState", "syncSignEnrollProof", "syncSignSnapshotProof", "syncSignRevokeProof", "syncSignReadyProof", "syncBatchBegin", "syncBatchBind", "syncBatchSign",
-        "syncBatchOpen", "syncBatchOpenAll", "syncBatchSkip", "syncBatchFinish", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
+        "syncBatchOpen", "syncBatchOpenAll", "syncBatchSkip", "syncBatchFinish", "syncBatchCommit", "syncStageDiscard", "syncDiscoverOwners", "syncStatusKeyId", "syncStatusSign", "syncStatusApply", "syncNativeLossReceipt", "syncErase", "syncDisableBound", "syncDisableNotices", "syncAcknowledgeDisabled", "syncRetryPending", "syncInstallIdGet", "syncInstallIdEnsure")
 
     private fun sweep(now: Long) {
         val it = handles.entries.iterator()
