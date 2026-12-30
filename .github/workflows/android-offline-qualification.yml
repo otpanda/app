@@ -79,7 +79,7 @@ jobs:
             # setup starts by itself, progress at the top of Codes, toggle reads
             # on and cycles, no not-ready card left. Screenshots are captured by
             # the phase and reassembled from SHOTPART lines into fresh-out/shots.
-            MODE=fresh API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh fresh-out
+            QUAL_TRACE=1 MODE=fresh API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh fresh-out
             API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out
             # Then the real question: two refused reads at the start, and the app
             # must wait them out and still finish with the switch on and codes

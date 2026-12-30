@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Same disposable emulator and same loopback D1 for both phases. Never a handset.
 set -euo pipefail
+# QUAL_TRACE=1 traces every command: a silent `set -e` exit gives no line number,
+# which has cost several runs already.
+[[ "${QUAL_TRACE:-0}" == 1 ]] && set -x
 API_DIR="${API_DIR:?local pinned fixture API checkout required}"
 OUT="${1:-native-logout-out}"
 DEVICE="${DEVICE:-emulator-5554}"
@@ -53,6 +56,8 @@ case "$mode" in
   interrupted) interrupted=true; phases=(cleanup recover restart resume) ;;
   *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
 esac
+# A fresh emulator can still be settling when the loop starts.
+adb wait-for-device
 evidence_extractor="$(cd "$(dirname "$0")" && pwd)/extract-shots.py"
 sealed_journal_hash() {
   local result
