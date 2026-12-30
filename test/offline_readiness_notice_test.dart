@@ -144,10 +144,7 @@ void main() {
     final b = online();
     final setup = OfflineSetupProgressSource()
       ..begin()
-      ..fail(
-        'Offline codes are not set up on this device yet. Turn them on in '
-        'Settings, Account & security.',
-      );
+      ..fail('Offline codes are not set up on this device yet.');
     await pump(t, b, readiness: (_) async => false, setup: setup);
     expect(find.byKey(const Key('offline-setup-failed')), findsOneWidget);
     expect(find.textContaining('not set up on this device yet'), findsOneWidget);

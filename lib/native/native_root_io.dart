@@ -393,12 +393,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           offlineSetupProgress.cancel();
         } else if (result.outcome == SeedSyncOutcome.notEnrolled ||
             result.outcome == SeedSyncOutcome.installMismatch) {
-          // A pull cannot enrol a device. Saying so is the whole point: the person
-          // asked for offline codes and this device has none of the key material,
-          // so the next step is the Settings switch, not another pull.
+          // A pull cannot enrol a device, and the setup that can is meant to run by
+          // itself at sign-in (his rule: no additional prompts, no manual step). Until
+          // that lands, say the state plainly and claim nothing about how to fix it.
           offlineSetupProgress.fail(
-            'Offline codes are not set up on this device yet. Turn them on in '
-            'Settings, Account & security.',
+            'Offline codes are not set up on this device yet.',
           );
         } else if (result.outcome == SeedSyncOutcome.rateLimited) {
           // Pacing, not a failure: the server asked us to slow down and the run
