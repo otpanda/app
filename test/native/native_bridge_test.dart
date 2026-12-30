@@ -1123,7 +1123,51 @@ void main() {
     bridge.queuedDeletes = () => const [];
     result = await bridge.fetchDeletedEntries();
     expect(result.rows.map((e) => e.id).toList(), ['own']);
+
   });
+
+  test(
+    'a throttled read waits the server Retry-After and asks again',
+    () async {
+      final c = await signedIn();
+      var calls = 0;
+      final bridge = NativeSessionBridge(c, (
+        m,
+        p, {
+        body,
+        query,
+        required bearer,
+      }) async {
+        calls++;
+        if (calls == 1) {
+          return const SessionResponse(
+            429,
+            '{"error":"busy"}',
+            retryAfterSeconds: 1,
+          );
+        }
+        return const SessionResponse(200, '{}');
+      });
+      final r = await bridge.read('/v1/manage/entries');
+      expect(r.status, 200, reason: 'the second ask went through');
+      expect(calls, 2);
+
+      var bare = 0;
+      final bridge2 = NativeSessionBridge(c, (
+        m,
+        p, {
+        body,
+        query,
+        required bearer,
+      }) async {
+        bare++;
+        return const SessionResponse(429, '{"error":"busy"}');
+      });
+      final r2 = await bridge2.read('/v1/manage/entries');
+      expect(r2.status, 429, reason: 'no Retry-After, nothing to wait for');
+      expect(bare, 1);
+    },
+  );
 
 }
 
