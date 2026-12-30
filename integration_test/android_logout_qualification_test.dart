@@ -166,11 +166,16 @@ Future<T> until<T>(
   fail('Never observed $description');
 }
 
-Future<void> visible(WidgetTester t, Finder finder) async {
+Future<void> visible(
+  WidgetTester t,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 40),
+}) async {
   await until(
     t,
     () async => finder.evaluate().isNotEmpty ? true : null,
     finder.toString(),
+    timeout: timeout,
   );
 }
 
@@ -182,7 +187,13 @@ Future<void> openSettings(WidgetTester t) async {
   final account = find.text('Account & security');
   await visible(t, account);
   await t.tap(account.first);
-  await visible(t, find.byKey(const Key('browser-sign-out')));
+  // The account page reads the session before it can offer sign-out, and this
+  // emulator is slow enough that the default window is not enough.
+  await visible(
+    t,
+    find.byKey(const Key('browser-sign-out')),
+    timeout: const Duration(seconds: 120),
+  );
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
