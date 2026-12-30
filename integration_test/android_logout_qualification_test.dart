@@ -636,9 +636,19 @@ void main() {
       // starts by itself, the progress shows at the top of the Codes page, the
       // toggle reads on and cycles, and no not-ready card is left behind.
       expect(await store.readDeviceId(), isNull, reason: 'fresh emulator app');
-      final device = (await t.runAsync(signInFixture))!;
+      // Sign in the way he does: a passkey on the device, through the app's own
+      // sign-in screen. Never the browser path, which his build does not have.
+      final signInPasskey = FixturePasskey();
+      await t.pumpWidget(installedRoot(passkey, signInPasskey: signInPasskey));
+      final signIn = find.text('Sign in with a passkey');
+      await visible(t, signIn);
+      await t.tap(signIn);
+      final device = await until(
+        t,
+        store.readDeviceId,
+        'passkey sign-in on a fresh install',
+      );
       expect(device, isNotEmpty);
-      await t.pumpWidget(installedRoot(passkey));
       await appEvidence(t, 'fresh-after-signin');
       var sawDialog = false, sawProgress = false;
       await until(t, () async {
