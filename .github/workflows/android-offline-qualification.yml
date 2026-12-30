@@ -75,6 +75,11 @@ jobs:
             # Control first: this qualification has never run in CI, so prove it
             # passes on this emulator with nothing refused. Only then does the
             # throttled arm below mean anything.
+            # The flow he asked for, on a fresh install with nothing done by hand:
+            # setup starts by itself, progress at the top of Codes, toggle reads
+            # on and cycles, no not-ready card left. Screenshots are captured by
+            # the phase and reassembled from SHOTPART lines into fresh-out/shots.
+            MODE=fresh API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh fresh-out
             API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out
             # Then the real question: two refused reads at the start, and the app
             # must wait them out and still finish with the switch on and codes

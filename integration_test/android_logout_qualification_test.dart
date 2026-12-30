@@ -631,6 +631,74 @@ void main() {
       expect((await custody.readCatalog(owner)).entries, isEmpty);
       expectOldWorkspaceFilesAbsent(old.path);
       await phaseComplete();
+    } else if (phase == 'fresh') {
+      // What he asked for, on a fresh install with nothing done by hand: setup
+      // starts by itself, the progress shows at the top of the Codes page, the
+      // toggle reads on and cycles, and no not-ready card is left behind.
+      expect(await store.readDeviceId(), isNull, reason: 'fresh emulator app');
+      final device = (await t.runAsync(signInFixture))!;
+      expect(device, isNotEmpty);
+      await t.pumpWidget(installedRoot(passkey));
+      await appEvidence(t, 'fresh-after-signin');
+      var sawDialog = false, sawProgress = false;
+      await until(t, () async {
+        if (find
+            .byKey(const Key('offline-setup-dialog'))
+            .evaluate()
+            .isNotEmpty) {
+          sawDialog = true;
+        }
+        if (find.byKey(const Key('offline-setup-card')).evaluate().isNotEmpty) {
+          sawProgress = true;
+        }
+        return sawProgress ? true : null;
+      }, 'automatic setup progress at the top of the Codes page');
+      await appEvidence(t, 'fresh-progress-card');
+      await until(t, () async {
+        final journal = await seed.enrollmentJournal(owner);
+        return journal?.phase == SeedEnrollmentPhase.confirmed ? true : null;
+      }, 'automatic native enrollment with no prompt');
+      await until(t, () async {
+        final catalog = await custody.readCatalog(owner);
+        return catalog.entries.any((entry) => entry.entryId == seedEntry)
+            ? true
+            : null;
+      }, 'codes pulled into local custody');
+      await until(
+        t,
+        () async =>
+            find.byKey(const Key('offline-not-ready')).evaluate().isEmpty,
+        'no not-ready card left on the Codes page',
+      );
+      await appEvidence(t, 'fresh-codes-ready');
+      expect(
+        sawDialog,
+        isFalse,
+        reason: 'automatic setup never shows a dialog',
+      );
+      await openOfflineSwitch(t);
+      await until(
+        t,
+        () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+        'toggle reads on',
+      );
+      await appEvidence(t, 'fresh-toggle-on');
+      await t.tap(toggle);
+      await until(
+        t,
+        () async =>
+            t.widget<SwitchListTile>(toggle).value == false ? true : null,
+        'toggle turns off',
+      );
+      await appEvidence(t, 'fresh-toggle-off');
+      await t.tap(toggle);
+      await until(
+        t,
+        () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+        'toggle turns back on',
+      );
+      await appEvidence(t, 'fresh-toggle-on-again');
+      print('LOGOUT_QUALIFICATION fresh complete');
     } else if (phase == 'recover') {
       expect(interrupt, isTrue);
       final baseline = await fixture('GET', 'logout-baseline');

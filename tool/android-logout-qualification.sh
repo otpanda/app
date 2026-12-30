@@ -37,6 +37,7 @@ origin="http://127.0.0.1:$PORT"
 mode="${MODE:-ordinary}"
 case "$mode" in
   ordinary) interrupted=false; phases=(cleanup restart) ;;
+  fresh) interrupted=false; phases=(fresh) ;;
   interrupted) interrupted=true; phases=(cleanup recover restart resume) ;;
   *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
 esac
