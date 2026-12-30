@@ -203,6 +203,18 @@ Future<void> revealInSettings(
     await t.drag(scrollable.first, const Offset(0, -280));
     await t.pump(const Duration(milliseconds: 200));
   }
+  // Name what is actually on screen: guessing at this page has cost several runs.
+  final keys = t.allWidgets
+      .map((w) => w.key)
+      .whereType<Key>()
+      .map((k) => k.toString())
+      .toList();
+  final types = t.allWidgets
+      .map((w) => w.runtimeType.toString())
+      .toSet()
+      .toList();
+  debugPrint('QUALIFICATION settings keys: ${keys.take(60).toList()}');
+  debugPrint('QUALIFICATION settings types: ${types.take(60).toList()}');
   fail('Never observed $target');
 }
 
