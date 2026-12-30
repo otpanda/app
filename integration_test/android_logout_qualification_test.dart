@@ -210,19 +210,18 @@ Future<void> openSettings(WidgetTester t) async {
   final settings = find.byTooltip('Account & security');
   await visible(t, settings);
   await t.tap(settings);
-  // Settings opens on its hub of categories, not straight on the account page.
-  final account = find.text('Account & security');
-  await visible(t, account);
-  await t.tap(account.first);
-  // Sign-out sits at the foot of a long, lazily built page.
+  // Sign-out is the hub's own footer, at the foot of a long, lazily built list.
   await revealInSettings(t, find.byKey(const Key('browser-sign-out')));
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
-  await openSettings(t);
-  final toggle = find.byKey(const Key('offline-setting-toggle'));
-  await visible(t, toggle);
-  await t.ensureVisible(toggle);
+  final settings = find.byTooltip('Account & security');
+  await visible(t, settings);
+  await t.tap(settings);
+  final account = find.text('Account & security');
+  await visible(t, account);
+  await t.tap(account.first);
+  await revealInSettings(t, find.byKey(const Key('offline-setting-toggle')));
 }
 
 String _fixtureCode(int periodStartMs) {
