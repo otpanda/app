@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Every failure is non-purging. In particular, a transport timeout means the
@@ -192,6 +193,9 @@ final class SeedSyncChannel {
     } on MissingPluginException {
       throw const SeedSyncFailure(SeedSyncFailureKind.unavailable);
     } on PlatformException catch (e) {
+      // The kind alone hides which native call refused and why, and every one of
+      // these refusals is silent from outside. Name the platform code.
+      debugPrint('otpanda: seed channel $method refused: ${e.code} ${e.message ?? ''}');
       final kind =
           _errors[e.code] ??
           (e.code.startsWith('WIRE_')
