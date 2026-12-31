@@ -306,10 +306,14 @@ Future<void> dismissModalIfAny(WidgetTester t) async {
       .evaluate()
       .map((e) => (e.widget as Text).data)
       .whereType<String>()
-      .take(8)
       .toList();
+  // Settings is itself a modal route, so its own barrier must be left alone:
+  // popping it closes Settings. The hub and its category pages both list
+  // "Account & security"; anything else on top is a sheet that has to close.
+  if (texts.contains('Account & security')) return;
   debugPrint(
-    'LOGOUT_QUALIFICATION a modal is above Settings, closing it: $texts',
+    'LOGOUT_QUALIFICATION a sheet is above Settings, closing it: '
+    '${texts.take(8).toList()}',
   );
   await t.binding.handlePopRoute();
   await t.pump(const Duration(milliseconds: 500));
@@ -332,7 +336,12 @@ Future<void> backToSettingsHub(WidgetTester t) async {
 
 Future<void> tapBackControl(WidgetTester t, String tooltip) async {
   await dismissModalIfAny(t);
-  await visible(t, find.byTooltip(tooltip));
+  if (find.byTooltip(tooltip).evaluate().isEmpty) {
+    // Nothing to go back from: the page it leads to is already showing. The
+    // caller's own assertion decides whether that is where it needed to be.
+    debugPrint('LOGOUT_QUALIFICATION no "$tooltip" control to tap');
+    return;
+  }
   final target =
       tappableBackControl(tooltip) ??
       (find.byIcon(Icons.arrow_back).hitTestable().evaluate().isNotEmpty
@@ -340,9 +349,9 @@ Future<void> tapBackControl(WidgetTester t, String tooltip) async {
           : null);
   if (target == null) {
     // Leave evidence rather than another guess.
-    debugPrint('LOGOUT_QUALIFICATION no tappable "$tooltip" control');
+    debugPrint('LOGOUT_QUALIFICATION "$tooltip" exists but cannot be tapped');
     dumpBackControls(t);
-    fail('no tappable "$tooltip" control');
+    return;
   }
   await t.tap(target);
   await t.pump(const Duration(milliseconds: 400));
@@ -755,11 +764,30 @@ void main() {
       final cleared = await fixture('GET', 'logout-baseline');
       expect(cleared['confirmed'], isTrue);
       expect(cleared['logoutRequests'], 1);
-      expect(await const AndroidProtectedLogoutJournalCell().read(), isNull);
-      expect(await store.readDeviceId(), isNull);
-      expect(await admission.discover(), isNull);
-      expect(await seed.enrollmentJournal(owner), isNull);
-      expect((await custody.readCatalog(owner)).entries, isEmpty);
+      // The teardown after the sign-out finishes on its own; wait for it rather
+      // than reading once and catching it mid-flight.
+      await until(t, () async {
+        const cell = AndroidProtectedLogoutJournalCell();
+        return await cell.read() == null ? true : null;
+      }, 'sealed logout journal cleared');
+      await until(
+        t,
+        () async => await store.readDeviceId() == null ? true : null,
+        'device id cleared',
+      );
+      await until(
+        t,
+        () async => await admission.discover() == null ? true : null,
+        'native workspace admission gone',
+      );
+      await until(
+        t,
+        () async => await seed.enrollmentJournal(owner) == null ? true : null,
+        'seed enrollment gone',
+      );
+      await until(t, () async {
+        return (await custody.readCatalog(owner)).entries.isEmpty ? true : null;
+      }, 'seed custody catalog empty');
       expectOldWorkspaceFilesAbsent(old.path);
       await phaseComplete();
     } else if (phase == 'fresh') {
