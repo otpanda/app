@@ -364,6 +364,12 @@ void main() {
           action == 'reenable' ||
           action == 'auto-reenable' ||
           reenableReadyCatalog;
+      // His phone races a routine pull against the manual enable: the app pulls
+      // on every open, so a pull is often in flight when he taps the switch.
+      // Hold the first pull-only request until the tap has happened, then let
+      // it finish, so the test reproduces that order deterministically.
+      final routinePullGate = Completer<void>();
+      var routinePullHeld = false, tapDone = false, sawSetupDialog = false;
       var freshEntries = 0, freshCatalogReads = 0;
       final keepOnReconnect = action == 'keep-restart' || action == 'auto-keep';
       final liveRecovery = action == 'discard-live';
@@ -1218,6 +1224,22 @@ void main() {
               (reenabling || lateBinding) &&
               path.startsWith('/v1/manage/seed-sync/')) {
             final op = path.split('/').last;
+            // Enrollment operations are the user's own setup and must run; the
+            // pull's own operations are what races it.
+            const enrollmentOps = {
+              'context',
+              'stepup-begin',
+              'enroll-begin',
+              'enroll-finish',
+              'report-disabled',
+            };
+            if (reenabling &&
+                !routinePullHeld &&
+                !tapDone &&
+                !enrollmentOps.contains(op)) {
+              routinePullHeld = true;
+              await routinePullGate.future;
+            }
             final exp = DateTime.now().millisecondsSinceEpoch + 60000;
             final reply = switch (op) {
               'context' => {'generation': 1},
@@ -3298,8 +3320,18 @@ void main() {
             expect(t.widget<SwitchListTile>(tile).value, isFalse);
             expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
             await t.ensureVisible(tile);
+            tapDone = true;
             await t.tap(find.text('Offline authenticator codes'));
-            await settleUI();
+            routinePullGate.complete();
+            for (var i = 0; i < 30; i++) {
+              await t.pump(const Duration(milliseconds: 100));
+              if (find
+                  .byKey(const Key('offline-setup-dialog'))
+                  .evaluate()
+                  .isNotEmpty) {
+                sawSetupDialog = true;
+              }
+            }
             if (automatic) {
               expect(
                 sent,
@@ -3334,6 +3366,13 @@ void main() {
               'confirm',
               'publish',
             ]);
+            expect(
+              sawSetupDialog,
+              isTrue,
+              reason:
+                  'a manual enable shows the setup dialog even when a routine '
+                  'pull was in flight at the tap',
+            );
             if (reenableReadyCatalog) {
               expect(
                 freshEntries,
