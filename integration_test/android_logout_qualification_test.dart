@@ -235,26 +235,48 @@ Future<void> revealInSettings(
   fail('Never observed $target');
 }
 
+/// Taps an app-bar back control by its tooltip. The tooltip's own render box is
+/// a proxy, and a tap at its centre lands on the app bar behind it (hit-test
+/// warning in CI), so tap the button that carries it, or the arrow icon.
+Future<void> tapBackControl(WidgetTester t, String tooltip) async {
+  final tip = find.byTooltip(tooltip);
+  await visible(t, tip);
+  final button = find.ancestor(of: tip.first, matching: find.byType(IconButton));
+  final target = button.evaluate().isNotEmpty
+      ? button.first
+      : find.byIcon(Icons.arrow_back).first;
+  await t.tap(target);
+  await t.pump(const Duration(milliseconds: 400));
+}
+
 Future<void> openSettings(WidgetTester t) async {
   final settings = find.byTooltip('Account & security');
   await visible(t, settings);
   await t.tap(settings);
   final signOut = find.byKey(const Key('browser-sign-out'));
-  // Sign-out is the hub's own footer. Settings can reopen on the category page
-  // it was last left on, which has no footer, so step back to the hub once.
-  try {
-    await revealInSettings(t, signOut, timeout: const Duration(seconds: 20));
-  } on TestFailure {
-    final back = find.byType(BackButton);
-    if (back.evaluate().isNotEmpty) {
-      await t.tap(back.first);
-      await t.pump(const Duration(milliseconds: 500));
-    } else {
-      await t.pageBack();
-      await t.pump(const Duration(milliseconds: 500));
-    }
-    await revealInSettings(t, signOut);
+  // Sign-out is the hub's own footer. Settings reopens on the category it was
+  // last left on, and that page has no footer, so walk back to the hub root.
+  // Use the app's own control ("Back to settings", or "Back to account and
+  // security" from the passkeys page): the system back button pops the whole
+  // Settings route, because the hub's route is parent controlled (#765).
+  for (var step = 0; step < 3 && signOut.evaluate().isEmpty; step++) {
+    final toSettings = find.byTooltip('Back to settings');
+    final toAccount = find.byTooltip('Back to account and security');
+    final tooltip = toSettings.evaluate().isNotEmpty ? toSettings : toAccount;
+    // Tap the button, not the tooltip: the tooltip's own render box is a proxy
+    // and a tap at its centre lands on the app bar instead (hit-test warning in
+    // CI). The arrow icon is the same control.
+    final button = tooltip.evaluate().isEmpty
+        ? find.byIcon(Icons.arrow_back)
+        : find.ancestor(of: tooltip.first, matching: find.byType(IconButton));
+    final target = button.evaluate().isNotEmpty
+        ? button.first
+        : find.byIcon(Icons.arrow_back).first;
+    if (target.evaluate().isEmpty) break;
+    await t.tap(target);
+    await t.pump(const Duration(milliseconds: 600));
   }
+  await revealInSettings(t, signOut);
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
@@ -290,12 +312,8 @@ Future<void> checkSuccessorOffline(
   NativeWorkspaceScope fresh,
   AndroidSeedCustody custody,
 ) async {
-  final accountBack = find.byTooltip('Back to settings');
-  await visible(t, accountBack);
-  await t.tap(accountBack);
-  final codesBack = find.byTooltip('Back to codes');
-  await visible(t, codesBack);
-  await t.tap(codesBack);
+  await tapBackControl(t, 'Back to settings');
+  await tapBackControl(t, 'Back to codes');
   final label = find.text('Fictional authenticator');
   await visible(t, label);
   expect(label, findsOneWidget);
@@ -567,9 +585,7 @@ void main() {
           rethrow;
         }
       }, 'exact live native workspace session binding');
-      final back = find.byTooltip('Back to settings');
-      await visible(t, back);
-      await t.tap(back);
+      await tapBackControl(t, 'Back to settings');
       final signOut = find.byKey(const Key('browser-sign-out'));
       await revealInSettings(t, signOut);
       await until(t, () async {

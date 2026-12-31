@@ -18,6 +18,11 @@ on:
       - 'tool/native-lifecycle-fixture/**'
       - '.github/workflows/android-offline-qualification.yml'
   workflow_dispatch:
+    inputs:
+      arms:
+        description: 'Also run the control and throttled arms (they need the Settings sign-out, see #765)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -88,14 +93,13 @@ jobs:
             # on and cycles, no not-ready card left. Screenshots are captured by
             # the phase and reassembled from SHOTPART lines into fresh-out/shots.
             QUAL_TRACE=1 MODE=fresh API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh fresh-out
-            # The control (cleanup + restart) and throttled arms run the phases
-            # that sign out through Settings, and that route cannot be reached by
-            # the qualification today (#765: sign-out is the hub's footer and the
-            # hub route is parent-controlled, so the test never lands on it). Both
-            # arms come back here as soon as #765 is fixed; the throttle fixture
-            # below already supports them.
-            # API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out
-            # OTPANDA_THROTTLE_READS=2 API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh offline-out
+            # The control and throttled arms run the phases that sign out through
+            # Settings, and the qualification cannot reach that button yet (#765).
+            # They are behind a dispatch input so the fresh arm can gate every
+            # change in the meantime; turn them on with the "arms" input.
+            # One line on purpose: this block is run line by line, so a multi-line
+            # if/then/fi reaches the shell as an unterminated construct.
+            if [ "${{ github.event.inputs.arms || 'false' }}" = "true" ]; then API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out; OTPANDA_THROTTLE_READS=2 API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh offline-out; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
