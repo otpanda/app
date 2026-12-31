@@ -213,6 +213,17 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   _readyProvider;
   bool _refreshQueued = false;
 
+  /// True from the moment the user taps the switch until the toggle's own work
+  /// returns. It covers the gap before the enrollment reports itself busy, so
+  /// the switch never falls back to "off" between the tap and the setup.
+  bool _enabling = false;
+
+  /// A request that nothing ever serves must not leave the row loading: if no
+  /// setup is running five seconds after the tap, the row goes back to the
+  /// truth. It re-arms while the tap's own work is still going, so a slow
+  /// passkey check or enrollment never trips it.
+  Timer? _pendingGuard;
+
   /// A readiness read that never returns must not spin forever: the row loads
   /// while the read is in flight and falls back to the switch once the wait is
   /// over, so a hung read ends as Off rather than as a permanent spinner.
@@ -297,6 +308,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
 
   @override
   void dispose() {
+    _pendingGuard?.cancel();
     _readGuard?.cancel();
     config.readinessChanges?.removeListener(_changed);
     config.enrollment.removeListener(_changed);
@@ -330,6 +342,21 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     });
   }
 
+  void _armPendingGuard() {
+    _pendingGuard?.cancel();
+    _pendingGuard = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      final progress = config.setupProgress;
+      if (progress == null) return;
+      if (progress.running) return;
+      if (_enabling || config.enrollment.busy) {
+        _armPendingGuard();
+        return;
+      }
+      if (progress.pending) progress.clearExpectation();
+    });
+  }
+
   Future<void> _turnOn() async {
     final enrollment = config.enrollment;
     final owner = enrollment.owner;
@@ -338,27 +365,36 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     // a setup with nothing to fetch never shows one. Closing it leaves the
     // setup running; only Cancel stops it.
     config.setupProgress?.expectSetup();
-    await ref.read(row.notifier).toggle(() async {
-      await enrollment.setUp();
-      if (!mounted ||
-          !identical(row, _rowProvider) ||
-          enrollment.owner != owner ||
-          !enrollment.confirmed ||
-          !enrollment.enabled ||
-          enrollment.eraseUnknown) {
-        // The setup never started, so a request that was never consumed must
-        // not open a dialog later.
-        config.setupProgress?.clearExpectation();
-        return;
-      }
-      // Enrollment is not proof that saved codes are already readable. Keep
-      // the user-initiated spinner through one scoped read, without waiting
-      // indefinitely for native discovery. Later catalog events still read.
-      await ref
-          .read(_readyProvider.notifier)
-          .refresh()
-          .timeout(const Duration(seconds: 3), onTimeout: () {});
-    });
+    _armPendingGuard();
+    setState(() => _enabling = true);
+    try {
+      await ref.read(row.notifier).toggle(() async {
+        await enrollment.setUp();
+        if (!mounted ||
+            !identical(row, _rowProvider) ||
+            enrollment.owner != owner ||
+            !enrollment.confirmed ||
+            !enrollment.enabled ||
+            enrollment.eraseUnknown) {
+          // The setup never started, so a request that was never consumed must
+          // not open a dialog later.
+          config.setupProgress?.clearExpectation();
+          return;
+        }
+        // Enrollment is not proof that saved codes are already readable. Keep
+        // the user-initiated spinner through one scoped read, without waiting
+        // indefinitely for native discovery. Later catalog events still read.
+        await ref
+            .read(_readyProvider.notifier)
+            .refresh()
+            .timeout(const Duration(seconds: 3), onTimeout: () {});
+      });
+    } finally {
+      // The toggle's own work is over. From here the enrollment and the setup
+      // progress report the row's state, so a setup that will not run stops
+      // holding it loading instead of spinning forever.
+      if (mounted) setState(() => _enabling = false);
+    }
   }
 
   Future<void> _turnOff() async {
@@ -460,7 +496,16 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     // flipping to On a moment later.
     final readPending =
         checked.loading && checked.value == null && !_readGuardExpired;
-    final busy = enrollment.busy || setupRunning || readPending;
+    // A setup the user asked for keeps the row loading from the tap until it
+    // settles, including the gap after the toggle's work returns and before the
+    // pull announces its first stage.
+    final setupPending = config.setupProgress?.pending ?? false;
+    final busy =
+        enrollment.busy ||
+        setupRunning ||
+        readPending ||
+        _enabling ||
+        setupPending;
     final on =
         enrollment.confirmed &&
         enrollment.enabled &&

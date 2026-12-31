@@ -83,7 +83,6 @@ import 'native_handoff.dart';
 import 'native_passkey.dart';
 import 'native_session.dart';
 
-
 /// The protected journal path retires a mounted workspace registration. With no
 /// mounted offline workspace there is nothing for it to retire, and it answers
 /// unconfirmed without ever reaching the server, so a regular Android install
@@ -92,7 +91,6 @@ bool usesProtectedSettingsSignOut({
   required bool protectedLogoutActive,
   required bool hasWorkspaceScope,
 }) => protectedLogoutActive && hasWorkspaceScope;
-
 
 /// Native sign-in, entry editing and settings are supported product behavior.
 /// They do not depend on opt-in build flags. Device enrollment/step-up remains
@@ -300,6 +298,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   /// Total queued pin/tag edits the server proved irreconcilable; the page
   /// warns when it grows.
   final ValueNotifier<int> _organizationRollbacks = ValueNotifier(0);
+
   /// Bumped when a sync pass finds the offline queue unreadable. Nothing is
   /// dropped in that case; the owner is told the changes are still waiting.
   final ValueNotifier<int> _queueUnreadable = ValueNotifier(0);
@@ -427,6 +426,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       rethrow;
     } finally {
       _pulling = false;
+      // Whatever the outcome, a request that never became a running setup stops
+      // holding the row's loading state: the row shows the truth again instead
+      // of spinning for a setup that will not run.
+      if (!offlineSetupProgress.running) {
+        offlineSetupProgress.clearExpectation();
+      }
     }
   }
 
@@ -1464,8 +1469,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         _nativeSignOutBootPending = !ready;
         _nativeSignOutStatusUnknown = statusUnknown;
         if (ready) {
-          if (!_protectedLogoutActive ||
-              !controller.protectedLogoutBlocking) {
+          if (!_protectedLogoutActive || !controller.protectedLogoutBlocking) {
             // An already-recorded native erase does not need an online session,
             // but it must not start ahead of the process sign-out readiness check.
             unawaited(_statusNative.retryPending().catchError((Object _) {}));
@@ -1599,10 +1603,11 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       used = true;
       try {
         if (!await stillLive()) return ScopedSignOutResult.unconfirmed;
-        final result = usesProtectedSettingsSignOut(
-          protectedLogoutActive: _protectedLogoutActive,
-          hasWorkspaceScope: scope != null,
-        )
+        final result =
+            usesProtectedSettingsSignOut(
+              protectedLogoutActive: _protectedLogoutActive,
+              hasWorkspaceScope: scope != null,
+            )
             ? await _protectedSettingsSignOut(
                 scope,
                 session.deviceId,
@@ -2867,7 +2872,8 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
                   );
                 },
                 publishSnapshot: workspaceSync.adoptLiveRead,
-                refreshOrganization: workspaceSync.refreshOrganizationFromServer,
+                refreshOrganization:
+                    workspaceSync.refreshOrganizationFromServer,
                 reconciledOrganization: _reconciledOrganization,
                 organizationAdmissionChanges: workspace,
                 organizationAdmission: () {

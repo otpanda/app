@@ -241,7 +241,10 @@ Future<void> revealInSettings(
 Future<void> tapBackControl(WidgetTester t, String tooltip) async {
   final tip = find.byTooltip(tooltip);
   await visible(t, tip);
-  final button = find.ancestor(of: tip.first, matching: find.byType(IconButton));
+  final button = find.ancestor(
+    of: tip.first,
+    matching: find.byType(IconButton),
+  );
   final target = button.evaluate().isNotEmpty
       ? button.first
       : find.byIcon(Icons.arrow_back).first;
@@ -741,13 +744,27 @@ void main() {
       // switch back before tapping, or the tap lands on a row that ignores it.
       await until(t, () async => toggleIsInteractive(t), 'row ready to enable');
       await t.tap(toggle);
+      // From the tap to the switch reading on, the row must stay in its loading
+      // state. It used to fall back to the off switch between the passkey check
+      // and the setup dialog (his report, Dec 31), so watch for that.
+      await t.pump(const Duration(milliseconds: 400));
+      var sawOffWhileEnabling = false;
       // Manual enable keeps the live passkey check he asked to keep, then runs a
       // full setup again, so this leg is slower than the automatic one.
       await until(
         t,
-        () async => toggleReadsOn(t) == true ? true : null,
+        () async {
+          final reads = toggleReadsOn(t);
+          if (reads == false) sawOffWhileEnabling = true;
+          return reads == true ? true : null;
+        },
         'toggle turns back on',
         timeout: const Duration(seconds: 120),
+      );
+      expect(
+        sawOffWhileEnabling,
+        isFalse,
+        reason: 'the switch stayed loading from the tap until it read on',
       );
       await appEvidence(t, 'fresh-toggle-on-again');
       print('LOGOUT_QUALIFICATION fresh complete');
