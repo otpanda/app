@@ -8,6 +8,13 @@ The web app supports real account sign-in, codes and entry management. Native An
 
 Legacy web and extension repository histories and issue records are preserved under archive/legacy-clients. They are historical inputs, not alternate clients to develop or deploy.
 
+## UI/UX
+
+Any change to what a user sees or taps is reviewed against [docs/ui-ux.md](docs/ui-ux.md):
+the control's states, the screenshots that prove them, and the wording. The offline
+setup flow is the reference implementation, with its state matrix in
+[docs/offline-setup-states.md](docs/offline-setup-states.md).
+
 ## Build
 
 Use Flutter 3.50.1. Run `bash tool/bootstrap.sh`, `flutter test` and
