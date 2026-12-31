@@ -20,7 +20,10 @@ jobs:
           # Pinned fixture base, matching native-lifecycle-qualification.yml.
           # The branch ref moved and its stale harness lacks the endpoints the
           # signed-in UI tests call; the fixture overlay below supplies them.
-          ref: 662b7aa6ec7285a2c36648d929ce7a2ea25ad28b
+          # This base is the api that accepts the enroll request a browser
+          # sign-in now carries (otpanda/api#287): the older base refused the
+          # unknown field with invalid_request.
+          ref: ec886a165760b8874ab860d8dab4596922aae0e7
           path: api-qualification
       - run: cp tool/native-lifecycle-fixture/*.mjs api-qualification/tool/
       - uses: actions/setup-node@v4

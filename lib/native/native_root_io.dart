@@ -356,6 +356,16 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         !await _currentOfflineOwner(scope.owner)) {
       return;
     }
+    // Never pull while an enrollment is still in flight: the server has not
+    // enrolled this device yet, so the snapshot proof comes back NOT_ENROLLED
+    // and a manual enable looks like it did nothing. The enrollment's own
+    // confirmation pulls as soon as it lands.
+    if (offlineEnrollment.busy || !offlineEnrollment.confirmed) {
+      debugPrint(
+        'otpanda: offline pull skipped: enrollment busy=${offlineEnrollment.busy} confirmed=${offlineEnrollment.confirmed}',
+      );
+      return;
+    }
     _pulling = true;
     // Take the user's request first: reset() would clear it, and then the
     // dialog they asked for would never open.

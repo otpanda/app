@@ -170,9 +170,13 @@ void main() {
         'redirect_uri',
         'renewal_key',
         'platform',
+        // A browser sign-in on a native client asks for the offline enroll
+        // grant, so the admission after sign-in can set the device up.
+        'enroll',
       });
       // No label source (not the Android app): nothing it cannot vouch for.
       expect(b['platform'], {'browser': null, 'os': null, 'name': null});
+      expect((b['enroll'] as Map)['secretHash'], isA<String>());
     },
   );
 

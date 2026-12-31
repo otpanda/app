@@ -329,6 +329,10 @@ class NativeAuth {
         'redirect_uri': _redirect.toString(),
         'renewal_key': key,
         'platform': await _platform(),
+        // A browser sign-in on a native client sets the device up for offline
+        // codes exactly like a passkey or Google one: ask for the enroll grant
+        // here so the admission after sign-in can enroll with no extra prompt.
+        'enroll': _newSeedEnroll(),
       });
     });
   }
