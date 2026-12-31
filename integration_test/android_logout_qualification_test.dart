@@ -243,6 +243,25 @@ Future<void> revealInSettings(
 /// claims to be. The full tree dump is too long for the CI log, so this is the
 /// evidence that survives (#765).
 void dumpBackControls(WidgetTester t) {
+  // What is over the app bar: a dialog's barrier, or Settings' own route
+  // barrier. `dismissible` says whether tapping it closes the thing on top.
+  final barriers = find.byType(ModalBarrier).evaluate().toList();
+  debugPrint('LOGOUT_QUALIFICATION modal barriers: ${barriers.length}');
+  for (final e in barriers) {
+    final b = e.widget as ModalBarrier;
+    final ro = e.renderObject;
+    var rect = 'no box';
+    if (ro is RenderBox && ro.hasSize && ro.attached) {
+      final o = ro.localToGlobal(Offset.zero);
+      rect =
+          '(${o.dx.toStringAsFixed(1)}, ${o.dy.toStringAsFixed(1)}) '
+          '${ro.size.width.toStringAsFixed(1)}x${ro.size.height.toStringAsFixed(1)}';
+    }
+    debugPrint(
+      'LOGOUT_QUALIFICATION   barrier dismissible=${b.dismissible} '
+      'color=${b.color} at $rect',
+    );
+  }
   for (final tooltip in [
     'Back to settings',
     'Back to account and security',
