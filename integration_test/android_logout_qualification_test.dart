@@ -315,6 +315,21 @@ Future<void> dismissModalIfAny(WidgetTester t) async {
   await t.pump(const Duration(milliseconds: 500));
 }
 
+/// Walks back to the Settings hub root, where sign-out is the footer. Closing
+/// the passkeys modal can already leave the hub showing, in which case there is
+/// no back control left to tap: that is the destination, not a failure.
+Future<void> backToSettingsHub(WidgetTester t) async {
+  for (var step = 0; step < 3; step++) {
+    await dismissModalIfAny(t);
+    final target =
+        tappableBackControl('Back to settings') ??
+        tappableBackControl('Back to account and security');
+    if (target == null) return;
+    await t.tap(target);
+    await t.pump(const Duration(milliseconds: 500));
+  }
+}
+
 Future<void> tapBackControl(WidgetTester t, String tooltip) async {
   await dismissModalIfAny(t);
   await visible(t, find.byTooltip(tooltip));
@@ -396,7 +411,7 @@ Future<void> checkSuccessorOffline(
   NativeWorkspaceScope fresh,
   AndroidSeedCustody custody,
 ) async {
-  await tapBackControl(t, 'Back to settings');
+  await backToSettingsHub(t);
   await tapBackControl(t, 'Back to codes');
   final label = find.text('Fictional authenticator');
   await visible(t, label);
