@@ -153,7 +153,17 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
   _ActionState get _action => ref.read(_actionProvider);
   bool get _acting => _action.running;
   RecoveryStatus? get status => ref.read(_statusProvider).value;
-  bool get busy => _acting || ref.read(_statusProvider).loading;
+
+  /// True while a re-read this panel did not start is in flight, one the page
+  /// asked for because something else changed (the offline row's enrollment is
+  /// one of those events). Such a read must not disable a control the person is
+  /// not touching: that is the flash he reported when toggling offline codes
+  /// made email-only recovery blink disabled. A first read, or a read after
+  /// returning to the page, still blocks until it lands.
+  bool _inPlaceRefresh = false;
+
+  bool get busy =>
+      _acting || (ref.read(_statusProvider).loading && !_inPlaceRefresh);
   bool get failed => ref.read(_statusProvider).failed;
   bool get canAct => !busy && !failed && !config.offline && status != null;
   String get message => _action.message;
@@ -235,9 +245,15 @@ class _RecoveryPanelState extends ConsumerState<_RecoveryPanelView> {
     // the provider out of widget lifecycle/build callbacks.
     final provider = _statusProvider;
     scheduleMicrotask(() {
-      if (mounted && identical(provider, _statusProvider) && !_acting) {
-        unawaited(load());
-      }
+      if (!mounted || !identical(provider, _statusProvider) || _acting) return;
+      _inPlaceRefresh = true;
+      unawaited(
+        load().whenComplete(() {
+          if (mounted && identical(provider, _statusProvider)) {
+            setState(() => _inPlaceRefresh = false);
+          }
+        }),
+      );
     });
   }
 

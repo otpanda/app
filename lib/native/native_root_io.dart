@@ -311,9 +311,16 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   late final SeedStatusCoordinator offlineStatus;
   late final SeedDisableReporter offlineDisableReporter;
   final _offlineReportAcknowledged = ValueNotifier(0);
+
+  /// Bumped once each time a setup finishes. The sessions list reads whether
+  /// this device works offline from the server, and the server only knows after
+  /// the setup's publish has landed: enrollment notifications come too early,
+  /// which is why the tag used to appear only after leaving and returning.
+  final _offlineSetupSettled = ValueNotifier(0);
   late final Listenable _recoveryRefresh = Listenable.merge([
     offlineEnrollment,
     _offlineReportAcknowledged,
+    _offlineSetupSettled,
   ]);
   late final SeedSyncCoordinator offlinePull;
 
@@ -421,6 +428,9 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
         if (result.outcome == SeedSyncOutcome.synced ||
             result.outcome == SeedSyncOutcome.emptyOwner) {
           offlineSetupProgress.finish();
+          // The publish has landed, so the server can now say this device works
+          // offline. Tell the sessions list to read it again.
+          _offlineSetupSettled.value++;
         } else if (offlineSetupProgress.cancelRequested) {
           offlineSetupProgress.cancel();
         } else if (result.outcome == SeedSyncOutcome.rateLimited) {
