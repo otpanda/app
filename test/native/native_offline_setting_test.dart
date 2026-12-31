@@ -716,6 +716,65 @@ void main() {
       },
     );
 
+    testWidgets(
+      'a finished setup holds the row loading until the codes read back ready',
+      (t) async {
+        // The bug he reported: the setup saved the codes, the row went back to
+        // Off until the readiness read caught up, and the switch flickered.
+        final c = make()..bindOwner('owner');
+        final p = OfflineSetupProgressSource();
+        final changes = ValueNotifier<int>(0);
+        addTearDown(c.dispose);
+        addTearDown(p.dispose);
+        addTearDown(changes.dispose);
+        var ready = false;
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: NativeOfflineSetting(
+                enrollment: c,
+                setupProgress: p,
+                readiness: (_) async => ready,
+                readinessChanges: changes,
+              ),
+            ),
+          ),
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 10));
+        expect(switchValue(t), isFalse);
+        await t.runAsync(() async {
+          await t.tap(toggle);
+          await Future<void>.delayed(Duration.zero);
+        });
+        await t.pump();
+        final expected = p.takeExpectation();
+        p.reset();
+        p.begin(expectedByUser: expected);
+        p.listing(3);
+        p.saving(3);
+        p.finish();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 10));
+        // The setup is over and the codes are saved, but this device has not
+        // read them back yet: the row must stay loading, not show Off.
+        expect(
+          find.byKey(const Key('offline-setting-progress')),
+          findsOneWidget,
+          reason: 'a finished setup holds the row until the codes read back',
+        );
+        ready = true;
+        await t.runAsync(() async {
+          changes.value++;
+          await Future<void>.delayed(Duration.zero);
+        });
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 100));
+        expect(find.byKey(const Key('offline-setting-progress')), findsNothing);
+        expect(switchValue(t), isTrue);
+      },
+    );
+
     testWidgets('cancel in the dialog is the only thing that stops the setup', (
       t,
     ) async {
