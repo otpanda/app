@@ -672,7 +672,7 @@ void main() {
     const dialog = Key('offline-setup-dialog');
 
     testWidgets(
-      'a running setup shows the spinner and opens the dialog on the first stage',
+      'a running setup shows the spinner and the dialog the tap opened',
       (t) async {
         final c = make()..bindOwner('owner');
         final p = OfflineSetupProgressSource();
@@ -686,10 +686,12 @@ void main() {
         });
         await t.pump();
         await t.pump(const Duration(milliseconds: 400));
-        // The tap alone opens no dialog: a setup with nothing to fetch must not
-        // sit on a "Verifying" dialog forever. The row does keep loading from
-        // the tap, so the switch never flickers back to off underneath it.
-        expect(find.byKey(dialog), findsNothing);
+        // The tap opens the dialog itself. Waiting for a stage meant a pull
+        // that never ran left the tap with no dialog, which is the report that
+        // it sometimes does not show. The row keeps loading from the tap too, so
+        // the switch never flickers back to off underneath it.
+        expect(find.byKey(dialog), findsOneWidget);
+        expect(find.text('Setting up offline codes'), findsOneWidget);
         expect(find.byKey(spinner), findsOneWidget);
         // The real order: the pull takes the request BEFORE it resets, then
         // begins. A reset that swallowed the request would open nothing.
@@ -713,6 +715,61 @@ void main() {
         p.finish();
         await t.pumpAndSettle();
         expect(find.byKey(spinner), findsNothing);
+      },
+    );
+
+    testWidgets('the dialog opens on the tap itself, before any stage', (
+      t,
+    ) async {
+      // His report: the popup sometimes never appeared. The tap is the thing he
+      // did, so the dialog has to come from the tap and not from a stage of a
+      // pull that may never run.
+      final c = make()..bindOwner('owner');
+      final p = OfflineSetupProgressSource();
+      addTearDown(c.dispose);
+      addTearDown(p.dispose);
+      await pumpProgress(t, c, p);
+      await t.runAsync(() async {
+        await t.tap(toggle);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(
+        find.byKey(const Key('offline-setup-dialog')),
+        findsOneWidget,
+        reason: 'no stage has run yet, and the dialog is already there',
+      );
+    });
+
+    testWidgets(
+      'a setup that starts and finishes at once still shows its dialog',
+      (t) async {
+        // His report: sometimes the popup never appears. A setup with nothing
+        // to fetch is over almost immediately, so the dialog has to open on the
+        // request itself, not on a stage that may never come.
+        final c = make()..bindOwner('owner');
+        final p = OfflineSetupProgressSource();
+        addTearDown(c.dispose);
+        addTearDown(p.dispose);
+        await pumpProgress(t, c, p);
+        await t.runAsync(() async {
+          await t.tap(toggle);
+          await Future<void>.delayed(Duration.zero);
+        });
+        await t.pump();
+        final expected = p.takeExpectation();
+        p.reset();
+        p.begin(expectedByUser: expected);
+        p.finish();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        expect(
+          find.byKey(const Key('offline-setup-dialog')),
+          findsOneWidget,
+          reason:
+              'the dialog he asked for appears even when nothing is fetched',
+        );
       },
     );
 
