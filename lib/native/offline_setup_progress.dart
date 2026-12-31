@@ -87,6 +87,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   void expectSetup() {
     _expected = true;
     _pending = true;
+    _requestId++;
     notifyListeners();
   }
 
@@ -95,6 +96,11 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   /// gap between the tap and the first stage has neither an enrollment nor a
   /// progress to read, and showing the off switch there is the flicker.
   bool get pending => _pending;
+
+  /// Bumped every time the user asks for a setup. A pull records the id it ran
+  /// under, so it can tell whether it is the pull that followed that request.
+  int get requestId => _requestId;
+  int _requestId = 0;
 
   /// Hands the request to the run that is about to start. The pull takes it
   /// BEFORE it resets the source, otherwise the reset would swallow it and the

@@ -749,11 +749,22 @@ void main() {
       // and the setup dialog (his report, Dec 31), so watch for that.
       await t.pump(const Duration(milliseconds: 400));
       var sawOffWhileEnabling = false;
+      // The setup dialog is the one he starts himself, and a1.46 lost it: a
+      // routine pull that finished at the same moment cleared his request, so
+      // the manual setup ran as if nobody had asked. Watch for the dialog while
+      // the switch is coming on.
+      var sawSetupDialog = false;
       // Manual enable keeps the live passkey check he asked to keep, then runs a
       // full setup again, so this leg is slower than the automatic one.
       await until(
         t,
         () async {
+          if (find
+              .byKey(const Key('offline-setup-dialog'))
+              .evaluate()
+              .isNotEmpty) {
+            sawSetupDialog = true;
+          }
           final reads = toggleReadsOn(t);
           if (reads == false) sawOffWhileEnabling = true;
           return reads == true ? true : null;
@@ -765,6 +776,11 @@ void main() {
         sawOffWhileEnabling,
         isFalse,
         reason: 'the switch stayed loading from the tap until it read on',
+      );
+      expect(
+        sawSetupDialog,
+        isTrue,
+        reason: 'a manual enable shows the setup dialog he asked for',
       );
       await appEvidence(t, 'fresh-toggle-on-again');
       print('LOGOUT_QUALIFICATION fresh complete');
