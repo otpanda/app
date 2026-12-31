@@ -902,16 +902,24 @@ void main() {
       // the manual setup ran as if nobody had asked. Watch for the dialog while
       // the switch is coming on.
       var sawSetupDialog = false;
+      // The dialog opens on the tap, so it is up while the passkey prompt is
+      // still waiting. It must not show the previous run's outcome there: his
+      // a1.50 report was "Offline codes are ready" before anything was set up.
+      var sawReadyBeforeSetup = false;
       // Manual enable keeps the live passkey check he asked to keep, then runs a
       // full setup again, so this leg is slower than the automatic one.
       await until(
         t,
         () async {
-          if (find
-              .byKey(const Key('offline-setup-dialog'))
-              .evaluate()
-              .isNotEmpty) {
+          if (!sawSetupDialog &&
+              find
+                  .byKey(const Key('offline-setup-dialog'))
+                  .evaluate()
+                  .isNotEmpty) {
             sawSetupDialog = true;
+            if (find.text('Offline codes are ready').evaluate().isNotEmpty) {
+              sawReadyBeforeSetup = true;
+            }
           }
           final reads = toggleReadsOn(t);
           if (reads == false) sawOffWhileEnabling = true;
@@ -929,6 +937,11 @@ void main() {
         sawSetupDialog,
         isTrue,
         reason: 'a manual enable shows the setup dialog he asked for',
+      );
+      expect(
+        sawReadyBeforeSetup,
+        isFalse,
+        reason: 'the dialog says it is setting up, not the last run\'s outcome',
       );
       await appEvidence(t, 'fresh-toggle-on-again');
       // He reported that the "Works offline" tag in the sessions list only
