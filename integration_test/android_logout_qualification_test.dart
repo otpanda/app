@@ -238,16 +238,145 @@ Future<void> revealInSettings(
 /// Taps an app-bar back control by its tooltip. The tooltip's own render box is
 /// a proxy, and a tap at its centre lands on the app bar behind it (hit-test
 /// warning in CI), so tap the button that carries it, or the arrow icon.
-Future<void> tapBackControl(WidgetTester t, String tooltip) async {
-  final tip = find.byTooltip(tooltip);
-  await visible(t, tip);
-  final button = find.ancestor(
-    of: tip.first,
-    matching: find.byType(IconButton),
+/// What the tree actually holds at the moment a Settings back control is
+/// needed: how many exist, how many can be tapped, and where the first one
+/// claims to be. The full tree dump is too long for the CI log, so this is the
+/// evidence that survives (#765).
+void dumpBackControls(WidgetTester t) {
+  // What is over the app bar: a dialog's barrier, or Settings' own route
+  // barrier. `dismissible` says whether tapping it closes the thing on top.
+  final barriers = find.byType(ModalBarrier).evaluate().toList();
+  debugPrint('LOGOUT_QUALIFICATION modal barriers: ${barriers.length}');
+  for (final e in barriers) {
+    final b = e.widget as ModalBarrier;
+    final ro = e.renderObject;
+    var rect = 'no box';
+    if (ro is RenderBox && ro.hasSize && ro.attached) {
+      final o = ro.localToGlobal(Offset.zero);
+      rect =
+          '(${o.dx.toStringAsFixed(1)}, ${o.dy.toStringAsFixed(1)}) '
+          '${ro.size.width.toStringAsFixed(1)}x${ro.size.height.toStringAsFixed(1)}';
+    }
+    debugPrint(
+      'LOGOUT_QUALIFICATION   barrier dismissible=${b.dismissible} '
+      'color=${b.color} at $rect',
+    );
+  }
+  for (final tooltip in [
+    'Back to settings',
+    'Back to account and security',
+    'Back to codes',
+  ]) {
+    final all = find.byTooltip(tooltip);
+    final present = all.evaluate().length;
+    final tappable = all.hitTestable().evaluate().length;
+    var where = 'none';
+    if (present > 0) {
+      final ro = all.evaluate().first.renderObject;
+      if (ro is RenderBox && ro.hasSize && ro.attached) {
+        final o = ro.localToGlobal(Offset.zero);
+        where =
+            '(${o.dx.toStringAsFixed(1)}, ${o.dy.toStringAsFixed(1)}) '
+            '${ro.size.width.toStringAsFixed(1)}x${ro.size.height.toStringAsFixed(1)}';
+      } else {
+        where = 'no attached render box';
+      }
+    }
+    debugPrint(
+      'LOGOUT_QUALIFICATION "$tooltip": present=$present tappable=$tappable at $where',
+    );
+    if (present > 0) {
+      final ro = all.evaluate().first.renderObject;
+      if (ro is RenderBox && ro.hasSize && ro.attached) {
+        final centre = ro.localToGlobal(ro.size.center(Offset.zero));
+        // What a tap at that point actually lands on: the app bar, a barrier,
+        // or the button itself.
+        final path = t.hitTestOnBinding(centre).path;
+        debugPrint(
+          'LOGOUT_QUALIFICATION   tap at (${centre.dx.toStringAsFixed(1)}, '
+          '${centre.dy.toStringAsFixed(1)}) hits: '
+          '${path.take(4).map((e) => e.target.runtimeType).join(' > ')}',
+        );
+      }
+    }
+  }
+}
+
+/// The back control the user can actually tap right now. A background route
+/// keeps its widgets, so `find.byTooltip` can match an app bar that is not on
+/// top: tapping that one lands on the app bar behind it and does nothing, which
+/// is how the Settings hub became unreachable (#765).
+Finder? tappableBackControl(String tooltip) {
+  final tip = find.byTooltip(tooltip).hitTestable();
+  if (tip.evaluate().isEmpty) return null;
+  final button = find
+      .ancestor(of: tip.first, matching: find.byType(IconButton))
+      .hitTestable();
+  return button.evaluate().isNotEmpty ? button.first : tip.first;
+}
+
+/// A dialog or sheet above Settings owns the whole screen, app bar included:
+/// its barrier takes the tap, so the back control exists but cannot be hit.
+/// The system back closes the modal on top, not the page under it.
+Future<void> dismissModalIfAny(WidgetTester t) async {
+  if (find.byType(ModalBarrier).evaluate().isEmpty) return;
+  final texts = find
+      .byType(Text)
+      .evaluate()
+      .map((e) => (e.widget as Text).data)
+      .whereType<String>()
+      .toList();
+  // Settings is itself a modal route, so its own barrier (not dismissible, no
+  // scrim) must be left alone: popping it closes Settings. A dialog over it has
+  // a dismissible scrim, and tapping that scrim is the app's own way to close
+  // it, which is what leaves the app bar tappable again.
+  final dismissible = find
+      .byType(ModalBarrier)
+      .evaluate()
+      .any((e) => (e.widget as ModalBarrier).dismissible);
+  if (!dismissible) return;
+  debugPrint(
+    'LOGOUT_QUALIFICATION a dialog is above Settings, closing it: '
+    '${texts.take(8).toList()}',
   );
-  final target = button.evaluate().isNotEmpty
-      ? button.first
-      : find.byIcon(Icons.arrow_back).first;
+  await t.tapAt(const Offset(20, 820));
+  await t.pump(const Duration(milliseconds: 500));
+}
+
+/// Walks back to the Settings hub root, where sign-out is the footer. Closing
+/// the passkeys modal can already leave the hub showing, in which case there is
+/// no back control left to tap: that is the destination, not a failure.
+Future<void> backToSettingsHub(WidgetTester t) async {
+  for (var step = 0; step < 3; step++) {
+    await dismissModalIfAny(t);
+    final target =
+        tappableBackControl('Back to settings') ??
+        tappableBackControl('Back to account and security');
+    if (target == null) return;
+    await t.tap(target);
+    await t.pump(const Duration(milliseconds: 500));
+  }
+}
+
+Future<void> tapBackControl(WidgetTester t, String tooltip) async {
+  await dismissModalIfAny(t);
+  if (find.byTooltip(tooltip).evaluate().isEmpty) {
+    // Nothing to go back from: the page it leads to is already showing. The
+    // caller's own assertion decides whether that is where it needed to be.
+    debugPrint('LOGOUT_QUALIFICATION no "$tooltip" control to tap');
+    return;
+  }
+  final target =
+      tappableBackControl(tooltip) ??
+      (find.byIcon(Icons.arrow_back).hitTestable().evaluate().isNotEmpty
+          ? find.byIcon(Icons.arrow_back).hitTestable().first
+          : null);
+  if (target == null) {
+    // Leave evidence rather than another guess.
+    debugPrint('LOGOUT_QUALIFICATION "$tooltip" exists but cannot be tapped');
+    dumpBackControls(t);
+    return;
+  }
   await t.tap(target);
   await t.pump(const Duration(milliseconds: 400));
 }
@@ -263,21 +392,21 @@ Future<void> openSettings(WidgetTester t) async {
   // security" from the passkeys page): the system back button pops the whole
   // Settings route, because the hub's route is parent controlled (#765).
   for (var step = 0; step < 3 && signOut.evaluate().isEmpty; step++) {
-    final toSettings = find.byTooltip('Back to settings');
-    final toAccount = find.byTooltip('Back to account and security');
-    final tooltip = toSettings.evaluate().isNotEmpty ? toSettings : toAccount;
-    // Tap the button, not the tooltip: the tooltip's own render box is a proxy
-    // and a tap at its centre lands on the app bar instead (hit-test warning in
-    // CI). The arrow icon is the same control.
-    final button = tooltip.evaluate().isEmpty
-        ? find.byIcon(Icons.arrow_back)
-        : find.ancestor(of: tooltip.first, matching: find.byType(IconButton));
-    final target = button.evaluate().isNotEmpty
-        ? button.first
-        : find.byIcon(Icons.arrow_back).first;
-    if (target.evaluate().isEmpty) break;
+    await dismissModalIfAny(t);
+    // Tap the control on the route that is on top, not a leftover one from a
+    // background route: the app's own control is the only way back to the hub.
+    final target =
+        tappableBackControl('Back to settings') ??
+        tappableBackControl('Back to account and security');
+    if (target == null) break;
     await t.tap(target);
     await t.pump(const Duration(milliseconds: 600));
+  }
+  if (signOut.evaluate().isEmpty) {
+    debugPrint(
+      'LOGOUT_QUALIFICATION settings hub footer unreachable after three back steps',
+    );
+    dumpBackControls(t);
   }
   await revealInSettings(t, signOut);
 }
@@ -315,7 +444,7 @@ Future<void> checkSuccessorOffline(
   NativeWorkspaceScope fresh,
   AndroidSeedCustody custody,
 ) async {
-  await tapBackControl(t, 'Back to settings');
+  await backToSettingsHub(t);
   await tapBackControl(t, 'Back to codes');
   final label = find.text('Fictional authenticator');
   await visible(t, label);
@@ -659,11 +788,30 @@ void main() {
       final cleared = await fixture('GET', 'logout-baseline');
       expect(cleared['confirmed'], isTrue);
       expect(cleared['logoutRequests'], 1);
-      expect(await const AndroidProtectedLogoutJournalCell().read(), isNull);
-      expect(await store.readDeviceId(), isNull);
-      expect(await admission.discover(), isNull);
-      expect(await seed.enrollmentJournal(owner), isNull);
-      expect((await custody.readCatalog(owner)).entries, isEmpty);
+      // The teardown after the sign-out finishes on its own; wait for it rather
+      // than reading once and catching it mid-flight.
+      await until(t, () async {
+        const cell = AndroidProtectedLogoutJournalCell();
+        return await cell.read() == null ? true : null;
+      }, 'sealed logout journal cleared');
+      await until(
+        t,
+        () async => await store.readDeviceId() == null ? true : null,
+        'device id cleared',
+      );
+      await until(
+        t,
+        () async => await admission.discover() == null ? true : null,
+        'native workspace admission gone',
+      );
+      await until(
+        t,
+        () async => await seed.enrollmentJournal(owner) == null ? true : null,
+        'seed enrollment gone',
+      );
+      await until(t, () async {
+        return (await custody.readCatalog(owner)).entries.isEmpty ? true : null;
+      }, 'seed custody catalog empty');
       expectOldWorkspaceFilesAbsent(old.path);
       await phaseComplete();
     } else if (phase == 'fresh') {

@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       arms:
-        description: 'Also run the control and throttled arms (they need the Settings sign-out, see #765)'
+        description: 'Also run the control and throttled arms (they sign out through Settings)'
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 jobs:
@@ -94,12 +94,12 @@ jobs:
             # the phase and reassembled from SHOTPART lines into fresh-out/shots.
             QUAL_TRACE=1 MODE=fresh API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh fresh-out
             # The control and throttled arms run the phases that sign out through
-            # Settings, and the qualification cannot reach that button yet (#765).
-            # They are behind a dispatch input so the fresh arm can gate every
-            # change in the meantime; turn them on with the "arms" input.
+            # Settings. They used to be behind a dispatch input because the
+            # qualification could not reach that button (#765); it can now, and
+            # they run by default. Pass arms=false to skip them.
             # One line on purpose: this block is run line by line, so a multi-line
             # if/then/fi reaches the shell as an unterminated construct.
-            if [ "${{ github.event.inputs.arms || 'false' }}" = "true" ]; then API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out; OTPANDA_THROTTLE_READS=2 API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh offline-out; fi
+            if [ "${{ github.event.inputs.arms || 'true' }}" = "true" ]; then API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out; OTPANDA_THROTTLE_READS=2 API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh offline-out; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
