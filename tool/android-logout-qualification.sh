@@ -125,7 +125,10 @@ for phase in "${phases[@]}"; do
       echo 'The completed sealed journal did not survive actual relaunch'; exit 1;
     }
     printf '%s\n' 'Completed sealed journal survived force-stop and actual relaunch' > "$OUT/terminal-continuity.txt"
-  else
+  elif [[ "$phase" != fresh ]]; then
+    # 'fresh' leaves no sealed pending journal: it is a first phase that ends
+    # with the app still running, so there is nothing for the later phases to
+    # compare against. Every phase that hands over still records its terminal.
     terminal_hash=$(sealed_journal_hash)
     if [[ "$phase" == recover && "$terminal_hash" == "$interrupted_hash" ]]; then
       echo 'Restart recovery did not change the confirmed journal to a terminal cell'; exit 1
