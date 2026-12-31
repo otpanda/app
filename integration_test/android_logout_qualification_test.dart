@@ -931,6 +931,17 @@ void main() {
         reason: 'a manual enable shows the setup dialog he asked for',
       );
       await appEvidence(t, 'fresh-toggle-on-again');
+      // He reported that the "Works offline" tag in the sessions list only
+      // appeared after leaving Settings and coming back. The setup has just
+      // finished on this page, so the tag has to be here without a reload.
+      await until(
+        t,
+        () async =>
+            find.text('Works offline').evaluate().isNotEmpty ? true : null,
+        'works offline tag right after the setup, without leaving the page',
+        timeout: const Duration(seconds: 30),
+      );
+      await appEvidence(t, 'fresh-works-offline-tag');
       print('LOGOUT_QUALIFICATION fresh complete');
     } else if (phase == 'recover') {
       expect(interrupt, isTrue);

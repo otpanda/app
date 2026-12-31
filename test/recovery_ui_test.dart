@@ -1002,6 +1002,60 @@ void main() {
     expect(find.text('Works offline'), findsOneWidget);
   });
 
+  testWidgets('a background re-read never disables the email-only switch', (
+    t,
+  ) async {
+    // His report: toggling offline codes made email-only recovery flash
+    // disabled. The offline row notifies the page, the page re-reads this
+    // status, and the switch went dead for the length of that read.
+    final bridge = FakeRecovery(
+      RecoveryStatus(
+        escapeEnabled: false,
+        blockedByGoogleProtection: false,
+        delayDays: 7,
+        passkeys: const [],
+        sessions: const [],
+        request: null,
+      ),
+    );
+    final trigger = ChangeNotifier();
+    final refresh = Completer<RecoveryStatus>();
+    var reads = 0;
+    bridge.statusReader = () =>
+        ++reads == 2 ? refresh.future : Future.value(bridge.state);
+    addTearDown(trigger.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecoveryPanel(
+              bridge: bridge,
+              refreshListenable: trigger,
+              sections: const {RecoverySection.emailRecovery},
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final setting = find.widgetWithText(SwitchListTile, 'Email-only recovery');
+    expect(t.widget<SwitchListTile>(setting).onChanged, isNotNull);
+    // Something else on the page changed and the panel is told to re-read.
+    trigger.notifyListeners();
+    await t.pump();
+    await t.pump();
+    expect(reads, 2);
+    expect(
+      t.widget<SwitchListTile>(setting).onChanged,
+      isNotNull,
+      reason:
+          'a background re-read must not disable a setting he is not touching',
+    );
+    refresh.complete(bridge.state);
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(setting).onChanged, isNotNull);
+  });
+
   testWidgets(
     'retirement hint queues a fresh devices read while one is pending',
     (t) async {
