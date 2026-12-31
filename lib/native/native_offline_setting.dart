@@ -394,6 +394,15 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       // progress report the row's state, so a setup that will not run stops
       // holding it loading instead of spinning forever.
       if (mounted) setState(() => _enabling = false);
+      final progress = config.setupProgress;
+      final done = config.enrollment;
+      if (progress != null &&
+          !progress.running &&
+          (!done.confirmed || !done.enabled || done.eraseUnknown)) {
+        // The enrollment failed, so no setup can run from this tap: drop the
+        // request rather than leave the row loading for one that cannot start.
+        progress.clearExpectation();
+      }
     }
   }
 

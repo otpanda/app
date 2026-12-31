@@ -348,6 +348,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   Future<void> _pullOfflineCodes() async {
+    _setupExpected = false;
     final scope = workspace.scope;
     // Every one of these refusals is silent, and a silent refusal here is
     // exactly what "codes aren't ready on this device" looks like from outside:
@@ -426,12 +427,15 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       rethrow;
     } finally {
       _pulling = false;
-      // Whatever the outcome, a request that never became a running setup stops
-      // holding the row's loading state: the row shows the truth again instead
-      // of spinning for a setup that will not run.
-      if (!offlineSetupProgress.running) {
+      // Only a request THIS pull took is ours to drop. A routine pull that ends
+      // while the user has just asked for a setup must leave their request
+      // alone: clearing it made the manual enable lose its dialog and fall back
+      // to the off switch, which is exactly what he saw on his phone (the app
+      // pulls on every open, so a routine pull is often in flight at the tap).
+      if (_setupExpected && !offlineSetupProgress.running) {
         offlineSetupProgress.clearExpectation();
       }
+      _setupExpected = false;
     }
   }
 
