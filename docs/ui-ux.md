@@ -29,7 +29,12 @@ components and wording already live in the app.
    happened and what to do next, never a bare code or an internal term.
 7. **Nothing jumps.** Reserve space for values that arrive later. A row keeps its
    footprint while it loads, so the control never flickers between states.
-8. **Accessible by default.** Body contrast at least 4.5:1 (3:1 for large text);
+8. **Never narrate the machinery.** Routine background work is silent. A
+   message appears only for something the user asked for or something they can
+   act on, and it says what they are getting, never what our system is doing:
+   no servers, no syncs, no stages, no counts of internal work. "The server
+   listed 15 codes" is a debug line that escaped, not a status.
+9. **Accessible by default.** Body contrast at least 4.5:1 (3:1 for large text);
    touch targets at least 48dp; every icon-only control has a semantic label;
    layout survives 200% text scaling; motion honours the platform reduce-motion
    setting; color is never the only signal.
@@ -47,7 +52,10 @@ smallest correction.
   screenshot is not evidence.
 - **Tap-through.** Every interactive element gives visible feedback within one
   frame, including the ones that fail.
-- **Read it aloud.** Every string, including errors and dialogs.
+- **Read it aloud.** Every string, including errors and dialogs. Then read it
+  again as someone who does not know what a server, a sync, a stage or a fetch
+  is: if a word describes our machinery rather than what they get, rewrite it or
+  delete the message.
 - **Accessibility.** Contrast, target size, labels, text scaling, focus order.
 - **Consistency.** Existing component and rule reused? Any one-off widget that
   should have been the shared one?

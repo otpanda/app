@@ -2599,6 +2599,7 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           offlineSetupProgress: setup,
+          offlineReadiness: (_) => Future.value(false),
         ),
       ),
     );
@@ -2607,15 +2608,69 @@ void main() {
     setup.begin(expectedByUser: true);
     setup.listing(4);
     // The card carries a progress indicator, so it never settles while it runs.
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 50));
+    // Pump until the readiness read lands: the card only speaks for a device
+    // that was read and found without its codes.
+    for (var i = 0; i < 40; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+      if (find.byKey(const Key('offline-setup-card')).evaluate().isNotEmpty) {
+        break;
+      }
+    }
     expect(find.byKey(const Key('offline-setup-card')), findsOneWidget);
-    expect(find.textContaining('4 codes'), findsOneWidget);
+    expect(
+      find.text('Setting up offline codes on this device.'),
+      findsOneWidget,
+      reason: 'one plain line, not a running commentary on the sync',
+    );
+    expect(find.textContaining('codes ready'), findsNothing);
     expect(find.byKey(const Key('offline-setup-card-progress')), findsOneWidget);
     setup.saving(4);
     await t.pump();
     await t.pump(const Duration(milliseconds: 50));
-    expect(find.textContaining('Saving the whole set'), findsOneWidget);
+    expect(find.text('Setting up offline codes on this device.'), findsOneWidget);
+    setup.finish();
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('offline-setup-card')), findsNothing);
+  });
+
+  testWidgets('a routine pull on a set-up device shows nothing', (t) async {
+    await t.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final bridge = Bridge()
+      ..status = 'restored'
+      ..clockNow = 100000
+      ..entries = [
+        {
+          'entry_id': 'fixture-1',
+          'service_name': 'Synthetic service',
+          'capabilities': {'manage': true},
+        },
+      ];
+    final setup = OfflineSetupProgressSource();
+    addTearDown(setup.dispose);
+    // The device already has its codes, and the app pulls in the background on
+    // this open: none of that may reach the screen.
+    setup.begin(expectedByUser: false);
+    setup.listing(15);
+    await t.pumpWidget(
+      MaterialApp(
+        home: BrowserAccountPage(
+          bridge: bridge,
+          workspaceEnabled: true,
+          clock: () => 100000,
+          offlineSetupProgress: setup,
+          offlineReadiness: (_) => Future.value(true),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('offline-setup-card')), findsNothing);
+    expect(find.textContaining('15 codes'), findsNothing);
+    setup.downloading(3);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('offline-setup-card')), findsNothing);
     setup.finish();
     await t.pumpAndSettle();
     expect(find.byKey(const Key('offline-setup-card')), findsNothing);

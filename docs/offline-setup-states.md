@@ -45,7 +45,8 @@ notice otherwise. An automatic setup reports here and never in a dialog.
 
 | State | What the user sees | Proven by |
 | --- | --- | --- |
-| Setting up | One line of progress plus a bar: verifying, the count listed, "Downloaded N of M" | `offline_readiness_notice_test.dart`, `native_root_offline_cold_codes_test.dart` |
+| Setting up for the first time | One plain line, "Setting up offline codes on this device.", plus a bar. No stages, no counts | `browser_account_test.dart`, `native_root_offline_cold_codes_test.dart` |
+| Routine sync on open, reconnect or top-up | Nothing at all: the device already has its codes | `browser_account_test.dart` |
 | Failed | The reason in one line, with "Try again" | `offline_readiness_notice_test.dart` (a failed setup says why where the progress was) |
 | Not ready, nothing to act on | Nothing: the page asks for a repair and stays quiet | `offline_readiness_notice_test.dart` (no setup has run yet) |
 | Not ready after a completed setup | "Offline codes aren't ready on this device.": the app tried and the set is still unreadable | `offline_readiness_notice_test.dart` (a completed setup that still left codes unreadable) |
@@ -82,6 +83,17 @@ and the Codes card. What it found:
   semantics label.
 - The switch reads On only for a confirmed, enabled enrollment whose codes are
   actually readable on this device, so "Works offline" never over-claims.
+
+**Fixed after he opened a1.46.** The Codes card narrated every pull, including
+the routine one the app runs on each open once the workspace is admitted, and it
+did it in debug words: "The server listed 15 codes", "Downloaded 3 of 15",
+"Saving the whole set to this device in one go", "The server asked us to slow
+down". The card came in with #735 and was already in a1.44 and a1.45; a1.46 did
+not add it, it just ran a pull on that open. Now the card is one plain line and
+only appears while the device is being set up for the first time; routine syncs
+show nothing. The setup dialog, which he asked for and which he starts himself,
+keeps its counts in plain words ("Getting your 15 codes ready", "Downloaded 3 of
+15 codes").
 
 **Still open.**
 

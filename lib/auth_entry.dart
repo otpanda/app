@@ -638,7 +638,7 @@ class _AuthEntryState extends State<_AuthEntryFlow> {
                 child: OtpNotice(
                   key: ValueKey('auth-status-notice'),
                   severity: OtpNoticeSeverity.warning,
-                  message: 'Sign-out could not be confirmed. This browser may still have a server session. Try signing out again before leaving a shared device.',
+                  message: 'Sign-out could not be confirmed. This browser may still be signed in. Try signing out again before leaving a shared device.',
                   dismiss: OtpNoticeDismiss.manual,
                 ),
               ),

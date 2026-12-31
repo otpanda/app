@@ -1018,36 +1018,27 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       OfflineSetupPhase.waiting => true,
       _ => false,
     };
-    if (running) {
-      final codes = setup.codes;
-      final total = setup.total;
-      final text = switch (setup.phase) {
-        OfflineSetupPhase.verifying =>
-          'Setting up offline codes on this device.',
-        OfflineSetupPhase.listing =>
-          codes == null
-              ? 'The server listed your codes.'
-              : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
-        OfflineSetupPhase.downloading =>
-          total == null
-              ? 'Downloading your codes.'
-              : 'Downloaded $codes of $total ${total == 1 ? 'code' : 'codes'}.',
-        OfflineSetupPhase.waiting => 'The server asked us to slow down. Waiting a moment, then carrying on.',
-        _ => 'Saving the whole set to this device in one go.',
-      };
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    // Routine sync is silent. The card is for a setup that is putting the
+    // codes on this device for the first time, and it says that in plain words:
+    // no stages, no counts, no mention of servers. He asked for progress here
+    // during the automatic first setup, not a running commentary on syncing.
+    // Only a device that has been read and found without its codes gets the
+    // card. An ordinary open on a set-up device pulls in the background and
+    // shows nothing, and the moment before the first read is not a claim.
+    if (running && _offlineCodesDefinitelyNotReady) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             OtpNotice(
-              key: const Key('offline-setup-card'),
+              key: Key('offline-setup-card'),
               severity: OtpNoticeSeverity.info,
-              message: text,
+              message: 'Setting up offline codes on this device.',
               dismiss: OtpNoticeDismiss.persistent,
             ),
-            const SizedBox(height: 6),
-            const LinearProgressIndicator(
+            SizedBox(height: 6),
+            LinearProgressIndicator(
               key: Key('offline-setup-card-progress'),
               semanticsLabel: 'Offline setup progress',
             ),
