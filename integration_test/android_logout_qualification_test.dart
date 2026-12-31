@@ -296,7 +296,27 @@ Finder? tappableBackControl(String tooltip) {
   return button.evaluate().isNotEmpty ? button.first : tip.first;
 }
 
+/// A dialog or sheet above Settings owns the whole screen, app bar included:
+/// its barrier takes the tap, so the back control exists but cannot be hit.
+/// The system back closes the modal on top, not the page under it.
+Future<void> dismissModalIfAny(WidgetTester t) async {
+  if (find.byType(ModalBarrier).evaluate().isEmpty) return;
+  final texts = find
+      .byType(Text)
+      .evaluate()
+      .map((e) => (e.widget as Text).data)
+      .whereType<String>()
+      .take(8)
+      .toList();
+  debugPrint(
+    'LOGOUT_QUALIFICATION a modal is above Settings, closing it: $texts',
+  );
+  await t.binding.handlePopRoute();
+  await t.pump(const Duration(milliseconds: 500));
+}
+
 Future<void> tapBackControl(WidgetTester t, String tooltip) async {
+  await dismissModalIfAny(t);
   await visible(t, find.byTooltip(tooltip));
   final target =
       tappableBackControl(tooltip) ??
@@ -324,6 +344,7 @@ Future<void> openSettings(WidgetTester t) async {
   // security" from the passkeys page): the system back button pops the whole
   // Settings route, because the hub's route is parent controlled (#765).
   for (var step = 0; step < 3 && signOut.evaluate().isEmpty; step++) {
+    await dismissModalIfAny(t);
     // Tap the control on the route that is on top, not a leftover one from a
     // background route: the app's own control is the only way back to the hub.
     final target =
