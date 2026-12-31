@@ -369,14 +369,17 @@ final class SeedSyncCoordinator {
     required this._current,
     void Function(SeedSyncStage stage, int? codes)? onStage,
     Future<void> Function(Duration)? wait,
+    void Function(String)? onDiagnostic,
   }) : _stage = onStage,
-       _wait = wait ?? Future<void>.delayed;
+       _wait = wait ?? Future<void>.delayed,
+       _diagnostic = onDiagnostic;
   final SeedSyncPullApi _api;
   final SeedSyncNative _native;
   final NativeSeedCustody _custody;
   final SeedSyncCurrent _current;
   final void Function(SeedSyncStage stage, int? codes)? _stage;
   final Future<void> Function(Duration) _wait;
+  final void Function(String)? _diagnostic;
 
   Future<SeedSyncResult>? _running;
   SeedSyncScope? _runningScope;
@@ -426,7 +429,10 @@ final class SeedSyncCoordinator {
       signedIn = await _current(scope.owner);
       state = await _custody.readOwnerState(scope.owner);
       journal = await _native.journal(scope.owner);
-    } catch (_) {
+    } catch (e) {
+      // This refusal ends the pull before a single request, so from outside it
+      // is indistinguishable from "nothing to do". Name it.
+      _diagnostic?.call('offline pull: custody or journal read failed ($e)');
       throw _Stop(SeedSyncOutcome.nativeUnavailable);
     }
     if (!signedIn || !state.enabled || state.epoch != scope.epoch) {
@@ -619,7 +625,8 @@ final class SeedSyncCoordinator {
     // snapshot this run is about to replace. Drop it before anything else.
     try {
       await _native.discardStage(scope.owner);
-    } catch (_) {
+    } catch (e) {
+      _diagnostic?.call('offline pull: dropping a staged read failed ($e)');
       return SeedSyncResult(SeedSyncOutcome.nativeUnavailable);
     }
     final pinned = journal as SeedEnrollmentJournal;

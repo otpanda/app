@@ -21,6 +21,12 @@ import {spawnSync} from 'node:child_process';
 //        or revoked enrollment would look to the Worker. Synthetic only.
 //   POST /__harness/successor-outage {pid} -> blocks synthetic backend only after the witnessed restart
 //   GET  /__harness/health        -> {ok:true}
+//   POST /__harness/throttle-reads {count} -> {throttled}
+//        Refuses the next `count` authenticated reads with 429 and a Retry-After,
+//        which is what the api's shared read budget does to a sign-in burst in
+//        production. Synthetic only: no real budget is touched.
+//   Env OTPANDA_THROTTLE_READS=n arms the same refusal at startup, so a whole
+//   qualification run can prove the device recovers from it.
 import {Miniflare, convertV4MiniflareOptions} from 'miniflare';
 import * as esbuild from 'esbuild';
 import {readFileSync, readdirSync} from 'node:fs';
@@ -48,6 +54,9 @@ const checker = process.env.OTPANDA_LOGOUT_CHECKER;
 const guest = process.env.OTPANDA_LOGOUT_DEVICE;
 if (logoutQualification && !preflightOnly && (!checker || !/^emulator-[0-9]+$/.test(guest ?? ''))) throw new Error('fixture isolation witness is required');
 const witnessedPhases = new Set();
+// Reads refused with 429 + Retry-After before they reach the Worker. Armed by env
+// for a whole run, or by POST /__harness/throttle-reads mid-run.
+let throttleReads = Math.max(0, Math.min(100, Number(process.env.OTPANDA_THROTTLE_READS ?? 0) || 0));
 const syntheticTotpDigitReads = new Set(['/v1/manage/totp-code', '/v1/manage/totp-codes']);
 let latestWitness = null, lastWitnessPid = null;
 let qualificationPasskey, assertionCounter = 0, qualificationBaseline, qualificationGrantBoundary;
@@ -155,7 +164,7 @@ async function fixtureAssertion(challenge, purpose) {
   return assertion;
 }
 
-const json = (res, status, body) => { res.writeHead(status, {'content-type': 'application/json'}); res.end(JSON.stringify(body)); };
+const json = (res, status, body, headers = {}) => { res.writeHead(status, {'content-type': 'application/json', ...headers}); res.end(JSON.stringify(body)); };
 const readBody = async req => { const p = []; for await (const c of req) p.push(c); return Buffer.concat(p); };
 
 const server = createServer(async (req, res) => {
@@ -164,9 +173,11 @@ const server = createServer(async (req, res) => {
     if (logoutQualification && u.pathname === '/__harness/launch-witness' && req.method === 'POST') {
       if (preflightOnly) return json(res, 409, {error: 'no_installed_emulator'});
       const {phase, pid} = JSON.parse((await readBody(req)).toString());
-      const known = ['cleanup','recover','restart','resume'];
+      // 'fresh' is a first phase of its own: a fresh install through sign-in that
+      // proves the automatic setup, so it carries no prerequisite on cleanup.
+      const known = ['cleanup','recover','restart','resume','fresh'];
       if (!known.includes(phase) || !Number.isSafeInteger(pid) || pid < 1 || witnessedPhases.has(phase) || latestWitness != null || lastWitnessPid === pid ||
-          (phase !== 'cleanup' && !witnessedPhases.has('cleanup')) ||
+          (!['cleanup','fresh'].includes(phase) && !witnessedPhases.has('cleanup')) ||
           (phase === 'resume' && (!witnessedPhases.has('restart') || qualificationGrantBoundary == null)))
         return json(res, 409, {error: 'phase_not_expected'});
       const check = spawnSync('bash', [checker, guest, String(pid)], {stdio:'ignore', timeout:10000});
@@ -212,6 +223,11 @@ const server = createServer(async (req, res) => {
     }
     if (u.pathname.startsWith('/__harness/')) {
       if (u.pathname === '/__harness/health') return json(res, 200, {ok: true});
+      if (u.pathname === '/__harness/throttle-reads' && req.method === 'POST') {
+        const b = JSON.parse((await readBody(req)) || '{}');
+        throttleReads = Math.max(0, Math.min(100, Number(b.count) || 0));
+        return json(res, 200, {throttled: throttleReads});
+      }
       if (u.pathname === '/__harness/seed' && req.method === 'POST') {
         const s = await seed(); return json(res, 200, {ownerId: s.ownerId, entryId: s.entryId, sourceId: s.sourceId, code: s.code, ...(logoutQualification ? {totpEntry: s.totpEntry} : {})});
       }
@@ -223,7 +239,9 @@ const server = createServer(async (req, res) => {
       if (logoutQualification && u.pathname === '/__harness/logout-assertion' && req.method === 'POST') {
         const {challenge} = JSON.parse((await readBody(req)).toString());
         const purpose = typeof challenge === 'string' && qualificationChallenges.get(challenge);
-        if (!purpose || !qualificationPasskey || (purpose === 'sign-in' && latestWitness?.phase !== 'restart'))
+        // A passkey sign-in assertion is served for the phases that actually sign
+        // in through the app: the restart phase and the fresh first phase.
+        if (!purpose || !qualificationPasskey || (purpose === 'sign-in' && latestWitness?.phase !== 'restart' && latestWitness?.phase !== 'fresh'))
           return json(res, 400, {error: 'not_fixture_assertion'});
         qualificationChallenges.delete(challenge);
         const assertion = await fixtureAssertion(challenge, purpose);
@@ -286,11 +304,25 @@ const server = createServer(async (req, res) => {
       return json(res, 404, {});
     }
     const body = await readBody(req);
+    // Every seed-sync refusal so far has been invisible from the log: name the request shape
+    // (key names only, never a token or a signature) and the status the api answered with.
+    const seedSyncPath = u.pathname.startsWith('/v1/manage/seed-sync/');
+    if (seedSyncPath) {
+      let keys = '?';
+      try { const parsed = JSON.parse(body.toString()); keys = parsed && typeof parsed === 'object' ? Object.keys(parsed).sort().join(',') : typeof parsed; }
+      catch { keys = body.length ? 'unparsed' : 'empty'; }
+      console.log('SEEDSYNC ' + req.method + ' ' + u.pathname + ' ct=' + (req.headers['content-type'] || '') + ' len=' + body.length + ' keys=' + keys);
+    }
     if (qualificationHoldQueuedWork && latestWitness?.phase === 'cleanup' && req.method === 'POST' && queuedMetadataWrites.has(u.pathname))
       return json(res, 503, {error:'disposable_metadata_unavailable'});
     if (logoutQualification && u.pathname === '/auth/native/logout' && req.method === 'POST') qualificationLogoutRequests++;
     if (qualificationBackendUnavailable)
       return json(res, 503, {error:'disposable_backend_unavailable'});
+    if (throttleReads > 0 && req.method === 'GET' && u.pathname.startsWith('/v1/manage/')) {
+      throttleReads--;
+      console.log('THROTTLED ' + u.pathname + ' remaining=' + throttleReads);
+      return json(res, 429, {error: 'busy'}, {'retry-after': '1'});
+    }
     const headers = {...req.headers, 'CF-Connecting-IP': '192.0.2.50'};
     delete headers.host;
     const r = await mf.dispatchFetch('https://otpanda-api.abrahammurciano.workers.dev' + u.pathname + u.search, {
@@ -298,12 +330,13 @@ const server = createServer(async (req, res) => {
       cf: {colo: 'LHR', httpProtocol: 'HTTP/2', tlsVersion: 'TLSv1.3'}, redirect: 'manual',
     });
     const response = Buffer.from(await r.arrayBuffer());
+    if (seedSyncPath) console.log('SEEDSYNC-RES ' + u.pathname + ' -> ' + r.status);
     // Requests already in flight must not return a usable reply after the cut.
     if (qualificationBackendUnavailable)
       return json(res, 503, {error:'disposable_backend_unavailable'});
     if (logoutQualification && r.ok) {
       const purpose = u.pathname === '/v1/manage/seed-sync/stepup-begin' ? 'step-up'
-        : u.pathname === '/auth/native/passkey/begin' && latestWitness?.phase === 'restart' ? 'sign-in' : null;
+        : u.pathname === '/auth/native/passkey/begin' && (latestWitness?.phase === 'restart' || latestWitness?.phase === 'fresh') ? 'sign-in' : null;
       if (purpose) {
         const challenge = JSON.parse(response.toString()).options?.challenge;
         if (typeof challenge === 'string' && qualificationChallenges.size < 16) qualificationChallenges.set(challenge, purpose);
