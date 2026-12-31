@@ -679,6 +679,7 @@ class _OfflineSetupDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final source = ref.watch(offlineSetupSource);
     final state = ref.watch(offlineSetup);
     final running = switch (state.phase) {
       OfflineSetupPhase.verifying ||
@@ -687,9 +688,16 @@ class _OfflineSetupDialog extends ConsumerWidget {
       OfflineSetupPhase.saving => true,
       _ => false,
     };
+    // A request that has not reached its first stage is starting, not the last
+    // run's outcome. The dialog opens on the tap, while the passkey prompt is
+    // still waiting, so reading the stored state here said "Offline codes are
+    // ready" before anything had been set up (his a1.50 report).
+    final starting = !running && source.pending;
+    final phase = starting ? OfflineSetupPhase.verifying : state.phase;
+    final busy = running || starting;
     final codes = state.codes;
     final total = state.total;
-    final (title, body) = switch (state.phase) {
+    final (title, body) = switch (phase) {
       OfflineSetupPhase.idle || OfflineSetupPhase.verifying => (
         'Setting up offline codes',
         'Verifying this device and its offline key.',
@@ -727,25 +735,31 @@ class _OfflineSetupDialog extends ConsumerWidget {
         'Nothing was saved on this device.',
       ),
     };
+    // One width for every state: a dialog that resizes as the setup moves
+    // between phases moves under the reader's eyes (his a1.50 report).
+    final width = (MediaQuery.sizeOf(context).width - 80).clamp(240.0, 420.0);
     return AlertDialog(
       key: const Key('offline-setup-dialog'),
       title: Text(title),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(body),
-          if (running) ...[
-            const SizedBox(height: 16),
-            const LinearProgressIndicator(
-              key: Key('offline-setup-progress'),
-              semanticsLabel: 'Offline setup progress',
-            ),
+      content: SizedBox(
+        width: width,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(body),
+            if (busy) ...[
+              const SizedBox(height: 16),
+              const LinearProgressIndicator(
+                key: Key('offline-setup-progress'),
+                semanticsLabel: 'Offline setup progress',
+              ),
+            ],
           ],
-        ],
+        ),
       ),
       actions: [
-        if (running)
+        if (busy)
           TextButton(
             key: const Key('offline-setup-cancel'),
             onPressed: () {

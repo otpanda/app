@@ -718,6 +718,66 @@ void main() {
       },
     );
 
+    testWidgets('a second setup starts from the beginning, not the last run', (
+      t,
+    ) async {
+      // His a1.50 report: the dialog opened saying "Offline codes are ready"
+      // while the passkey prompt was still waiting, because it read the
+      // previous run's finished state.
+      final c = make()..bindOwner('owner');
+      final p = OfflineSetupProgressSource();
+      addTearDown(c.dispose);
+      addTearDown(p.dispose);
+      await pumpProgress(t, c, p);
+      // A completed routine setup leaves the source on its ready state without
+      // ever opening the dialog.
+      p.begin();
+      p.listing(3);
+      p.finish();
+      await t.pump();
+      expect(find.byKey(dialog), findsNothing);
+      await t.runAsync(() async {
+        await t.tap(toggle);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(dialog), findsOneWidget);
+      expect(find.text('Setting up offline codes'), findsOneWidget);
+      expect(find.text('Offline codes are ready'), findsNothing);
+      expect(find.byKey(const Key('offline-setup-cancel')), findsOneWidget);
+    });
+
+    testWidgets('the dialog keeps one width across its states', (t) async {
+      // He reported the popup changing size as it moves between states.
+      final c = make()..bindOwner('owner');
+      final p = OfflineSetupProgressSource();
+      addTearDown(c.dispose);
+      addTearDown(p.dispose);
+      await pumpProgress(t, c, p);
+      await t.runAsync(() async {
+        await t.tap(toggle);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      final starting = t.getSize(find.byKey(dialog)).width;
+      final expected = p.takeExpectation();
+      p.reset();
+      p.begin(expectedByUser: expected);
+      await t.pump();
+      final verifying = t.getSize(find.byKey(dialog)).width;
+      p.listing(3);
+      await t.pump();
+      final listing = t.getSize(find.byKey(dialog)).width;
+      p.finish();
+      await t.pump();
+      final ready = t.getSize(find.byKey(dialog)).width;
+      expect(verifying, starting);
+      expect(listing, starting);
+      expect(ready, starting);
+    });
+
     testWidgets('the dialog opens on the tap itself, before any stage', (
       t,
     ) async {
