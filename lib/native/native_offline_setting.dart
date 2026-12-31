@@ -501,12 +501,22 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     // settles, including the gap after the toggle's work returns and before the
     // pull announces its first stage.
     final setupPending = config.setupProgress?.pending ?? false;
+    // A setup that has finished has saved the codes, but the row cannot claim
+    // On until this device has read them back. Showing Off in that gap is the
+    // flicker he reported after a manual enable, so hold the loading state for
+    // that read, bounded by the same guard as any other read.
+    final settling =
+        config.readiness != null &&
+        setupPhase == OfflineSetupPhase.on &&
+        checked.value?.ready != true &&
+        !_readGuardExpired;
     final busy =
         enrollment.busy ||
         setupRunning ||
         readPending ||
         _enabling ||
-        setupPending;
+        setupPending ||
+        settling;
     final on =
         enrollment.confirmed &&
         enrollment.enabled &&
