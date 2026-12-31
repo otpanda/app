@@ -14,6 +14,7 @@ quietly.
 
 | State | What the user sees | Proven by |
 | --- | --- | --- |
+| Not read yet | Spinner in the switch's place: the app has no answer yet, so it does not claim Off | `native_offline_setting_test.dart` (the row loads instead of claiming Off) |
 | Off, actionable | Switch off, tappable | `native_root_offline_cold_codes_test.dart` (cold root, admitted workspace), `native_offline_setting_test.dart` |
 | Off, not actionable | Switch off, disabled: offline, or the account state has not been read | same, plus the offline arms of the qualification |
 | Tap, before the setup starts | Spinner in the switch's place, switch not tappable | `native_offline_setting_test.dart` (setup progress), `native_root_offline_cold_codes_test.dart` (reenable) |
@@ -36,20 +37,55 @@ an automatic one. Dismissing it leaves the setup running; only Cancel stops it.
 | Failed | "Offline setup did not finish", with the reason and "Try again when connected." | same |
 | Cancelled | "Setup cancelled", "Nothing was saved on this device." | same |
 
-## Gaps found by applying the standard
+## The Codes card
 
-- **Must fix, in flight.** The row showed off between the tap and the first stage,
-  and greyed out after a completed setup until the screen was reopened. Fixed by
-  #771 (the row stays loading from the tap until the setup settles).
-- **Should fix.** An automatic setup that fails tells the user nothing. No dialog
-  is correct, but the row returns to off and the only trace is the Codes-screen
-  "not ready" message, which gives no reason and no action. It should end the
-  top-of-Codes progress with a one-line reason and a way to retry.
-- **Should fix.** The row renders "off" until the first readiness read resolves,
-  so a cold or slow mount can flash the wrong state before the truth arrives.
-  The read has no value yet, which is a loading state, not "off".
-- **Should fix.** The "Offline codes aren't ready on this device" message still
-  appears in states the user cannot act on. Tracked by #758, which stays open
-  until the message only fires for a real, actionable problem.
-- **Could improve.** "The server asked us to slow down" describes our
-  infrastructure. The user only needs to know the setup is still going.
+The top of the Codes screen carries the same state as the row: live progress
+while a setup runs, the reason and a retry when one failed, and the readiness
+notice otherwise. An automatic setup reports here and never in a dialog.
+
+| State | What the user sees | Proven by |
+| --- | --- | --- |
+| Setting up | One line of progress plus a bar: verifying, the count listed, "Downloaded N of M" | `offline_readiness_notice_test.dart`, `native_root_offline_cold_codes_test.dart` |
+| Failed | The reason in one line, with "Try again" | `offline_readiness_notice_test.dart` (a failed setup says why where the progress was) |
+| Not ready, nothing to act on | "Offline codes aren't ready on this device." | `offline_readiness_notice_test.dart` |
+
+## The audit
+
+The whole flow was walked against the standard, state by state, in both the row
+and the Codes card. What it found:
+
+**Fixed here.**
+
+- *The tap showed nothing.* Between the tap and the first stage the row rendered
+  the off switch, and after a completed setup it stayed greyed out until the
+  screen was reopened. The row now keeps its loading state from the tap until the
+  setup settles (#771).
+- *A failed automatic setup said nothing.* No dialog is right for an automatic
+  setup, but on failure the row returned to off and the only trace was the
+  "aren't ready" notice, with no reason and nothing to do. The Codes card now
+  shows the failure where the progress was, in one line with the reason and a
+  "Try again" action (#774).
+- *The row claimed Off before it knew.* Until the first readiness read returned,
+  the row showed an off switch, so a slow mount flashed off then on, the same
+  wrong-state flash as the reported flicker, at mount instead of at the tap. It
+  now loads until the read has an answer (#775).
+
+**Passes, checked rather than assumed.**
+
+- Turning off is immediate and local: keys go, the server notice is queued and
+  sent quietly, and a failed report never blocks the deletion.
+- The setup dialog only opens for a setup the user started, on its first real
+  stage, and never sits on "Verifying" for a setup with nothing to fetch.
+- Dismissing the dialog leaves the setup running; only Cancel stops it.
+- The row is not tappable while a setup is in flight, and the spinner carries a
+  semantics label.
+- The switch reads On only for a confirmed, enabled enrollment whose codes are
+  actually readable on this device, so "Works offline" never over-claims.
+
+**Still open.**
+
+- The "Offline codes aren't ready on this device" notice can still appear in
+  states the user cannot act on. Tracked by #758, which stays open until the
+  notice only fires for a real, actionable problem.
+- "The server asked us to slow down" describes our infrastructure. The user only
+  needs to know the setup is still going. Cosmetic, not filed.

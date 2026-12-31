@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:otpanda_client/browser_account_page.dart';
 import 'package:otpanda_client/browser_session_contract.dart';
 import 'package:otpanda_client/main.dart' show otpandaTheme;
+import 'package:otpanda_client/native/offline_setup_progress.dart';
 import 'package:otpanda_client/offline_totp/native_workspace_snapshot.dart';
 import 'package:otpanda_client/session_contract.dart';
 
@@ -65,6 +66,8 @@ void main() {
     Future<bool> Function(String)? readiness,
     bool withReadiness = true,
     ValueNotifier<int>? readinessChanges,
+    OfflineSetupProgressSource? progress,
+    VoidCallback? requestPull,
   }) async {
     await t.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -76,6 +79,8 @@ void main() {
           workspaceEnabled: true,
           clock: () => 100000,
           offlineReadiness: withReadiness ? readiness : null,
+          offlineSetupProgress: progress,
+          requestOfflinePull: requestPull,
           organizationAdmissionChanges: readinessChanges,
           onWorkspaceReady: b.status == 'session-paused'
               ? (controller) => controller.hydrateUnlocked(
@@ -129,6 +134,32 @@ void main() {
     await pump(t, b, readiness: (_) async => false);
     expect(find.byKey(card), findsOneWidget);
     expect(find.text('123 456'), findsOneWidget);
+  });
+
+  testWidgets('a failed setup says why where the progress was, with a retry', (
+    t,
+  ) async {
+    final b = online();
+    final progress = OfflineSetupProgressSource();
+    addTearDown(progress.dispose);
+    var retries = 0;
+    progress.fail('Offline setup did not finish. Try again when connected.');
+    await pump(
+      t,
+      b,
+      readiness: (_) async => false,
+      progress: progress,
+      requestPull: () => retries++,
+    );
+    expect(find.byKey(const Key('offline-setup-failed')), findsOneWidget);
+    expect(
+      find.text('Offline setup did not finish. Try again when connected.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(card), findsNothing);
+    await t.tap(find.text('Try again'));
+    await t.pump();
+    expect(retries, 1);
   });
 
   testWidgets('ready: no card', (t) async {

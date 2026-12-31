@@ -213,6 +213,12 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   _readyProvider;
   bool _refreshQueued = false;
 
+  /// A readiness read that never returns must not spin forever: the row loads
+  /// while the read is in flight and falls back to the switch once the wait is
+  /// over, so a hung read ends as Off rather than as a permanent spinner.
+  Timer? _readGuard;
+  bool _readGuardExpired = false;
+
   @override
   void initState() {
     super.initState();
@@ -291,6 +297,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
 
   @override
   void dispose() {
+    _readGuard?.cancel();
     config.readinessChanges?.removeListener(_changed);
     config.enrollment.removeListener(_changed);
     config.setupProgress?.removeListener(_onSetupProgress);
@@ -310,6 +317,11 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   }
 
   void _changed() {
+    _readGuardExpired = false;
+    _readGuard?.cancel();
+    _readGuard = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _readGuardExpired = true);
+    });
     if (_refreshQueued) return;
     _refreshQueued = true;
     scheduleMicrotask(() {
@@ -443,7 +455,12 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       OfflineSetupPhase.waiting => true,
       _ => false,
     };
-    final busy = enrollment.busy || setupRunning;
+    // The row shows the truth once it has it. Before the first readiness read
+    // returns there is no truth yet, so it loads rather than claiming Off and
+    // flipping to On a moment later.
+    final readPending =
+        checked.loading && checked.value == null && !_readGuardExpired;
+    final busy = enrollment.busy || setupRunning || readPending;
     final on =
         enrollment.confirmed &&
         enrollment.enabled &&
@@ -599,8 +616,7 @@ class _OfflineSetupDialog extends ConsumerWidget {
     final codes = state.codes;
     final total = state.total;
     final (title, body) = switch (state.phase) {
-      OfflineSetupPhase.idle ||
-      OfflineSetupPhase.verifying => (
+      OfflineSetupPhase.idle || OfflineSetupPhase.verifying => (
         'Setting up offline codes',
         'Verifying this device and its offline key.',
       ),

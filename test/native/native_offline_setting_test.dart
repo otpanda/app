@@ -602,6 +602,28 @@ void main() {
     },
   );
 
+  testWidgets('the row loads instead of claiming Off before the first read', (
+    t,
+  ) async {
+    final c = make()..bindOwner('owner');
+    addTearDown(c.dispose);
+    await t.runAsync(c.setUp);
+    final pending = Completer<bool?>();
+    await pump(t, c, readiness: (_) => pending.future);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(
+      find.byKey(const Key('offline-setting-progress')),
+      findsOneWidget,
+      reason: 'no truth yet is a loading state, not Off',
+    );
+    expect(find.byType(SwitchListTile), findsNothing);
+    pending.complete(true);
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('offline-setting-progress')), findsNothing);
+    expect(switchValue(t), isTrue);
+  });
+
   testWidgets('setup is disabled with no signed-in account', (t) async {
     final c = make();
     addTearDown(c.dispose);
