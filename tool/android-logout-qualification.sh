@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Same disposable emulator and same loopback D1 for both phases. Never a handset.
 set -euo pipefail
+# QUAL_TRACE=1 traces every command: a silent `set -e` exit gives no line number,
+# which has cost several runs already.
+[[ "${QUAL_TRACE:-0}" == 1 ]] && set -x
 API_DIR="${API_DIR:?local pinned fixture API checkout required}"
 OUT="${1:-native-logout-out}"
 DEVICE="${DEVICE:-emulator-5554}"
@@ -31,15 +34,30 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 grep -q '^READY' "$OUT/harness.log"
-adb_target reverse "tcp:$PORT" "tcp:$PORT"
+# A fresh emulator can drop off adb for a moment right after boot; retry the
+# reverse tunnel instead of failing the whole qualification silently.
+for attempt in $(seq 1 10); do
+  adb wait-for-device
+  if adb_target reverse "tcp:$PORT" "tcp:$PORT"; then
+    break
+  fi
+  if [[ "$attempt" == 10 ]]; then
+    echo "adb reverse failed after $attempt attempts; emulator not reachable"
+    exit 1
+  fi
+  sleep 3
+done
 adb_target uninstall app.otpanda > "$OUT/initial-package-reset.txt" 2>&1 || true
 origin="http://127.0.0.1:$PORT"
 mode="${MODE:-ordinary}"
 case "$mode" in
   ordinary) interrupted=false; phases=(cleanup restart) ;;
+  fresh) interrupted=false; phases=(fresh) ;;
   interrupted) interrupted=true; phases=(cleanup recover restart resume) ;;
   *) echo 'Unrecognized qualification fixture mode'; exit 2 ;;
 esac
+# A fresh emulator can still be settling when the loop starts.
+adb wait-for-device
 evidence_extractor="$(cd "$(dirname "$0")" && pwd)/extract-shots.py"
 sealed_journal_hash() {
   local result
@@ -51,8 +69,10 @@ interrupted_hash=''
 terminal_hash=''
 for phase in "${phases[@]}"; do
   check_guest_isolation >> "$OUT/guest-isolation.log" 2>&1
-  if [[ "$phase" != cleanup ]]; then
-    package=$(adb_target shell pm path app.otpanda | tr -d '\r')
+  # 'fresh' is a first phase on a cleared install, exactly like cleanup: it must
+  # not inherit anything from a preceding phase.
+  if [[ "$phase" != cleanup && "$phase" != fresh ]]; then
+    package=$(adb_target shell pm path app.otpanda | tr -d '\r' || true)
     [[ "$package" == package:* ]] || { echo 'Fixture package did not survive preceding phase'; exit 1; }
     adb_target shell am force-stop app.otpanda
     if [[ "$phase" == recover ]]; then

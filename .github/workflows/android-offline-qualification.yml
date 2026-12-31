@@ -1,0 +1,96 @@
+name: Android offline qualification
+# Proves on a disposable emulator that a device still ends up with working
+# offline codes when the api refuses reads the way its shared budget does in
+# production (429 + Retry-After). That refusal is what left a real sign-in with
+# an enrolled key, a healthy sync, and "codes aren't ready on this device"
+# (production logs, Dec 30): the workspace bootstrap was refused and the device
+# never asked again.
+#
+# The fixture API is the pinned local checkout; nothing here talks to production,
+# to Google, or to a real account.
+on:
+  pull_request:
+    paths:
+      - 'lib/native/**'
+      - 'lib/offline_totp/**'
+      - 'integration_test/android_logout_qualification_test.dart'
+      - 'tool/android-logout-qualification.sh'
+      - 'tool/native-lifecycle-fixture/**'
+      - '.github/workflows/android-offline-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: otpanda/api
+          # Same pinned fixture base as the emulator smoke job. Current api main, which serves the paged snapshot the pull asks for.
+          ref: ec886a165760b8874ab860d8dab4596922aae0e7
+          path: api-qualification
+      - run: cp tool/native-lifecycle-fixture/*.mjs api-qualification/tool/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: gradle_cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          # Gradle offline mode cannot install missing SDK components.
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # verified v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: flutter --disable-analytics
+      - run: bash tool/bootstrap.sh
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            # The qualification script targets emulator-5554 directly and gives
+            # up if adb does not answer yet, so wait for the device and for the
+            # guest to finish booting before it runs.
+            adb wait-for-device
+            until adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | grep -q 1; do sleep 2; done
+            adb devices
+            # Control first: this qualification has never run in CI, so prove it
+            # passes on this emulator with nothing refused. Only then does the
+            # throttled arm below mean anything.
+            # The flow he asked for, on a fresh install with nothing done by hand:
+            # setup starts by itself, progress at the top of Codes, toggle reads
+            # on and cycles, no not-ready card left. Screenshots are captured by
+            # the phase and reassembled from SHOTPART lines into fresh-out/shots.
+            QUAL_TRACE=1 MODE=fresh API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh fresh-out
+            API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh baseline-out
+            # Then the real question: two refused reads at the start, and the app
+            # must wait them out and still finish with the switch on and codes
+            # generated.
+            OTPANDA_THROTTLE_READS=2 API_DIR="$PWD/api-qualification" bash tool/android-logout-qualification.sh offline-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-offline-qualification
+          path: |
+            fresh-out
+            baseline-out
+            offline-out
+          retention-days: 7

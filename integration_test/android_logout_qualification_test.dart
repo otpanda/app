@@ -166,29 +166,88 @@ Future<T> until<T>(
   fail('Never observed $description');
 }
 
-Future<void> visible(WidgetTester t, Finder finder) async {
+Future<void> visible(
+  WidgetTester t,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 40),
+}) async {
   await until(
     t,
     () async => finder.evaluate().isNotEmpty ? true : null,
     finder.toString(),
+    timeout: timeout,
   );
+}
+
+/// Scrolls the settings page until [target] is built and on screen. The page is
+/// long and lazy, so a widget below the fold is not in the tree at all until it
+/// is scrolled into range.
+Future<void> revealInSettings(
+  WidgetTester t,
+  Finder target, {
+  Duration timeout = const Duration(seconds: 60),
+}) async {
+  final end = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(end)) {
+    await t.pump(const Duration(milliseconds: 100));
+    if (target.evaluate().isNotEmpty) {
+      await t.ensureVisible(target);
+      await t.pump(const Duration(milliseconds: 100));
+      return;
+    }
+    final scrollable = find.byType(Scrollable);
+    if (scrollable.evaluate().isEmpty) {
+      await t.pump(const Duration(milliseconds: 200));
+      continue;
+    }
+    await t.drag(scrollable.first, const Offset(0, -280));
+    await t.pump(const Duration(milliseconds: 200));
+  }
+  // Name what is actually on screen: guessing at this page has cost several runs.
+  final keys = t.allWidgets
+      .map((w) => w.key)
+      .whereType<Key>()
+      .map((k) => k.toString())
+      .toList();
+  final types = t.allWidgets
+      .map((w) => w.runtimeType.toString())
+      .toSet()
+      .toList();
+  debugPrint('QUALIFICATION settings keys: ${keys.take(60).toList()}');
+  debugPrint('QUALIFICATION settings types: ${types.take(60).toList()}');
+  fail('Never observed $target');
 }
 
 Future<void> openSettings(WidgetTester t) async {
   final settings = find.byTooltip('Account & security');
   await visible(t, settings);
   await t.tap(settings);
-  await visible(t, find.byKey(const Key('browser-sign-out')));
+  final signOut = find.byKey(const Key('browser-sign-out'));
+  // Sign-out is the hub's own footer. Settings can reopen on the category page
+  // it was last left on, which has no footer, so step back to the hub once.
+  try {
+    await revealInSettings(t, signOut, timeout: const Duration(seconds: 20));
+  } on TestFailure {
+    final back = find.byType(BackButton);
+    if (back.evaluate().isNotEmpty) {
+      await t.tap(back.first);
+      await t.pump(const Duration(milliseconds: 500));
+    } else {
+      await t.pageBack();
+      await t.pump(const Duration(milliseconds: 500));
+    }
+    await revealInSettings(t, signOut);
+  }
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
-  await openSettings(t);
+  final settings = find.byTooltip('Account & security');
+  await visible(t, settings);
+  await t.tap(settings);
   final account = find.text('Account & security');
   await visible(t, account);
   await t.tap(account.first);
-  final toggle = find.byKey(const Key('offline-setting-toggle'));
-  await visible(t, toggle);
-  await t.ensureVisible(toggle);
+  await revealInSettings(t, find.byKey(const Key('offline-setting-toggle')));
 }
 
 String _fixtureCode(int periodStartMs) {
@@ -496,8 +555,7 @@ void main() {
       await visible(t, back);
       await t.tap(back);
       final signOut = find.byKey(const Key('browser-sign-out'));
-      await visible(t, signOut);
-      await t.ensureVisible(signOut);
+      await revealInSettings(t, signOut);
       await until(t, () async {
         final target = signOut.hitTestable();
         return target.evaluate().isNotEmpty &&
@@ -573,6 +631,92 @@ void main() {
       expect((await custody.readCatalog(owner)).entries, isEmpty);
       expectOldWorkspaceFilesAbsent(old.path);
       await phaseComplete();
+    } else if (phase == 'fresh') {
+      // What he asked for, on a fresh install with nothing done by hand: setup
+      // starts by itself, the progress shows at the top of the Codes page, the
+      // toggle reads on and cycles, and no not-ready card is left behind.
+      expect(await store.readDeviceId(), isNull, reason: 'fresh emulator app');
+      // Sign in the way he does: a passkey on the device, through the app's own
+      // sign-in screen. Never the browser path, which his build does not have.
+      final signInPasskey = FixturePasskey();
+      await t.pumpWidget(installedRoot(passkey, signInPasskey: signInPasskey));
+      final signIn = find.text('Sign in with a passkey');
+      await visible(t, signIn);
+      await t.tap(signIn);
+      final device = await until(
+        t,
+        store.readDeviceId,
+        'passkey sign-in on a fresh install',
+      );
+      expect(device, isNotEmpty);
+      await appEvidence(t, 'fresh-after-signin');
+      var sawDialog = false, sawProgress = false;
+      await until(t, () async {
+        if (find
+            .byKey(const Key('offline-setup-dialog'))
+            .evaluate()
+            .isNotEmpty) {
+          sawDialog = true;
+        }
+        if (find.byKey(const Key('offline-setup-card')).evaluate().isNotEmpty) {
+          sawProgress = true;
+        }
+        return sawProgress ? true : null;
+      }, 'automatic setup progress at the top of the Codes page');
+      await appEvidence(t, 'fresh-progress-card');
+      await until(t, () async {
+        final journal = await seed.enrollmentJournal(owner);
+        return journal?.phase == SeedEnrollmentPhase.confirmed ? true : null;
+      }, 'automatic native enrollment with no prompt');
+      await until(t, () async {
+        final catalog = await custody.readCatalog(owner);
+        return catalog.entries.any((entry) => entry.entryId == seedEntry)
+            ? true
+            : null;
+      }, 'codes pulled into local custody');
+      await until(
+        t,
+        () async =>
+            find.byKey(const Key('offline-not-ready')).evaluate().isEmpty,
+        'no not-ready card left on the Codes page',
+      );
+      await appEvidence(t, 'fresh-codes-ready');
+      expect(
+        sawDialog,
+        isFalse,
+        reason: 'automatic setup never shows a dialog',
+      );
+      await openOfflineSwitch(t);
+      await until(
+        t,
+        () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+        'toggle reads on',
+      );
+      await appEvidence(t, 'fresh-toggle-on');
+      await t.tap(toggle);
+      // Turning off asks first, because it deletes the local copies.
+      final confirmOff = find.byKey(const Key('offline-off-confirm'));
+      await visible(t, confirmOff);
+      await appEvidence(t, 'fresh-toggle-off-confirm');
+      await t.tap(confirmOff);
+      await until(
+        t,
+        () async =>
+            t.widget<SwitchListTile>(toggle).value == false ? true : null,
+        'toggle turns off',
+      );
+      await appEvidence(t, 'fresh-toggle-off');
+      await t.tap(toggle);
+      // Manual enable keeps the live passkey check he asked to keep, then runs a
+      // full setup again, so this leg is slower than the automatic one.
+      await until(
+        t,
+        () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+        'toggle turns back on',
+        timeout: const Duration(seconds: 120),
+      );
+      await appEvidence(t, 'fresh-toggle-on-again');
+      print('LOGOUT_QUALIFICATION fresh complete');
     } else if (phase == 'recover') {
       expect(interrupt, isTrue);
       final baseline = await fixture('GET', 'logout-baseline');
