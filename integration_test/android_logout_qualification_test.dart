@@ -238,6 +238,37 @@ Future<void> revealInSettings(
 /// Taps an app-bar back control by its tooltip. The tooltip's own render box is
 /// a proxy, and a tap at its centre lands on the app bar behind it (hit-test
 /// warning in CI), so tap the button that carries it, or the arrow icon.
+/// What the tree actually holds at the moment a Settings back control is
+/// needed: how many exist, how many can be tapped, and where the first one
+/// claims to be. The full tree dump is too long for the CI log, so this is the
+/// evidence that survives (#765).
+void dumpBackControls() {
+  for (final tooltip in [
+    'Back to settings',
+    'Back to account and security',
+    'Back to codes',
+  ]) {
+    final all = find.byTooltip(tooltip);
+    final present = all.evaluate().length;
+    final tappable = all.hitTestable().evaluate().length;
+    var where = 'none';
+    if (present > 0) {
+      final ro = all.evaluate().first.renderObject;
+      if (ro is RenderBox && ro.hasSize && ro.attached) {
+        final o = ro.localToGlobal(Offset.zero);
+        where =
+            '(${o.dx.toStringAsFixed(1)}, ${o.dy.toStringAsFixed(1)}) '
+            '${ro.size.width.toStringAsFixed(1)}x${ro.size.height.toStringAsFixed(1)}';
+      } else {
+        where = 'no attached render box';
+      }
+    }
+    debugPrint(
+      'LOGOUT_QUALIFICATION "$tooltip": present=$present tappable=$tappable at $where',
+    );
+  }
+}
+
 /// The back control the user can actually tap right now. A background route
 /// keeps its widgets, so `find.byTooltip` can match an app bar that is not on
 /// top: tapping that one lands on the app bar behind it and does nothing, which
@@ -261,7 +292,7 @@ Future<void> tapBackControl(WidgetTester t, String tooltip) async {
   if (target == null) {
     // Leave evidence rather than another guess.
     debugPrint('LOGOUT_QUALIFICATION no tappable "$tooltip" control');
-    debugDumpApp();
+    dumpBackControls();
     fail('no tappable "$tooltip" control');
   }
   await t.tap(target);
@@ -292,7 +323,7 @@ Future<void> openSettings(WidgetTester t) async {
     debugPrint(
       'LOGOUT_QUALIFICATION settings hub footer unreachable after three back steps',
     );
-    debugDumpApp();
+    dumpBackControls();
   }
   await revealInSettings(t, signOut);
 }
