@@ -25,11 +25,17 @@ quietly.
 
 ## The setup dialog
 
-Opens only for a setup the user started, on its first real stage, and never for
-an automatic one. Dismissing it leaves the setup running; only Cancel stops it.
+Opens only for a setup the user started, and never for an automatic one. It
+opens on the toggle itself, before any stage, because a tap whose pull is
+refused or finds nothing to fetch reaches no stage at all: waiting for the first
+one left those taps with no dialog, which is the report that the popup sometimes
+does not appear (fixed in a1.50). Dismissing it leaves the setup running; only
+Cancel stops it.
 
 | Phase | Title and body | Proven by |
 | --- | --- | --- |
+| Opened, before any stage | "Setting up offline codes", "Verifying this device and its offline key." | `native_offline_setting_test.dart` (the dialog opens on the tap itself) |
+| Declined before it starts | Nothing: the dialog closes itself, because no setup will run | `native_offline_setting_test.dart` (a setup that never announced leaves no dialog behind) |
 | Verifying / listing | "Setting up offline codes", then "The server listed N codes." | `native_offline_setting_test.dart` |
 | Downloading | "Downloaded N of M codes." | same |
 | Saving / waiting | "Saving the whole set to this device in one go." / "The server asked us to slow down." | same |
@@ -76,8 +82,9 @@ and the Codes card. What it found:
 
 - Turning off is immediate and local: keys go, the server notice is queued and
   sent quietly, and a failed report never blocks the deletion.
-- The setup dialog only opens for a setup the user started, on its first real
-  stage, and never sits on "Verifying" for a setup with nothing to fetch.
+- The setup dialog opens for every setup the user starts, on the toggle itself,
+  so a quick setup with nothing to fetch still shows it and settles on its
+  outcome instead of never appearing.
 - Dismissing the dialog leaves the setup running; only Cancel stops it.
 - The row is not tappable while a setup is in flight, and the spinner carries a
   semantics label.
