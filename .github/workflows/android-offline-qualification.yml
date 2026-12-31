@@ -53,6 +53,14 @@ jobs:
           cache: true
       - run: flutter --disable-analytics
       - run: bash tool/bootstrap.sh
+      # Same bounded dependency policy as the smoke job: an offline attempt on a
+      # restored cache, then one online fallback. Without it the first flutter
+      # test in this job has no fallback and a single refused artifact download
+      # fails the whole qualification.
+      - name: Build Android debug APK with bounded dependency fallback
+        env:
+          OTPANDA_GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
+        run: bash tool/android-gradle-cache-policy.sh flutter build apk --debug --flavor google --target-platform android-x64
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
