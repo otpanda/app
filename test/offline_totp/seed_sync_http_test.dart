@@ -85,10 +85,7 @@ Future<SeedSyncChallenge> batchChallenge(
   Map<String, Object?> chOver = const {},
   List<({String entryId, int seedVersion})>? entries,
 }) async {
-  entries ??= [
-    (entryId: 'b', seedVersion: 2),
-    (entryId: 'a', seedVersion: 5),
-  ];
+  entries ??= [(entryId: 'b', seedVersion: 2), (entryId: 'a', seedVersion: 5)];
   final sorted = [...entries]..sort((a, b) => a.entryId.compareTo(b.entryId));
   final c = snapChallenge();
   (c['challenge'] as Map<String, dynamic>)
@@ -209,9 +206,7 @@ void main() {
   test('paging: the cursor is echoed unchanged and never parsed', () async {
     final f = Fake(), h = SeedSyncHttp(post: f.post);
     final c = await challenge(h, f);
-    f.replies.add(
-      ok(snapBody(over: {'complete': false, 'nextAfter': 'b.9'})),
-    );
+    f.replies.add(ok(snapBody(over: {'complete': false, 'nextAfter': 'b.9'})));
     final s = await h.snapshotFinish(challenge: c, signature: sig, page: true);
     // A paging client asks with `after: null` for the first page: that is what
     // makes the reply carry a cursor at all.
@@ -240,50 +235,81 @@ void main() {
     expect(s.nextAfter, isNull);
   });
 
-  test('paging: a bad cursor or a cursor without paging never leaves the box', () async {
-    final f = Fake(), h = SeedSyncHttp(post: f.post);
-    final c = await challenge(h, f);
-    await expectLater(
-      h.snapshotFinish(challenge: c, signature: sig, after: 'b.9'),
-      throwsArgumentError,
-    );
-    await expectLater(
-      h.snapshotFinish(
-        challenge: c,
-        signature: sig,
-        page: true,
-        after: 'b 9',
-      ),
-      throwsArgumentError,
-    );
-    await expectLater(
-      h.snapshotFinish(
-        challenge: c,
-        signature: sig,
-        page: true,
-        after: 'x' * 161,
-      ),
-      throwsArgumentError,
-    );
-    expect(f.sent.length, 1); // only snapshot-begin
-  });
-
-  test('paging: a page without a cursor, or a whole set with one, is malformed', () async {
-    for (final over in <Map<String, Object?>>[
-      {'complete': false}, // paging reply with no nextAfter at all
-      {'nextAfter': 'b.9'}, // complete, yet more pages promised
-      {'complete': false, 'nextAfter': ''},
-      {'complete': false, 'nextAfter': 'b 9'},
-    ]) {
+  test('a page may carry the server page cap, not the old client 100', () async {
+    // The server's SNAPSHOT_CAP is 1000 rows per page. The client refused
+    // anything over 100 as malformed, so a vault of 101-1000 codes could never
+    // be pulled.
+    for (final n in [101, 1000]) {
       final f = Fake(), h = SeedSyncHttp(post: f.post);
       final c = await challenge(h, f);
-      f.replies.add(ok(snapBody(over: over)));
-      await expectLater(
-        h.snapshotFinish(challenge: c, signature: sig, page: true),
-        failsWith(SeedSyncPullFailure.shape),
+      f.replies.add(
+        ok(snapBody(entries: [for (var i = 0; i < n; i++) entry('e$i', 5)])),
       );
+      final s = await h.snapshotFinish(challenge: c, signature: sig);
+      expect(s.entries.length, n);
     }
+    // One row over the server's own cap is still a reply it cannot produce.
+    final f = Fake(), h = SeedSyncHttp(post: f.post);
+    final c = await challenge(h, f);
+    f.replies.add(
+      ok(snapBody(entries: [for (var i = 0; i < 1001; i++) entry('e$i', 5)])),
+    );
+    await expectLater(
+      h.snapshotFinish(challenge: c, signature: sig),
+      failsWith(SeedSyncPullFailure.shape),
+    );
   });
+
+  test(
+    'paging: a bad cursor or a cursor without paging never leaves the box',
+    () async {
+      final f = Fake(), h = SeedSyncHttp(post: f.post);
+      final c = await challenge(h, f);
+      await expectLater(
+        h.snapshotFinish(challenge: c, signature: sig, after: 'b.9'),
+        throwsArgumentError,
+      );
+      await expectLater(
+        h.snapshotFinish(
+          challenge: c,
+          signature: sig,
+          page: true,
+          after: 'b 9',
+        ),
+        throwsArgumentError,
+      );
+      await expectLater(
+        h.snapshotFinish(
+          challenge: c,
+          signature: sig,
+          page: true,
+          after: 'x' * 161,
+        ),
+        throwsArgumentError,
+      );
+      expect(f.sent.length, 1); // only snapshot-begin
+    },
+  );
+
+  test(
+    'paging: a page without a cursor, or a whole set with one, is malformed',
+    () async {
+      for (final over in <Map<String, Object?>>[
+        {'complete': false}, // paging reply with no nextAfter at all
+        {'nextAfter': 'b.9'}, // complete, yet more pages promised
+        {'complete': false, 'nextAfter': ''},
+        {'complete': false, 'nextAfter': 'b 9'},
+      ]) {
+        final f = Fake(), h = SeedSyncHttp(post: f.post);
+        final c = await challenge(h, f);
+        f.replies.add(ok(snapBody(over: over)));
+        await expectLater(
+          h.snapshotFinish(challenge: c, signature: sig, page: true),
+          failsWith(SeedSyncPullFailure.shape),
+        );
+      }
+    },
+  );
 
   test('a paced answer is its own failure, not an opaque one', () async {
     final f = Fake(), h = SeedSyncHttp(post: f.post);
@@ -295,15 +321,23 @@ void main() {
     );
   });
 
-  test('paging: a moved snapshot is a typed refusal, not an opaque one', () async {
-    final f = Fake(), h = SeedSyncHttp(post: f.post);
-    final c = await challenge(h, f);
-    f.replies.add((status: 409, body: {'error': 'snapshot-moved'}));
-    await expectLater(
-      h.snapshotFinish(challenge: c, signature: sig, page: true, after: 'b.9'),
-      failsWith(SeedSyncPullFailure.snapshotMoved),
-    );
-  });
+  test(
+    'paging: a moved snapshot is a typed refusal, not an opaque one',
+    () async {
+      final f = Fake(), h = SeedSyncHttp(post: f.post);
+      final c = await challenge(h, f);
+      f.replies.add((status: 409, body: {'error': 'snapshot-moved'}));
+      await expectLater(
+        h.snapshotFinish(
+          challenge: c,
+          signature: sig,
+          page: true,
+          after: 'b.9',
+        ),
+        failsWith(SeedSyncPullFailure.snapshotMoved),
+      );
+    },
+  );
 
   test(
     'snapshot-begin refuses a different key or epoch echo and bad shapes',
@@ -513,23 +547,24 @@ void main() {
     expect(f.sent, isEmpty);
   });
 
-  test('the snapshot may offer the pull ceiling, and a request may carry it', () async {
-    final f = Fake(), h = SeedSyncHttp(post: f.post);
-    final c = await challenge(h, f);
-    f.replies.add(
-      ok(snapBody(over: {'maxBatch': seedSyncMaxPull})),
-    );
-    final s = await h.snapshotFinish(challenge: c, signature: sig);
-    expect(s.maxBatch, seedSyncMaxPull);
+  test(
+    'the snapshot may offer the pull ceiling, and a request may carry it',
+    () async {
+      final f = Fake(), h = SeedSyncHttp(post: f.post);
+      final c = await challenge(h, f);
+      f.replies.add(ok(snapBody(over: {'maxBatch': seedSyncMaxPull})));
+      final s = await h.snapshotFinish(challenge: c, signature: sig);
+      expect(s.maxBatch, seedSyncMaxPull);
 
-    // A request may carry a whole vault: more than three entries is valid.
-    final many = Fake(), mh = SeedSyncHttp(post: many.post);
-    final wanted = [
-      for (final i in 'abcd'.split('')) (entryId: i, seedVersion: 1),
-    ];
-    await batchChallenge(mh, many, entries: wanted);
-    expect((many.sent.last.$2['entries'] as List).length, 4);
-  });
+      // A request may carry a whole vault: more than three entries is valid.
+      final many = Fake(), mh = SeedSyncHttp(post: many.post);
+      final wanted = [
+        for (final i in 'abcd'.split('')) (entryId: i, seedVersion: 1),
+      ];
+      await batchChallenge(mh, many, entries: wanted);
+      expect((many.sent.last.$2['entries'] as List).length, 4);
+    },
+  );
 
   test(
     'batch-begin sends sorted-set digests the server must echo exactly',
