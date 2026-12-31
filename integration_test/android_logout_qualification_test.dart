@@ -326,15 +326,20 @@ Future<void> dismissModalIfAny(WidgetTester t) async {
       .map((e) => (e.widget as Text).data)
       .whereType<String>()
       .toList();
-  // Settings is itself a modal route, so its own barrier must be left alone:
-  // popping it closes Settings. The hub and its category pages both list
-  // "Account & security"; anything else on top is a sheet that has to close.
-  if (texts.contains('Account & security')) return;
+  // Settings is itself a modal route, so its own barrier (not dismissible, no
+  // scrim) must be left alone: popping it closes Settings. A dialog over it has
+  // a dismissible scrim, and tapping that scrim is the app's own way to close
+  // it, which is what leaves the app bar tappable again.
+  final dismissible = find
+      .byType(ModalBarrier)
+      .evaluate()
+      .any((e) => (e.widget as ModalBarrier).dismissible);
+  if (!dismissible) return;
   debugPrint(
-    'LOGOUT_QUALIFICATION a sheet is above Settings, closing it: '
+    'LOGOUT_QUALIFICATION a dialog is above Settings, closing it: '
     '${texts.take(8).toList()}',
   );
-  await t.binding.handlePopRoute();
+  await t.tapAt(const Offset(20, 820));
   await t.pump(const Duration(milliseconds: 500));
 }
 
