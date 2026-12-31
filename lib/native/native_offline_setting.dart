@@ -493,9 +493,10 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     };
     // The row shows the truth once it has it. Before the first readiness read
     // returns there is no truth yet, so it loads rather than claiming Off and
-    // flipping to On a moment later.
-    final readPending =
-        checked.loading && checked.value == null && !_readGuardExpired;
+    // flipping to On a moment later. A read after a setup or an enrollment is
+    // the same wait: the setup has finished but the codes are not readable yet,
+    // so showing Off there is the flicker he reported.
+    final readPending = checked.loading && !_readGuardExpired;
     // A setup the user asked for keeps the row loading from the tap until it
     // settles, including the gap after the toggle's work returns and before the
     // pull announces its first stage.
