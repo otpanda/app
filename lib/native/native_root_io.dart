@@ -35,6 +35,7 @@ import '../offline_totp/seed_sync_coordinator.dart';
 import '../offline_totp/seed_sync_http.dart';
 import 'native_offline_setting.dart';
 import 'offline_setup_progress.dart';
+import 'offline_setup_request.dart';
 import '../offline_totp/seed_sync_channel.dart';
 import '../offline_totp/seed_enrollment_coordinator.dart';
 import '../offline_totp/seed_enrollment_http.dart';
@@ -328,6 +329,12 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
 
   /// The user's request for this pull, taken before the source is reset.
   bool _setupExpected = false;
+
+  /// A pull that arrived while another was running and that the user's request
+  /// is still waiting on. The running pull is not the answer to a request made
+  /// after it started, so the pull runs once more when it ends.
+  bool _pullQueued = false;
+  static const _requestLedger = OfflineSetupRequestLedger();
   void _setupStage(SeedSyncStage stage, int? codes) {
     final count = codes ?? 0;
     if (!_setupAnnounced) {
@@ -348,12 +355,17 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
   }
 
   Future<void> _pullOfflineCodes() async {
+    _setupExpected = false;
+    final seenRequest = offlineSetupProgress.requestId;
     final scope = workspace.scope;
     // Every one of these refusals is silent, and a silent refusal here is
     // exactly what "codes aren't ready on this device" looks like from outside:
     // the key is enrolled, the server has the codes, and the device never asks.
     // Name the reason so a device run says which guard stopped it.
     if (_pulling) {
+      // Never swallow the user's request: a tap that lands on a routine pull
+      // must still get its setup, so run once more when that pull ends.
+      if (offlineSetupProgress.pending) _pullQueued = true;
       debugPrint('otpanda: offline pull skipped: already pulling');
       return;
     }
@@ -426,11 +438,23 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       rethrow;
     } finally {
       _pulling = false;
-      // Whatever the outcome, a request that never became a running setup stops
-      // holding the row's loading state: the row shows the truth again instead
-      // of spinning for a setup that will not run.
-      if (!offlineSetupProgress.running) {
+      // Only the pull that is the answer to the user's request may drop it.
+      // A routine pull already in flight when they tapped must leave it alone:
+      // clearing it there is what made a manual enable lose its dialog and fall
+      // back to the off switch on a1.46.
+      if (_requestLedger.pullMayDropRequest(
+        running: offlineSetupProgress.running,
+        tookRequest: _setupExpected,
+        announced: _setupAnnounced,
+        seenRequestId: seenRequest,
+        currentRequestId: offlineSetupProgress.requestId,
+      )) {
         offlineSetupProgress.clearExpectation();
+      }
+      _setupExpected = false;
+      if (_pullQueued) {
+        _pullQueued = false;
+        unawaited(_pullOfflineCodes());
       }
     }
   }
