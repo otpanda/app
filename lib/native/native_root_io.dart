@@ -397,6 +397,14 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
     _setupExpected = offlineSetupProgress.takeExpectation();
     if (!offlineSetupProgress.running) offlineSetupProgress.reset();
     _setupAnnounced = false;
+    if (_setupExpected) {
+      // A setup the user started always shows its progress, even when this
+      // device already holds every code and the pull has nothing to fetch: he
+      // tapped the switch and gets the dialog he asked for, then it finishes.
+      // A routine pull announces nothing this way, so it stays invisible.
+      _setupAnnounced = true;
+      offlineSetupProgress.begin(expectedByUser: true);
+    }
     try {
       final result = await offlinePull.sync(
         SeedSyncScope(
@@ -434,6 +442,13 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       await offlineRuntime.refreshLocalCodes();
     } catch (e) {
       debugPrint('otpanda: offline pull failed: $e');
+      // A setup that announced must never be left running with a dialog the
+      // user cannot finish: say it did not finish instead of spinning.
+      if (_setupAnnounced) {
+        offlineSetupProgress.fail(
+          'Offline setup did not finish. Try again when connected.',
+        );
+      }
       rethrow;
     } finally {
       _pulling = false;
