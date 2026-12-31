@@ -1176,7 +1176,7 @@ void main() {
       expect(find.byTooltip('Copy code'), findsNothing);
       expect(find.textContaining('Connection interrupted'), findsNothing);
       expect(
-        find.textContaining('Connection to the server was lost'),
+        find.textContaining('Connection lost'),
         findsNothing,
       );
       c.dispose();

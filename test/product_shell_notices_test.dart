@@ -116,7 +116,7 @@ void main() {
         expect(n.severity, OtpNoticeSeverity.error);
         expect(
           n.message,
-          'Connection to the server was lost. Reload the page.',
+          'Connection lost. Reload the page.',
         );
         expect(find.byKey(const Key('connection-reload')), findsOneWidget);
         expect(t.takeException(), isNull);
