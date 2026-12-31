@@ -419,8 +419,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
           // Pacing, not a failure: the server asked us to slow down and the run
           // ran out of its wait budget. Nothing was saved and nothing was lost.
           offlineSetupProgress.fail(
-            'Offline setup paused: the server is asking us to slow down. '
-            'Try again in a minute.',
+            'Offline setup paused. Try again in a minute.',
           );
         } else {
           offlineSetupProgress.fail(

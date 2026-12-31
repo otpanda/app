@@ -668,8 +668,8 @@ class _OfflineSetupDialog extends ConsumerWidget {
       OfflineSetupPhase.listing => (
         'Setting up offline codes',
         codes == null
-            ? 'The server listed your codes.'
-            : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
+            ? 'Getting your codes ready.'
+            : 'Getting your $codes ${codes == 1 ? 'code' : 'codes'} ready.',
       ),
       OfflineSetupPhase.downloading => (
         'Setting up offline codes',
@@ -679,11 +679,11 @@ class _OfflineSetupDialog extends ConsumerWidget {
       ),
       OfflineSetupPhase.saving => (
         'Setting up offline codes',
-        'Saving the whole set to this device in one go.',
+        'Saving your codes on this device.',
       ),
       OfflineSetupPhase.waiting => (
         'Setting up offline codes',
-        'The server asked us to slow down. Waiting a moment, then carrying on.',
+        'Still working. This can take a moment.',
       ),
       OfflineSetupPhase.on => (
         'Offline codes are ready',
