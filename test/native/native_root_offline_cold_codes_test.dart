@@ -3353,8 +3353,19 @@ void main() {
                   backgroundSuccessorRead || revokeSuccessorBinding;
               expect(rejectedSuccessorProofs, revokeSuccessorBinding ? 1 : 0);
               expect(freshCatalogReads, mustRemainOff ? 0 : greaterThan(0));
-              expect(t.widget<SwitchListTile>(tile).value, !mustRemainOff);
-              if (!mustRemainOff) {
+              if (mustRemainOff) {
+                // A held successor read leaves the pull in flight, so the row
+                // stays loading: it must never claim On, and an off switch is
+                // equally fine. What it may not do is read On.
+                final shown = find.byKey(const Key('offline-setting-toggle'));
+                expect(
+                  shown.evaluate().isEmpty ||
+                      t.widget<SwitchListTile>(shown).value == false,
+                  isTrue,
+                  reason: 'a background successor read never turns the row On',
+                );
+              } else {
+                expect(t.widget<SwitchListTile>(tile).value, isTrue);
                 expect(t.widget<SwitchListTile>(tile).onChanged, isNotNull);
               }
               expect(find.byTooltip('Back to settings'), findsOneWidget);

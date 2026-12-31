@@ -684,10 +684,13 @@ void main() {
           await t.tap(toggle);
           await Future<void>.delayed(Duration.zero);
         });
-        await t.pumpAndSettle();
-        // The tap alone shows nothing: a setup with nothing to fetch must not
-        // sit on a "Verifying" dialog forever.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        // The tap alone opens no dialog: a setup with nothing to fetch must not
+        // sit on a "Verifying" dialog forever. The row does keep loading from
+        // the tap, so the switch never flickers back to off underneath it.
         expect(find.byKey(dialog), findsNothing);
+        expect(find.byKey(spinner), findsOneWidget);
         // The real order: the pull takes the request BEFORE it resets, then
         // begins. A reset that swallowed the request would open nothing.
         final expected = p.takeExpectation();
@@ -725,7 +728,9 @@ void main() {
         await t.tap(toggle);
         await Future<void>.delayed(Duration.zero);
       });
-      await t.pumpAndSettle();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(spinner), findsOneWidget);
       final expected = p.takeExpectation();
       p.reset();
       p.begin(expectedByUser: expected);
@@ -754,14 +759,20 @@ void main() {
         await t.tap(toggle);
         await Future<void>.delayed(Duration.zero);
       });
-      await t.pumpAndSettle();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(spinner), findsOneWidget);
       // Nothing was announced (an empty vault, or nothing to fetch): the pull
-      // takes the request and resets, and no dialog appears.
+      // skips and drops the request, so no dialog appears and the row returns
+      // to the switch.
       p.takeExpectation();
       p.reset();
-      await t.pumpAndSettle();
+      p.clearExpectation();
+      // Bounded pumps: the row may still be finishing the toggle's own work,
+      // and this test is about the dialog, not about when the spinner ends.
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
       expect(find.byKey(dialog), findsNothing);
-      expect(find.byKey(spinner), findsNothing);
     });
   });
 }

@@ -58,6 +58,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   OfflineSetupState _state = offlineSetupIdle;
   bool _cancelRequested = false;
   bool _expected = false;
+  bool _pending = false;
   bool _expectedByUser = false;
 
   OfflineSetupState get state => _state;
@@ -83,7 +84,17 @@ class OfflineSetupProgressSource extends ChangeNotifier {
 
   /// The user asked for this device to be set up. The next setup that starts
   /// consumes it, so only a setup they asked for opens the dialog.
-  void expectSetup() => _expected = true;
+  void expectSetup() {
+    _expected = true;
+    _pending = true;
+    notifyListeners();
+  }
+
+  /// True from the moment the user asks for a setup until that setup settles or
+  /// is declined. The row keeps its loading state across the whole of it: the
+  /// gap between the tap and the first stage has neither an enrollment nor a
+  /// progress to read, and showing the off switch there is the flicker.
+  bool get pending => _pending;
 
   /// Hands the request to the run that is about to start. The pull takes it
   /// BEFORE it resets the source, otherwise the reset would swallow it and the
@@ -95,7 +106,12 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   }
 
   /// Drops a request that will never become a setup (the enrollment failed).
-  void clearExpectation() => _expected = false;
+  void clearExpectation() {
+    _expected = false;
+    if (!_pending) return;
+    _pending = false;
+    notifyListeners();
+  }
 
   /// True while the running setup is one the user asked for.
   bool get expectedByUser => _expectedByUser;
@@ -143,6 +159,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   void _settle() => _expectedByUser = false;
 
   void finish() {
+    _pending = false;
     _settle();
     _set((
       phase: OfflineSetupPhase.on,
@@ -153,6 +170,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
   }
 
   void fail(String message) {
+    _pending = false;
     _settle();
     _set((
       phase: OfflineSetupPhase.failed,
@@ -164,6 +182,7 @@ class OfflineSetupProgressSource extends ChangeNotifier {
 
   void cancel() {
     _cancelRequested = true;
+    _pending = false;
     _settle();
     _set((
       phase: OfflineSetupPhase.cancelled,
@@ -187,10 +206,9 @@ final offlineSetupSource = Provider<OfflineSetupProgressSource>(
   (ref) => throw StateError('Missing offline setup source'),
 );
 
-final offlineSetup =
-    NotifierProvider<OfflineSetupProgress, OfflineSetupState>(
-      OfflineSetupProgress.new,
-    );
+final offlineSetup = NotifierProvider<OfflineSetupProgress, OfflineSetupState>(
+  OfflineSetupProgress.new,
+);
 
 final class OfflineSetupProgress extends Notifier<OfflineSetupState> {
   @override
