@@ -242,7 +242,7 @@ Future<void> revealInSettings(
 /// needed: how many exist, how many can be tapped, and where the first one
 /// claims to be. The full tree dump is too long for the CI log, so this is the
 /// evidence that survives (#765).
-void dumpBackControls() {
+void dumpBackControls(WidgetTester t) {
   for (final tooltip in [
     'Back to settings',
     'Back to account and security',
@@ -266,6 +266,20 @@ void dumpBackControls() {
     debugPrint(
       'LOGOUT_QUALIFICATION "$tooltip": present=$present tappable=$tappable at $where',
     );
+    if (present > 0) {
+      final ro = all.evaluate().first.renderObject;
+      if (ro is RenderBox && ro.hasSize && ro.attached) {
+        final centre = ro.localToGlobal(ro.size.center(Offset.zero));
+        // What a tap at that point actually lands on: the app bar, a barrier,
+        // or the button itself.
+        final path = t.hitTestOnBinding(centre).path;
+        debugPrint(
+          'LOGOUT_QUALIFICATION   tap at (${centre.dx.toStringAsFixed(1)}, '
+          '${centre.dy.toStringAsFixed(1)}) hits: '
+          '${path.take(4).map((e) => e.target.runtimeType).join(' > ')}',
+        );
+      }
+    }
   }
 }
 
@@ -292,7 +306,7 @@ Future<void> tapBackControl(WidgetTester t, String tooltip) async {
   if (target == null) {
     // Leave evidence rather than another guess.
     debugPrint('LOGOUT_QUALIFICATION no tappable "$tooltip" control');
-    dumpBackControls();
+    dumpBackControls(t);
     fail('no tappable "$tooltip" control');
   }
   await t.tap(target);
@@ -323,7 +337,7 @@ Future<void> openSettings(WidgetTester t) async {
     debugPrint(
       'LOGOUT_QUALIFICATION settings hub footer unreachable after three back steps',
     );
-    dumpBackControls();
+    dumpBackControls(t);
   }
   await revealInSettings(t, signOut);
 }
