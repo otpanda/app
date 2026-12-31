@@ -369,10 +369,10 @@ final class SeedSyncCoordinator {
     required this._current,
     void Function(SeedSyncStage stage, int? codes)? onStage,
     Future<void> Function(Duration)? wait,
-    void Function(String)? diagnostic,
+    void Function(String)? onDiagnostic,
   }) : _stage = onStage,
        _wait = wait ?? Future<void>.delayed,
-       _diagnostic = diagnostic;
+       _diagnostic = onDiagnostic;
   final SeedSyncPullApi _api;
   final SeedSyncNative _native;
   final NativeSeedCustody _custody;

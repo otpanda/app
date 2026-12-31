@@ -2138,7 +2138,7 @@ class _BootState extends State<_Boot> with WidgetsBindingObserver {
       native: SeedSyncNativeAdapter(seedNative),
       custody: AndroidSeedCustody(),
       onStage: _setupStage,
-      diagnostic: widget.fixtureSeedPasskey == null
+      onDiagnostic: widget.fixtureSeedPasskey == null
           ? null
           : (step) => debugPrint('LOGOUT_FIXTURE $step'),
       // Cancel is the user's stop: the run's own between-steps check sees it

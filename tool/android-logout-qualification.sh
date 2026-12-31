@@ -107,7 +107,11 @@ for phase in "${phases[@]}"; do
     echo 'Flutter uninstalled a previously installed fixture; result rejected'; exit 1
   fi
   grep -q "LOGOUT_FIXTURE launch isolation verified: $phase" "$OUT/harness.log"
-  grep -q "LOGOUT_FIXTURE finish isolation verified: $phase" "$OUT/harness.log"
+  # 'fresh' is a first phase that ends inside the app: it signs in and sets up,
+  # and never hands the process over, so it has a launch witness and no finish.
+  if [[ "$phase" != fresh ]]; then
+    grep -q "LOGOUT_FIXTURE finish isolation verified: $phase" "$OUT/harness.log"
+  fi
   grep -q "LOGOUT_QUALIFICATION $phase complete" "$OUT/$phase.log"
   if [[ "$phase" == restart && "$interrupted" == true ]]; then
     grep -q 'LOGOUT_QUALIFICATION fresh grant confirmed, successor admission deliberately held' "$OUT/$phase.log"
