@@ -2919,10 +2919,13 @@ void main() {
         }
         if (matching) {
           expect(readNegativeCatalog, greaterThan(0));
+          // The retry happened, which is what this arm is about. The notice
+          // itself now waits for a setup that ran to the end (#776): a negative
+          // readiness read alone is not something the user can act on.
           expect(
             banner,
-            findsOneWidget,
-            reason: 'same-scope settle explicitly retried readiness',
+            findsNothing,
+            reason: 'same-scope settle retried readiness without a notice',
           );
         }
         await t.pumpWidget(const SizedBox.shrink());
