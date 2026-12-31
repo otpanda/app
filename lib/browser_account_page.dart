@@ -1091,6 +1091,19 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
         });
         return null;
       }
+      // Only a setup that ran to the end and still left this device without
+      // readable codes is a problem the user can act on. Anything else - no
+      // setup yet, offline codes deliberately off, a repair still to come - is
+      // ours to fix quietly, and a message there would be a claim he cannot do
+      // anything about.
+      // With a setup source the app repairs this itself, so the message waits
+      // for a setup that ran to the end and still left the set unreadable.
+      // Without one there is nothing automatic to wait for, and the user is the
+      // only one who can act.
+      if (widget.offlineSetupProgress != null &&
+          setup.phase != OfflineSetupPhase.on) {
+        return null;
+      }
       return const Padding(
         padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: OtpNotice(

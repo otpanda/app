@@ -127,12 +127,38 @@ void main() {
           ]
         : [];
 
-  testWidgets('not ready: one clear card, codes still render online', (
+  testWidgets('a completed setup that still left codes unreadable says so', (
     t,
   ) async {
     final b = online();
-    await pump(t, b, readiness: (_) async => false);
+    final progress = OfflineSetupProgressSource();
+    addTearDown(progress.dispose);
+    // A setup ran to the end; the device still cannot generate every code.
+    progress.begin(expectedByUser: false);
+    progress.finish();
+    await pump(t, b, readiness: (_) async => false, progress: progress);
     expect(find.byKey(card), findsOneWidget);
+    expect(find.text('123 456'), findsOneWidget);
+  });
+
+  testWidgets('no setup has run yet: no not-ready card to act on', (t) async {
+    final b = online();
+    final progress = OfflineSetupProgressSource();
+    addTearDown(progress.dispose);
+    var pulls = 0;
+    await pump(
+      t,
+      b,
+      readiness: (_) async => false,
+      progress: progress,
+      requestPull: () => pulls++,
+    );
+    expect(
+      pulls,
+      1,
+      reason: 'the page asks for a repair rather than telling the user',
+    );
+    expect(find.byKey(card), findsNothing);
     expect(find.text('123 456'), findsOneWidget);
   });
 
