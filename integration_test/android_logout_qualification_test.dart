@@ -238,16 +238,32 @@ Future<void> revealInSettings(
 /// Taps an app-bar back control by its tooltip. The tooltip's own render box is
 /// a proxy, and a tap at its centre lands on the app bar behind it (hit-test
 /// warning in CI), so tap the button that carries it, or the arrow icon.
+/// The back control the user can actually tap right now. A background route
+/// keeps its widgets, so `find.byTooltip` can match an app bar that is not on
+/// top: tapping that one lands on the app bar behind it and does nothing, which
+/// is how the Settings hub became unreachable (#765).
+Finder? tappableBackControl(String tooltip) {
+  final tip = find.byTooltip(tooltip).hitTestable();
+  if (tip.evaluate().isEmpty) return null;
+  final button = find
+      .ancestor(of: tip.first, matching: find.byType(IconButton))
+      .hitTestable();
+  return button.evaluate().isNotEmpty ? button.first : tip.first;
+}
+
 Future<void> tapBackControl(WidgetTester t, String tooltip) async {
-  final tip = find.byTooltip(tooltip);
-  await visible(t, tip);
-  final button = find.ancestor(
-    of: tip.first,
-    matching: find.byType(IconButton),
-  );
-  final target = button.evaluate().isNotEmpty
-      ? button.first
-      : find.byIcon(Icons.arrow_back).first;
+  await visible(t, find.byTooltip(tooltip));
+  final target =
+      tappableBackControl(tooltip) ??
+      (find.byIcon(Icons.arrow_back).hitTestable().evaluate().isNotEmpty
+          ? find.byIcon(Icons.arrow_back).hitTestable().first
+          : null);
+  if (target == null) {
+    // Leave evidence rather than another guess.
+    debugPrint('LOGOUT_QUALIFICATION no tappable "$tooltip" control');
+    debugDumpApp();
+    fail('no tappable "$tooltip" control');
+  }
   await t.tap(target);
   await t.pump(const Duration(milliseconds: 400));
 }
@@ -263,21 +279,20 @@ Future<void> openSettings(WidgetTester t) async {
   // security" from the passkeys page): the system back button pops the whole
   // Settings route, because the hub's route is parent controlled (#765).
   for (var step = 0; step < 3 && signOut.evaluate().isEmpty; step++) {
-    final toSettings = find.byTooltip('Back to settings');
-    final toAccount = find.byTooltip('Back to account and security');
-    final tooltip = toSettings.evaluate().isNotEmpty ? toSettings : toAccount;
-    // Tap the button, not the tooltip: the tooltip's own render box is a proxy
-    // and a tap at its centre lands on the app bar instead (hit-test warning in
-    // CI). The arrow icon is the same control.
-    final button = tooltip.evaluate().isEmpty
-        ? find.byIcon(Icons.arrow_back)
-        : find.ancestor(of: tooltip.first, matching: find.byType(IconButton));
-    final target = button.evaluate().isNotEmpty
-        ? button.first
-        : find.byIcon(Icons.arrow_back).first;
-    if (target.evaluate().isEmpty) break;
+    // Tap the control on the route that is on top, not a leftover one from a
+    // background route: the app's own control is the only way back to the hub.
+    final target =
+        tappableBackControl('Back to settings') ??
+        tappableBackControl('Back to account and security');
+    if (target == null) break;
     await t.tap(target);
     await t.pump(const Duration(milliseconds: 600));
+  }
+  if (signOut.evaluate().isEmpty) {
+    debugPrint(
+      'LOGOUT_QUALIFICATION settings hub footer unreachable after three back steps',
+    );
+    debugDumpApp();
   }
   await revealInSettings(t, signOut);
 }
