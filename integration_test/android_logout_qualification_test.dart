@@ -240,21 +240,20 @@ Future<void> openSettings(WidgetTester t) async {
   await visible(t, settings);
   await t.tap(settings);
   final signOut = find.byKey(const Key('browser-sign-out'));
-  // Sign-out is the hub's own footer. Settings can reopen on the category page
-  // it was last left on, which has no footer, so step back to the hub once.
-  try {
-    await revealInSettings(t, signOut, timeout: const Duration(seconds: 20));
-  } on TestFailure {
-    final back = find.byType(BackButton);
-    if (back.evaluate().isNotEmpty) {
-      await t.tap(back.first);
-      await t.pump(const Duration(milliseconds: 500));
-    } else {
-      await t.pageBack();
-      await t.pump(const Duration(milliseconds: 500));
-    }
-    await revealInSettings(t, signOut);
+  // Sign-out is the hub's own footer. Settings reopens on the category it was
+  // last left on, and that page has no footer, so walk back to the hub root.
+  // Use the app's own control ("Back to settings", or "Back to account and
+  // security" from the passkeys page): the system back button pops the whole
+  // Settings route, because the hub's route is parent controlled (#765).
+  for (var step = 0; step < 3 && signOut.evaluate().isEmpty; step++) {
+    final toSettings = find.byTooltip('Back to settings');
+    final toAccount = find.byTooltip('Back to account and security');
+    final control = toSettings.evaluate().isNotEmpty ? toSettings : toAccount;
+    if (control.evaluate().isEmpty) break;
+    await t.tap(control.first);
+    await t.pump(const Duration(milliseconds: 600));
   }
+  await revealInSettings(t, signOut);
 }
 
 Future<void> openOfflineSwitch(WidgetTester t) async {
