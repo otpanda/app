@@ -235,6 +235,20 @@ Future<void> revealInSettings(
   fail('Never observed $target');
 }
 
+/// Taps an app-bar back control by its tooltip. The tooltip's own render box is
+/// a proxy, and a tap at its centre lands on the app bar behind it (hit-test
+/// warning in CI), so tap the button that carries it, or the arrow icon.
+Future<void> tapBackControl(WidgetTester t, String tooltip) async {
+  final tip = find.byTooltip(tooltip);
+  await visible(t, tip);
+  final button = find.ancestor(of: tip.first, matching: find.byType(IconButton));
+  final target = button.evaluate().isNotEmpty
+      ? button.first
+      : find.byIcon(Icons.arrow_back).first;
+  await t.tap(target);
+  await t.pump(const Duration(milliseconds: 400));
+}
+
 Future<void> openSettings(WidgetTester t) async {
   final settings = find.byTooltip('Account & security');
   await visible(t, settings);
@@ -248,9 +262,18 @@ Future<void> openSettings(WidgetTester t) async {
   for (var step = 0; step < 3 && signOut.evaluate().isEmpty; step++) {
     final toSettings = find.byTooltip('Back to settings');
     final toAccount = find.byTooltip('Back to account and security');
-    final control = toSettings.evaluate().isNotEmpty ? toSettings : toAccount;
-    if (control.evaluate().isEmpty) break;
-    await t.tap(control.first);
+    final tooltip = toSettings.evaluate().isNotEmpty ? toSettings : toAccount;
+    // Tap the button, not the tooltip: the tooltip's own render box is a proxy
+    // and a tap at its centre lands on the app bar instead (hit-test warning in
+    // CI). The arrow icon is the same control.
+    final button = tooltip.evaluate().isEmpty
+        ? find.byIcon(Icons.arrow_back)
+        : find.ancestor(of: tooltip.first, matching: find.byType(IconButton));
+    final target = button.evaluate().isNotEmpty
+        ? button.first
+        : find.byIcon(Icons.arrow_back).first;
+    if (target.evaluate().isEmpty) break;
+    await t.tap(target);
     await t.pump(const Duration(milliseconds: 600));
   }
   await revealInSettings(t, signOut);
@@ -289,12 +312,8 @@ Future<void> checkSuccessorOffline(
   NativeWorkspaceScope fresh,
   AndroidSeedCustody custody,
 ) async {
-  final accountBack = find.byTooltip('Back to settings');
-  await visible(t, accountBack);
-  await t.tap(accountBack);
-  final codesBack = find.byTooltip('Back to codes');
-  await visible(t, codesBack);
-  await t.tap(codesBack);
+  await tapBackControl(t, 'Back to settings');
+  await tapBackControl(t, 'Back to codes');
   final label = find.text('Fictional authenticator');
   await visible(t, label);
   expect(label, findsOneWidget);
