@@ -35,7 +35,37 @@ done
 adb exec-out screencap -p > "$OUT/screen.png"
 adb logcat -d > "$OUT/logcat.txt" || true
 adb shell pidof "$PKG" > "$OUT/pid.txt" || true
-if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then echo "crash in logcat"; grep -n -A12 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -40; exit 1; fi
+# Fail on a crash in THIS app only. The emulator image's own system apps crash
+# on boot (Android System Intelligence did, before the app was even launched),
+# and failing on any process's crash makes the gate look flaky when nothing of
+# ours went wrong. Each block names its process on the "Process: <pkg>, PID:" line.
+set +e
+python3 - "$OUT/logcat.txt" "$PKG" > "$OUT/crashes.txt" 2>&1 <<'PYCRASH'
+import sys
+path, pkg = sys.argv[1], sys.argv[2]
+lines = open(path, errors="replace").read().splitlines()
+def package_at(i):
+    for j in range(i, min(i + 6, len(lines))):
+        if "Process: " in lines[j]:
+            return lines[j].split("Process: ", 1)[1].split(",")[0].strip()
+    return None
+ours = False
+for i, line in enumerate(lines):
+    if "FATAL EXCEPTION" not in line:
+        continue
+    who = package_at(i)
+    if who == pkg:
+        ours = True
+        print("crash in %s:" % pkg)
+        print("\n".join(lines[i:i + 14]))
+    else:
+        print("ignoring a crash in %s, not %s" % (who or "an unnamed process", pkg))
+sys.exit(1 if ours else 0)
+PYCRASH
+crash_status=$?
+set -e
+cat "$OUT/crashes.txt"
+[ "$crash_status" = 0 ] || { echo "crash in the app's logcat"; exit 1; }
 [ -s "$OUT/pid.txt" ] || { echo "app process not running"; exit 1; }
 [ "$ok" = 1 ] || { echo "signed-out screen text not found in UI dump"; exit 1; }
 echo "smoke ok"
