@@ -585,9 +585,7 @@ void main() {
           rethrow;
         }
       }, 'exact live native workspace session binding');
-      final back = find.byTooltip('Back to settings');
-      await visible(t, back);
-      await t.tap(back);
+      await tapBackControl(t, 'Back to settings');
       final signOut = find.byKey(const Key('browser-sign-out'));
       await revealInSettings(t, signOut);
       await until(t, () async {
