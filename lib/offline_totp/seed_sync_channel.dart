@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Every failure is non-purging. In particular, a transport timeout means the
@@ -189,9 +190,17 @@ final class SeedSyncChannel {
             ? SeedSyncFailureKind.unknownOutcome
             : SeedSyncFailureKind.unavailable,
       );
-    } on MissingPluginException {
+    } on MissingPluginException catch (e) {
+      debugPrint(
+        'otpanda: seed channel $method has no native handler: ${e.message ?? ''}',
+      );
       throw const SeedSyncFailure(SeedSyncFailureKind.unavailable);
     } on PlatformException catch (e) {
+      // The kind alone hides which native call refused and why, and every one of
+      // these refusals is silent from outside. Name the platform code.
+      debugPrint(
+        'otpanda: seed channel $method refused: ${e.code} ${e.message ?? ''}',
+      );
       final kind =
           _errors[e.code] ??
           (e.code.startsWith('WIRE_')
@@ -202,7 +211,8 @@ final class SeedSyncChannel {
               ? SeedSyncFailureKind.unknownOutcome
               : SeedSyncFailureKind.unavailable);
       throw SeedSyncFailure(kind);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('otpanda: seed channel $method threw ${e.runtimeType}: $e');
       throw SeedSyncFailure(
         mutation
             ? SeedSyncFailureKind.unknownOutcome
@@ -850,12 +860,15 @@ final class SeedSyncChannel {
       _number(revision);
       _number(generation);
       if (revision < 1) _input();
-      final m = _map(await _call('syncBatchCommit', {
-        'owner': owner,
-        'epoch': epoch,
-        'revision': revision,
-        'generation': generation,
-      }, mutation: true), {'published'});
+      final m = _map(
+        await _call('syncBatchCommit', {
+          'owner': owner,
+          'epoch': epoch,
+          'revision': revision,
+          'generation': generation,
+        }, mutation: true),
+        {'published'},
+      );
       final published = m['published'];
       if (published is! int || published < 0) _bad();
       return published;
@@ -867,9 +880,10 @@ final class SeedSyncChannel {
   Future<void> discardStage(String owner) async {
     return _mutation(() async {
       _owner(owner);
-      final m = _map(await _call('syncStageDiscard', {
-        'owner': owner,
-      }, mutation: true), {'discarded'});
+      final m = _map(
+        await _call('syncStageDiscard', {'owner': owner}, mutation: true),
+        {'discarded'},
+      );
       if (m['discarded'] is! bool) _bad();
     });
   }

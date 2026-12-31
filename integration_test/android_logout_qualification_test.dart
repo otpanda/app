@@ -148,6 +148,23 @@ Future<String> signInFixture() async {
   }
 }
 
+/// The switch the row shows while nothing is running. While a setup runs the
+/// row swaps it for a spinner and drops the key, so a missing switch means
+/// "not settled yet", never a failure: reading it directly threw "No element"
+/// in CI the moment the row went busy.
+bool? toggleReadsOn(WidgetTester t) {
+  final found = find.byKey(const Key('offline-setting-toggle'));
+  if (found.evaluate().isEmpty) return null;
+  return t.widget<SwitchListTile>(found).value;
+}
+
+/// True once the row shows an interactive switch again.
+bool? toggleIsInteractive(WidgetTester t) {
+  final found = find.byKey(const Key('offline-setting-toggle'));
+  if (found.evaluate().isEmpty) return null;
+  return t.widget<SwitchListTile>(found).onChanged != null ? true : null;
+}
+
 Future<T> until<T>(
   WidgetTester t,
   Future<T?> Function() poll,
@@ -510,8 +527,7 @@ void main() {
       await openOfflineSwitch(t);
       await until(
         t,
-        () async =>
-            t.widget<SwitchListTile>(toggle).onChanged != null ? true : null,
+        () async => toggleIsInteractive(t),
         'enabled initial setup',
       );
       if (!t.widget<SwitchListTile>(toggle).value) await t.tap(toggle);
@@ -689,7 +705,7 @@ void main() {
       await openOfflineSwitch(t);
       await until(
         t,
-        () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+        () async => toggleReadsOn(t) == true ? true : null,
         'toggle reads on',
       );
       await appEvidence(t, 'fresh-toggle-on');
@@ -701,17 +717,19 @@ void main() {
       await t.tap(confirmOff);
       await until(
         t,
-        () async =>
-            t.widget<SwitchListTile>(toggle).value == false ? true : null,
+        () async => toggleReadsOn(t) == false ? true : null,
         'toggle turns off',
       );
       await appEvidence(t, 'fresh-toggle-off');
+      // The disable's own work still holds the row: wait for it to hand the
+      // switch back before tapping, or the tap lands on a row that ignores it.
+      await until(t, () async => toggleIsInteractive(t), 'row ready to enable');
       await t.tap(toggle);
       // Manual enable keeps the live passkey check he asked to keep, then runs a
       // full setup again, so this leg is slower than the automatic one.
       await until(
         t,
-        () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+        () async => toggleReadsOn(t) == true ? true : null,
         'toggle turns back on',
         timeout: const Duration(seconds: 120),
       );
@@ -885,7 +903,7 @@ void main() {
       try {
         await until(
           t,
-          () async => t.widget<SwitchListTile>(toggle).value ? true : null,
+          () async => toggleReadsOn(t) == true ? true : null,
           'same open successor Settings switch turns on',
         );
       } catch (_) {
