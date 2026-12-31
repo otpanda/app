@@ -34,11 +34,12 @@ Cancel stops it.
 
 | Phase | Title and body | Proven by |
 | --- | --- | --- |
-| Opened, before any stage | "Setting up offline codes", "Verifying this device and its offline key." | `native_offline_setting_test.dart` (the dialog opens on the tap itself) |
+| Opened, before any stage, and verifying | "Setting up offline codes", "Verifying this device and its offline key." | `native_offline_setting_test.dart` (the dialog opens on the tap itself) |
 | Declined before it starts | Nothing: the dialog closes itself, because no setup will run | `native_offline_setting_test.dart` (a setup that never announced leaves no dialog behind) |
-| Verifying / listing | "Setting up offline codes", then "The server listed N codes." | `native_offline_setting_test.dart` |
-| Downloading | "Downloaded N of M codes." | same |
-| Saving / waiting | "Saving the whole set to this device in one go." / "The server asked us to slow down." | same |
+| Listing | "Setting up offline codes", "Getting your N codes ready." | same |
+| Downloading | "Setting up offline codes", "Downloaded N of M codes." | same |
+| Saving | "Setting up offline codes", "Saving your codes on this device." | same |
+| Waiting | "Setting up offline codes", "Still working. This can take a moment." | same |
 | Ready | "Offline codes are ready", "This device can now generate its codes without a connection." | same |
 | Failed | "Offline setup did not finish", with the reason and "Try again when connected." | same |
 | Cancelled | "Setup cancelled", "Nothing was saved on this device." | same |
