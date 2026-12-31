@@ -320,7 +320,16 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     final progress = config.setupProgress;
     if (progress == null || !mounted) return;
     if (!progress.running) {
+      // A request that was declined never became a setup: close the dialog it
+      // opened rather than leave it on a phase that will not move. A setup that
+      // did run leaves its outcome (ready, failed, cancelled) on screen.
+      final declined =
+          _setupDialogOpen &&
+          !progress.pending &&
+          (progress.state.phase == OfflineSetupPhase.idle ||
+              progress.state.phase == OfflineSetupPhase.verifying);
       _setupDialogOpen = false;
+      if (declined) Navigator.of(context).maybePop();
       return;
     }
     if (!progress.expectedByUser || _setupDialogOpen) return;
@@ -361,11 +370,20 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
     final enrollment = config.enrollment;
     final owner = enrollment.owner;
     final row = _rowProvider;
-    // The dialog follows the shared progress and opens on the first stage, so
-    // a setup with nothing to fetch never shows one. Closing it leaves the
+    // Open the dialog on the request itself. Waiting for the pull to announce
+    // its first stage left a tap with no dialog whenever the pull never ran:
+    // a refusal that is silent from outside (an enrollment still settling) or a
+    // pull that found its work already done. That is the "sometimes it doesn't
+    // show" report. The dialog reads the shared progress, so it still says what
+    // the setup is doing and settles on its outcome. Closing it leaves the
     // setup running; only Cancel stops it.
     config.setupProgress?.expectSetup();
     _armPendingGuard();
+    final requested = config.setupProgress;
+    if (requested != null && !_setupDialogOpen) {
+      _setupDialogOpen = true;
+      unawaited(_openSetupDialog());
+    }
     setState(() => _enabling = true);
     try {
       await ref.read(row.notifier).toggle(() async {
