@@ -40,9 +40,14 @@ const seedSyncPullBodyOptional = <String, Set<String>>{
   'snapshot-finish': {'after'},
 };
 
-/// Rows one snapshot page carries (the server's SNAPSHOT_CAP) and the tombstone
-/// list bound. A page is a paging detail: a client reads as many as it needs.
-const seedSyncSnapshotCap = 100;
+/// Rows one snapshot page carries (the server's SNAPSHOT_CAP in
+/// `otpanda/api` `src/seed-sync.js`, which reads LIMIT SNAPSHOT_CAP + 1 rows and
+/// sends up to SNAPSHOT_CAP of them) and the tombstone list bound. A page is a
+/// paging detail: a client reads as many as it needs, so this only refuses a
+/// reply the server could not have produced. It used to say 100 while the
+/// server's cap is 1000, which refused any page holding more than 100 rows: an
+/// account with more than 100 codes could never be set up offline.
+const seedSyncSnapshotCap = 1000;
 const seedSyncTombstoneLimit = 200;
 
 /// Per-op request body caps, matching the route's own. A batch names every entry
@@ -308,9 +313,7 @@ final class SeedSyncHttp implements SeedSyncPullApi {
             SeedSyncSignedState.generationChanged,
           );
         case 'snapshot-moved':
-          throw const SeedSyncPullException(
-            SeedSyncPullFailure.snapshotMoved,
-          );
+          throw const SeedSyncPullException(SeedSyncPullFailure.snapshotMoved);
       }
     }
     _down();
