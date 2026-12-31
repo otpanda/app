@@ -962,8 +962,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     // A queue that cannot be read back is not a dropped change: the records are
     // still on this device and every pass retries them (app#719).
     messageIsError = true;
-    message =
-        'Some changes made offline have not been sent yet: this device could not read its offline queue. Nothing was dropped, and the app will keep trying.';
+    message = 'Some changes made offline have not been sent yet: this device could not read its offline queue. Nothing was dropped, and the app will keep trying.';
   }
 
   void _organizationRollbacksChanged() {
@@ -1025,14 +1024,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       final text = switch (setup.phase) {
         OfflineSetupPhase.verifying =>
           'Setting up offline codes on this device.',
-        OfflineSetupPhase.listing => codes == null
-            ? 'The server listed your codes.'
-            : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
-        OfflineSetupPhase.downloading => total == null
-            ? 'Downloading your codes.'
-            : 'Downloaded $codes of $total ${total == 1 ? 'code' : 'codes'}.',
-        OfflineSetupPhase.waiting =>
-          'The server asked us to slow down. Waiting a moment, then carrying on.',
+        OfflineSetupPhase.listing =>
+          codes == null
+              ? 'The server listed your codes.'
+              : 'The server listed $codes ${codes == 1 ? 'code' : 'codes'}.',
+        OfflineSetupPhase.downloading =>
+          total == null
+              ? 'Downloading your codes.'
+              : 'Downloaded $codes of $total ${total == 1 ? 'code' : 'codes'}.',
+        OfflineSetupPhase.waiting => 'The server asked us to slow down. Waiting a moment, then carrying on.',
         _ => 'Saving the whole set to this device in one go.',
       };
       return Padding(
@@ -1052,6 +1052,30 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
               semanticsLabel: 'Offline setup progress',
             ),
           ],
+        ),
+      );
+    }
+    // A setup that failed says why, where the progress was, with a way to try
+    // again: the row alone would just return to off and say nothing.
+    if (setup.phase == OfflineSetupPhase.failed &&
+        _offlineCodesDefinitelyNotReady) {
+      final request = widget.requestOfflinePull;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: OtpNotice(
+          key: const Key('offline-setup-failed'),
+          severity: OtpNoticeSeverity.warning,
+          message:
+              setup.message ??
+              'Offline setup did not finish. Try again when connected.',
+          dismiss: OtpNoticeDismiss.manual,
+          actionLabel: request == null ? null : 'Try again',
+          onAction: request == null
+              ? null
+              : () {
+                  _offlinePullRequested = true;
+                  request();
+                },
         ),
       );
     }
@@ -3892,9 +3916,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
                         bridge: bridge as EntryBinBridge,
                         // A restore is confirmed by the server: read now, past the
                         // refresh window, and make the return from Settings read.
-                        onRestored: () => workspace.refreshAfterMutation(
-                          confirmed: true,
-                        ),
+                        onRestored: () =>
+                            workspace.refreshAfterMutation(confirmed: true),
                         tickInterval: const Duration(minutes: 1),
                       ),
                     SettingsCategory.about: const AboutPage(),
