@@ -216,7 +216,9 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
   /// True from the moment the user taps the switch until the toggle's own work
   /// returns. It covers the gap before the enrollment reports itself busy, so
   /// the switch never falls back to "off" between the tap and the setup.
-  bool _enabling = false;
+  bool get _enabling => ref.read(offlineRowEnabling);
+  void _setEnabling(bool value) =>
+      ref.read(offlineRowEnabling.notifier).set(value);
 
   /// A request that nothing ever serves must not leave the row loading: if no
   /// setup is running five seconds after the tap, the row goes back to the
@@ -384,7 +386,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       _setupDialogOpen = true;
       unawaited(_openSetupDialog());
     }
-    setState(() => _enabling = true);
+    _setEnabling(true);
     try {
       await ref.read(row.notifier).toggle(() async {
         await enrollment.setUp();
@@ -411,7 +413,7 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
       // The toggle's own work is over. From here the enrollment and the setup
       // progress report the row's state, so a setup that will not run stops
       // holding it loading instead of spinning forever.
-      if (mounted) setState(() => _enabling = false);
+      if (mounted) _setEnabling(false);
     }
   }
 
@@ -528,11 +530,13 @@ class _NativeOfflineSettingState extends ConsumerState<_NativeOfflineView> {
         setupPhase == OfflineSetupPhase.on &&
         checked.value?.ready != true &&
         !_readGuardExpired;
+    // Watched, not read: the row must rebuild when the toggle starts and ends.
+    final enabling = ref.watch(offlineRowEnabling);
     final busy =
         enrollment.busy ||
         setupRunning ||
         readPending ||
-        _enabling ||
+        enabling ||
         setupPending ||
         settling;
     final on =
@@ -777,5 +781,22 @@ class _OfflineSetupDialog extends ConsumerWidget {
           ),
       ],
     );
+  }
+}
+
+/// Whether this row is turning offline codes on right now. It holds the row
+/// loading from the tap until the switch reads on, and it was the widget's own
+/// field, so nothing else could see it (app#669).
+final offlineRowEnabling = NotifierProvider<OfflineRowEnabling, bool>(
+  OfflineRowEnabling.new,
+);
+
+class OfflineRowEnabling extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool value) {
+    if (state == value) return;
+    state = value;
   }
 }
