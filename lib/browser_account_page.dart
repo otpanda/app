@@ -479,6 +479,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   // Native owner or share scope can change during an ancestor's build. The
   // host reads these snapshots synchronously and schedules repaint without
   // making the Settings Consumer depend on a mid-build provider update.
+  /// True once the page's provider container is gone. Late callbacks still
+  /// arrive after dispose and must not read it.
+  bool _scopeClosed = false;
   late final _scopeProviders = ProviderContainer(
     overrides: [
       accountIdentityPresentation.overrideWith(
@@ -738,8 +741,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   var organization = OrganizationStore();
   AccountOrganizationView get _organizationView =>
       _scopeProviders.read(accountOrganization);
-  bool get organizationReady => _scopeProviders.read(organizationFrame).ready;
-  bool get organizationBusy => _scopeProviders.read(organizationFrame).busy;
+  bool get organizationReady =>
+      !_scopeClosed && _scopeProviders.read(organizationFrame).ready;
+  bool get organizationBusy =>
+      !_scopeClosed && _scopeProviders.read(organizationFrame).busy;
   void _updateOrganizationFrame({
     bool? ready,
     bool? busy,
@@ -2895,11 +2900,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
     disposingOrganization = true;
     clearOrganization();
     _settingsProviders.dispose();
+    // Stop the lifecycle observer before the container goes: a lock or resume
+    // callback can arrive after dispose, and it reads the container.
+    _scopeClosed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _scopeProviders.dispose();
     tileDisplay.dispose();
     tagDialogEpoch.dispose();
     store.clear();
-    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
