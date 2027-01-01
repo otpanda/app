@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'account_security/host_presentation.dart';
+import 'account_security/offline_readiness_frame.dart';
 import 'account_security/organization_frame.dart';
 import 'account_security/listenable_projection.dart';
 import 'account_security/settings_presentation.dart';
@@ -997,8 +998,14 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       _settingsProviders.read(accountOfflineReadiness.notifier);
   bool? get _offlineReady => _offlineReadiness.ready;
   String? get _offlineReadyOwner => _offlineReadiness.owner;
-  int _offlineReadyEpoch = 0;
-  bool _offlineReadyBusy = false;
+  int get _offlineReadyEpoch =>
+      _scopeProviders.read(offlineReadinessFrame).epoch;
+  int _bumpOfflineReadyEpoch() =>
+      _scopeProviders.read(offlineReadinessFrame.notifier).bump();
+  bool get _offlineReadyBusy =>
+      _scopeProviders.read(offlineReadinessFrame).busy;
+  set _offlineReadyBusy(bool value) =>
+      _scopeProviders.read(offlineReadinessFrame.notifier).busy(value);
   bool _offlineReadinessForeground = true;
 
   /// One automatic setup request per mount; a setup that finds nothing to do
@@ -1127,7 +1134,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       });
       return;
     }
-    _offlineReadyEpoch++;
+    _bumpOfflineReadyEpoch();
     if (_offlineReady == false) {
       _offlineReadinessState.clear();
     }
