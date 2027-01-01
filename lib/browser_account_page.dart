@@ -1117,6 +1117,16 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   void _offlineReadinessChanged() {
     if (!mounted) return;
+    // The workspace controller notifies synchronously, sometimes during a
+    // build. This work only starts a background readiness read, so it waits for
+    // the frame to be built; the row's own update stays where it is (app#669).
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _offlineReadinessChanged();
+      });
+      return;
+    }
     _offlineReadyEpoch++;
     if (_offlineReady == false) {
       _offlineReadinessState.clear();
