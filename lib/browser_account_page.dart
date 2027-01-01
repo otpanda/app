@@ -631,9 +631,15 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       widget.reconciledOrganization?.addListener(_acceptReconciledOrganization);
     }
     if (old.sharingIdentity != widget.sharingIdentity) {
-      retireOrganizationScope();
-      final epoch = organizationEpoch;
+      // Retiring a scope resets the organization frame, and a widget life-cycle
+      // may not write provider state, so the retirement runs once this frame is
+      // built. Nothing renders the old scope in between: the identity the frame
+      // shows is retired at the same moment, and the new read starts here.
+      final priorEpoch = organizationEpoch;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || organizationEpoch != priorEpoch) return;
+        retireOrganizationScope();
+        final epoch = organizationEpoch;
         if (!mounted || epoch != organizationEpoch) return;
         _updateCachedOrganization();
         if (!organizationReady) unawaited(loadOrganizationSection());
