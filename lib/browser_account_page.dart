@@ -741,8 +741,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   var organization = OrganizationStore();
   AccountOrganizationView get _organizationView =>
       _scopeProviders.read(accountOrganization);
-  bool get organizationReady => _scopeProviders.read(organizationFrame).ready;
-  bool get organizationBusy => _scopeProviders.read(organizationFrame).busy;
+  bool get organizationReady =>
+      !_scopeClosed && _scopeProviders.read(organizationFrame).ready;
+  bool get organizationBusy =>
+      !_scopeClosed && _scopeProviders.read(organizationFrame).busy;
   void _updateOrganizationFrame({
     bool? ready,
     bool? busy,
