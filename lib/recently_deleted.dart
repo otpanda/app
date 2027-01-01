@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'otp_notice.dart';
 
 /// An entry waiting in Recently deleted.
@@ -87,6 +89,116 @@ String remainingText(DateTime expiresAt, DateTime now) {
   return hours == 1 ? '1 hour left' : '$hours hours left';
 }
 
+/// The bridge this page reads and restores through. The page overrides it with
+/// the one its caller supplies, so nothing below reaches for a global.
+final entryBinBridgeProvider = Provider<EntryBinBridge>(
+  (ref) => throw StateError('Missing entry bin bridge'),
+);
+
+/// Everything the page renders. Riverpod owns it, so a rebuild of the page's
+/// parent can neither restart nor duplicate the screen's state (app#669).
+@immutable
+class RecentlyDeletedState {
+  const RecentlyDeletedState({
+    this.entries,
+    this.loading = true,
+    this.loadError,
+    this.busyId,
+    this.restoreError,
+    this.serverUnavailable = false,
+  });
+
+  final List<DeletedEntry>? entries;
+  final bool loading;
+  final String? loadError;
+  final String? busyId;
+  final String? restoreError;
+
+  /// The server's bin could not be read on the last load. The rows shown are
+  /// then what this device knows, not what the server holds.
+  final bool serverUnavailable;
+}
+
+final recentlyDeletedProvider =
+    NotifierProvider<RecentlyDeletedController, RecentlyDeletedState>(
+      RecentlyDeletedController.new,
+    );
+
+class RecentlyDeletedController extends Notifier<RecentlyDeletedState> {
+  @override
+  RecentlyDeletedState build() {
+    // The page shows its loading state from the first frame, then reads once.
+    Future<void>.microtask(load);
+    return const RecentlyDeletedState();
+  }
+
+  Future<void> load() async {
+    state = RecentlyDeletedState(entries: state.entries, loading: true);
+    try {
+      final result = await ref
+          .read(entryBinBridgeProvider)
+          .fetchDeletedEntries();
+      state = RecentlyDeletedState(
+        entries: result.rows,
+        loading: false,
+        serverUnavailable: result.serverUnavailable,
+      );
+    } catch (_) {
+      // A failed read is not an empty bin: saying "nothing is waiting" when the
+      // read failed would tell him an entry is gone when it is not.
+      state = const RecentlyDeletedState(
+        loading: false,
+        loadError: 'Could not load what you deleted. Try again.',
+      );
+    }
+  }
+
+  /// Restores one entry. True when the server took it, so the page can tell its
+  /// caller to refresh the list behind it.
+  Future<bool> restore(DeletedEntry entry) async {
+    if (state.busyId != null) return false;
+    state = RecentlyDeletedState(
+      entries: state.entries,
+      loading: false,
+      serverUnavailable: state.serverUnavailable,
+      busyId: entry.id,
+    );
+    try {
+      await ref.read(entryBinBridgeProvider).restoreEntry(entry.id);
+      state = RecentlyDeletedState(
+        entries: [
+          for (final row in state.entries ?? const <DeletedEntry>[])
+            if (row.id != entry.id) row,
+        ],
+        loading: false,
+        serverUnavailable: state.serverUnavailable,
+      );
+      return true;
+    } catch (_) {
+      state = RecentlyDeletedState(
+        entries: state.entries,
+        loading: false,
+        serverUnavailable: state.serverUnavailable,
+        restoreError: 'Could not restore that entry. Try again.',
+      );
+      return false;
+    }
+  }
+}
+
+/// Bumped while the page is open so the countdown redraws without the page
+/// keeping its own copy of the rows.
+final recentlyDeletedTickProvider = NotifierProvider<RecentlyDeletedTick, int>(
+  RecentlyDeletedTick.new,
+);
+
+class RecentlyDeletedTick extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state = state + 1;
+}
+
 /// Settings > Recently deleted: what was deleted in the last 48 hours, with a
 /// countdown and Restore. No delete-permanently action: that is not offered
 /// anywhere in the product.
@@ -118,27 +230,66 @@ class RecentlyDeletedPage extends StatefulWidget {
 }
 
 class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
-  List<DeletedEntry>? _entries;
-  Timer? _tick;
-  String? _loadError;
-  String? _busy;
-  String? _restoreError;
-  bool _loading = true;
+  /// Page-scoped, so the state lives exactly as long as this screen does.
+  late final ProviderContainer _container = ProviderContainer(
+    overrides: [entryBinBridgeProvider.overrideWithValue(widget.bridge)],
+  );
 
-  /// The server's bin could not be read on the last load. The rows shown are
-  /// then what this device knows, not what the server holds.
-  bool _serverUnavailable = false;
+  @override
+  void didUpdateWidget(RecentlyDeletedPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.bridge, widget.bridge)) {
+      _container.updateOverrides([
+        entryBinBridgeProvider.overrideWithValue(widget.bridge),
+      ]);
+    }
+  }
+
+  @override
+  void dispose() {
+    _container.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => UncontrolledProviderScope(
+    container: _container,
+    child: _RecentlyDeletedView(
+      now: widget.now,
+      onRestored: widget.onRestored,
+      tickInterval: widget.tickInterval,
+    ),
+  );
+}
+
+class _RecentlyDeletedView extends ConsumerStatefulWidget {
+  const _RecentlyDeletedView({
+    required this.now,
+    this.onRestored,
+    this.tickInterval,
+  });
+
+  final DateTime Function() now;
+  final VoidCallback? onRestored;
+  final Duration? tickInterval;
+
+  @override
+  ConsumerState<_RecentlyDeletedView> createState() =>
+      _RecentlyDeletedViewState();
+}
+
+class _RecentlyDeletedViewState extends ConsumerState<_RecentlyDeletedView> {
+  Timer? _tick;
 
   @override
   void initState() {
     super.initState();
-    _load();
     final interval = widget.tickInterval;
     if (interval != null) {
       // The countdown is the point of the page, so it moves while the page is
       // open instead of only on the next read.
       _tick = Timer.periodic(interval, (_) {
-        if (mounted) setState(() {});
+        if (mounted) ref.read(recentlyDeletedTickProvider.notifier).bump();
       });
     }
   }
@@ -149,68 +300,28 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
-    try {
-      final result = await widget.bridge.fetchDeletedEntries();
-      if (!mounted) return;
-      setState(() {
-        _entries = result.rows;
-        _serverUnavailable = result.serverUnavailable;
-        _loading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      // A failed read is not an empty bin: saying "nothing is waiting" when the
-      // read failed would tell him an entry is gone when it is not.
-      setState(() {
-        _loadError = 'Could not load what you deleted. Try again.';
-        _loading = false;
-      });
-    }
-  }
-
   Future<void> _restore(DeletedEntry entry) async {
-    if (_busy != null) return;
-    setState(() {
-      _busy = entry.id;
-      _restoreError = null;
-    });
-    try {
-      await widget.bridge.restoreEntry(entry.id);
-      if (!mounted) return;
-      setState(() {
-        _entries = [
-          for (final row in _entries ?? const <DeletedEntry>[])
-            if (row.id != entry.id) row,
-        ];
-        _busy = null;
-      });
-      widget.onRestored?.call();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _busy = null;
-        _restoreError = 'Could not restore that entry. Try again.';
-      });
-    }
+    final restored = await ref
+        .read(recentlyDeletedProvider.notifier)
+        .restore(entry);
+    if (restored) widget.onRestored?.call();
   }
 
   Widget _message(BuildContext context, String text) => Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [Text(text, textAlign: TextAlign.center)],
-        ),
-      );
+    padding: const EdgeInsets.all(24),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [Text(text, textAlign: TextAlign.center)],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
+    // Watch the tick so the countdown redraws; the rows stay in the provider.
+    ref.watch(recentlyDeletedTickProvider);
+    final state = ref.watch(recentlyDeletedProvider);
     final now = widget.now();
-    final entries = _entries ?? const <DeletedEntry>[];
+    final entries = state.entries ?? const <DeletedEntry>[];
     final visible = [
       for (final entry in entries)
         // A queued deletion has no server window yet, so it never expires here:
@@ -228,16 +339,16 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_restoreError != null)
+          if (state.restoreError != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: OtpNotice(
                 key: const Key('recently-deleted-restore-error'),
-                message: _restoreError!,
+                message: state.restoreError!,
                 dismiss: OtpNoticeDismiss.persistent,
               ),
             ),
-          if (_serverUnavailable && !_loading)
+          if (state.serverUnavailable && !state.loading)
             // Being offline is not a failure here: this device still knows what
             // it deleted itself, so it says so plainly instead of showing the
             // error card (app#715).
@@ -251,25 +362,26 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
                 dismiss: OtpNoticeDismiss.persistent,
               ),
             ),
-          if (_loading)
+          if (state.loading)
             _message(context, 'Loading what you deleted...')
-          else if (_loadError != null)
+          else if (state.loadError != null)
             // The app's standard error notice, not a card of its own: this page had hand-rolled
             // one, which is why it looked unlike every other error in the app (app#714).
             Padding(
               padding: const EdgeInsets.all(16),
               child: OtpNotice(
                 key: const Key('recently-deleted-error'),
-                message: _loadError!,
+                message: state.loadError!,
                 dismiss: OtpNoticeDismiss.persistent,
                 actionLabel: 'Try again',
-                onAction: _load,
+                onAction: () =>
+                    ref.read(recentlyDeletedProvider.notifier).load(),
               ),
             )
           else if (visible.isEmpty)
             _message(
               context,
-              _serverUnavailable
+              state.serverUnavailable
                   ? 'Nothing is waiting on this device.'
                   : 'Nothing is waiting. Deleted entries stay here for 48 '
                         'hours.',
@@ -288,10 +400,12 @@ class _RecentlyDeletedPageState extends State<RecentlyDeletedPage> {
                 ),
                 trailing: TextButton.icon(
                   key: Key('recently-deleted-restore-${entry.id}'),
-                  onPressed: _busy == null ? () => _restore(entry) : null,
+                  onPressed: state.busyId == null
+                      ? () => _restore(entry)
+                      : null,
                   // An undo arrow, because restoring puts the entry back where it
                   // was rather than opening something new.
-                  icon: _busy == entry.id
+                  icon: state.busyId == entry.id
                       ? const SizedBox(
                           width: 16,
                           height: 16,
