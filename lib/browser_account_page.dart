@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'account_security/host_presentation.dart';
+import 'account_security/organization_store_presentation.dart';
 import 'account_security/offline_readiness_frame.dart';
 import 'account_security/organization_frame.dart';
 import 'account_security/listenable_projection.dart';
@@ -738,7 +739,13 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   int overviewInFlightRevision = -1;
   int accountPagesShown = 0;
   int? overviewPreparedRevision;
-  var organization = OrganizationStore();
+
+  /// Stands in for the store once the page's container is gone, so a late
+  /// callback reads an empty document instead of a disposed container.
+  final OrganizationStore _closedOrganization = OrganizationStore();
+  OrganizationStore get organization => _scopeClosed
+      ? _closedOrganization
+      : _scopeProviders.read(organizationStore);
   AccountOrganizationView get _organizationView =>
       _scopeProviders.read(accountOrganization);
   bool get organizationReady =>
@@ -1128,7 +1135,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   }
 
   void _offlineReadinessChanged() {
-    if (!mounted) return;
+    if (!mounted || _scopeClosed) return;
     // The workspace controller notifies synchronously, sometimes during a
     // build. This work only starts a background readiness read, so it waits for
     // the frame to be built; the row's own update stays where it is (app#669).
@@ -1264,6 +1271,7 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   bool get tagWriteInFlight => tagWritesInFlight.contains(tagOwner);
 
   void retireOrganizationScope() {
+    if (_scopeClosed) return;
     organizationEpoch++;
     organizationRequest++;
     if (!disposingOrganization) {
@@ -1277,7 +1285,9 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
       }
     });
     organization.clear();
-    organization = OrganizationStore();
+    if (!_scopeClosed) {
+      _scopeProviders.read(organizationStore.notifier).reset();
+    }
     _offlineOrganization = null;
     _enqueueCachedOrganization = null;
     _preferCachedOrganization = false;
@@ -2855,6 +2865,8 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A lock or resume can arrive after the page is gone.
+    if (_scopeClosed) return;
     _offlineReadinessForeground = state == AppLifecycleState.resumed;
     _offlineReadinessChanged();
     workspace.setForeground(_offlineReadinessForeground);
@@ -2874,6 +2886,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
 
   @override
   void dispose() {
+    // Everything below runs while the tree is being finalized, so the container
+    // is marked gone first: a late callback must not read it, and the retirement
+    // below must not write to it (app#669).
+    _scopeClosed = true;
     revision++;
     _setupSubscription?.close();
     _settingsProviders.dispose();
