@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'account_security/host_presentation.dart';
+import 'account_security/organization_frame.dart';
 import 'account_security/listenable_projection.dart';
 import 'account_security/settings_presentation.dart';
 import 'account_security/profile_presentation.dart';
@@ -736,21 +737,21 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   var organization = OrganizationStore();
   AccountOrganizationView get _organizationView =>
       _scopeProviders.read(accountOrganization);
-  bool _organizationReady = false, _organizationBusy = false;
-  bool get organizationReady => _organizationReady;
-  bool get organizationBusy => _organizationBusy;
+  bool get organizationReady => _scopeProviders.read(organizationFrame).ready;
+  bool get organizationBusy => _scopeProviders.read(organizationFrame).busy;
   void _updateOrganizationFrame({
     bool? ready,
     bool? busy,
     bool changed = false,
   }) {
     if (!mounted || disposingOrganization) return;
+    // The frame is provider state now, so anything can watch it instead of
+    // rebuilding the whole page to read two booleans (app#669).
     changed =
-        changed ||
-        (ready != null && ready != _organizationReady) ||
-        (busy != null && busy != _organizationBusy);
-    _organizationReady = ready ?? _organizationReady;
-    _organizationBusy = busy ?? _organizationBusy;
+        _scopeProviders
+            .read(organizationFrame.notifier)
+            .frame(ready: ready, busy: busy) ||
+        changed;
     if (!changed) return;
     _scopeProviders.invalidate(accountOrganization);
     _publishOrganizationAccess(organizationChanged: true);
@@ -2045,7 +2046,10 @@ class _BrowserAccountPageState extends State<BrowserAccountPage>
   /// False when it returned early (unmounted, not restored, already busy) and
   /// false when the read failed, so a caller can tell "I refreshed it" from
   /// "there was nothing to refresh" (app#725 review).
-  bool _organizationLoadLanded = false;
+  bool get _organizationLoadLanded =>
+      _scopeProviders.read(organizationFrame).loadLanded;
+  set _organizationLoadLanded(bool value) =>
+      _scopeProviders.read(organizationFrame.notifier).loadLanded(value);
 
   Future<void> loadOrganizationSection([int? attempt]) async {
     _organizationLoadLanded = false;
